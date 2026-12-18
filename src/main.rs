@@ -1,0 +1,276 @@
+mod client;
+mod config;
+mod state;
+mod ui;
+
+use std::time::Duration;
+
+use anyhow::Result;
+use clap::Parser;
+use crossterm::event::{DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyEventKind};
+use crossterm::execute;
+use crossterm::terminal::{
+    EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+};
+use futures_util::StreamExt;
+use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
+use tokio::time::interval;
+
+use client::{ClientCommand, ClientEvent, Logger};
+use config::{Cli, resolve_config};
+use state::{Action, AppState};
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let cfg = resolve_config(&cli)?;
+    let logger = Logger::new(cli.log_file.clone());
+
+    if cli.probe {
+        let summary = client::probe(&cfg.url, cfg.token.as_deref(), &logger).await?;
+        println!("{summary}");
+        return Ok(());
+    }
+
+    run_tui(cfg, logger).await
+}
+
+async fn run_tui(cfg: config::ResolvedConfig, logger: Logger) -> Result<()> {
+    let (client, mut rx, task) = client::spawn(cfg.url.clone(), cfg.token.clone(), logger.clone());
+
+    let mut state = AppState::new(cfg.url.clone());
+    let terminal = init_terminal()?;
+    let mut terminal = terminal;
+    let mut guard = TerminalGuard { active: true };
+
+    let result = tui_loop(&mut terminal, &mut state, &client, &mut rx, &logger).await;
+
+    guard.active = false;
+    restore_terminal();
+    task.abort();
+    result
+}
+
+struct TerminalGuard {
+    active: bool,
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        if self.active {
+            restore_terminal();
+        }
+    }
+}
+
+fn init_terminal() -> Result<Terminal<CrosstermBackend<std::io::Stdout>>> {
+    enable_raw_mode()?;
+    let mut stdout = std::io::stdout();
+    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+    let backend = CrosstermBackend::new(stdout);
+    let terminal = Terminal::new(backend)?;
+    Ok(terminal)
+}
+
+fn restore_terminal() {
+    let _ = disable_raw_mode();
+    let mut stdout = std::io::stdout();
+    let _ = execute!(
+        stdout,
+        DisableMouseCapture,
+        LeaveAlternateScreen,
+        crossterm::cursor::Show
+    );
+}
+
+async fn tui_loop(
+    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
+    state: &mut AppState,
+    client: &client::ClientHandle,
+    rx: &mut tokio::sync::mpsc::Receiver<ClientEvent>,
+    logger: &Logger,
+) -> Result<()> {
+    let mut events = EventStream::new();
+    let mut tick = interval(Duration::from_millis(120));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        terminal.draw(|frame| ui::draw(frame, state))?;
+        if state.should_quit {
+            break;
+        }
+
+        tokio::select! {
+            maybe_event = events.next() => {
+                let Some(Ok(event)) = maybe_event else { break; };
+                match event {
+                    Event::Key(key) if key.kind == KeyEventKind::Press => {
+                        let actions = ui::input::handle_key(state, key);
+                        for action in actions {
+                            if dispatch_action(action, client).await {
+                                state.should_quit = true;
+                            }
+                        }
+                    }
+                    Event::Mouse(mouse) => {
+                        let actions = ui::input::handle_mouse(state, mouse);
+                        for action in actions {
+                            dispatch_action(action, client).await;
+                        }
+                    }
+                    Event::Resize(_, _) => {}
+                    _ => {}
+                }
+            }
+            maybe_client = rx.recv() => {
+                let Some(event) = maybe_client else { break; };
+                logger.log(&format!("client event: {event:?}"));
+                let actions = state.on_client_event(event);
+                for action in actions {
+                    if dispatch_action(action, client).await {
+                        state.should_quit = true;
+                    }
+                }
+            }
+            _ = tick.tick() => {}
+        }
+    }
+    Ok(())
+}
+
+/// Execute one UI action against the daemon client. Returns true when the UI should quit.
+async fn dispatch_action(action: Action, client: &client::ClientHandle) -> bool {
+    match action {
+        Action::Quit => true,
+        Action::Request { method, params } => {
+            let _ = client.send(ClientCommand::Request { method, params }).await;
+            false
+        }
+        Action::ReleaseSubscription(id) => {
+            let _ = client
+                .send(ClientCommand::Request {
+                    method: "subscription.release.request".to_owned(),
+                    params: serde_json::json!({ "subscriptionId": id }),
+                })
+                .await;
+            false
+        }
+        Action::SendMessage { agent_id, text } => {
+            let message_id = uuid::Uuid::new_v4().to_string();
+            let _ = client
+                .send(ClientCommand::Request {
+                    method: "agent.message.send.request".to_owned(),
+                    params: serde_json::json!({
+                        "agentId": agent_id,
+                        "text": text,
+                        "messageId": message_id,
+                    }),
+                })
+                .await;
+            false
+        }
+        Action::CancelAgent { agent_id } => {
+            let _ = client
+                .send(ClientCommand::Request {
+                    method: "agent.cancel.request".to_owned(),
+                    params: serde_json::json!({ "agentId": agent_id }),
+                })
+                .await;
+            false
+        }
+        Action::ResolvePermission {
+            agent_id,
+            request_id,
+            behavior,
+            requesting_agent_id,
+        } => {
+            let mut params = serde_json::json!({
+                "agentId": agent_id,
+                "requestId": request_id,
+                "response": { "behavior": behavior },
+            });
+            if let Some(requesting) = requesting_agent_id {
+                params["requestingAgentId"] = serde_json::Value::String(requesting);
+            }
+            let _ = client
+                .send(ClientCommand::Request {
+                    method: "agent.permission.resolve.request".to_owned(),
+                    params,
+                })
+                .await;
+            false
+        }
+        Action::FetchTimeline { agent_id } => {
+            let _ = client
+                .send(ClientCommand::Request {
+                    method: "agent.timeline.get.request".to_owned(),
+                    params: serde_json::json!({
+                        "agentId": agent_id,
+                        "direction": "tail",
+                        "limit": 200,
+                    }),
+                })
+                .await;
+            false
+        }
+        Action::SubscribeTimeline { agent_id } => {
+            let _ = client
+                .send(ClientCommand::Request {
+                    method: "agent.timeline.set_subscription.request".to_owned(),
+                    params: serde_json::json!({ "agentIds": [agent_id] }),
+                })
+                .await;
+            false
+        }
+        Action::FetchProviders => {
+            let _ = client
+                .send(ClientCommand::Request {
+                    method: "provider.available.list.request".to_owned(),
+                    params: serde_json::json!({}),
+                })
+                .await;
+            false
+        }
+        Action::FetchModels { provider } => {
+            let _ = client
+                .send(ClientCommand::Request {
+                    method: "provider.models.list.request".to_owned(),
+                    params: serde_json::json!({ "provider": provider }),
+                })
+                .await;
+            false
+        }
+        Action::CreateAgent {
+            provider,
+            model,
+            prompt,
+            workspace_id,
+            cwd,
+        } => {
+            let mut config = serde_json::json!({ "provider": provider, "cwd": cwd });
+            if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
+                config["model"] = serde_json::Value::String(model);
+            }
+            let mut params = serde_json::json!({
+                "config": config,
+                "idempotencyKey": uuid::Uuid::new_v4().to_string(),
+            });
+            if let Some(workspace_id) = workspace_id {
+                params["workspaceId"] = serde_json::Value::String(workspace_id);
+            }
+            if !prompt.trim().is_empty() {
+                params["initialPrompt"] = serde_json::Value::String(prompt);
+                params["clientMessageId"] =
+                    serde_json::Value::String(uuid::Uuid::new_v4().to_string());
+            }
+            let _ = client
+                .send(ClientCommand::Request {
+                    method: "agent.create.request".to_owned(),
+                    params,
+                })
+                .await;
+            false
+        }
+    }
+}

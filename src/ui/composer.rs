@@ -1,0 +1,384 @@
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Paragraph};
+use unicode_width::UnicodeWidthChar;
+
+/// Unicode-aware text input buffer with a byte cursor at a char boundary.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Composer {
+    text: String,
+    cursor: usize,
+}
+
+impl Composer {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    pub fn take(&mut self) -> String {
+        self.cursor = 0;
+        std::mem::take(&mut self.text)
+    }
+
+    #[allow(dead_code)]
+    pub fn set_text(&mut self, text: impl Into<String>) {
+        self.text = text.into();
+        self.cursor = self.text.len();
+    }
+
+    #[allow(dead_code)]
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    pub fn insert_char(&mut self, ch: char) {
+        if self.cursor > self.text.len() || !self.text.is_char_boundary(self.cursor) {
+            self.cursor = self.text.len();
+        }
+        self.text.insert(self.cursor, ch);
+        self.cursor += ch.len_utf8();
+    }
+
+    #[allow(dead_code)]
+    pub fn insert_str(&mut self, value: &str) {
+        if self.cursor > self.text.len() || !self.text.is_char_boundary(self.cursor) {
+            self.cursor = self.text.len();
+        }
+        self.text.insert_str(self.cursor, value);
+        self.cursor += value.len();
+    }
+
+    pub fn backspace(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        let prev = self.text[..self.cursor]
+            .char_indices()
+            .next_back()
+            .map(|(index, _)| index)
+            .unwrap_or(0);
+        self.text.replace_range(prev..self.cursor, "");
+        self.cursor = prev;
+    }
+
+    pub fn delete(&mut self) {
+        if self.cursor >= self.text.len() {
+            return;
+        }
+        let next = self.text[self.cursor..]
+            .char_indices()
+            .nth(1)
+            .map(|(index, _)| self.cursor + index)
+            .unwrap_or(self.text.len());
+        self.text.replace_range(self.cursor..next, "");
+    }
+
+    pub fn move_left(&mut self) {
+        if self.cursor == 0 {
+            return;
+        }
+        self.cursor = self.text[..self.cursor]
+            .char_indices()
+            .next_back()
+            .map(|(index, _)| index)
+            .unwrap_or(0);
+    }
+
+    pub fn move_right(&mut self) {
+        if self.cursor >= self.text.len() {
+            return;
+        }
+        let next = self.text[self.cursor..]
+            .char_indices()
+            .nth(1)
+            .map(|(index, _)| self.cursor + index)
+            .unwrap_or(self.text.len());
+        self.cursor = next;
+    }
+
+    pub fn move_home(&mut self) {
+        let line_start = self.text[..self.cursor]
+            .rfind('\n')
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        self.cursor = line_start;
+    }
+
+    pub fn move_end(&mut self) {
+        self.cursor = self.text[self.cursor..]
+            .find('\n')
+            .map(|offset| self.cursor + offset)
+            .unwrap_or(self.text.len());
+    }
+
+    /// Apply editing keys that don't have mode-specific meaning (Enter/Esc are caller-owned).
+    pub fn apply_edit_key(&mut self, key: &KeyEvent) -> bool {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Char('a') if ctrl => self.move_home(),
+            KeyCode::Char('e') if ctrl => self.move_end(),
+            KeyCode::Char('u') if ctrl => {
+                self.text.clear();
+                self.cursor = 0;
+            }
+            KeyCode::Char(c) if !ctrl && !alt => self.insert_char(c),
+            KeyCode::Backspace => self.backspace(),
+            KeyCode::Delete => self.delete(),
+            KeyCode::Left => self.move_left(),
+            KeyCode::Right => self.move_right(),
+            KeyCode::Home => self.move_home(),
+            KeyCode::End => self.move_end(),
+            _ => return false,
+        }
+        true
+    }
+}
+
+fn char_width(ch: char) -> usize {
+    UnicodeWidthChar::width(ch).unwrap_or(0)
+}
+
+pub fn display_width(text: &str) -> usize {
+    text.chars().map(char_width).sum()
+}
+
+pub fn render_composer(
+    frame: &mut Frame,
+    area: Rect,
+    composer: &Composer,
+    active: bool,
+    title: &str,
+) {
+    let border_style = if active {
+        Style::default().fg(Color::Cyan)
+    } else {
+        Style::default().fg(Color::DarkGray)
+    };
+    let block = Block::bordered()
+        .title(Span::styled(
+            format!(" {title} "),
+            if active {
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::Gray)
+            },
+        ))
+        .border_style(border_style);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let prefix_width = 2usize;
+    let content_width = (inner.width as usize).saturating_sub(prefix_width).max(1);
+    let text = composer.text();
+    let cursor = composer.cursor().min(text.len());
+
+    let cursor_line = text[..cursor].matches('\n').count();
+    let lines: Vec<&str> = text.split('\n').collect();
+    let line_count = lines.len().max(1);
+    let start_line = if line_count > inner.height as usize {
+        cursor_line
+            .saturating_sub(inner.height as usize - 1)
+            .min(line_count - inner.height as usize)
+    } else {
+        0
+    };
+
+    let mut rendered = Vec::new();
+    for (line_index, line) in lines
+        .iter()
+        .enumerate()
+        .skip(start_line)
+        .take(inner.height as usize)
+    {
+        let is_cursor_line = line_index == cursor_line;
+        let line_prefix = Span::styled(
+            if line_index == 0 { "› " } else { "  " },
+            Style::default().fg(Color::DarkGray),
+        );
+        if !active || !is_cursor_line {
+            let mut spans = vec![line_prefix];
+            let visible = clip_line(line, 0, content_width);
+            spans.push(Span::styled(visible, Style::default().fg(Color::White)));
+            rendered.push(Line::from(spans));
+            continue;
+        }
+
+        let line_start = line_byte_offset(text, line_index);
+        let cursor_col = cursor.saturating_sub(line_start).min(line.len());
+        let before = &line[..cursor_col.min(line.len())];
+        let after = &line[cursor_col.min(line.len())..];
+
+        // Horizontal scroll so the cursor stays visible.
+        let before_width = display_width(before);
+        if before_width >= content_width {
+            let mut drop_chars = 0;
+            let mut dropped_width = 0;
+            for ch in before.chars() {
+                let w = char_width(ch);
+                if before_width - dropped_width < content_width {
+                    break;
+                }
+                dropped_width += w;
+                drop_chars += ch.len_utf8();
+            }
+            let visible_before = &before[drop_chars..];
+            let mut spans = vec![line_prefix];
+            spans.push(Span::styled(
+                visible_before.to_owned(),
+                Style::default().fg(Color::White),
+            ));
+            spans.push(cursor_span(
+                after,
+                content_width.saturating_sub(display_width(visible_before)),
+            ));
+            rendered.push(Line::from(spans));
+        } else {
+            let budget = content_width.saturating_sub(before_width).max(1);
+            let mut spans = vec![line_prefix];
+            spans.push(Span::styled(
+                before.to_owned(),
+                Style::default().fg(Color::White),
+            ));
+            spans.push(cursor_span(after, budget));
+            // Remaining budget after cursor char if any.
+            if let Some(next_char) = after.chars().next() {
+                let rest = &after[next_char.len_utf8()..];
+                let used = char_width(next_char).max(1);
+                if budget > used {
+                    spans.push(Span::styled(
+                        clip_line(rest, 0, budget - used),
+                        Style::default().fg(Color::White),
+                    ));
+                }
+            }
+            rendered.push(Line::from(spans));
+        }
+    }
+
+    if rendered.is_empty() {
+        rendered.push(Line::from(""));
+    }
+    frame.render_widget(Paragraph::new(rendered), inner);
+}
+
+fn line_byte_offset(text: &str, line_index: usize) -> usize {
+    if line_index == 0 {
+        return 0;
+    }
+    let mut seen = 0;
+    for (index, ch) in text.char_indices() {
+        if ch == '\n' {
+            seen += 1;
+            if seen == line_index {
+                return index + 1;
+            }
+        }
+    }
+    text.len()
+}
+
+fn cursor_span(after: &str, budget: usize) -> Span<'static> {
+    let ch = after.chars().next();
+    match ch {
+        Some(ch) => {
+            let text = ch.to_string();
+            if char_width(ch) > budget {
+                Span::styled(
+                    " ",
+                    Style::default()
+                        .bg(Color::Cyan)
+                        .fg(Color::Black)
+                        .add_modifier(Modifier::BOLD),
+                )
+            } else {
+                Span::styled(
+                    text,
+                    Style::default()
+                        .bg(Color::Cyan)
+                        .fg(Color::Black)
+                        .add_modifier(Modifier::BOLD),
+                )
+            }
+        }
+        None => Span::styled(
+            " ",
+            Style::default()
+                .bg(Color::Cyan)
+                .fg(Color::Black)
+                .add_modifier(Modifier::BOLD),
+        ),
+    }
+}
+
+fn clip_line(line: &str, start_col: usize, max_width: usize) -> String {
+    let mut out = String::new();
+    let mut col = 0usize;
+    let mut skipped = 0usize;
+    for ch in line.chars() {
+        let w = char_width(ch);
+        if skipped < start_col {
+            skipped += w;
+            continue;
+        }
+        if col + w > max_width {
+            break;
+        }
+        out.push(ch);
+        col += w;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cjk_backspace_and_cursor_movement() {
+        let mut composer = Composer::default();
+        for ch in "你好abc".chars() {
+            composer.insert_char(ch);
+        }
+        assert_eq!(composer.text(), "你好abc");
+        composer.backspace();
+        composer.backspace();
+        composer.backspace();
+        assert_eq!(composer.text(), "你好");
+        // Cursor is after 好 (6 bytes); one backspace removes the wide character atomically.
+        composer.backspace();
+        assert_eq!(composer.text(), "你");
+        composer.move_left();
+        assert_eq!(composer.cursor(), 0);
+        composer.move_right();
+        composer.insert_char('好');
+        assert_eq!(composer.text(), "你好");
+        composer.move_home();
+        composer.delete();
+        assert_eq!(composer.text(), "好");
+    }
+
+    #[test]
+    fn multiline_edit_and_width() {
+        let mut composer = Composer::default();
+        composer.set_text("第一行\nsecond");
+        assert_eq!(display_width("第一行"), 6);
+        composer.move_home();
+        composer.insert_str(">> ");
+        assert_eq!(composer.text(), "第一行\n>> second");
+        composer.take();
+        assert!(composer.is_empty());
+    }
+}

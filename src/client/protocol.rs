@@ -1,0 +1,892 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+pub const CAPABILITIES: &[&str] = &[
+    "server.info",
+    "connection.ping",
+    "server.status.subscribe",
+    "subscription.release.request",
+    "workspace.list.request",
+    "agent.list.request",
+    "agent.get.request",
+    "agent.create.request",
+    "agent.message.send.request",
+    "agent.cancel.request",
+    "agent.permission.resolve.request",
+    "agent.timeline.get.request",
+    "agent.timeline.set_subscription.request",
+    "provider.available.list.request",
+    "provider.models.list.request",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionOffer {
+    pub major: u16,
+    pub min_minor: u16,
+    pub max_minor: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMessage {
+    Hello {
+        protocol: VersionOffer,
+        client_id: String,
+        capabilities: Vec<String>,
+        required_capabilities: Vec<String>,
+    },
+    Request {
+        request_id: String,
+        method: String,
+        #[serde(default)]
+        params: Value,
+    },
+    Event {
+        method: String,
+        #[serde(default)]
+        params: Value,
+    },
+}
+
+impl ClientMessage {
+    pub fn hello(client_id: &str) -> Self {
+        Self::Hello {
+            protocol: VersionOffer {
+                major: 1,
+                min_minor: 0,
+                max_minor: 0,
+            },
+            client_id: client_id.to_owned(),
+            capabilities: CAPABILITIES.iter().map(|s| (*s).to_owned()).collect(),
+            required_capabilities: Vec::new(),
+        }
+    }
+
+    pub fn request(request_id: &str, method: &str, params: Value) -> Self {
+        Self::Request {
+            request_id: request_id.to_owned(),
+            method: method.to_owned(),
+            params,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub enum ServerMessage {
+    ServerInfo {
+        info: Value,
+        connection_id: String,
+        negotiated_capabilities: Vec<String>,
+    },
+    Response {
+        request_id: String,
+        result: Value,
+    },
+    Error {
+        request_id: Option<String>,
+        code: String,
+        message: String,
+        retryable: bool,
+    },
+    Status {
+        subscription_id: String,
+        lifecycle: String,
+    },
+    Event {
+        method: String,
+        params: Value,
+    },
+    Unknown(Value),
+}
+
+impl ServerMessage {
+    pub fn from_value(value: Value) -> Self {
+        let kind = value
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        match kind.as_str() {
+            "server_info" => Self::ServerInfo {
+                info: value.get("info").cloned().unwrap_or(Value::Null),
+                connection_id: str_at(&value, "connection_id").unwrap_or_default(),
+                negotiated_capabilities: string_array(value.get("negotiated_capabilities")),
+            },
+            "response" => Self::Response {
+                request_id: str_at(&value, "request_id").unwrap_or_default(),
+                result: value.get("result").cloned().unwrap_or(Value::Null),
+            },
+            "error" => Self::Error {
+                request_id: value
+                    .get("request_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                code: str_at(&value, "code").unwrap_or_else(|| "unknown_error".to_owned()),
+                message: str_at(&value, "message").unwrap_or_default(),
+                retryable: value
+                    .get("retryable")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            },
+            "status" => Self::Status {
+                subscription_id: str_at(&value, "subscription_id").unwrap_or_default(),
+                lifecycle: str_at(&value, "lifecycle").unwrap_or_default(),
+            },
+            "event" => Self::Event {
+                method: str_at(&value, "method").unwrap_or_default(),
+                params: value.get("params").cloned().unwrap_or(Value::Null),
+            },
+            _ => Self::Unknown(value),
+        }
+    }
+
+    pub fn from_slice(bytes: &[u8]) -> Result<Self, serde_json::Error> {
+        let value: Value = serde_json::from_slice(bytes)?;
+        Ok(Self::from_value(value))
+    }
+}
+
+fn str_at(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+fn string_array(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn val_str(value: &Value, key: &str) -> Option<String> {
+    value.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+fn val_bool(value: &Value, key: &str) -> bool {
+    value.get(key).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn val_u64(value: &Value, key: &str) -> Option<u64> {
+    value.get(key).and_then(Value::as_u64)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Workspace {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub title: Option<String>,
+    pub project_display_name: String,
+    pub workspace_directory: String,
+    pub status: String,
+    pub labels: Vec<String>,
+}
+
+impl Workspace {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let id = val_str(value, "id")?;
+        let name = val_str(value, "name")
+            .or_else(|| val_str(value, "title"))
+            .unwrap_or_else(|| id.clone());
+        Some(Self {
+            id,
+            project_id: val_str(value, "projectId").unwrap_or_default(),
+            name,
+            title: val_str(value, "title"),
+            project_display_name: val_str(value, "projectDisplayName").unwrap_or_default(),
+            workspace_directory: val_str(value, "workspaceDirectory")
+                .or_else(|| val_str(value, "cwd"))
+                .unwrap_or_default(),
+            status: val_str(value, "status").unwrap_or_else(|| "done".to_owned()),
+            labels: string_array(value.get("labels")),
+        })
+    }
+
+    pub fn display_name(&self) -> &str {
+        self.title
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.name)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct WorkspaceListResult {
+    pub entries: Vec<Workspace>,
+    pub subscription_id: Option<String>,
+}
+
+impl WorkspaceListResult {
+    pub fn from_value(value: &Value) -> Self {
+        let entries = value
+            .get("entries")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Workspace::from_value).collect())
+            .unwrap_or_default();
+        Self {
+            entries,
+            subscription_id: val_str(value, "subscriptionId"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PendingPermission {
+    pub id: String,
+    pub provider: String,
+    pub name: String,
+    pub kind: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub detail: Option<Value>,
+    pub owner_agent_id: Option<String>,
+    pub requesting_agent_id: Option<String>,
+    pub raw: Value,
+}
+
+impl PendingPermission {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let id = val_str(value, "id")?;
+        Some(Self {
+            id,
+            provider: val_str(value, "provider").unwrap_or_default(),
+            name: val_str(value, "name").unwrap_or_default(),
+            kind: val_str(value, "kind").unwrap_or_else(|| "other".to_owned()),
+            title: val_str(value, "title"),
+            description: val_str(value, "description"),
+            detail: value.get("detail").cloned(),
+            owner_agent_id: val_str(value, "ownerAgentId"),
+            requesting_agent_id: val_str(value, "requestingAgentId"),
+            raw: value.clone(),
+        })
+    }
+
+    pub fn display_title(&self) -> String {
+        if let Some(title) = self.title.as_deref().filter(|s| !s.trim().is_empty()) {
+            return title.to_owned();
+        }
+        let detail = self.detail_summary();
+        if !detail.is_empty() {
+            format!("{} `{}`", self.name, detail)
+        } else if !self.name.is_empty() {
+            self.name.clone()
+        } else {
+            self.id.clone()
+        }
+    }
+
+    pub fn detail_summary(&self) -> String {
+        let Some(detail) = &self.detail else {
+            return self.description.clone().unwrap_or_default();
+        };
+        let kind = val_str(detail, "type").unwrap_or_default();
+        match kind.as_str() {
+            "shell" => val_str(detail, "command").unwrap_or_default(),
+            "read" | "edit" | "write" => val_str(detail, "filePath").unwrap_or_default(),
+            "search" => {
+                let query = val_str(detail, "query").unwrap_or_default();
+                let path = val_str(detail, "path").unwrap_or_default();
+                format!("{query} {path}").trim().to_owned()
+            }
+            "fetch" => val_str(detail, "url").unwrap_or_default(),
+            "plan" | "plain_text" => val_str(detail, "text").unwrap_or_default(),
+            _ => self.description.clone().unwrap_or_default(),
+        }
+    }
+
+    pub fn action_agent_id<'a>(&'a self, fallback: &'a str) -> &'a str {
+        self.owner_agent_id.as_deref().unwrap_or(fallback)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+#[allow(dead_code)]
+pub struct AgentSnapshot {
+    pub id: String,
+    pub provider: String,
+    pub cwd: String,
+    pub workspace_id: Option<String>,
+    pub model: Option<String>,
+    pub status: String,
+    pub title: Option<String>,
+    pub pending_permissions: Vec<PendingPermission>,
+    pub requires_attention: bool,
+    pub attention_reason: Option<String>,
+    pub updated_at: Option<String>,
+    pub last_error: Option<String>,
+    pub active_turn: Option<Value>,
+}
+
+impl AgentSnapshot {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let id = val_str(value, "id")?;
+        let pending_permissions = value
+            .get("pendingPermissions")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(PendingPermission::from_value)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Self {
+            id,
+            provider: val_str(value, "provider").unwrap_or_default(),
+            cwd: val_str(value, "cwd").unwrap_or_default(),
+            workspace_id: val_str(value, "workspaceId"),
+            model: val_str(value, "model"),
+            status: val_str(value, "status").unwrap_or_else(|| "idle".to_owned()),
+            title: val_str(value, "title"),
+            pending_permissions,
+            requires_attention: val_bool(value, "requiresAttention"),
+            attention_reason: val_str(value, "attentionReason"),
+            updated_at: val_str(value, "updatedAt"),
+            last_error: val_str(value, "lastError"),
+            active_turn: value.get("activeTurn").cloned().filter(|v| !v.is_null()),
+        })
+    }
+
+    pub fn display_title(&self) -> String {
+        self.title
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                let suffix: String = self.id.chars().take(8).collect();
+                format!("agent-{suffix}")
+            })
+    }
+
+    pub fn has_pending_permission(&self) -> bool {
+        !self.pending_permissions.is_empty()
+            || (self.requires_attention && self.attention_reason.as_deref() == Some("permission"))
+    }
+
+    pub fn pending_count(&self) -> usize {
+        let from_list = self.pending_permissions.len();
+        if from_list == 0 && self.has_pending_permission() {
+            1
+        } else {
+            from_list
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+#[allow(dead_code)]
+pub struct AgentListResult {
+    pub entries: Vec<AgentSnapshot>,
+    pub subscription_id: Option<String>,
+    pub next_cursor: Option<String>,
+    pub has_more: bool,
+}
+
+impl AgentListResult {
+    pub fn from_value(value: &Value) -> Self {
+        let entries = value
+            .get("entries")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|entry| {
+                        entry
+                            .get("agent")
+                            .and_then(AgentSnapshot::from_value)
+                            .or_else(|| AgentSnapshot::from_value(entry))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            entries,
+            subscription_id: val_str(value, "subscriptionId"),
+            next_cursor: value
+                .get("pageInfo")
+                .and_then(|page| val_str(page, "nextCursor")),
+            has_more: value
+                .get("pageInfo")
+                .map(|page| val_bool(page, "hasMore"))
+                .unwrap_or(false),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TimelineEntry {
+    pub provider: String,
+    pub item: Value,
+    pub timestamp: String,
+    pub turn_id: Option<String>,
+    pub seq_start: u64,
+    pub seq_end: u64,
+}
+
+impl TimelineEntry {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let item = value.get("item")?.clone();
+        let seq_start = val_u64(value, "seqStart")
+            .or_else(|| val_u64(value, "seq"))
+            .unwrap_or(0);
+        let seq_end = val_u64(value, "seqEnd").unwrap_or(seq_start);
+        Some(Self {
+            provider: val_str(value, "provider").unwrap_or_default(),
+            item,
+            timestamp: val_str(value, "timestamp").unwrap_or_default(),
+            turn_id: val_str(value, "turnId"),
+            seq_start,
+            seq_end,
+        })
+    }
+
+    pub fn from_item(
+        provider: String,
+        item: Value,
+        timestamp: String,
+        turn_id: Option<String>,
+        seq: u64,
+    ) -> Self {
+        Self {
+            provider,
+            item,
+            timestamp,
+            turn_id,
+            seq_start: seq,
+            seq_end: seq,
+        }
+    }
+
+    pub fn item_type(&self) -> &str {
+        self.item
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+    }
+
+    pub fn entry_key(&self) -> String {
+        if let Some(call_id) = self.item.get("callId").and_then(Value::as_str) {
+            return format!("tool:{call_id}");
+        }
+        format!("seq:{}", self.seq_start)
+    }
+
+    pub fn call_id(&self) -> Option<&str> {
+        self.item.get("callId").and_then(Value::as_str)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+#[allow(dead_code)]
+pub struct TimelinePage {
+    pub agent_id: String,
+    pub agent: Option<AgentSnapshot>,
+    pub epoch: String,
+    pub reset: bool,
+    pub stale_cursor: bool,
+    pub gap: bool,
+    pub has_older: bool,
+    pub has_newer: bool,
+    pub entries: Vec<TimelineEntry>,
+}
+
+impl TimelinePage {
+    pub fn from_value(value: &Value) -> Self {
+        let entries = value
+            .get("entries")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(TimelineEntry::from_value).collect())
+            .unwrap_or_default();
+        Self {
+            agent_id: val_str(value, "agentId").unwrap_or_default(),
+            agent: value
+                .get("agent")
+                .filter(|agent| agent.is_object())
+                .and_then(AgentSnapshot::from_value),
+            epoch: val_str(value, "epoch").unwrap_or_default(),
+            reset: val_bool(value, "reset"),
+            stale_cursor: val_bool(value, "staleCursor"),
+            gap: val_bool(value, "gap"),
+            has_older: val_bool(value, "hasOlder"),
+            has_newer: val_bool(value, "hasNewer"),
+            entries,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ProviderInfo {
+    pub provider: String,
+    pub available: bool,
+    pub error: Option<String>,
+}
+
+impl ProviderInfo {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let provider = val_str(value, "provider")?;
+        Some(Self {
+            provider,
+            available: val_bool(value, "available"),
+            error: val_str(value, "error"),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ProvidersResult {
+    pub providers: Vec<ProviderInfo>,
+}
+
+impl ProvidersResult {
+    pub fn from_value(value: &Value) -> Self {
+        let providers = value
+            .get("providers")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(ProviderInfo::from_value).collect())
+            .unwrap_or_default();
+        Self { providers }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelInfo {
+    pub id: String,
+    pub label: String,
+}
+
+impl ModelInfo {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let id = val_str(value, "id")?;
+        let label = val_str(value, "label").unwrap_or_else(|| id.clone());
+        Some(Self { id, label })
+    }
+
+    pub fn display(&self) -> String {
+        if self.label.trim().is_empty() || self.label == self.id {
+            self.id.clone()
+        } else {
+            format!("{} ({})", self.label, self.id)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+#[allow(dead_code)]
+pub struct ModelsResult {
+    pub provider: String,
+    pub models: Vec<ModelInfo>,
+    pub error: Option<String>,
+}
+
+impl ModelsResult {
+    pub fn from_value(value: &Value) -> Self {
+        let models = value
+            .get("models")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(ModelInfo::from_value).collect())
+            .unwrap_or_default();
+        Self {
+            provider: val_str(value, "provider").unwrap_or_default(),
+            models,
+            error: val_str(value, "error"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum LiveEvent {
+    TimelineItem {
+        agent_id: String,
+        epoch: Option<String>,
+        seq: u64,
+        provider: String,
+        timestamp: String,
+        turn_id: Option<String>,
+        item: Value,
+    },
+    Replacement {
+        agent_id: String,
+        epoch: Option<String>,
+    },
+    PermissionRequested {
+        agent_id: String,
+        request: PendingPermission,
+    },
+    PermissionResolved {
+        agent_id: String,
+        request_id: String,
+    },
+    TurnStatus {
+        agent_id: String,
+        status: String,
+        error: Option<String>,
+    },
+}
+
+/// Parse daemon push events. Real daemon emits timeline updates via `agent_stream`
+/// (`event.type == "timeline"`) and generation resets via `agent.timeline.replacement`.
+pub fn parse_live_event(method: &str, params: &Value) -> Option<LiveEvent> {
+    match method {
+        "agent_stream" | "agent.stream" => {
+            let agent_id = val_str(params, "agentId")?;
+            let event = params.get("event")?;
+            let kind = val_str(event, "type")?;
+            match kind.as_str() {
+                "timeline" => {
+                    let seq = val_u64(params, "seq")?;
+                    Some(LiveEvent::TimelineItem {
+                        agent_id,
+                        epoch: val_str(params, "epoch"),
+                        seq,
+                        provider: val_str(event, "provider").unwrap_or_default(),
+                        timestamp: val_str(params, "timestamp").unwrap_or_default(),
+                        turn_id: val_str(event, "turnId"),
+                        item: event.get("item").cloned()?,
+                    })
+                }
+                "permission_requested" => {
+                    let request = event
+                        .get("request")
+                        .and_then(PendingPermission::from_value)?;
+                    Some(LiveEvent::PermissionRequested { agent_id, request })
+                }
+                "permission_resolved" => {
+                    let request_id = val_str(event, "requestId").unwrap_or_default();
+                    Some(LiveEvent::PermissionResolved {
+                        agent_id,
+                        request_id,
+                    })
+                }
+                "turn_started" => Some(LiveEvent::TurnStatus {
+                    agent_id,
+                    status: "running".to_owned(),
+                    error: None,
+                }),
+                "turn_completed" => Some(LiveEvent::TurnStatus {
+                    agent_id,
+                    status: "idle".to_owned(),
+                    error: None,
+                }),
+                "turn_canceled" => Some(LiveEvent::TurnStatus {
+                    agent_id,
+                    status: "idle".to_owned(),
+                    error: None,
+                }),
+                "turn_failed" => Some(LiveEvent::TurnStatus {
+                    agent_id,
+                    status: "error".to_owned(),
+                    error: val_str(event, "error"),
+                }),
+                _ => None,
+            }
+        }
+        "agent.timeline.replacement" => {
+            let agent_id = val_str(params, "agentId")?;
+            Some(LiveEvent::Replacement {
+                agent_id,
+                epoch: val_str(params, "epoch"),
+            })
+        }
+        "agent.timeline.append" => {
+            let agent_id = val_str(params, "agentId")?;
+            let entry = params.get("entry").unwrap_or(params);
+            let item = entry.get("item")?.clone();
+            let seq = val_u64(entry, "seq")
+                .or_else(|| val_u64(entry, "seqStart"))
+                .or_else(|| val_u64(params, "seq"))?;
+            Some(LiveEvent::TimelineItem {
+                agent_id,
+                epoch: val_str(entry, "epoch").or_else(|| val_str(params, "epoch")),
+                seq,
+                provider: val_str(entry, "provider").unwrap_or_default(),
+                timestamp: val_str(entry, "timestamp").unwrap_or_default(),
+                turn_id: val_str(entry, "turnId"),
+                item,
+            })
+        }
+        _ => None,
+    }
+}
+
+pub fn hello_json(client_id: &str) -> Value {
+    serde_json::to_value(ClientMessage::hello(client_id)).unwrap_or_else(|_| json!({}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hello_serializes_exact_capability_names() {
+        let msg = ClientMessage::hello("ait-tui");
+        let value = serde_json::to_value(&msg).unwrap();
+        assert_eq!(value["type"], "hello");
+        assert_eq!(value["protocol"]["major"], 1);
+        assert_eq!(value["protocol"]["min_minor"], 0);
+        assert_eq!(value["client_id"], "ait-tui");
+        let caps = value["capabilities"].as_array().unwrap();
+        assert_eq!(caps.len(), CAPABILITIES.len());
+        assert!(caps.iter().any(|c| c == "agent.permission.resolve.request"));
+        assert_eq!(value["required_capabilities"], json!([]));
+        let roundtrip: ClientMessage = serde_json::from_value(value).unwrap();
+        assert_eq!(roundtrip, msg);
+    }
+
+    #[test]
+    fn request_roundtrip_and_server_envelopes() {
+        let req = ClientMessage::request("req-1", "agent.list.request", json!({"scope":"active"}));
+        let value = serde_json::to_value(&req).unwrap();
+        assert_eq!(value["type"], "request");
+        assert_eq!(value["request_id"], "req-1");
+        assert_eq!(value["method"], "agent.list.request");
+        let back: ClientMessage = serde_json::from_value(value).unwrap();
+        assert_eq!(back, req);
+
+        let response = ServerMessage::from_value(json!({
+            "type": "response", "request_id": "req-1", "result": {"entries": []}
+        }));
+        match response {
+            ServerMessage::Response { request_id, result } => {
+                assert_eq!(request_id, "req-1");
+                assert_eq!(result["entries"], json!([]));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let error = ServerMessage::from_value(json!({
+            "type": "error", "request_id": "req-2",
+            "code": "unsupported_capability", "message": "Capability was not negotiated",
+            "retryable": false
+        }));
+        match error {
+            ServerMessage::Error {
+                request_id, code, ..
+            } => {
+                assert_eq!(request_id.as_deref(), Some("req-2"));
+                assert_eq!(code, "unsupported_capability");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let event = ServerMessage::from_value(json!({
+            "type": "event", "method": "agent_stream",
+            "params": {"agentId": "a1", "event": {"type": "turn_started"}}
+        }));
+        match event {
+            ServerMessage::Event { method, params } => {
+                assert_eq!(method, "agent_stream");
+                assert_eq!(params["agentId"], "a1");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        assert!(matches!(
+            ServerMessage::from_value(json!({"type":"future_variant","x":1})),
+            ServerMessage::Unknown(_)
+        ));
+    }
+
+    #[test]
+    fn dto_parsing_is_lenient_with_unknown_fields() {
+        let workspace: Workspace = Workspace::from_value(&json!({
+            "id": "wks_1", "projectId": "prj_1", "name": "ait", "title": "Ait",
+            "projectDisplayName": "ait project", "workspaceDirectory": "/tmp/ait",
+            "status": "done", "labels": ["pending"], "futureField": {"x": 1}
+        }))
+        .unwrap();
+        assert_eq!(workspace.id, "wks_1");
+        assert_eq!(workspace.display_name(), "Ait");
+        assert_eq!(workspace.labels, vec!["pending"]);
+
+        let agent = AgentSnapshot::from_value(&json!({
+            "id": "agent-1", "provider": "codex", "cwd": "/tmp/ait",
+            "workspaceId": "wks_1", "model": "gpt-5", "status": "running",
+            "title": "fix-login-bug", "requiresAttention": true,
+            "attentionReason": "permission",
+            "pendingPermissions": [{
+                "id": "perm-1", "provider": "codex", "name": "bash",
+                "kind": "tool", "detail": {"type": "shell", "command": "cargo test"},
+                "futureField": true
+            }],
+            "unknownField": 42
+        }))
+        .unwrap();
+        assert_eq!(agent.display_title(), "fix-login-bug");
+        assert!(agent.has_pending_permission());
+        assert_eq!(agent.pending_permissions[0].id, "perm-1");
+        assert_eq!(agent.pending_permissions[0].detail_summary(), "cargo test");
+    }
+
+    #[test]
+    fn timeline_and_live_event_parsing() {
+        let page = TimelinePage::from_value(&json!({
+            "agentId": "a1", "epoch": "e1", "reset": false, "hasOlder": true,
+            "entries": [
+                {"provider": "codex", "timestamp": "t", "seqStart": 3, "seqEnd": 4,
+                 "item": {"type": "permission...", "text": "ignored"}},
+                {"provider": "codex", "timestamp": "t2", "seqStart": 5, "seqEnd": 5,
+                 "item": {"type": "assistant_message", "text": "hello"}}
+            ]
+        }));
+        assert_eq!(page.agent_id, "a1");
+        assert_eq!(page.entries.len(), 2);
+        assert_eq!(page.entries[1].item_type(), "assistant_message");
+
+        let live = parse_live_event(
+            "agent_stream",
+            &json!({
+                "subscriptionId": "sub", "agentId": "a1", "seq": 7, "epoch": "e1",
+                "timestamp": "2026-01-01T00:00:00Z",
+                "event": {"type": "timeline", "provider": "codex", "turnId": "t1",
+                          "item": {"type": "tool_call", "callId": "c1", "name": "shell",
+                                   "status": "completed", "detail": {"type": "shell", "command": "ls"}}}
+            }),
+        )
+        .unwrap();
+        match live {
+            LiveEvent::TimelineItem {
+                agent_id,
+                seq,
+                item,
+                ..
+            } => {
+                assert_eq!(agent_id, "a1");
+                assert_eq!(seq, 7);
+                assert_eq!(item["type"], "tool_call");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        let replacement = parse_live_event(
+            "agent.timeline.replacement",
+            &json!({"agentId":"a1","epoch":"e2"}),
+        )
+        .unwrap();
+        assert!(matches!(replacement, LiveEvent::Replacement { epoch: Some(e), .. } if e == "e2"));
+    }
+
+    #[test]
+    fn provider_and_model_parsing() {
+        let providers = ProvidersResult::from_value(&json!({
+            "providers": [
+                {"provider": "codex", "available": true, "error": null},
+                {"provider": "claude", "available": false, "error": "missing"}
+            ]
+        }));
+        assert_eq!(providers.providers.len(), 2);
+        assert!(providers.providers[0].available);
+        assert_eq!(providers.providers[1].error.as_deref(), Some("missing"));
+        let models = ModelsResult::from_value(&json!({
+            "provider": "codex",
+            "models": [{"id": "gpt-5", "label": "GPT-5", "future": 1}]
+        }));
+        assert_eq!(models.models[0].id, "gpt-5");
+        assert_eq!(models.models[0].display(), "GPT-5 (gpt-5)");
+    }
+}
