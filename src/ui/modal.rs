@@ -6,7 +6,7 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 
 use crate::state::{AppState, Modal, ModalFocus, ModalLayout, NewAgentModal, PickerModal};
 use crate::ui::composer::display_width;
-use crate::ui::sidebar::fit_text;
+use crate::ui::sidebar::{AGENT_STATUS_LEGEND, fit_text};
 
 fn centered_rect(area: Rect, max_width: u16, max_height: u16) -> Rect {
     let width = area
@@ -164,8 +164,7 @@ fn help_left_rows() -> Vec<HelpRow> {
         HelpRow::Entry("s / Ctrl+B", "切换分组 / 显隐侧栏"),
         HelpRow::Section("主区 Timeline"),
         HelpRow::Entry("j / k", "上下滚动（↑/↓）"),
-        HelpRow::Entry("PgUp / PgDn", "翻页"),
-        HelpRow::Entry("g / G", "顶部 / 底部"),
+        HelpRow::Entry("PgUp / PgDn g/G", "翻页 / 顶部底部"),
         HelpRow::Entry("[ / ]", "选择上/下一条"),
         HelpRow::Entry("Enter / Space", "折叠/展开工具调用"),
         HelpRow::Entry("r / x", "刷新 / 取消运行中"),
@@ -181,14 +180,12 @@ fn help_right_rows() -> Vec<HelpRow> {
         HelpRow::Section("底部 Composer（输入区）"),
         HelpRow::Entry("i / a", "进入输入"),
         HelpRow::Entry("m / t / M", "模型 / 思考 / 模式"),
-        HelpRow::Entry("Enter", "发送消息"),
-        HelpRow::Entry("Shift+Enter", "换行"),
+        HelpRow::Entry("Enter / Shift+Enter", "发送 / 换行"),
         HelpRow::Entry("Esc", "回到导航"),
         HelpRow::Entry("Ctrl+A/E/U", "行首 / 行尾 / 清空"),
         HelpRow::Section("全局（任意位置）"),
         HelpRow::Entry("o", "打开在线服务（登录/账号）"),
-        HelpRow::Entry("Ctrl+Q / q", "退出"),
-        HelpRow::Entry("Ctrl+C", "取消运行中 / 退出"),
+        HelpRow::Entry("Ctrl+Q / Ctrl+C", "退出 / 取消运行"),
         HelpRow::Entry("?", "打开/关闭帮助"),
         HelpRow::Entry("Tab / Shift+Tab", "焦点 侧栏/主区"),
         HelpRow::Section("弹窗：Picker（m/t/M，打字过滤）"),
@@ -196,9 +193,8 @@ fn help_right_rows() -> Vec<HelpRow> {
         HelpRow::Entry("Backspace", "删除过滤字符"),
         HelpRow::Section("弹窗：新建 Agent（n）"),
         HelpRow::Entry("↑/↓ Tab", "选择 / 切焦点"),
-        HelpRow::Entry("Enter", "下一步 / 换行"),
+        HelpRow::Entry("Enter / Esc", "下一步 / 取消"),
         HelpRow::Entry("Ctrl+S", "创建（Ctrl+Enter）"),
-        HelpRow::Entry("Esc", "取消"),
     ]
 }
 
@@ -227,15 +223,57 @@ fn render_help_rows(rows: &[HelpRow]) -> Vec<Line<'static>> {
         .collect()
 }
 
+fn help_status_line(items: &[(&str, &str, &str, Color)]) -> Line<'static> {
+    let mut spans = Vec::new();
+    for (index, (name, symbol, description, color)) in items.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::raw("  "));
+        }
+        spans.push(Span::styled(
+            format!("{symbol} {name} {description}"),
+            Style::default().fg(*color),
+        ));
+    }
+    Line::from(spans)
+}
+
+fn help_color_legend() -> Vec<Line<'static>> {
+    vec![
+        Line::from(Span::styled(
+            "▍颜色图例（Tab / Sidebar Agent 状态）",
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        )),
+        help_status_line(&AGENT_STATUS_LEGEND[0..3]),
+        help_status_line(&AGENT_STATUS_LEGEND[3..6]),
+        Line::from(vec![
+            Span::styled(
+                " 选中 Tab：青底黑字 ",
+                Style::default()
+                    .bg(Color::Cyan)
+                    .fg(Color::Black)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw("  "),
+            Span::styled(
+                " 未选中 Tab：深色底 + 状态色 ",
+                Style::default().bg(Color::Rgb(36, 40, 59)).fg(Color::White),
+            ),
+        ]),
+    ]
+}
+
 fn render_help(frame: &mut Frame, area: Rect) -> ModalLayout {
     let left_rows = help_left_rows();
     let right_rows = help_right_rows();
-    let content_rows = left_rows.len().max(right_rows.len());
+    let legend_rows = help_color_legend();
+    let content_rows = left_rows.len().max(right_rows.len()) + legend_rows.len();
     let rect = help_rect(area, content_rows);
     frame.render_widget(Clear, rect);
     let block = Block::bordered()
         .title(Span::styled(
-            " Help — 快捷键（按界面位置分组） ",
+            " Help — 快捷键与颜色图例（按界面位置分组） ",
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
@@ -268,21 +306,32 @@ fn render_help(frame: &mut Frame, area: Rect) -> ModalLayout {
         };
     }
 
+    let legend_height = legend_rows.len() as u16;
+    let shortcuts_height = inner.height.saturating_sub(legend_height);
     let col_width = (inner.width as usize).saturating_sub(3) / 2;
     let left_area = Rect {
         x: inner.x,
         y: inner.y,
         width: col_width as u16,
-        height: inner.height,
+        height: shortcuts_height,
     };
     let right_area = Rect {
         x: inner.x + col_width as u16 + 3,
         y: inner.y,
         width: inner.width.saturating_sub(col_width as u16 + 3),
-        height: inner.height,
+        height: shortcuts_height,
     };
     frame.render_widget(Paragraph::new(rendered_left), left_area);
     frame.render_widget(Paragraph::new(rendered_right), right_area);
+
+    // 颜色图例独立分区，占满底部宽度，不与快捷键分组混排。
+    let legend_area = Rect {
+        x: inner.x,
+        y: inner.y + shortcuts_height,
+        width: inner.width,
+        height: inner.height.saturating_sub(shortcuts_height),
+    };
+    frame.render_widget(Paragraph::new(legend_rows), legend_area);
     ModalLayout {
         rect,
         ..Default::default()
@@ -298,7 +347,7 @@ fn help_rect(area: Rect, content_rows: usize) -> Rect {
         .min(area.width);
     let want_height = (content_rows as u16).saturating_add(2);
     let height = want_height
-        .min(area.height.saturating_sub(2))
+        .min(area.height)
         .max(6.min(area.height))
         .min(area.height);
     Rect {

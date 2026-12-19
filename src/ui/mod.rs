@@ -790,6 +790,7 @@ mod tests {
         for heading in [
             "顶部 Tab 栏",
             "左侧 Sidebar",
+            "颜色图例",
             "主区 Timeline",
             "权限审批条",
             "底部 Composer",
@@ -811,6 +812,15 @@ mod tests {
             "Ctrl+S",
             "Tab / Shift+Tab",
             "y / d",
+            "! pending",
+            "● running",
+            "○ idle",
+            "空闲/未知",
+            "◌ initializing",
+            "✕ error",
+            "· closed",
+            "选中 Tab：青底黑字",
+            "未选中 Tab：深色底 + 状态色",
         ] {
             assert!(
                 flat.contains(&squash(entry)),

@@ -40,6 +40,16 @@ pub fn fit_text(text: &str, max_width: usize) -> String {
     out
 }
 
+/// Agent 状态图例（名称、符号、中文含义、颜色），帮助面板与侧栏/Tab 共用同一份映射。
+pub const AGENT_STATUS_LEGEND: &[(&str, &str, &str, Color)] = &[
+    ("pending", "!", "待审批", Color::Yellow),
+    ("running", "●", "运行中", Color::Green),
+    ("idle", "○", "空闲/未知", Color::Gray),
+    ("initializing", "◌", "初始化", Color::Yellow),
+    ("error", "✕", "出错", Color::Red),
+    ("closed", "·", "已关闭", Color::DarkGray),
+];
+
 pub fn status_symbol(agent: &AgentSnapshot) -> (&'static str, Color) {
     if agent.has_pending_permission() {
         return ("!", Color::Yellow);
@@ -219,5 +229,19 @@ mod tests {
         let width: usize = fitted.chars().map(char_width).sum();
         assert!(width <= 7);
         assert!(fitted.ends_with('…'));
+    }
+
+    #[test]
+    fn status_legend_matches_status_symbol() {
+        for &(name, symbol, _description, color) in AGENT_STATUS_LEGEND {
+            let mut agent = AgentSnapshot::default();
+            if name == "pending" {
+                agent.requires_attention = true;
+                agent.attention_reason = Some("permission".to_owned());
+            } else {
+                agent.status = name.to_owned();
+            }
+            assert_eq!(status_symbol(&agent), (symbol, color), "status {name}");
+        }
     }
 }

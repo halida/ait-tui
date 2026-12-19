@@ -9,7 +9,7 @@
 3. **模式显式互斥**：Normal 导航、Insert 输入、Modal 弹窗三层不混用。Modal 是 `Option<Modal>` 叠加在 `InputMode` 之上，不修改 `mode`，关闭后回到原模式。
 4. **全局键先行**：`Ctrl+Q/B/C/W` 在任何模式最前面判断，不受焦点与弹窗遮挡（`Ctrl+W` 例外，见下）。
 5. **Esc 永远可退**：Insert → Normal，Modal → 关闭弹窗。
-6. **帮助与实现同源**：`?` 帮助面板（`src/ui/modal.rs` 的 `render_help`）与本文第 3 节按键表必须同步更新。帮助面板按界面区域分组、顺序对应界面从上到下（顶部 Tab 栏 → 左侧 Sidebar → 主区 Timeline → 权限审批条 → 底部 Composer → 全局 → 弹窗），宽屏双栏、窄屏退化为单栏。
+6. **帮助与实现同源**：`?` 帮助面板（`src/ui/modal.rs` 的 `render_help`）与本文第 3 节按键表必须同步更新。帮助面板按界面区域分组、顺序对应界面从上到下（顶部 Tab 栏 → 左侧 Sidebar → 主区 Timeline → 权限审批条 → 底部 Composer → 全局 → 弹窗），宽屏双栏、窄屏退化为单栏。弹窗底部单独分区展示「颜色图例」，不与快捷键分组混排：Agent 状态符号颜色（`AGENT_STATUS_LEGEND`：`! pending` 待审批 黄、`● running` 运行中 绿、`○ idle` 空闲/未知 灰、`◌ initializing` 初始化 黄、`✕ error` 出错 红、`· closed` 已关闭 深灰）与侧栏/Tab 同源，并标明 Tab 样式（选中 Tab 青底黑字；未选中 Tab 深色底 + 状态色）。
 
 ## 2. 状态与优先级链
 
