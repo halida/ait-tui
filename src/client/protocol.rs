@@ -360,6 +360,8 @@ pub struct AgentSnapshot {
     pub cwd: String,
     pub workspace_id: Option<String>,
     pub model: Option<String>,
+    pub thinking: Option<String>,
+    pub mode: Option<String>,
     pub status: String,
     pub title: Option<String>,
     pub pending_permissions: Vec<PendingPermission>,
@@ -383,12 +385,36 @@ impl AgentSnapshot {
                     .collect()
             })
             .unwrap_or_default();
+        let thinking = val_str(value, "effectiveThinkingOptionId")
+            .or_else(|| val_str(value, "thinkingOptionId"))
+            .filter(|s| !s.trim().is_empty());
+        let mode_id = val_str(value, "currentModeId").filter(|s| !s.trim().is_empty());
+        let mode = mode_id.map(|id| {
+            value
+                .get("availableModes")
+                .and_then(Value::as_array)
+                .and_then(|modes| {
+                    modes.iter().find_map(|item| {
+                        let item_id = val_str(item, "id")?;
+                        if item_id == id {
+                            val_str(item, "label")
+                                .or_else(|| val_str(item, "name"))
+                                .filter(|s| !s.trim().is_empty())
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .unwrap_or(id)
+        });
         Some(Self {
             id,
             provider: val_str(value, "provider").unwrap_or_default(),
             cwd: val_str(value, "cwd").unwrap_or_default(),
             workspace_id: val_str(value, "workspaceId"),
-            model: val_str(value, "model"),
+            model: val_str(value, "model").filter(|s| !s.trim().is_empty()),
+            thinking,
+            mode,
             status: val_str(value, "status").unwrap_or_else(|| "idle".to_owned()),
             title: val_str(value, "title"),
             pending_permissions,

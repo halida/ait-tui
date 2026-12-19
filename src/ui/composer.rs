@@ -150,19 +150,22 @@ pub fn display_width(text: &str) -> usize {
     text.chars().map(char_width).sum()
 }
 
+use crate::client::protocol::AgentSnapshot;
+
 pub fn render_composer(
     frame: &mut Frame,
     area: Rect,
     composer: &Composer,
     active: bool,
     title: &str,
+    agent: Option<&AgentSnapshot>,
 ) {
     let border_style = if active {
         Style::default().fg(Color::Cyan)
     } else {
         Style::default().fg(Color::DarkGray)
     };
-    let block = Block::bordered()
+    let mut block = Block::bordered()
         .title(Span::styled(
             format!(" {title} "),
             if active {
@@ -174,6 +177,12 @@ pub fn render_composer(
             },
         ))
         .border_style(border_style);
+    if area.width > 4 {
+        block = block.title_bottom(composer_toolbar_line(
+            agent,
+            area.width.saturating_sub(2) as usize,
+        ));
+    }
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height == 0 {
@@ -188,10 +197,11 @@ pub fn render_composer(
     let cursor_line = text[..cursor].matches('\n').count();
     let lines: Vec<&str> = text.split('\n').collect();
     let line_count = lines.len().max(1);
-    let start_line = if line_count > inner.height as usize {
+    let input_height = inner.height as usize;
+    let start_line = if line_count > input_height {
         cursor_line
-            .saturating_sub(inner.height as usize - 1)
-            .min(line_count - inner.height as usize)
+            .saturating_sub(input_height - 1)
+            .min(line_count - input_height)
     } else {
         0
     };
@@ -201,7 +211,7 @@ pub fn render_composer(
         .iter()
         .enumerate()
         .skip(start_line)
-        .take(inner.height as usize)
+        .take(input_height)
     {
         let is_cursor_line = line_index == cursor_line;
         let line_prefix = Span::styled(
@@ -272,6 +282,65 @@ pub fn render_composer(
         rendered.push(Line::from(""));
     }
     frame.render_widget(Paragraph::new(rendered), inner);
+}
+
+fn composer_toolbar_line(agent: Option<&AgentSnapshot>, max_width: usize) -> Line<'static> {
+    let Some(agent) = agent else {
+        return Line::from(Span::styled(
+            " No agent ",
+            Style::default().fg(Color::DarkGray),
+        ));
+    };
+
+    let mut parts: Vec<(String, Style)> = Vec::new();
+
+    let model_label = match agent.model.as_deref() {
+        Some(model) => format!(" {} · {} ", agent.provider, model),
+        None => format!(" {} ", agent.provider),
+    };
+    parts.push((
+        model_label,
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    ));
+
+    if let Some(thinking) = agent.thinking.as_deref() {
+        parts.push((
+            format!(" Thinking: {thinking} "),
+            Style::default().fg(Color::Yellow),
+        ));
+    }
+
+    if let Some(mode) = agent.mode.as_deref() {
+        parts.push((
+            format!(" Mode: {mode} "),
+            Style::default().fg(Color::Green),
+        ));
+    }
+
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut used = 0usize;
+    for (idx, (text, style)) in parts.into_iter().enumerate() {
+        let sep = if idx == 0 { 0 } else { 1 };
+        let budget = max_width.saturating_sub(used + sep);
+        if budget == 0 {
+            break;
+        }
+        if sep > 0 {
+            spans.push(Span::styled("─", Style::default().fg(Color::DarkGray)));
+            used += sep;
+        }
+        let clipped = if display_width(&text) > budget {
+            crate::ui::sidebar::fit_text(&text, budget)
+        } else {
+            text
+        };
+        used += display_width(&clipped);
+        spans.push(Span::styled(clipped, style));
+    }
+
+    Line::from(spans)
 }
 
 fn line_byte_offset(text: &str, line_index: usize) -> usize {

@@ -83,12 +83,14 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         InputMode::Insert => "Composer · Insert (Enter 发送 · Shift+Enter 换行 · Esc 返回)",
         InputMode::Normal => "Composer · Normal (按 i/a 或点击输入)",
     };
+    let current_agent = state.current_agent().cloned();
     composer::render_composer(
         frame,
         composer_area,
         &state.composer,
         state.mode == InputMode::Insert,
         composer_title,
+        current_agent.as_ref(),
     );
     render_status(frame, status_area, state);
     state.layout.modal = modal::render_modal(frame, area, state);
@@ -541,6 +543,8 @@ mod tests {
                 cwd: "/tmp/ait".to_owned(),
                 workspace_id: Some("wks_1".to_owned()),
                 model: Some("gpt-5".to_owned()),
+                thinking: Some("high".to_owned()),
+                mode: Some("Auto".to_owned()),
                 status: "running".to_owned(),
                 title: Some("fix-login-bug".to_owned()),
                 pending_permissions: vec![PendingPermission {
@@ -567,6 +571,8 @@ mod tests {
                 cwd: "/tmp/ait".to_owned(),
                 workspace_id: Some("wks_1".to_owned()),
                 model: None,
+                thinking: None,
+                mode: None,
                 status: "idle".to_owned(),
                 title: Some("summarize-doc".to_owned()),
                 pending_permissions: vec![],
@@ -582,6 +588,8 @@ mod tests {
                 cwd: "/tmp/ait-docs".to_owned(),
                 workspace_id: Some("wks_2".to_owned()),
                 model: None,
+                thinking: None,
+                mode: None,
                 status: "idle".to_owned(),
                 title: Some("update-readme".to_owned()),
                 pending_permissions: vec![],
