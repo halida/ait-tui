@@ -2,9 +2,9 @@
 
 Ait 的终端客户端（Rust TUI）。通过 WebSocket JSON-RPC 连接本机或远端 `aitd`，在终端里管理 Workspace 与 Agent、查看实时对话、审批工具权限、切换模型/思考/模式，以及登录 Ait 在线服务查看在线主机。
 
-![ait-tui 界面截图（演示数据）](doc/screenshot.png)
+[![ait-tui 界面截图（点击查看在线交互演示）](doc/screenshot.png)](https://blog.linjunhalida.com/ait-tui/)
 
-> 截图使用虚构的演示数据，不代表任何真实账号或会话内容。
+> 点击截图可进入[在线交互演示](https://blog.linjunhalida.com/ait-tui/)；截图与演示均使用虚构数据，不代表任何真实账号或会话内容。可使用 `python3 scripts/record_demo.py` 一键重录演示。
 
 ## 快速开始
 
