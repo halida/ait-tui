@@ -1,9 +1,8 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
-use crate::state::{
-    Action, AppState, Focus, InputMode, Modal, ModalFocus, WorkspaceField,
-};
+use crate::state::{Action, AppState, Focus, InputMode, Modal, ModalFocus, WorkspaceField};
+use crate::ui::composer::Composer;
 use crate::usage::UsageRange;
 
 pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
@@ -433,26 +432,74 @@ fn handle_online_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool)
     Vec::new()
 }
 
+/// Insert pasted text into a single-line field, dropping control characters
+/// (including newlines) so a paste can never trigger Enter/Esc handling.
+fn insert_paste_single_line(composer: &mut Composer, text: &str) {
+    let cleaned: String = text.chars().filter(|ch| !ch.is_control()).collect();
+    composer.insert_str(&cleaned);
+}
+
+/// Insert pasted text into a multi-line composer, preserving newlines (and
+/// tabs) but dropping every other control character. CRLF/CR normalize to LF.
+fn insert_paste_multiline(composer: &mut Composer, text: &str) {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let cleaned: String = normalized
+        .chars()
+        .filter(|ch| *ch == '\n' || *ch == '\t' || !ch.is_control())
+        .collect();
+    composer.insert_str(&cleaned);
+}
+
+/// Bracketed paste (`Cmd+V` / `Ctrl+Shift+V` in the terminal, forwarded by
+/// tmux) arrives as one `Event::Paste`, never as key events, so it must be
+/// routed to the field that plain typing would edit. Until this covered the
+/// main composer and the New Agent prompt, pasting there was silently dropped.
 pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
+    if state.modal.is_none() {
+        if state.mode == InputMode::Insert {
+            insert_paste_multiline(&mut state.composer, text);
+        } else {
+            state.status_message = "按 i 进入输入后粘贴".to_owned();
+        }
+        return Vec::new();
+    }
     let awaiting = state.online_active && state.online.awaiting_callback;
     let logged_out = !state.online_active;
-    if let Some(Modal::Online(modal)) = &mut state.modal {
-        if awaiting {
-            for ch in text.chars().filter(|ch| !ch.is_control()) {
-                modal.callback_url.insert_char(ch);
+    match &mut state.modal {
+        Some(Modal::Online(modal)) => {
+            if awaiting {
+                insert_paste_single_line(&mut modal.callback_url, text);
+                modal.error = None;
+            } else if logged_out && modal.editing_custom {
+                insert_paste_single_line(&mut modal.custom_url, text);
+                modal.error = None;
             }
-            modal.error = None;
-        } else if logged_out && modal.editing_custom {
-            for ch in text.chars().filter(|ch| !ch.is_control()) {
-                modal.custom_url.insert_char(ch);
+        }
+        Some(Modal::NewWorkspace(modal)) => {
+            if !modal.pending {
+                insert_paste_single_line(modal.active_composer_mut(), text);
+                modal.error = None;
             }
-            modal.error = None;
         }
-    } else if let Some(Modal::NewWorkspace(modal)) = &mut state.modal {
-        for ch in text.chars().filter(|ch| !ch.is_control()) {
-            modal.active_composer_mut().insert_char(ch);
+        Some(Modal::NewAgent(modal)) => {
+            // Provider/Model are selection lists; only the Prompt field takes text.
+            if modal.focus == ModalFocus::Prompt {
+                insert_paste_multiline(&mut modal.prompt, text);
+            }
         }
-        modal.error = None;
+        Some(Modal::RenameAgent(modal)) => {
+            if !modal.pending {
+                insert_paste_single_line(&mut modal.name, text);
+                modal.error = None;
+            }
+        }
+        Some(Modal::Picker(modal)) => {
+            let cleaned: String = text.chars().filter(|ch| !ch.is_control()).collect();
+            modal.filter.push_str(&cleaned);
+            modal.selected_idx = 0;
+        }
+        // Help / Usage / ArchiveWorkspace have no text field; None handled above.
+        Some(Modal::Help | Modal::Usage(_) | Modal::ArchiveWorkspace(_)) | None => {}
     }
     Vec::new()
 }
@@ -922,4 +969,96 @@ fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
     }
 
     Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{NewAgentModal, PickerKind, PickerModal, RenameAgentModal};
+
+    fn state_in_insert() -> AppState {
+        let mut state = AppState::new("ws://example.invalid".to_owned());
+        state.selected_agent = Some("agent-1".to_owned());
+        state.mode = InputMode::Insert;
+        state
+    }
+
+    #[test]
+    fn paste_in_insert_inserts_multiline_without_sending() {
+        let mut state = state_in_insert();
+        // CRLF and CR normalize to LF; the embedded newlines must not be
+        // delivered as Enter key events (which would send the draft).
+        let actions = handle_paste(&mut state, "line1\r\nline2\rline3");
+        assert!(actions.is_empty());
+        assert_eq!(state.composer.text(), "line1\nline2\nline3");
+    }
+
+    #[test]
+    fn paste_in_normal_mode_is_ignored_with_hint() {
+        let mut state = state_in_insert();
+        state.mode = InputMode::Normal;
+        let actions = handle_paste(&mut state, "hello");
+        assert!(actions.is_empty());
+        assert_eq!(state.composer.text(), "");
+        assert_eq!(state.status_message, "按 i 进入输入后粘贴");
+    }
+
+    #[test]
+    fn paste_into_new_agent_prompt_only_when_prompt_focused() {
+        let mut state = state_in_insert();
+        let mut modal = NewAgentModal::default();
+        modal.focus = ModalFocus::Provider;
+        state.modal = Some(Modal::NewAgent(modal));
+        handle_paste(&mut state, "ignored");
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal expected");
+        };
+        assert_eq!(modal.prompt.text(), "");
+
+        if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+            modal.focus = ModalFocus::Prompt;
+        }
+        handle_paste(&mut state, "fix it\nthen test");
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal expected");
+        };
+        assert_eq!(modal.prompt.text(), "fix it\nthen test");
+    }
+
+    #[test]
+    fn paste_into_single_line_fields_drops_newlines_and_controls() {
+        let mut state = state_in_insert();
+        let mut modal = RenameAgentModal::default();
+        modal.name.set_text("old");
+        state.modal = Some(Modal::RenameAgent(modal));
+        handle_paste(&mut state, "new\nname\u{1b}[31m");
+        let Some(Modal::RenameAgent(modal)) = &state.modal else {
+            panic!("rename modal expected");
+        };
+        // Escape (control) is dropped; the bracketed-paste content stays inert text.
+        assert_eq!(modal.name.text(), "oldnewname[31m");
+    }
+
+    #[test]
+    fn paste_into_picker_extends_filter_and_resets_selection() {
+        let mut state = state_in_insert();
+        state.modal = Some(Modal::Picker(PickerModal {
+            kind: PickerKind::Model,
+            agent_id: "agent-1".to_owned(),
+            provider: "codex".to_owned(),
+            current_id: None,
+            title: "Model".to_owned(),
+            options: Vec::new(),
+            selected_idx: 3,
+            loading: false,
+            filter: "gp".to_owned(),
+            error: None,
+        }));
+        handle_paste(&mut state, "t-5\n");
+        let Some(Modal::Picker(modal)) = &state.modal else {
+            panic!("picker modal expected");
+        };
+        assert_eq!(modal.filter, "gpt-5");
+        assert_eq!(modal.selected_idx, 0);
+    }
 }

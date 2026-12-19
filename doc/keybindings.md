@@ -105,6 +105,7 @@
 | `Shift+Enter` / `Alt+Enter` | 插入换行 |
 | `Esc` | 回到 Normal |
 | 普通字符、`Backspace`、`Delete`、`←/→`、`Home/End` | 文本编辑（`Composer::apply_edit_key`） |
+| 终端粘贴（Bracketed paste，如 `Cmd+V` / `Ctrl+Shift+V`，tmux 会转发） | 在光标处插入多行文本，换行保留且不触发发送；仅 Insert 模式有效，Normal 下粘贴只提示按 `i` 进入输入 |
 | `Ctrl+A` / `Ctrl+E` | 光标移到行首 / 行尾 |
 | `Ctrl+U` | 清空草稿 |
 

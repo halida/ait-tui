@@ -39,6 +39,7 @@
 | 2026-12-19 | 功能 | 「如何创建新的workspace？」「帮助里面没写？」「需要实现。」 | 已实现，工作区未提交；Normal 下 `N` 打开 `New Workspace` 弹窗，支持 Directory 与 Worktree（Branch off / Checkout），提交 `workspace.create.request`（已加入握手 capabilities），成功后加入侧边栏并选中新 Workspace；帮助面板、`doc/keybindings.md`、README 同步更新 |
 | 2026-12-19 | 功能 | 「ait-tui如何看使用情况？复刻 ait-app 里面的功能。」 | 已实现，工作区未提交；Normal 下 `u` 打开 `Usage` 弹窗，复刻 ait-app：`provider.usage.list.request` 展示每个 provider 的额度窗口/进度条/重置时间/余额/明细（`unavailable` 隐藏、`error` 保留 `lastSuccessful`），`provider.usage.ledger.request` 按 `provider/model/day` 展示 24h/7d/30d Token 历史合计与三张占比表；`t` 切换已用/剩余、`r` 强制刷新、`1/2/3`/`Tab` 切周期、`j/k`/滚轮/`g/G` 滚动；帮助面板、`doc/keybindings.md`、README 同步更新 |
 | 2026-12-19 | 功能 | 「工作区也可以归档，类似ait-app的功能。」 | 已实现，工作区未提交；Normal 下 `A` 打开 `Archive Workspace` 确认弹窗（标题/Agent 数/警告与桌面版一致），`Enter`/`y` 确认后调用 `workspace.archive.request`（已加入握手 capabilities），成功后移除该 Workspace 及其 Agents 并选中邻位 Workspace，失败保留弹窗显示错误；订阅 `workspace.update` remove 同步本地清理；帮助面板、`doc/keybindings.md`、README 同步更新 |
+| 2026-12-19 | 缺陷 | 「我是e490 ssh到 t14 , tmux 里面跑 ait-tui, 我如何paste文字进来？ cmd + v 不行。」 | 已实现，工作区未提交；根因：`handle_paste` 只处理 Online 回调与 NewWorkspace 弹窗，主 Composer 与 NewAgent Prompt 的粘贴被静默丢弃（tmux 3.8 bracketed paste 转发已实测正常）；现按当前可编辑字段分发：Insert 主 Composer 与 NewAgent Prompt 多行插入、Rename/Picker/NewWorkspace 单行插入、Normal 拒绝并提示按 `i`；新增 5 个测试，`doc/keybindings.md` 3.3 同步。重启 `ait-tui` 后生效 |
 
 ## 维护约定
 
