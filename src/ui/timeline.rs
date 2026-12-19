@@ -125,13 +125,7 @@ pub fn render_timeline(
         let selected = view.selected_entry == Some(index);
         let key = entry.entry_key();
         let expanded = view.expanded.contains(&key);
-        let selected_style = if selected && focused {
-            Style::default().bg(Color::DarkGray)
-        } else if selected {
-            Style::default().add_modifier(Modifier::UNDERLINED)
-        } else {
-            Style::default()
-        };
+        let marker = if selected { "▌" } else { " " };
         let kind = item_type(&entry.item);
         let role = item_role_label(&entry.item);
         let role_color = match kind {
@@ -155,11 +149,14 @@ pub fn render_timeline(
                 let wrapped = wrap_limited(&header, width, 6);
                 for (line_index, text) in wrapped.into_iter().enumerate() {
                     let style = if line_index == 0 {
-                        selected_style.fg(role_color).add_modifier(Modifier::BOLD)
+                        Style::default()
+                            .fg(role_color)
+                            .add_modifier(Modifier::BOLD)
                     } else {
-                        selected_style.fg(role_color)
+                        Style::default().fg(role_color)
                     };
-                    lines.push(Line::from(Span::styled(format!(" {text}"), style)));
+                    let prefix = if line_index == 0 { marker } else { " " };
+                    lines.push(Line::from(Span::styled(format!("{prefix}{text}"), style)));
                 }
                 if expanded {
                     let details = tool_detail_lines(&entry.item);
@@ -189,18 +186,23 @@ pub fn render_timeline(
                 let summary = truncate_chars(&compact, 220);
                 let header = format!("[{role}] {summary}");
                 let wrapped = wrap_limited(&header, width, 8);
-                for text in wrapped {
+                for (line_index, text) in wrapped.into_iter().enumerate() {
+                    let prefix = if line_index == 0 { marker } else { " " };
                     lines.push(Line::from(Span::styled(
-                        format!(" {text}"),
-                        selected_style.fg(role_color).add_modifier(Modifier::ITALIC),
+                        format!("{prefix}{text}"),
+                        Style::default()
+                            .fg(role_color)
+                            .add_modifier(Modifier::ITALIC),
                     )));
                 }
             }
             _ => {
                 let header = format!("[{role}]");
                 lines.push(Line::from(Span::styled(
-                    format!(" {header}"),
-                    selected_style.fg(role_color).add_modifier(Modifier::BOLD),
+                    format!("{marker}{header}"),
+                    Style::default()
+                        .fg(role_color)
+                        .add_modifier(Modifier::BOLD),
                 )));
                 let text = item_text(&entry.item);
                 if !text.trim().is_empty() {
@@ -208,7 +210,7 @@ pub fn render_timeline(
                     for line in wrapped {
                         lines.push(Line::from(Span::styled(
                             format!("  {line}"),
-                            selected_style.fg(Color::White),
+                            Style::default().fg(Color::White),
                         )));
                     }
                 }
