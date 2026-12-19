@@ -27,7 +27,7 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
     }
 
     let [header_area, body_area, status_area] = Layout::vertical([
-        Constraint::Length(3),
+        Constraint::Length(1),
         Constraint::Min(4),
         Constraint::Length(1),
     ])
@@ -109,44 +109,22 @@ fn render_header(frame: &mut Frame, area: Rect, state: &AppState) -> Option<Rect
         ConnectionStatus::Connected { version } => format!(" v{version}"),
         _ => String::new(),
     };
-    let border_color = if state.connection.is_connected() {
+    if area.width == 0 || area.height == 0 {
+        return None;
+    }
+
+    let title_color = if state.connection.is_connected() {
         Color::Cyan
     } else {
         Color::DarkGray
     };
-    let block = Block::bordered()
-        .title(Span::styled(
-            " Ait TUI ",
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ))
-        .border_style(Style::default().fg(border_color));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    if inner.width == 0 || inner.height == 0 {
-        return None;
-    }
-
-    let left = Line::from(vec![
-        Span::styled(state.url.clone(), Style::default().fg(Color::Gray)),
-        Span::raw(" │ "),
-        Span::styled(
-            format!("[{status_text}{version}]"),
-            Style::default()
-                .fg(status_color)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(" │ "),
-        Span::styled(
-            format!(
-                "Agents: {}  Workspaces: {}",
-                state.agents.len(),
-                state.workspaces.len()
-            ),
-            Style::default().fg(Color::White),
-        ),
-    ]);
+    let title = Span::styled(
+        " Ait TUI ",
+        Style::default()
+            .fg(title_color)
+            .add_modifier(Modifier::BOLD),
+    );
+    let sep = Span::styled(" │ ", Style::default().fg(Color::DarkGray));
     let pending = state.total_pending_permissions();
     let badge_style = if pending > 0 {
         Style::default()
@@ -161,9 +139,31 @@ fn render_header(frame: &mut Frame, area: Rect, state: &AppState) -> Option<Rect
         "! 0 Pending Approval".to_owned()
     };
 
-    if inner.width > 62 {
+    if area.width > 84 {
+        let right_width = (badge_text.chars().count() as u16 + 1).min(area.width / 2);
         let [left_area, right_area] =
-            Layout::horizontal([Constraint::Min(20), Constraint::Length(24)]).areas(inner);
+            Layout::horizontal([Constraint::Min(20), Constraint::Length(right_width)]).areas(area);
+        let left = Line::from(vec![
+            title,
+            sep.clone(),
+            Span::styled(state.url.clone(), Style::default().fg(Color::Gray)),
+            sep,
+            Span::styled(
+                format!("[{status_text}{version}]"),
+                Style::default()
+                    .fg(status_color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::raw(" │ "),
+            Span::styled(
+                format!(
+                    "Agents: {}  Workspaces: {}",
+                    state.agents.len(),
+                    state.workspaces.len()
+                ),
+                Style::default().fg(Color::White),
+            ),
+        ]);
         frame.render_widget(Paragraph::new(left), left_area);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(badge_text, badge_style)))
@@ -173,6 +173,8 @@ fn render_header(frame: &mut Frame, area: Rect, state: &AppState) -> Option<Rect
         Some(right_area)
     } else {
         let line = Line::from(vec![
+            title,
+            Span::raw(" "),
             Span::styled(state.url.clone(), Style::default().fg(Color::Gray)),
             Span::raw(" "),
             Span::styled(
@@ -184,7 +186,7 @@ fn render_header(frame: &mut Frame, area: Rect, state: &AppState) -> Option<Rect
             Span::raw(" "),
             Span::styled(format!("!{pending}"), badge_style),
         ]);
-        frame.render_widget(Paragraph::new(line), inner);
+        frame.render_widget(Paragraph::new(line), area);
         None
     }
 }
