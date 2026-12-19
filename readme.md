@@ -1,3 +1,132 @@
 # ait-tui
 
-文档索引见 [doc/README.md](doc/README.md)。
+Ait 的终端客户端（Rust TUI）。通过 WebSocket JSON-RPC 连接本机或远端 `aitd`，在终端里管理 Workspace 与 Agent、查看实时对话、审批工具权限、切换模型/思考/模式，以及登录 Ait 在线服务查看在线主机。
+
+![ait-tui 界面截图（演示数据）](doc/screenshot.png)
+
+> 截图使用虚构的演示数据，不代表任何真实账号或会话内容。
+
+## 功能
+
+- **Workspace 侧边栏**：按 Status（Needs input / Failed / Ready to review / Working / Done）或 Project 分组，支持折叠、置顶与待审批角标。
+- **Agent Tab 栏**：顶部多 Tab 切换，状态符号带颜色；支持移动顺序、重命名、归档关闭（`Ctrl+W` 或点击 `×`）。
+- **实时对话 Timeline**：用户/助手消息、Thinking 摘要、工具调用折叠与展开、中文宽字符折行、流式更新与滚动；运行中的 Agent 在 Timeline 框左下角显示旋转的 `正在工作…` 提示。
+- **权限审批**：底部审批条展示待审批命令，`y` 允许、`d` 拒绝、`p` 跳到下一个待审批 Agent。
+- **Composer**：多行输入与发送；底边框显示当前 `provider · model`、`Thinking`、`Mode`，可点击或用快捷键打开选择器切换。
+- **新建 Agent**（`n`）：选择 provider / model 并填写初始 Prompt，默认沿用上次选择。
+- **在线服务登录**（`o`）：浏览器 PKCE 登录或 SSH/远程回调，登录后展示在线主机列表；支持退出登录与自动重连（远程会话中继尚未接入）。
+- **鼠标操作与 `?` 帮助面板**：点击侧边栏/Tab/Timeline/Composer/按钮，滚轮滚动；帮助面板按界面区域分组并附带状态与 Tab 颜色图例。
+
+## 安装
+
+### 从源码安装
+
+前置条件：
+
+- Rust 工具链（edition 2024，需要 `rustc` 1.85 及以上）
+- 可连接的 Ait daemon（`aitd`，本机或远端）
+- 建议使用支持真彩色和盲文字符的终端；复制登录 URL 需要终端支持 OSC 52
+
+```bash
+git clone https://github.com/halida/ait-tui.git ait-tui
+cd ait-tui
+cargo build --release
+install -Dm755 target/release/ait-tui ~/.local/bin/ait-tui
+```
+
+也可以直接用 Cargo 安装到 Cargo 的 bin 目录：
+
+```bash
+cargo install --path .
+```
+
+安装后确认：
+
+```bash
+ait-tui --version
+ait-tui --probe
+```
+
+不安装也可以直接运行：
+
+```bash
+cargo run --release --
+```
+
+## 快速开始
+
+确保 `aitd` 正在运行，直接启动：
+
+```bash
+ait-tui
+```
+
+默认会按以下顺序寻找数据目录并读取 `local-api.token` 与 `config.toml` 的监听地址（默认 `127.0.0.1:7316`，WebSocket 路径 `/v1/ws`）：
+
+1. `--data-dir` / `$AIT_DATA_DIR`
+2. `~/.ait`
+3. `~/.ait-server-desktop`
+4. `~/.ait-server`
+
+### 连接远端 daemon
+
+```bash
+ait-tui --url ws://server:7316/v1/ws --token "$AIT_SERVER_TOKEN"
+```
+
+也可以先通过 SSH 转发端口，再连接本机地址：
+
+```bash
+ssh -L 7316:127.0.0.1:7316 user@server
+ait-tui --url ws://127.0.0.1:7316/v1/ws --token "$AIT_SERVER_TOKEN"
+```
+
+`--url` 同时接受 `host:port`、`http(s)://...` 和完整的 `ws(s)://.../v1/ws` 地址；也可以用 `AIT_SERVER_URL`、`AIT_SERVER_TOKEN` 环境变量覆盖。
+
+### 常用命令行参数
+
+| 参数 | 说明 |
+|---|---|
+| `--url <URL>` | 覆盖 daemon 地址（`host:port`、`http(s)` 或 `ws(s)` 均可） |
+| `--token <TOKEN>` | 覆盖 `AIT_SERVER_TOKEN` 与 `local-api.token` |
+| `--data-dir <DIR>` | 指定包含 `local-api.token` / `config.toml` 的数据目录 |
+| `--log-file <FILE>` | 将协议与调试日志追加到文件，不污染 TUI 画面 |
+| `--probe` | 非交互探测：连接 daemon、握手并打印 workspaces / agents / timeline 摘要后退出 |
+
+## 使用
+
+进入界面后按 `?` 查看按界面区域分组的完整快捷键与颜色图例。常用操作：
+
+| 按键 | 动作 |
+|---|---|
+| `i` / `a` | 进入 Composer 输入模式 |
+| `Enter` / `Shift+Enter` | 发送消息 / 输入换行 |
+| `Esc` | 退出输入或关闭弹窗 |
+| `Tab` / `Shift+Tab` | 在 Sidebar 与 Timeline 之间切换焦点 |
+| `j` / `k`、`PgUp` / `PgDn`、`g` / `G` | 移动选择或滚动 Timeline |
+| `h` / `l`、`1`–`9` | 切换当前 Workspace 的 Agent Tab |
+| `Alt+h` / `Alt+l` | 左/右移动当前 Agent Tab |
+| `R` | 重命名当前 Agent Tab |
+| `Ctrl+W` | 归档并关闭当前 Agent Tab |
+| `n` | 新建 Agent |
+| `m` / `t` / `M` | 选择当前 Agent 的 Model / Thinking / Mode（也可点击 Composer 底边框） |
+| `y` / `d` / `p` | 允许 / 拒绝当前审批 / 跳到下一个待审批 Agent |
+| `o` | 打开在线服务登录与在线主机列表 |
+| `x` | 取消当前运行中的 Agent |
+| `r` | 刷新列表与当前 Timeline |
+| `Ctrl+B` | 折叠/展开侧边栏 |
+| `q` / `Ctrl+Q` | 退出 |
+
+完整按键规范与交互约定见 [doc/keybindings.md](doc/keybindings.md)。
+
+## 开发与测试
+
+```bash
+cargo test
+cargo clippy --all-targets
+cargo run -- --probe
+```
+
+## 文档
+
+文档索引见 [doc/README.md](doc/README.md)，包括需求记录、按键系统设计与历史决策；MVP 设计见 [DESIGN.md](DESIGN.md)。
