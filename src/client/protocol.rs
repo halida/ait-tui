@@ -10,6 +10,7 @@ pub const CAPABILITIES: &[&str] = &[
     "agent.list.request",
     "agent.get.request",
     "agent.create.request",
+    "agent.update.request",
     "agent.message.send.request",
     "agent.cancel.request",
     "agent.archive.request",

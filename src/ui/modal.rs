@@ -7,7 +7,7 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 use crate::online::Phase as OnlinePhase;
 use crate::state::{
     AppState, Modal, ModalFocus, ModalLayout, NewAgentModal, ONLINE_ENTRY_LABELS, OnlineModal,
-    PickerModal,
+    PickerModal, RenameAgentModal,
 };
 use crate::ui::composer::display_width;
 use crate::ui::sidebar::{AGENT_STATUS_LEGEND, fit_text};
@@ -38,7 +38,59 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &AppState) -> Option<M
         Modal::NewAgent(modal) => Some(render_new_agent(frame, area, modal, state)),
         Modal::Picker(modal) => Some(render_picker(frame, area, modal)),
         Modal::Online(modal) => Some(render_online(frame, area, modal, state)),
+        Modal::RenameAgent(modal) => Some(render_rename(frame, area, modal)),
     }
+}
+
+fn render_rename(frame: &mut Frame, area: Rect, modal: &RenameAgentModal) -> ModalLayout {
+    let rect = centered_rect(area, 60, 8);
+    let layout = ModalLayout {
+        rect,
+        ..Default::default()
+    };
+    frame.render_widget(Clear, rect);
+    let block = Block::bordered()
+        .title(Span::styled(
+            " Rename Tab ",
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .border_style(Style::default().fg(Color::Cyan));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    if inner.width == 0 || inner.height == 0 {
+        return layout;
+    }
+    let width = inner.width as usize;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let text = modal.name.text();
+    let input = if text.is_empty() {
+        "  › █".to_owned()
+    } else {
+        format!("  › {text}█")
+    };
+    lines.push(Line::from(Span::styled(
+        fit_text(&input, width),
+        Style::default().fg(Color::White),
+    )));
+    if let Some(error) = &modal.error {
+        lines.push(Line::from(Span::styled(
+            fit_text(&format!("! {error}"), width),
+            Style::default().fg(Color::Red),
+        )));
+    }
+    let hint = if modal.pending {
+        "Renaming…"
+    } else {
+        "Enter 确认  Esc 取消  Ctrl+A/E/U 编辑"
+    };
+    lines.push(Line::from(Span::styled(
+        fit_text(hint, width),
+        Style::default().fg(Color::DarkGray),
+    )));
+    frame.render_widget(Paragraph::new(lines), inner);
+    layout
 }
 
 fn wrap_modal_url(url: &str, width: usize) -> Vec<String> {
@@ -484,9 +536,11 @@ const HELP_KEY_WIDTH: usize = 15;
 fn help_left_rows() -> Vec<HelpRow> {
     vec![
         HelpRow::Section("顶部 Tab 栏"),
-        HelpRow::Entry("H / L", "左右切换 Agent Tab"),
+        HelpRow::Entry("h / l", "左右切换 Agent Tab"),
+        HelpRow::Entry("Alt+h / l", "左/右移动当前 Tab"),
         HelpRow::Entry("1-9", "直达第 N 个 Tab"),
         HelpRow::Entry("n / Ctrl+W", "新建 / 关闭 Tab"),
+        HelpRow::Entry("R", "重命名当前 Tab"),
         HelpRow::Section("左侧 Sidebar"),
         HelpRow::Entry("j / k", "移动选中（↑/↓）"),
         HelpRow::Entry("Enter", "聚焦 Timeline"),

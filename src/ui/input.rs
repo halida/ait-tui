@@ -33,7 +33,7 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
 
     match state.mode {
         InputMode::Insert => handle_insert_key(state, key, shift, alt),
-        InputMode::Normal => handle_normal_key(state, key, shift),
+        InputMode::Normal => handle_normal_key(state, key, shift, alt),
     }
 }
 
@@ -69,6 +69,10 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
 
     if matches!(state.modal, Some(Modal::Online(_))) {
         return handle_online_key(state, key, ctrl, alt);
+    }
+
+    if matches!(state.modal, Some(Modal::RenameAgent(_))) {
+        return handle_rename_key(state, key);
     }
 
     if matches!(state.modal, Some(Modal::Picker(_))) {
@@ -198,6 +202,28 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
     }
 }
 
+fn handle_rename_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
+    let pending = matches!(&state.modal, Some(Modal::RenameAgent(modal)) if modal.pending);
+    if pending {
+        // 等待 daemon 响应期间忽略按键，避免本地与最终标题不一致。
+        return Vec::new();
+    }
+    match key.code {
+        KeyCode::Esc => {
+            state.modal = None;
+            Vec::new()
+        }
+        KeyCode::Enter => state.submit_rename_agent_modal(),
+        _ => {
+            if let Some(Modal::RenameAgent(modal)) = &mut state.modal {
+                modal.name.apply_edit_key(&key);
+                modal.error = None;
+            }
+            Vec::new()
+        }
+    }
+}
+
 fn handle_online_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) -> Vec<Action> {
     if ctrl && key.code == KeyCode::Char('y') && state.online.browser_url.is_some() {
         return state.copy_online_url();
@@ -272,7 +298,14 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
     Vec::new()
 }
 
-fn handle_normal_key(state: &mut AppState, key: KeyEvent, _shift: bool) -> Vec<Action> {
+fn handle_normal_key(state: &mut AppState, key: KeyEvent, _shift: bool, alt: bool) -> Vec<Action> {
+    if alt {
+        match key.code {
+            KeyCode::Char('h' | 'H') | KeyCode::Left => return state.move_current_tab(-1),
+            KeyCode::Char('l' | 'L') | KeyCode::Right => return state.move_current_tab(1),
+            _ => {}
+        }
+    }
     match key.code {
         KeyCode::Char('?') => {
             state.modal = Some(Modal::Help);
@@ -307,8 +340,9 @@ fn handle_normal_key(state: &mut AppState, key: KeyEvent, _shift: bool) -> Vec<A
         KeyCode::Char('m') => state.open_model_picker(),
         KeyCode::Char('t') => state.open_thinking_picker(),
         KeyCode::Char('M') => state.open_mode_picker(),
-        KeyCode::Char('H') => state.move_agent_tab(-1),
-        KeyCode::Char('L') => state.move_agent_tab(1),
+        KeyCode::Char('h' | 'H') => state.move_agent_tab(-1),
+        KeyCode::Char('l' | 'L') => state.move_agent_tab(1),
+        KeyCode::Char('R') if !alt => state.open_rename_agent_modal(),
         KeyCode::Char(ch @ '1'..='9') => {
             let idx = (ch as u8 - b'1') as usize;
             state.select_agent_tab_index(idx)

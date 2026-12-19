@@ -203,7 +203,7 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
         .into_iter()
         .cloned()
         .collect();
-    let header_title = format!(" {ws_title} · {} Agent(s) [H/L · 1-9] ", agents.len());
+    let header_title = format!(" {ws_title} · {} Agent(s) [h/l · 1-9 · Alt+h/l] ", agents.len());
     let block = Block::bordered()
         .title(Span::styled(
             fit_text(&header_title, area.width.saturating_sub(2) as usize),
@@ -730,6 +730,126 @@ mod tests {
     }
 
     #[test]
+    fn alt_h_l_moves_current_tab_in_tab_bar() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut state = sample_state();
+        state.selected_workspace = Some("wks_1".to_owned());
+        render(&mut state, 120, 36);
+        let before: Vec<String> = state
+            .layout
+            .tab_items
+            .iter()
+            .map(|(_, id)| id.clone())
+            .collect();
+        assert_eq!(before.len(), 2);
+        state.selected_agent = Some(before[0].clone());
+
+        // Alt+L 向右移动当前 Tab。
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('l'), KeyModifiers::ALT),
+        );
+        render(&mut state, 120, 36);
+        let after: Vec<String> = state
+            .layout
+            .tab_items
+            .iter()
+            .map(|(_, id)| id.clone())
+            .collect();
+        assert_eq!(after, [before[1].clone(), before[0].clone()]);
+
+        // Alt+H 移回原位。
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('h'), KeyModifiers::ALT),
+        );
+        render(&mut state, 120, 36);
+        let restored: Vec<String> = state
+            .layout
+            .tab_items
+            .iter()
+            .map(|(_, id)| id.clone())
+            .collect();
+        assert_eq!(restored, before);
+        assert_eq!(state.selected_agent.as_deref(), Some(before[0].as_str()));
+    }
+
+    #[test]
+    fn lowercase_h_l_switches_tabs_and_upper_r_renames_current_tab() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut state = sample_state();
+        state.selected_workspace = Some("wks_1".to_owned());
+        render(&mut state, 120, 36);
+        let tabs: Vec<String> = state
+            .layout
+            .tab_items
+            .iter()
+            .map(|(_, id)| id.clone())
+            .collect();
+        assert_eq!(tabs.len(), 2);
+        state.selected_agent = Some(tabs[0].clone());
+
+        // 小写 h / l 切换 Tab。
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE),
+        );
+        assert_eq!(state.selected_agent.as_deref(), Some(tabs[1].as_str()));
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE),
+        );
+        assert_eq!(state.selected_agent.as_deref(), Some(tabs[0].as_str()));
+
+        // R 打开重命名弹窗并预填标题；Ctrl+U 清空后输入新名并 Enter 提交。
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('R'), KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::RenameAgent(modal)) if !modal.name.text().is_empty()
+        ));
+        render(&mut state, 120, 36);
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+        );
+        for ch in "renamed".chars() {
+            input::handle_key(
+                &mut state,
+                KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            );
+        }
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::Request { method, params }]
+                if method == "agent.update.request"
+                    && params["agentId"] == tabs[0].as_str()
+                    && params["name"] == "renamed"
+        ));
+        // 等待响应期间 Esc 不关闭弹窗。
+        input::handle_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(matches!(state.modal, Some(Modal::RenameAgent(_))));
+
+        state.on_rpc_result(
+            "agent.update.request",
+            json!({"agentId": tabs[0], "accepted": true}),
+        );
+        assert!(state.modal.is_none());
+        assert_eq!(
+            state.agent_by_id(&tabs[0]).unwrap().title.as_deref(),
+            Some("renamed")
+        );
+    }
+
+    #[test]
     fn renders_permission_bar_composer_and_modals() {
         let mut state = sample_state();
         render(&mut state, 120, 36);
@@ -804,7 +924,9 @@ mod tests {
             );
         }
         for entry in [
-            "H / L",
+            "h / l",
+            "Alt+h / l",
+            "重命名当前 Tab",
             "1-9",
             "Ctrl+W",
             "PgUp / PgDn",

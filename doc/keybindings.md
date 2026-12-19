@@ -75,7 +75,9 @@
 | `o` | 打开在线服务弹窗（浏览器登录 / 账号与在线主机 / 退出登录） |
 | `s` | 切换侧边栏分组（Status / Project） |
 | `m` / `t` / `M` | 打开当前 Agent 的 Model / Thinking / Mode 选择器 |
-| `H` / `L` | 在当前 Workspace 的 Agent Tabs 间左/右切换 |
+| `h` / `l`（`H` / `L` 亦兼容） | 在当前 Workspace 的 Agent Tabs 间左/右切换 |
+| `Alt+h` / `Alt+l`（或 `Alt+←/→`） | 左/右移动当前 Agent Tab；顺序在当前会话内按 Workspace 保持（`workspace_tab_order`），不受 Agent 更新时间影响 |
+| `R` | 重命名当前 Agent Tab（打开 Rename 弹窗） |
 | `1`–`9` | 跳到第 N 个 Agent Tab |
 | `Tab` / `Shift+Tab` | 在 Sidebar 与 Timeline 之间切焦点 |
 | `[` / `]` | 选择上一条/下一条 Timeline 条目 |
@@ -149,11 +151,21 @@
 | Prompt 焦点：`Enter` | 输入换行 |
 | Prompt 焦点：其他编辑键 | 走 `Composer::apply_edit_key` |
 
+### 3.8 Modal — Rename Tab（重命名当前 Tab）
+
+打开时预填当前 Agent 的 `title`（为空则留空）；提交调用 `agent.update.request`（`agentId` + `name`，该能力在 `CAPABILITIES` 中协商）。等待响应期间忽略按键；成功后更新本地标题并关闭弹窗，失败时在弹窗内显示错误。
+
+| 按键 | 动作 |
+|---|---|
+| `Enter` | 提交新标题（空名提示 `Tab name cannot be empty`） |
+| `Esc` | 取消并关闭弹窗 |
+| 编辑键 | 走 `Composer::apply_edit_key`（单行输入，不支持换行） |
+
 ## 4. 新增/修改按键的规范
 
 1. **先定层级**：全局动作放进 `handle_key` 顶部 `Ctrl+<key>` 分支；模式内动作放进对应 `handle_*_key`；不要跨层重复绑定同一组合键。
 2. **Ctrl 留给全局与文本编辑**：新全局键统一用 `Ctrl+<小写字母>`，在 Modal 打开时也生效；若像 `Ctrl+W` 这样会破坏/归档上下文的动作，必须加 `state.modal.is_none()` 保护。
-3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a n x y d p r s m t g k j H L M`（`G` 已被占用）以及 `? [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode），新键优先复用这组语义。
+3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a n x y d p r s m t g k j h l R H L M`（`G` 已被占用）以及 `? [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode），新键优先复用这组语义。
 4. **破坏性操作需显式键且不复用 Enter**：取消、归档、拒绝用专门字母（`x`、`d`、`Ctrl+W`），并且未选中对象时走 `status_message` 提示而不是 panic。
 5. **列表交互统一**：上下选择 `j/k` 或 `↑/↓`，确认 `Enter`，多焦点切换 `Tab/Shift+Tab`；主界面 `Tab` 固定用于 Sidebar↔Timeline 焦点切换，Modal 内才用于字段切换。
 6. **文本输入只走 Composer**：所有输入框统一调用 `Composer::apply_edit_key`，不要另写编辑逻辑；输入态 `Esc` 必须能退回 Normal。

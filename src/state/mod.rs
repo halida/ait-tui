@@ -452,12 +452,21 @@ pub struct OnlineModal {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct RenameAgentModal {
+    pub agent_id: String,
+    pub name: Composer,
+    pub error: Option<String>,
+    pub pending: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum Modal {
     Help,
     NewAgent(NewAgentModal),
     Picker(PickerModal),
     Online(OnlineModal),
+    RenameAgent(RenameAgentModal),
 }
 
 #[derive(Debug, Clone)]
@@ -549,6 +558,8 @@ pub struct AppState {
     pub provider_models_cache: HashMap<String, Vec<ModelInfo>>,
     /// 上一次新建 Agent 使用的 provider/model，无当前 Agent 时作为新建默认值。
     pub last_agent_selection: Option<(String, Option<String>)>,
+    /// 用户手动调整后的 Tab 顺序，按 Workspace 记录 Agent id。
+    pub workspace_tab_order: HashMap<String, Vec<String>>,
     pub server_features: Vec<String>,
     pub online: OnlineSnapshot,
     pub online_active: bool,
@@ -583,6 +594,7 @@ impl AppState {
             timeline_views: HashMap::new(),
             provider_models_cache: HashMap::new(),
             last_agent_selection: None,
+            workspace_tab_order: HashMap::new(),
             server_features: Vec::new(),
             online: OnlineSnapshot::default(),
             online_active: false,
@@ -871,7 +883,17 @@ impl AppState {
             .iter()
             .filter(|agent| self.agent_workspace_id(agent) == workspace_id)
             .collect();
+        let order = self.workspace_tab_order.get(workspace_id);
+        let rank =
+            |agent: &AgentSnapshot| order.and_then(|ids| ids.iter().position(|id| id == &agent.id));
         list.sort_by(|a, b| {
+            // 用户手动调整过顺序的 Tab 保持显式顺序；未记录的 Agent 按原规则排在后面。
+            match (rank(a), rank(b)) {
+                (Some(left), Some(right)) => return left.cmp(&right),
+                (Some(_), None) => return std::cmp::Ordering::Less,
+                (None, Some(_)) => return std::cmp::Ordering::Greater,
+                (None, None) => {}
+            }
             let a_closed = a.status == "closed";
             let b_closed = b.status == "closed";
             a_closed
@@ -1330,6 +1352,12 @@ impl AppState {
                     modal.models_loading = false;
                     modal.error = Some(text.clone());
                 }
+                if method == "agent.update.request"
+                    && let Some(Modal::RenameAgent(modal)) = &mut self.modal
+                {
+                    modal.pending = false;
+                    modal.error = Some(text.clone());
+                }
                 self.status_message = text;
                 Vec::new()
             }
@@ -1496,6 +1524,41 @@ impl AppState {
                         }
                     }
                     _ => {}
+                }
+                Vec::new()
+            }
+            "agent.update.request" => {
+                let accepted = result
+                    .get("accepted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if accepted {
+                    let renamed = match &self.modal {
+                        Some(Modal::RenameAgent(modal)) => {
+                            Some((modal.agent_id.clone(), modal.name.text().trim().to_owned()))
+                        }
+                        _ => None,
+                    };
+                    if let Some((agent_id, name)) = renamed.filter(|(_, name)| !name.is_empty())
+                        && let Some(agent) = self.agents.iter_mut().find(|a| a.id == agent_id)
+                    {
+                        agent.title = Some(name);
+                    }
+                    if matches!(self.modal, Some(Modal::RenameAgent(_))) {
+                        self.modal = None;
+                    }
+                    self.status_message = "Tab renamed".to_owned();
+                } else {
+                    let error = result
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("rename rejected")
+                        .to_owned();
+                    if let Some(Modal::RenameAgent(modal)) = &mut self.modal {
+                        modal.pending = false;
+                        modal.error = Some(error);
+                    }
+                    self.status_message = "Rename failed".to_owned();
                 }
                 Vec::new()
             }
@@ -1829,6 +1892,44 @@ impl AppState {
         self.select_agent(ids[next].clone())
     }
 
+    /// 将当前 Agent Tab 在当前 Workspace 内左/右移动一位（`delta` 为 -1 / 1）。
+    pub fn move_current_tab(&mut self, delta: isize) -> Vec<Action> {
+        let Some(agent_id) = self.selected_agent.clone() else {
+            self.status_message = "No agent tab to move".to_owned();
+            return Vec::new();
+        };
+        let Some(workspace_id) = self
+            .agent_by_id(&agent_id)
+            .map(|agent| self.agent_workspace_id(agent))
+        else {
+            self.status_message = "No agent tab to move".to_owned();
+            return Vec::new();
+        };
+        let ids: Vec<String> = self
+            .agents_in_workspace(&workspace_id)
+            .into_iter()
+            .map(|agent| agent.id.clone())
+            .collect();
+        let Some(pos) = ids.iter().position(|id| id == &agent_id) else {
+            return Vec::new();
+        };
+        let target = pos as isize + delta;
+        if target < 0 {
+            self.status_message = "Tab is already first".to_owned();
+            return Vec::new();
+        }
+        if target >= ids.len() as isize {
+            self.status_message = "Tab is already last".to_owned();
+            return Vec::new();
+        }
+        let mut order = ids;
+        let moved = order.remove(pos);
+        order.insert(target as usize, moved);
+        self.workspace_tab_order.insert(workspace_id, order);
+        self.status_message = "Tab moved".to_owned();
+        Vec::new()
+    }
+
     pub fn select_agent_tab_index(&mut self, index: usize) -> Vec<Action> {
         let agent_id = self
             .current_workspace_agents()
@@ -2154,6 +2255,47 @@ impl AppState {
         }
         self.status_message = "Sending message…".to_owned();
         vec![Action::SendMessage { agent_id, text }]
+    }
+
+    pub fn open_rename_agent_modal(&mut self) -> Vec<Action> {
+        let Some(agent) = self.current_agent().cloned() else {
+            self.status_message = "No agent selected".to_owned();
+            return Vec::new();
+        };
+        let mut name = Composer::default();
+        name.set_text(agent.title.as_deref().unwrap_or(""));
+        self.modal = Some(Modal::RenameAgent(RenameAgentModal {
+            agent_id: agent.id,
+            name,
+            ..Default::default()
+        }));
+        Vec::new()
+    }
+
+    pub fn submit_rename_agent_modal(&mut self) -> Vec<Action> {
+        let Some(Modal::RenameAgent(modal)) = &self.modal else {
+            return Vec::new();
+        };
+        if modal.pending {
+            return Vec::new();
+        }
+        let name = modal.name.text().trim().to_owned();
+        if name.is_empty() {
+            if let Some(Modal::RenameAgent(modal)) = &mut self.modal {
+                modal.error = Some("Tab name cannot be empty".to_owned());
+            }
+            return Vec::new();
+        }
+        let agent_id = modal.agent_id.clone();
+        if let Some(Modal::RenameAgent(modal)) = &mut self.modal {
+            modal.error = None;
+            modal.pending = true;
+        }
+        self.status_message = format!("Renaming tab to {name}…");
+        vec![Action::Request {
+            method: "agent.update.request".to_owned(),
+            params: json!({ "agentId": agent_id, "name": name }),
+        }]
     }
 
     pub fn open_new_agent_modal(&mut self) -> Vec<Action> {
@@ -2564,6 +2706,171 @@ mod tests {
         state.apply_online_snapshot(OnlineSnapshot::default());
         assert!(!state.online_active);
     }
+    #[test]
+    fn move_current_tab_reorders_tabs_and_keeps_explicit_order() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces = vec![Workspace {
+            id: "w1".to_owned(),
+            workspace_directory: "/tmp/w".to_owned(),
+            ..Default::default()
+        }];
+        let agent = |id: &str, updated_at: &str| AgentSnapshot {
+            id: id.to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            updated_at: Some(updated_at.to_owned()),
+            status: "idle".to_owned(),
+            ..Default::default()
+        };
+        state.agents = vec![
+            agent("a1", "2026-12-19T10:00:03Z"),
+            agent("a2", "2026-12-19T10:00:02Z"),
+            agent("a3", "2026-12-19T10:00:01Z"),
+        ];
+        state.selected_workspace = Some("w1".to_owned());
+        state.selected_agent = Some("a1".to_owned());
+
+        let ids = |state: &AppState| -> Vec<String> {
+            state
+                .agents_in_workspace("w1")
+                .into_iter()
+                .map(|agent| agent.id.clone())
+                .collect()
+        };
+        assert_eq!(ids(&state), ["a1", "a2", "a3"]);
+
+        // 向右移动 a1 一位，再右移一次到末尾。
+        state.move_current_tab(1);
+        assert_eq!(ids(&state), ["a2", "a1", "a3"]);
+        assert_eq!(state.selected_agent.as_deref(), Some("a1"));
+        state.move_current_tab(1);
+        assert_eq!(ids(&state), ["a2", "a3", "a1"]);
+
+        // 到边界后保持顺序并提示。
+        state.move_current_tab(1);
+        assert_eq!(ids(&state), ["a2", "a3", "a1"]);
+        assert_eq!(state.status_message, "Tab is already last");
+
+        // 向左移动。
+        state.move_current_tab(-1);
+        assert_eq!(ids(&state), ["a2", "a1", "a3"]);
+        state.move_current_tab(-1);
+        assert_eq!(ids(&state), ["a1", "a2", "a3"]);
+        state.move_current_tab(-1);
+        assert_eq!(ids(&state), ["a1", "a2", "a3"]);
+        assert_eq!(state.status_message, "Tab is already first");
+
+        // 某个 Agent 的 updated_at 变新也不会打乱用户排序。
+        state.move_current_tab(1);
+        if let Some(agent) = state.agents.iter_mut().find(|agent| agent.id == "a3") {
+            agent.updated_at = Some("2026-12-19T11:00:00Z".to_owned());
+        }
+        assert_eq!(ids(&state), ["a2", "a1", "a3"]);
+    }
+
+    #[test]
+    fn rename_agent_modal_submits_update_and_applies_result() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces = vec![Workspace {
+            id: "w1".to_owned(),
+            workspace_directory: "/tmp/w".to_owned(),
+            ..Default::default()
+        }];
+        state.agents = vec![AgentSnapshot {
+            id: "a1".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            title: Some("old title".to_owned()),
+            status: "idle".to_owned(),
+            ..Default::default()
+        }];
+        state.selected_workspace = Some("w1".to_owned());
+        state.selected_agent = Some("a1".to_owned());
+
+        state.open_rename_agent_modal();
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::RenameAgent(modal)) if modal.name.text() == "old title"
+        ));
+        if let Some(Modal::RenameAgent(modal)) = &mut state.modal {
+            modal.name.set_text("new title");
+        }
+        let actions = state.submit_rename_agent_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, params }]
+                if method == "agent.update.request"
+                    && params["agentId"] == "a1"
+                    && params["name"] == "new title"
+        ));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::RenameAgent(modal)) if modal.pending
+        ));
+        // pending 期间重复提交无效果。
+        assert!(state.submit_rename_agent_modal().is_empty());
+
+        state.on_rpc_result(
+            "agent.update.request",
+            json!({"agentId": "a1", "accepted": true}),
+        );
+        assert!(state.modal.is_none());
+        assert_eq!(
+            state.agent_by_id("a1").unwrap().title.as_deref(),
+            Some("new title")
+        );
+        assert_eq!(state.status_message, "Tab renamed");
+    }
+
+    #[test]
+    fn rename_agent_modal_rejects_empty_name_and_shows_failure() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces = vec![Workspace {
+            id: "w1".to_owned(),
+            workspace_directory: "/tmp/w".to_owned(),
+            ..Default::default()
+        }];
+        state.agents = vec![AgentSnapshot {
+            id: "a1".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            title: Some("old".to_owned()),
+            status: "idle".to_owned(),
+            ..Default::default()
+        }];
+        state.selected_workspace = Some("w1".to_owned());
+        state.selected_agent = Some("a1".to_owned());
+
+        state.open_rename_agent_modal();
+        if let Some(Modal::RenameAgent(modal)) = &mut state.modal {
+            modal.name.set_text("   ");
+        }
+        assert!(state.submit_rename_agent_modal().is_empty());
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::RenameAgent(modal))
+                if modal.error.as_deref() == Some("Tab name cannot be empty")
+        ));
+
+        if let Some(Modal::RenameAgent(modal)) = &mut state.modal {
+            modal.name.set_text("new");
+        }
+        state.submit_rename_agent_modal();
+        state.on_rpc_result(
+            "agent.update.request",
+            json!({"agentId": "a1", "accepted": false, "error": "Agent not found"}),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::RenameAgent(modal))
+                if !modal.pending && modal.error.as_deref() == Some("Agent not found")
+        ));
+        assert_eq!(
+            state.agent_by_id("a1").unwrap().title.as_deref(),
+            Some("old")
+        );
+    }
+
     #[test]
     fn online_modal_restores_saved_custom_service_entry() {
         let mut state = AppState::new("ws://test/v1/ws".to_owned());
