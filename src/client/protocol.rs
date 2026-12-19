@@ -199,6 +199,9 @@ pub struct Workspace {
     pub status_entered_at: Option<String>,
     pub activity_at: Option<String>,
     pub labels: Vec<String>,
+    /// Host this workspace belongs to (`local` for the direct daemon, the
+    /// Hub node id for remote hosts); empty until tagged on receipt.
+    pub host_id: String,
 }
 
 impl Workspace {
@@ -222,6 +225,7 @@ impl Workspace {
             status_entered_at: val_str(value, "statusEnteredAt"),
             activity_at: val_str(value, "activityAt"),
             labels: string_array(value.get("labels")),
+            host_id: String::new(),
         })
     }
 
@@ -408,6 +412,8 @@ pub struct AgentSnapshot {
     pub updated_at: Option<String>,
     pub last_error: Option<String>,
     pub active_turn: Option<Value>,
+    /// Host this agent belongs to; empty until tagged on receipt.
+    pub host_id: String,
 }
 
 impl AgentSnapshot {
@@ -457,6 +463,7 @@ impl AgentSnapshot {
             updated_at: val_str(value, "updatedAt"),
             last_error: val_str(value, "lastError"),
             active_turn: value.get("activeTurn").cloned().filter(|v| !v.is_null()),
+            host_id: String::new(),
         })
     }
 

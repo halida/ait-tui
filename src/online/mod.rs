@@ -1,6 +1,6 @@
 //! Online account sign-in and the minimal Hub link that lists the account's hosts.
 mod auth;
-mod hub;
+pub(crate) mod hub;
 #[cfg(test)]
 mod tests;
 
@@ -159,6 +159,9 @@ pub struct Snapshot {
     pub manual_callback: bool,
     pub awaiting_callback: bool,
     pub callback_error: Option<String>,
+    /// This client's own Hub node id, once registered; the hosts list
+    /// includes our own host, which remote-session callers must skip.
+    pub own_node: Option<String>,
 }
 
 #[derive(Clone)]
@@ -166,6 +169,7 @@ pub struct Account {
     state: watch::Receiver<Snapshot>,
     cancel: watch::Sender<bool>,
     callback: mpsc::Sender<String>,
+    hub: std::sync::Arc<hub::HubInner>,
 }
 
 impl Account {
@@ -177,6 +181,8 @@ impl Account {
         });
         let (cancel_tx, mut cancel_rx) = watch::channel(false);
         let (callback_tx, callback_rx) = mpsc::channel(8);
+        let hub_inner = std::sync::Arc::new(hub::HubInner::new());
+        let hub_inner_task = hub_inner.clone();
         tokio::spawn(async move {
             let center = tokio::select! {
                 _ = cancelled(&mut cancel_rx) => return,
@@ -219,12 +225,13 @@ impl Account {
                 },
             };
             save_stored_session(&access.stored_session());
-            drive_connected(access, state_tx, cancel_rx).await;
+            drive_connected(access, state_tx, cancel_rx, hub_inner_task).await;
         });
         Self {
             state: state_rx,
             cancel: cancel_tx,
             callback: callback_tx,
+            hub: hub_inner,
         }
     }
 
@@ -241,9 +248,13 @@ impl Account {
         });
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let (callback_tx, _callback_rx) = mpsc::channel(8);
+        let hub_inner = std::sync::Arc::new(hub::HubInner::new());
+        let hub_inner_task = hub_inner.clone();
         tokio::spawn(async move {
             match auth::Access::from_stored(&session) {
-                Ok(access) => drive_connected(access, state_tx, cancel_rx).await,
+                Ok(access) => {
+                    drive_connected(access, state_tx, cancel_rx, hub_inner_task).await
+                }
                 Err(error) => {
                     clear_stored_session();
                     state_tx.send_modify(|snapshot| {
@@ -257,7 +268,20 @@ impl Account {
             state: state_rx,
             cancel: cancel_tx,
             callback: callback_tx,
+            hub: hub_inner,
         }
+    }
+
+    /// Open an `rpc` Hub session to a sibling node, carrying `hello` as the
+    /// open payload (the daemon business hello). The returned handle sends
+    /// business payloads; events arrive on the receiver: first `Accepted`
+    /// with the peer's server_info payload, then `Message`s, finally `Closed`.
+    pub async fn open_rpc(
+        &self,
+        target_node: &str,
+        hello: Vec<u8>,
+    ) -> Result<(hub::HubSessionHandle, mpsc::Receiver<hub::HubSessionEvent>), String> {
+        self.hub.open(target_node, hello).await
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -285,6 +309,7 @@ async fn drive_connected(
     mut access: auth::Access,
     state_tx: watch::Sender<Snapshot>,
     mut cancel_rx: watch::Receiver<bool>,
+    hub_inner: std::sync::Arc<hub::HubInner>,
 ) {
     state_tx.send_modify(|snapshot| {
         snapshot.name = access.display_name.clone();
@@ -314,7 +339,7 @@ async fn drive_connected(
             });
             return;
         }
-        _ = hub::run(&mut access, &state_tx) => {}
+        _ = hub::run(&mut access, &state_tx, &hub_inner) => {}
     }
     let _ = timeout(Duration::from_secs(4), access.logout()).await;
 }

@@ -701,6 +701,7 @@ mod tests {
                 updated_at: Some("2026-12-18T12:00:00Z".to_owned()),
                 last_error: None,
                 active_turn: None,
+                host_id: String::new(),
             },
             AgentSnapshot {
                 id: "agent-2".to_owned(),
@@ -720,6 +721,7 @@ mod tests {
                 updated_at: Some("2026-12-18T11:00:00Z".to_owned()),
                 last_error: None,
                 active_turn: None,
+                host_id: String::new(),
             },
             AgentSnapshot {
                 id: "agent-3".to_owned(),
@@ -739,6 +741,7 @@ mod tests {
                 updated_at: Some("2026-12-18T10:00:00Z".to_owned()),
                 last_error: None,
                 active_turn: None,
+                host_id: String::new(),
             },
         ];
         state.selected_workspace = Some("wks_1".to_owned());

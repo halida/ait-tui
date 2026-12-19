@@ -69,34 +69,43 @@ pub enum ClientCommand {
     Request { method: String, params: Value },
 }
 
+/// Host id of the directly connected local daemon.
+pub const LOCAL_HOST_ID: &str = "local";
+
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub enum ClientEvent {
     Connecting {
+        host_id: String,
         url: String,
         attempt: u32,
     },
     Connected {
+        host_id: String,
         url: String,
         server_info: Value,
         connection_id: String,
         negotiated_capabilities: Vec<String>,
     },
     Disconnected {
+        host_id: String,
         reason: String,
     },
     RpcResult {
+        host_id: String,
         method: String,
         request_id: String,
         result: Value,
     },
     RpcError {
+        host_id: String,
         method: String,
         request_id: Option<String>,
         code: String,
         message: String,
     },
     Event {
+        host_id: String,
         method: String,
         params: Value,
     },
@@ -116,23 +125,22 @@ impl ClientHandle {
     }
 }
 
-pub fn spawn(
+/// Spawn the local-daemon client task feeding events into a shared channel
+/// (remote host tasks feed the same channel, tagged by host id).
+pub fn spawn_into(
     url: String,
     token: Option<String>,
     logger: Logger,
-) -> (
-    ClientHandle,
-    mpsc::Receiver<ClientEvent>,
-    tokio::task::JoinHandle<()>,
-) {
+    ev_tx: mpsc::Sender<ClientEvent>,
+) -> (ClientHandle, tokio::task::JoinHandle<()>) {
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<ClientCommand>(128);
-    let (ev_tx, ev_rx) = mpsc::channel::<ClientEvent>(512);
     let handle = ClientHandle { tx: cmd_tx };
     let task = tokio::spawn(async move {
         let mut attempt: u32 = 0;
         loop {
             let _ = ev_tx
                 .send(ClientEvent::Connecting {
+                    host_id: LOCAL_HOST_ID.to_owned(),
                     url: url.clone(),
                     attempt,
                 })
@@ -147,6 +155,7 @@ pub fn spawn(
                     ));
                     if ev_tx
                         .send(ClientEvent::Connected {
+                            host_id: LOCAL_HOST_ID.to_owned(),
                             url: url.clone(),
                             server_info: handshake.info.clone(),
                             connection_id: handshake.connection_id.clone(),
@@ -157,14 +166,25 @@ pub fn spawn(
                     {
                         break;
                     }
-                    let reason = run_session(ws, &mut cmd_rx, &ev_tx, &logger).await;
+                    let reason =
+                        run_session(ws, LOCAL_HOST_ID, &mut cmd_rx, &ev_tx, &logger).await;
                     logger.log(&format!("disconnected: {reason}"));
-                    let _ = ev_tx.send(ClientEvent::Disconnected { reason }).await;
+                    let _ = ev_tx
+                        .send(ClientEvent::Disconnected {
+                            host_id: LOCAL_HOST_ID.to_owned(),
+                            reason,
+                        })
+                        .await;
                 }
                 Err(error) => {
                     let reason = format!("{error:#}");
                     logger.log(&format!("connect failed: {reason}"));
-                    let _ = ev_tx.send(ClientEvent::Disconnected { reason }).await;
+                    let _ = ev_tx
+                        .send(ClientEvent::Disconnected {
+                            host_id: LOCAL_HOST_ID.to_owned(),
+                            reason,
+                        })
+                        .await;
                 }
             }
             attempt = attempt.saturating_add(1);
@@ -186,7 +206,7 @@ pub fn spawn(
             }
         }
     });
-    (handle, ev_rx, task)
+    (handle, task)
 }
 
 pub struct Handshake {
@@ -256,6 +276,7 @@ pub async fn connect_and_handshake(
 
 async fn run_session(
     ws: WsStream,
+    host_id: &str,
     cmd_rx: &mut mpsc::Receiver<ClientCommand>,
     ev_tx: &mpsc::Sender<ClientEvent>,
     logger: &Logger,
@@ -276,31 +297,10 @@ async fn run_session(
                                 continue;
                             }
                         };
-                        match message {
-                            ServerMessage::Response { request_id, result } => {
-                                let method = pending.remove(&request_id).unwrap_or_default();
-                                if ev_tx.send(ClientEvent::RpcResult { method, request_id, result }).await.is_err() {
-                                    return "ui channel closed".to_owned();
-                                }
-                            }
-                            ServerMessage::Error { request_id, code, message, .. } => {
-                                let method = request_id
-                                    .as_deref()
-                                    .and_then(|id| pending.remove(id))
-                                    .unwrap_or_default();
-                                if ev_tx.send(ClientEvent::RpcError { method, request_id, code, message }).await.is_err() {
-                                    return "ui channel closed".to_owned();
-                                }
-                            }
-                            ServerMessage::Event { method, params } => {
-                                if ev_tx.send(ClientEvent::Event { method, params }).await.is_err() {
-                                    return "ui channel closed".to_owned();
-                                }
-                            }
-                            ServerMessage::Status { .. } | ServerMessage::ServerInfo { .. } => {}
-                            ServerMessage::Unknown(value) => {
-                                logger.log(&format!("unknown server message: {}", truncate_for_log(&value.to_string(), 500)));
-                            }
+                        if !forward_server_message(message, host_id, &mut pending, ev_tx, logger)
+                            .await
+                        {
+                            return "ui channel closed".to_owned();
                         }
                     }
                     Some(Ok(Message::Ping(payload))) => {
@@ -331,6 +331,280 @@ async fn run_session(
                         logger.log(&format!("-> {}", truncate_for_log(&text, 4000)));
                         if let Err(error) = sink.send(Message::Text(text.into())).await {
                             return format!("send error: {error}");
+                        }
+                        pending.insert(request_id, method);
+                    }
+                    None => return "command channel closed".to_owned(),
+                }
+            }
+        }
+    }
+}
+
+/// Forward one parsed daemon message as a `ClientEvent`; false when the UI
+/// channel is gone.
+async fn forward_server_message(
+    message: ServerMessage,
+    host_id: &str,
+    pending: &mut HashMap<String, String>,
+    ev_tx: &mpsc::Sender<ClientEvent>,
+    logger: &Logger,
+) -> bool {
+    match message {
+        ServerMessage::Response { request_id, result } => {
+            let method = pending.remove(&request_id).unwrap_or_default();
+            ev_tx
+                .send(ClientEvent::RpcResult {
+                    host_id: host_id.to_owned(),
+                    method,
+                    request_id,
+                    result,
+                })
+                .await
+                .is_ok()
+        }
+        ServerMessage::Error {
+            request_id,
+            code,
+            message,
+            ..
+        } => {
+            let method = request_id
+                .as_deref()
+                .and_then(|id| pending.remove(id))
+                .unwrap_or_default();
+            ev_tx
+                .send(ClientEvent::RpcError {
+                    host_id: host_id.to_owned(),
+                    method,
+                    request_id,
+                    code,
+                    message,
+                })
+                .await
+                .is_ok()
+        }
+        ServerMessage::Event { method, params } => {
+            ev_tx
+                .send(ClientEvent::Event {
+                    host_id: host_id.to_owned(),
+                    method,
+                    params,
+                })
+                .await
+                .is_ok()
+        }
+        ServerMessage::Status { .. } | ServerMessage::ServerInfo { .. } => true,
+        ServerMessage::Unknown(value) => {
+            logger.log(&format!(
+                "unknown server message: {}",
+                truncate_for_log(&value.to_string(), 500)
+            ));
+            true
+        }
+    }
+}
+
+/// Spawn a client task speaking the daemon protocol over a Hub `rpc` session
+/// to a sibling node. `host_id` is the node id; events go to the shared UI
+/// channel tagged with it. Retries with backoff until the task is aborted.
+pub fn spawn_remote(
+    account: crate::online::Account,
+    host_id: String,
+    node_id: String,
+    label: String,
+    logger: Logger,
+    ev_tx: mpsc::Sender<ClientEvent>,
+) -> (ClientHandle, tokio::task::JoinHandle<()>) {
+    let (cmd_tx, mut cmd_rx) = mpsc::channel::<ClientCommand>(128);
+    let handle = ClientHandle { tx: cmd_tx };
+    let task = tokio::spawn(async move {
+        let mut attempt: u32 = 0;
+        loop {
+            let _ = ev_tx
+                .send(ClientEvent::Connecting {
+                    host_id: host_id.clone(),
+                    url: label.clone(),
+                    attempt,
+                })
+                .await;
+            let reason = run_remote_once(
+                &account,
+                &host_id,
+                &node_id,
+                &label,
+                &mut cmd_rx,
+                &ev_tx,
+                &logger,
+            )
+            .await;
+            logger.log(&format!("remote {host_id} disconnected: {reason}"));
+            if ev_tx
+                .send(ClientEvent::Disconnected {
+                    host_id: host_id.clone(),
+                    reason,
+                })
+                .await
+                .is_err()
+            {
+                break;
+            }
+            attempt = attempt.saturating_add(1);
+            let delay = Duration::from_millis(match attempt {
+                0 | 1 => 800,
+                2 => 1500,
+                3 => 3000,
+                _ => 10_000,
+            });
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                maybe = cmd_rx.recv() => {
+                    if maybe.is_none() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    (handle, task)
+}
+
+async fn run_remote_once(
+    account: &crate::online::Account,
+    host_id: &str,
+    node_id: &str,
+    label: &str,
+    cmd_rx: &mut mpsc::Receiver<ClientCommand>,
+    ev_tx: &mpsc::Sender<ClientEvent>,
+    logger: &Logger,
+) -> String {
+    use crate::online::hub::HubSessionEvent;
+
+    let hello = match serde_json::to_string(&hello_json("ait-tui")) {
+        Ok(text) => text,
+        Err(error) => return format!("encode hello failed: {error}"),
+    };
+    let (session_handle, mut session_events) = match account
+        .open_rpc(node_id, hello.into_bytes())
+        .await
+    {
+        Ok(pair) => pair,
+        Err(error) => return error,
+    };
+    // The accept payload is the peer daemon's server_info message.
+    let accept = tokio::time::timeout(Duration::from_secs(30), session_events.recv()).await;
+    let (info, connection_id, negotiated) = match accept {
+        Ok(Some(HubSessionEvent::Accepted(payload))) => {
+            match ServerMessage::from_slice(&payload) {
+                Ok(ServerMessage::ServerInfo {
+                    info,
+                    connection_id,
+                    negotiated_capabilities,
+                }) => (info, connection_id, negotiated_capabilities),
+                Ok(_) => {
+                    session_handle.close().await;
+                    return "unexpected first hub session message".to_owned();
+                }
+                Err(error) => {
+                    session_handle.close().await;
+                    return format!("invalid server_info from remote host: {error}");
+                }
+            }
+        }
+        Ok(Some(HubSessionEvent::Closed(code))) => {
+            return format!("hub session closed during open: {code}");
+        }
+        Ok(Some(HubSessionEvent::Message(_))) => {
+            session_handle.close().await;
+            return "unexpected hub session message before accept".to_owned();
+        }
+        Ok(None) => return "hub session ended during open".to_owned(),
+        Err(_) => {
+            session_handle.close().await;
+            return "timed out waiting for remote host accept".to_owned();
+        }
+    };
+    if ev_tx
+        .send(ClientEvent::Connected {
+            host_id: host_id.to_owned(),
+            url: label.to_owned(),
+            server_info: info,
+            connection_id,
+            negotiated_capabilities: negotiated,
+        })
+        .await
+        .is_err()
+    {
+        session_handle.close().await;
+        return "ui channel closed".to_owned();
+    }
+    let reason = run_hub_session(
+        &session_handle,
+        &mut session_events,
+        host_id,
+        cmd_rx,
+        ev_tx,
+        logger,
+    )
+    .await;
+    session_handle.close().await;
+    reason
+}
+
+async fn run_hub_session(
+    handle: &crate::online::hub::HubSessionHandle,
+    session_events: &mut mpsc::Receiver<crate::online::hub::HubSessionEvent>,
+    host_id: &str,
+    cmd_rx: &mut mpsc::Receiver<ClientCommand>,
+    ev_tx: &mpsc::Sender<ClientEvent>,
+    logger: &Logger,
+) -> String {
+    use crate::online::hub::HubSessionEvent;
+
+    let mut pending: HashMap<String, String> = HashMap::new();
+    loop {
+        tokio::select! {
+            maybe = session_events.recv() => {
+                match maybe {
+                    Some(HubSessionEvent::Message(payload)) => {
+                        let text = match String::from_utf8(payload) {
+                            Ok(text) => text,
+                            Err(_) => continue,
+                        };
+                        logger.log(&format!("<- [hub] {}", truncate_for_log(&text, 4000)));
+                        let message = match ServerMessage::from_slice(text.as_bytes()) {
+                            Ok(message) => message,
+                            Err(error) => {
+                                logger.log(&format!("invalid remote server JSON: {error}"));
+                                continue;
+                            }
+                        };
+                        if !forward_server_message(message, host_id, &mut pending, ev_tx, logger).await {
+                            return "ui channel closed".to_owned();
+                        }
+                    }
+                    Some(HubSessionEvent::Accepted(_)) => {}
+                    Some(HubSessionEvent::Closed(code)) => {
+                        return format!("hub session closed: {code}");
+                    }
+                    None => return "hub session stream ended".to_owned(),
+                }
+            }
+            maybe = cmd_rx.recv() => {
+                match maybe {
+                    Some(ClientCommand::Request { method, params }) => {
+                        let request_id = Uuid::new_v4().to_string();
+                        let message = ClientMessage::request(&request_id, &method, params);
+                        let text = match serde_json::to_string(&message) {
+                            Ok(text) => text,
+                            Err(error) => {
+                                logger.log(&format!("encode request failed: {error}"));
+                                continue;
+                            }
+                        };
+                        logger.log(&format!("-> [hub] {}", truncate_for_log(&text, 4000)));
+                        if let Err(error) = handle.send(text.into_bytes()).await {
+                            return format!("hub send failed: {error}");
                         }
                         pending.insert(request_id, method);
                     }

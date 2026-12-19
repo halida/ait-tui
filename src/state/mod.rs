@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use ratatui::layout::Rect;
 use serde_json::{Value, json};
 
-use crate::client::ClientEvent;
+use crate::client::{ClientEvent, LOCAL_HOST_ID};
 use crate::client::protocol::{
     AgentListResult, AgentSnapshot, LiveEvent, ModelInfo, ModelsResult, PendingPermission,
     ProviderInfo, ProvidersResult, SelectOption, TimelinePage, Workspace, WorkspaceListResult,
@@ -26,6 +26,12 @@ use self::timeline::Timeline;
 pub enum Action {
     Quit,
     Request {
+        method: String,
+        params: Value,
+    },
+    /// A request routed to a specific host (`local` or a Hub node id).
+    RequestTo {
+        host_id: String,
         method: String,
         params: Value,
     },
@@ -128,18 +134,37 @@ pub enum InputMode {
 
 pub const OTHER_WORKSPACE_ID: &str = "__other__";
 
+/// Untagged records belong to the local daemon.
+pub fn effective_host_id(raw: &str) -> &str {
+    if raw.is_empty() {
+        LOCAL_HOST_ID
+    } else {
+        raw
+    }
+}
+
+/// One daemon host whose workspaces can appear in the sidebar: the direct
+/// local daemon (`local`) plus every online sibling host from the account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostInfo {
+    pub id: String,
+    pub label: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SidebarGroupMode {
     #[default]
     Status,
     Project,
+    Host,
 }
 
 impl SidebarGroupMode {
     pub fn toggle(self) -> Self {
         match self {
             Self::Status => Self::Project,
-            Self::Project => Self::Status,
+            Self::Project => Self::Host,
+            Self::Host => Self::Status,
         }
     }
 
@@ -147,6 +172,7 @@ impl SidebarGroupMode {
         match self {
             Self::Status => "Status",
             Self::Project => "Project",
+            Self::Host => "Host",
         }
     }
 }
@@ -738,6 +764,9 @@ pub struct AppState {
     pub online: OnlineSnapshot,
     pub online_active: bool,
     pub online_saved: crate::online::SavedEntry,
+    /// Known hosts in display order: local daemon first, then online
+    /// sibling hosts (id = Hub node id).
+    pub hosts: Vec<HostInfo>,
     pub modal: Option<Modal>,
     pub status_message: String,
     pub workspace_subscription_id: Option<String>,
@@ -775,6 +804,10 @@ impl AppState {
             online: OnlineSnapshot::default(),
             online_active: false,
             online_saved: crate::online::SavedEntry::default(),
+            hosts: vec![HostInfo {
+                id: LOCAL_HOST_ID.to_owned(),
+                label: "Local".to_owned(),
+            }],
             modal: None,
             status_message: "Connecting…".to_owned(),
             workspace_subscription_id: None,
@@ -994,6 +1027,68 @@ impl AppState {
             self.online_active = true;
             self.online = snapshot;
         }
+        self.sync_online_hosts();
+    }
+
+    /// Rebuild the remote-host registry from the latest online snapshot:
+    /// local daemon first, then every online sibling host except our own.
+    fn sync_online_hosts(&mut self) {
+        let local_label = self
+            .hosts
+            .iter()
+            .find(|host| host.id == LOCAL_HOST_ID)
+            .map(|host| host.label.clone())
+            .unwrap_or_else(|| "Local".to_owned());
+        let mut hosts = vec![HostInfo {
+            id: LOCAL_HOST_ID.to_owned(),
+            label: local_label,
+        }];
+        if self.online_active {
+            for host in &self.online.hosts {
+                if !host.online() {
+                    continue;
+                }
+                let Some(node_id) = host.node_id.as_deref().filter(|id| !id.is_empty()) else {
+                    continue;
+                };
+                if self.online.own_node.as_deref() == Some(node_id) {
+                    continue;
+                }
+                if hosts.iter().any(|known| known.id == node_id) {
+                    continue;
+                }
+                hosts.push(HostInfo {
+                    id: node_id.to_owned(),
+                    label: host.label(),
+                });
+            }
+        }
+        self.hosts = hosts;
+    }
+
+    pub fn host_label(&self, host_id: &str) -> String {
+        let effective = effective_host_id(host_id);
+        self.hosts
+            .iter()
+            .find(|host| host.id == effective)
+            .map(|host| host.label.clone())
+            .unwrap_or_else(|| effective.to_owned())
+    }
+
+    /// Host that owns a workspace (local when unknown or untagged).
+    pub fn host_for_workspace(&self, workspace_id: &str) -> String {
+        self.workspaces
+            .iter()
+            .find(|workspace| workspace.id == workspace_id)
+            .map(|workspace| effective_host_id(&workspace.host_id).to_owned())
+            .unwrap_or_else(|| LOCAL_HOST_ID.to_owned())
+    }
+
+    /// Host that owns an agent (local when unknown or untagged).
+    pub fn host_for_agent(&self, agent_id: &str) -> String {
+        self.agent_by_id(agent_id)
+            .map(|agent| effective_host_id(&agent.host_id).to_owned())
+            .unwrap_or_else(|| LOCAL_HOST_ID.to_owned())
     }
 
     fn begin_online_login(&mut self, entry: OnlineEntry, manual: bool) -> Vec<Action> {
@@ -1299,6 +1394,7 @@ impl AppState {
             title: String,
             project_key: String,
             project_label: String,
+            host_id: String,
             bucket: StatusBucket,
             pinned_at: Option<String>,
             latest_ts: String,
@@ -1318,6 +1414,7 @@ impl AppState {
                 title: ws.display_name().to_owned(),
                 project_key: ws.project_key(),
                 project_label: ws.project_label().to_owned(),
+                host_id: effective_host_id(&ws.host_id).to_owned(),
                 bucket,
                 pinned_at: ws.pinned_at.clone(),
                 latest_ts,
@@ -1337,6 +1434,7 @@ impl AppState {
                 title: "Other Agents".to_owned(),
                 project_key: "__other__".to_owned(),
                 project_label: "Other".to_owned(),
+                host_id: LOCAL_HOST_ID.to_owned(),
                 bucket,
                 pinned_at: None,
                 latest_ts,
@@ -1480,6 +1578,61 @@ impl AppState {
                     });
                 }
             }
+            SidebarGroupMode::Host => {
+                // Registry order first (local daemon, then online siblings);
+                // hosts absent from the registry follow by label.
+                let mut order: Vec<String> =
+                    self.hosts.iter().map(|host| host.id.clone()).collect();
+                let mut extra: Vec<String> = Vec::new();
+                for entry in &all_entries {
+                    if !order.contains(&entry.host_id) && !extra.contains(&entry.host_id) {
+                        extra.push(entry.host_id.clone());
+                    }
+                }
+                extra.sort_by(|a, b| {
+                    self.host_label(a)
+                        .to_lowercase()
+                        .cmp(&self.host_label(b).to_lowercase())
+                });
+                order.extend(extra);
+                for host_id in order {
+                    let mut indices: Vec<usize> = all_entries
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, entry)| entry.host_id == host_id)
+                        .map(|(i, _)| i)
+                        .collect();
+                    if indices.is_empty() {
+                        continue;
+                    }
+                    indices.sort_by(|&a, &b| {
+                        let pa = all_entries[a].pinned_at.is_some();
+                        let pb = all_entries[b].pinned_at.is_some();
+                        pb.cmp(&pa)
+                            .then_with(|| {
+                                all_entries[b].latest_ts.cmp(&all_entries[a].latest_ts)
+                            })
+                            .then_with(|| {
+                                all_entries[a]
+                                    .title
+                                    .to_lowercase()
+                                    .cmp(&all_entries[b].title.to_lowercase())
+                            })
+                    });
+                    let key = format!("host:{host_id}");
+                    groups.push(SidebarGroup {
+                        collapsed: self.collapsed_groups.contains(&key),
+                        key,
+                        label: self.host_label(&host_id),
+                        bucket: None,
+                        pinned: false,
+                        items: indices
+                            .into_iter()
+                            .map(|i| to_item(&all_entries[i], true))
+                            .collect(),
+                    });
+                }
+            }
         }
 
         groups
@@ -1601,17 +1754,50 @@ impl AppState {
 
     pub fn on_client_event(&mut self, event: ClientEvent) -> Vec<Action> {
         match event {
-            ClientEvent::Connecting { url, attempt } => {
-                self.connection = ConnectionStatus::Connecting;
-                self.status_message = format!("Connecting to {url} (attempt {attempt})…");
+            ClientEvent::Connecting {
+                host_id,
+                url,
+                attempt,
+            } => {
+                if host_id == LOCAL_HOST_ID {
+                    self.connection = ConnectionStatus::Connecting;
+                    self.status_message = format!("Connecting to {url} (attempt {attempt})…");
+                }
                 Vec::new()
             }
             ClientEvent::Connected {
+                host_id,
                 url,
                 server_info,
                 connection_id,
                 negotiated_capabilities,
             } => {
+                if host_id != LOCAL_HOST_ID {
+                    // Remote host: register it and bootstrap its lists without
+                    // touching the local connection status.
+                    if let Some(known) = self.hosts.iter_mut().find(|h| h.id == host_id) {
+                        if !url.is_empty() {
+                            known.label = url;
+                        }
+                    } else {
+                        self.hosts.push(HostInfo {
+                            id: host_id.clone(),
+                            label: url,
+                        });
+                    }
+                    return vec![
+                        Action::RequestTo {
+                            host_id: host_id.clone(),
+                            method: "workspace.list.request".to_owned(),
+                            params: json!({ "subscribe": {} }),
+                        },
+                        Action::RequestTo {
+                            host_id,
+                            method: "agent.list.request".to_owned(),
+                            params: json!({ "scope": "active", "subscribe": {} }),
+                        },
+                    ];
+                }
                 self.url = url;
                 self.server_features = server_info
                     .get("features")
@@ -1677,7 +1863,32 @@ impl AppState {
                 }
                 actions
             }
-            ClientEvent::Disconnected { reason } => {
+            ClientEvent::Disconnected { host_id, reason } => {
+                if host_id != LOCAL_HOST_ID {
+                    // Drop the remote host's records; reselect if needed.
+                    self.workspaces
+                        .retain(|w| effective_host_id(&w.host_id) != host_id);
+                    self.agents
+                        .retain(|a| effective_host_id(&a.host_id) != host_id);
+                    let selected_agent_gone = self
+                        .selected_agent
+                        .as_deref()
+                        .is_some_and(|id| self.agent_by_id(id).is_none());
+                    if selected_agent_gone {
+                        self.selected_agent = None;
+                    }
+                    let selected_workspace_gone = self
+                        .selected_workspace
+                        .as_deref()
+                        .is_some_and(|id| !self.workspaces.iter().any(|w| w.id == id));
+                    if selected_workspace_gone {
+                        self.selected_workspace = None;
+                    }
+                    if let Some(first) = self.ordered_workspace_ids().first().cloned() {
+                        return self.select_workspace(first);
+                    }
+                    return Vec::new();
+                }
                 self.connection = ConnectionStatus::Disconnected {
                     reason: reason.clone(),
                 };
@@ -1690,11 +1901,13 @@ impl AppState {
                 Vec::new()
             }
             ClientEvent::RpcResult {
+                host_id,
                 method,
                 request_id: _,
                 result,
-            } => self.on_rpc_result(&method, result),
+            } => self.on_rpc_result_for_host(&method, result, &host_id),
             ClientEvent::RpcError {
+                host_id: _,
                 method,
                 request_id: _,
                 code,
@@ -1754,16 +1967,36 @@ impl AppState {
                 self.status_message = text;
                 actions
             }
-            ClientEvent::Event { method, params } => self.on_event(&method, &params),
+            ClientEvent::Event {
+                host_id,
+                method,
+                params,
+            } => self.on_event_for_host(&method, &params, &host_id),
         }
     }
 
+    #[cfg(test)]
     pub fn on_rpc_result(&mut self, method: &str, result: Value) -> Vec<Action> {
+        self.on_rpc_result_for_host(method, result, LOCAL_HOST_ID)
+    }
+
+    pub fn on_rpc_result_for_host(
+        &mut self,
+        method: &str,
+        result: Value,
+        host_id: &str,
+    ) -> Vec<Action> {
         match method {
             "workspace.list.request" => {
-                let parsed = WorkspaceListResult::from_value(&result);
-                self.workspaces = parsed.entries;
-                if parsed.subscription_id.is_some() {
+                let mut parsed = WorkspaceListResult::from_value(&result);
+                for workspace in &mut parsed.entries {
+                    workspace.host_id = host_id.to_owned();
+                }
+                // Replace only this host's slice; other hosts' entries stay.
+                self.workspaces
+                    .retain(|w| effective_host_id(&w.host_id) != host_id);
+                self.workspaces.extend(parsed.entries);
+                if host_id == LOCAL_HOST_ID && parsed.subscription_id.is_some() {
                     self.workspace_subscription_id = parsed.subscription_id;
                 }
                 if self.selected_workspace.is_none()
@@ -1774,9 +2007,14 @@ impl AppState {
                 Vec::new()
             }
             "agent.list.request" => {
-                let parsed = AgentListResult::from_value(&result);
-                self.agents = parsed.entries;
-                if parsed.subscription_id.is_some() {
+                let mut parsed = AgentListResult::from_value(&result);
+                for agent in &mut parsed.entries {
+                    agent.host_id = host_id.to_owned();
+                }
+                self.agents
+                    .retain(|a| effective_host_id(&a.host_id) != host_id);
+                self.agents.extend(parsed.entries);
+                if host_id == LOCAL_HOST_ID && parsed.subscription_id.is_some() {
                     self.agent_subscription_id = parsed.subscription_id;
                 }
                 let mut actions = Vec::new();
@@ -1804,7 +2042,10 @@ impl AppState {
                     return Vec::new();
                 }
                 let needs_refresh = page.history_needs_refresh == Some(true);
-                if let Some(agent) = page.agent.clone() {
+                if let Some(mut agent) = page.agent.clone() {
+                    if agent.host_id.is_empty() {
+                        agent.host_id = host_id.to_owned();
+                    }
                     self.upsert_agent(agent);
                 }
                 match self.timelines.get_mut(&agent_id) {
@@ -1981,7 +2222,7 @@ impl AppState {
                     self.status_message = format!("Create workspace failed: {error}");
                     return actions;
                 }
-                let Some(workspace) =
+                let Some(mut workspace) =
                     result.get("workspace").and_then(Workspace::from_value)
                 else {
                     if let Some(Modal::NewWorkspace(modal)) = &mut self.modal {
@@ -1992,6 +2233,7 @@ impl AppState {
                     self.status_message = "Create workspace failed: empty response".to_owned();
                     return actions;
                 };
+                workspace.host_id = host_id.to_owned();
                 let workspace_id = workspace.id.clone();
                 let workspace_name = workspace.display_name().to_owned();
                 if let Some(existing) = self
@@ -2170,7 +2412,17 @@ impl AppState {
         }
     }
 
+    #[cfg(test)]
     pub fn on_event(&mut self, method: &str, params: &Value) -> Vec<Action> {
+        self.on_event_for_host(method, params, LOCAL_HOST_ID)
+    }
+
+    pub fn on_event_for_host(
+        &mut self,
+        method: &str,
+        params: &Value,
+        host_id: &str,
+    ) -> Vec<Action> {
         match method {
             "workspace.update" => {
                 let kind = params
@@ -2181,11 +2433,14 @@ impl AppState {
                     if let Some(id) = params.get("id").and_then(Value::as_str) {
                         return self.remove_workspace_and_reselect(id);
                     }
-                } else if let Some(workspace) =
+                } else if let Some(mut workspace) =
                     params.get("workspace").and_then(Workspace::from_value)
                 {
-                    if let Some(existing) =
-                        self.workspaces.iter_mut().find(|w| w.id == workspace.id)
+                    workspace.host_id = host_id.to_owned();
+                    if let Some(existing) = self
+                        .workspaces
+                        .iter_mut()
+                        .find(|w| w.id == workspace.id && effective_host_id(&w.host_id) == host_id)
                     {
                         *existing = workspace;
                     } else {
@@ -2194,7 +2449,7 @@ impl AppState {
                 }
                 Vec::new()
             }
-            "agent.update" => self.apply_agent_update(params),
+            "agent.update" => self.apply_agent_update(params, host_id),
             "agent_stream"
             | "agent.stream"
             | "agent.timeline.replacement"
@@ -2271,7 +2526,7 @@ impl AppState {
         }
     }
 
-    fn apply_agent_update(&mut self, params: &Value) -> Vec<Action> {
+    fn apply_agent_update(&mut self, params: &Value, host_id: &str) -> Vec<Action> {
         let kind = params
             .get("kind")
             .and_then(Value::as_str)
@@ -2295,7 +2550,8 @@ impl AppState {
         }
         let mut actions = Vec::new();
         let agent_value = params.get("agent");
-        if let Some(agent) = agent_value.and_then(AgentSnapshot::from_value) {
+        if let Some(mut agent) = agent_value.and_then(AgentSnapshot::from_value) {
+            agent.host_id = host_id.to_owned();
             let was_selected = self.selected_agent.as_deref() == Some(agent.id.as_str());
             self.upsert_agent(agent.clone());
             if self.selected_agent.is_none() {
@@ -2308,7 +2564,11 @@ impl AppState {
     }
 
     fn upsert_agent(&mut self, agent: AgentSnapshot) {
+        let mut agent = agent;
         if let Some(existing) = self.agents.iter_mut().find(|a| a.id == agent.id) {
+            if agent.host_id.is_empty() {
+                agent.host_id = existing.host_id.clone();
+            }
             *existing = agent;
         } else {
             self.agents.push(agent);
@@ -3206,6 +3466,7 @@ mod tests {
     fn cached_timeline_page_is_shown_then_revalidated() {
         let mut state = AppState::new("ws://test/v1/ws".to_owned());
         state.on_client_event(ClientEvent::Connected {
+            host_id: LOCAL_HOST_ID.to_owned(),
             url: "ws://test/v1/ws".to_owned(),
             server_info: json!({
                 "version": "0.3.21",
@@ -3716,6 +3977,7 @@ mod tests {
     fn usage_modal_requests_quota_and_ledger_and_handles_results() {
         let mut state = AppState::new("ws://test/v1/ws".to_owned());
         state.on_client_event(ClientEvent::Connected {
+            host_id: LOCAL_HOST_ID.to_owned(),
             url: "ws://test/v1/ws".to_owned(),
             server_info: json!({
                 "version": "0.3.21",
@@ -3818,6 +4080,7 @@ mod tests {
     fn usage_modal_requires_host_usage_capability() {
         let mut state = AppState::new("ws://test/v1/ws".to_owned());
         state.on_client_event(ClientEvent::Connected {
+            host_id: LOCAL_HOST_ID.to_owned(),
             url: "ws://test/v1/ws".to_owned(),
             server_info: json!({
                 "version": "0.3.21",
@@ -3834,5 +4097,57 @@ mod tests {
         ));
         assert!(state.refresh_usage_modal().is_empty());
         assert!(state.set_usage_range(UsageRange::Days30).is_empty());
+    }
+
+    #[test]
+    fn remote_host_lists_merge_and_group_by_host() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_rpc_result(
+            "workspace.list.request",
+            json!({"entries": [{
+                "id": "wks-local", "name": "local-proj",
+                "workspaceDirectory": "/tmp/local", "status": "done"
+            }]}),
+        );
+        let status_before = state.status_message.clone();
+        let actions = state.on_client_event(ClientEvent::Connected {
+            host_id: "node-1".to_owned(),
+            url: "t14".to_owned(),
+            server_info: json!({"version": "0.3.21"}),
+            connection_id: "conn-remote".to_owned(),
+            negotiated_capabilities: Vec::new(),
+        });
+        // Remote bootstrap is routed to that host and leaves local status alone.
+        assert_eq!(state.status_message, status_before);
+        assert_eq!(actions.len(), 2);
+        assert!(actions.iter().all(|action| matches!(
+            action,
+            Action::RequestTo { host_id, .. } if host_id == "node-1"
+        )));
+
+        state.on_rpc_result_for_host(
+            "workspace.list.request",
+            json!({"entries": [{
+                "id": "wks-remote", "name": "remote-proj",
+                "workspaceDirectory": "/tmp/remote", "status": "done"
+            }]}),
+            "node-1",
+        );
+        assert_eq!(state.workspaces.len(), 2, "local entries survive remote list");
+        let remote = state
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.id == "wks-remote")
+            .expect("remote workspace");
+        assert_eq!(remote.host_id, "node-1");
+
+        state.sidebar_group_mode = SidebarGroupMode::Host;
+        let groups = state.sidebar_groups();
+        let labels: Vec<&str> = groups.iter().map(|group| group.label.as_str()).collect();
+        assert_eq!(labels, ["Local", "t14"]);
+        assert_eq!(groups[0].items[0].workspace_id, "wks-local");
+        assert_eq!(groups[1].items[0].workspace_id, "wks-remote");
+        assert_eq!(SidebarGroupMode::Project.toggle(), SidebarGroupMode::Host);
+        assert_eq!(SidebarGroupMode::Host.toggle(), SidebarGroupMode::Status);
     }
 }

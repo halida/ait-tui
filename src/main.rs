@@ -5,6 +5,7 @@ mod state;
 mod ui;
 mod usage;
 
+use std::collections::HashMap;
 use std::io::Write;
 use std::time::Duration;
 
@@ -24,7 +25,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::time::interval;
 
-use client::{ClientCommand, ClientEvent, Logger};
+use client::{ClientCommand, ClientEvent, LOCAL_HOST_ID, Logger};
 use config::{Cli, resolve_config};
 use state::{Action, AppState};
 
@@ -45,7 +46,13 @@ async fn main() -> Result<()> {
 }
 
 async fn run_tui(cfg: config::ResolvedConfig, logger: Logger) -> Result<()> {
-    let (client, mut rx, task) = client::spawn(cfg.url.clone(), cfg.token.clone(), logger.clone());
+    let (ev_tx, mut rx) = tokio::sync::mpsc::channel::<ClientEvent>(512);
+    let (client, task) = client::spawn_into(
+        cfg.url.clone(),
+        cfg.token.clone(),
+        logger.clone(),
+        ev_tx.clone(),
+    );
 
     let mut state = AppState::new(cfg.url.clone());
     state.online_saved = online::load_saved_entry();
@@ -53,7 +60,7 @@ async fn run_tui(cfg: config::ResolvedConfig, logger: Logger) -> Result<()> {
     let mut terminal = terminal;
     let mut guard = TerminalGuard { active: true };
 
-    let result = tui_loop(&mut terminal, &mut state, &client, &mut rx, &logger).await;
+    let result = tui_loop(&mut terminal, &mut state, &client, &mut rx, &ev_tx, &logger).await;
 
     guard.active = false;
     restore_terminal();
@@ -99,11 +106,57 @@ fn restore_terminal() {
     );
 }
 
+/// Spawn RPC clients for online sibling hosts missing from `remotes` and
+/// abort those whose host left the online snapshot.
+fn sync_remote_clients(
+    account: &online::Account,
+    state: &AppState,
+    remotes: &mut HashMap<String, (client::ClientHandle, tokio::task::JoinHandle<()>)>,
+    ev_tx: &tokio::sync::mpsc::Sender<ClientEvent>,
+    logger: &Logger,
+) {
+    let mut desired: Vec<(String, String)> = Vec::new();
+    for host in &state.online.hosts {
+        if !host.online() {
+            continue;
+        }
+        let Some(node_id) = host.node_id.as_deref().filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        if state.online.own_node.as_deref() == Some(node_id) {
+            continue;
+        }
+        desired.push((node_id.to_owned(), host.label()));
+    }
+    remotes.retain(|id, (_, task)| {
+        if desired.iter().any(|(node_id, _)| node_id == id) {
+            true
+        } else {
+            task.abort();
+            false
+        }
+    });
+    for (node_id, label) in desired {
+        if !remotes.contains_key(&node_id) {
+            let (handle, task) = client::spawn_remote(
+                account.clone(),
+                node_id.clone(),
+                node_id.clone(),
+                label,
+                logger.clone(),
+                ev_tx.clone(),
+            );
+            remotes.insert(node_id, (handle, task));
+        }
+    }
+}
+
 async fn tui_loop(
     terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
     state: &mut AppState,
     client: &client::ClientHandle,
     rx: &mut tokio::sync::mpsc::Receiver<ClientEvent>,
+    ev_tx: &tokio::sync::mpsc::Sender<ClientEvent>,
     logger: &Logger,
 ) -> Result<()> {
     let mut events = EventStream::new();
@@ -117,6 +170,10 @@ async fn tui_loop(
     // dead); drop it so it can never be pasted by mistake.
     online::clear_login_url();
     let mut synced_login_url: Option<String> = None;
+    // Remote host clients keyed by Hub node id, spawned for every online
+    // sibling host and aborted when it leaves the online snapshot.
+    let mut remotes: HashMap<String, (client::ClientHandle, tokio::task::JoinHandle<()>)> =
+        HashMap::new();
 
     loop {
         if let Some(account) = &online_account {
@@ -137,8 +194,12 @@ async fn tui_loop(
                 }
             }
             state.apply_online_snapshot(snapshot);
+            sync_remote_clients(account, state, &mut remotes, ev_tx, logger);
         } else {
             synced_login_url = None;
+            for (_, (_, task)) in remotes.drain() {
+                task.abort();
+            }
         }
         terminal.draw(|frame| ui::draw(frame, state))?;
         if state.should_quit {
@@ -152,7 +213,7 @@ async fn tui_loop(
                     Event::Key(key) if key.kind == KeyEventKind::Press => {
                         let actions = ui::input::handle_key(state, key);
                         for action in actions {
-                            if dispatch_action(action, client, &mut online_account).await {
+                            if dispatch_action(action, state, client, &remotes, &mut online_account).await {
                                 state.should_quit = true;
                             }
                         }
@@ -160,13 +221,13 @@ async fn tui_loop(
                     Event::Mouse(mouse) => {
                         let actions = ui::input::handle_mouse(state, mouse);
                         for action in actions {
-                            dispatch_action(action, client, &mut online_account).await;
+                            dispatch_action(action, state, client, &remotes, &mut online_account).await;
                         }
                     }
                     Event::Paste(text) => {
                         let actions = ui::input::handle_paste(state, &text);
                         for action in actions {
-                            dispatch_action(action, client, &mut online_account).await;
+                            dispatch_action(action, state, client, &remotes, &mut online_account).await;
                         }
                     }
                     Event::Resize(_, _) => {}
@@ -178,7 +239,7 @@ async fn tui_loop(
                 logger.log(&format!("client event: {event:?}"));
                 let actions = state.on_client_event(event);
                 for action in actions {
-                    if dispatch_action(action, client, &mut online_account).await {
+                    if dispatch_action(action, state, client, &remotes, &mut online_account).await {
                         state.should_quit = true;
                     }
                 }
@@ -187,6 +248,9 @@ async fn tui_loop(
                 state.animation_tick = state.animation_tick.wrapping_add(1);
             }
         }
+    }
+    for (_, (_, task)) in remotes.drain() {
+        task.abort();
     }
     Ok(())
 }
@@ -203,9 +267,47 @@ fn copy_to_clipboard_osc52(text: &str) {
 }
 
 /// Execute one UI action against the daemon client. Returns true when the UI should quit.
+type Remotes = HashMap<String, (client::ClientHandle, tokio::task::JoinHandle<()>)>;
+
+fn handle_for_host(
+    client: &client::ClientHandle,
+    remotes: &Remotes,
+    host_id: &str,
+) -> Option<client::ClientHandle> {
+    if host_id == LOCAL_HOST_ID {
+        Some(client.clone())
+    } else {
+        remotes.get(host_id).map(|(handle, _)| handle.clone())
+    }
+}
+
+/// Send one request to the client owning `host_id`; when that remote host
+/// has no live client, surface it in the status line instead of dropping.
+async fn send_request_to(
+    state: &mut AppState,
+    client: &client::ClientHandle,
+    remotes: &Remotes,
+    host_id: &str,
+    method: String,
+    params: serde_json::Value,
+) {
+    match handle_for_host(client, remotes, host_id) {
+        Some(handle) => {
+            let _ = handle
+                .send(ClientCommand::Request { method, params })
+                .await;
+        }
+        None => {
+            state.status_message = format!("Host {host_id} is not connected");
+        }
+    }
+}
+
 async fn dispatch_action(
     action: Action,
+    state: &mut AppState,
     client: &client::ClientHandle,
+    remotes: &Remotes,
     online_account: &mut Option<online::Account>,
 ) -> bool {
     match action {
@@ -254,6 +356,14 @@ async fn dispatch_action(
             let _ = client.send(ClientCommand::Request { method, params }).await;
             false
         }
+        Action::RequestTo {
+            host_id,
+            method,
+            params,
+        } => {
+            send_request_to(state, client, remotes, &host_id, method, params).await;
+            false
+        }
         Action::ReleaseSubscription(id) => {
             let _ = client
                 .send(ClientCommand::Request {
@@ -268,6 +378,7 @@ async fn dispatch_action(
             text,
             active_turn_behavior,
         } => {
+            let host_id = state.host_for_agent(&agent_id);
             let message_id = uuid::Uuid::new_v4().to_string();
             let mut params = serde_json::json!({
                 "agentId": agent_id,
@@ -277,78 +388,105 @@ async fn dispatch_action(
             if let Some(behavior) = active_turn_behavior {
                 params["activeTurnBehavior"] = serde_json::json!(behavior);
             }
-            let _ = client
-                .send(ClientCommand::Request {
-                    method: "agent.message.send.request".to_owned(),
-                    params,
-                })
-                .await;
+            send_request_to(
+                state,
+                client,
+                remotes,
+                &host_id,
+                "agent.message.send.request".to_owned(),
+                params,
+            )
+            .await;
             false
         }
         Action::CancelAgent { agent_id } => {
-            let _ = client
-                .send(ClientCommand::Request {
-                    method: "agent.cancel.request".to_owned(),
-                    params: serde_json::json!({ "agentId": agent_id }),
-                })
-                .await;
+            let host_id = state.host_for_agent(&agent_id);
+            send_request_to(
+                state,
+                client,
+                remotes,
+                &host_id,
+                "agent.cancel.request".to_owned(),
+                serde_json::json!({ "agentId": agent_id }),
+            )
+            .await;
             false
         }
         Action::ArchiveAgent { agent_id } => {
-            let _ = client
-                .send(ClientCommand::Request {
-                    method: "agent.archive.request".to_owned(),
-                    params: serde_json::json!({ "agentId": agent_id }),
-                })
-                .await;
+            let host_id = state.host_for_agent(&agent_id);
+            send_request_to(
+                state,
+                client,
+                remotes,
+                &host_id,
+                "agent.archive.request".to_owned(),
+                serde_json::json!({ "agentId": agent_id }),
+            )
+            .await;
             false
         }
         Action::ArchiveWorkspace { workspace_id } => {
-            let _ = client
-                .send(ClientCommand::Request {
-                    method: "workspace.archive.request".to_owned(),
-                    params: serde_json::json!({ "workspaceId": workspace_id }),
-                })
-                .await;
+            let host_id = state.host_for_workspace(&workspace_id);
+            send_request_to(
+                state,
+                client,
+                remotes,
+                &host_id,
+                "workspace.archive.request".to_owned(),
+                serde_json::json!({ "workspaceId": workspace_id }),
+            )
+            .await;
             false
         }
         Action::SetAgentModel { agent_id, model_id } => {
-            let _ = client
-                .send(ClientCommand::Request {
-                    method: "agent.model.set.request".to_owned(),
-                    params: serde_json::json!({
-                        "agentId": agent_id,
-                        "modelId": model_id,
-                    }),
-                })
-                .await;
+            let host_id = state.host_for_agent(&agent_id);
+            send_request_to(
+                state,
+                client,
+                remotes,
+                &host_id,
+                "agent.model.set.request".to_owned(),
+                serde_json::json!({
+                    "agentId": agent_id,
+                    "modelId": model_id,
+                }),
+            )
+            .await;
             false
         }
         Action::SetAgentThinking {
             agent_id,
             thinking_option_id,
         } => {
-            let _ = client
-                .send(ClientCommand::Request {
-                    method: "agent.thinking.set.request".to_owned(),
-                    params: serde_json::json!({
-                        "agentId": agent_id,
-                        "thinkingOptionId": thinking_option_id,
-                    }),
-                })
-                .await;
+            let host_id = state.host_for_agent(&agent_id);
+            send_request_to(
+                state,
+                client,
+                remotes,
+                &host_id,
+                "agent.thinking.set.request".to_owned(),
+                serde_json::json!({
+                    "agentId": agent_id,
+                    "thinkingOptionId": thinking_option_id,
+                }),
+            )
+            .await;
             false
         }
         Action::SetAgentMode { agent_id, mode_id } => {
-            let _ = client
-                .send(ClientCommand::Request {
-                    method: "agent.mode.set.request".to_owned(),
-                    params: serde_json::json!({
-                        "agentId": agent_id,
-                        "modeId": mode_id,
-                    }),
-                })
-                .await;
+            let host_id = state.host_for_agent(&agent_id);
+            send_request_to(
+                state,
+                client,
+                remotes,
+                &host_id,
+                "agent.mode.set.request".to_owned(),
+                serde_json::json!({
+                    "agentId": agent_id,
+                    "modeId": mode_id,
+                }),
+            )
+            .await;
             false
         }
         Action::ResolvePermission {
@@ -357,6 +495,7 @@ async fn dispatch_action(
             behavior,
             requesting_agent_id,
         } => {
+            let host_id = state.host_for_agent(&agent_id);
             let mut params = serde_json::json!({
                 "agentId": agent_id,
                 "requestId": request_id,
@@ -365,18 +504,22 @@ async fn dispatch_action(
             if let Some(requesting) = requesting_agent_id {
                 params["requestingAgentId"] = serde_json::Value::String(requesting);
             }
-            let _ = client
-                .send(ClientCommand::Request {
-                    method: "agent.permission.resolve.request".to_owned(),
-                    params,
-                })
-                .await;
+            send_request_to(
+                state,
+                client,
+                remotes,
+                &host_id,
+                "agent.permission.resolve.request".to_owned(),
+                params,
+            )
+            .await;
             false
         }
         Action::FetchTimeline {
             agent_id,
             allow_cached,
         } => {
+            let host_id = state.host_for_agent(&agent_id);
             let mut params = serde_json::json!({
                 "agentId": agent_id,
                 "direction": "tail",
@@ -385,21 +528,28 @@ async fn dispatch_action(
             if allow_cached {
                 params["allowCached"] = serde_json::Value::Bool(true);
             }
-            let _ = client
-                .send(ClientCommand::Request {
-                    method: "agent.timeline.get.request".to_owned(),
-                    params,
-                })
-                .await;
+            send_request_to(
+                state,
+                client,
+                remotes,
+                &host_id,
+                "agent.timeline.get.request".to_owned(),
+                params,
+            )
+            .await;
             false
         }
         Action::SubscribeTimeline { agent_id } => {
-            let _ = client
-                .send(ClientCommand::Request {
-                    method: "agent.timeline.set_subscription.request".to_owned(),
-                    params: serde_json::json!({ "agentIds": [agent_id] }),
-                })
-                .await;
+            let host_id = state.host_for_agent(&agent_id);
+            send_request_to(
+                state,
+                client,
+                remotes,
+                &host_id,
+                "agent.timeline.set_subscription.request".to_owned(),
+                serde_json::json!({ "agentIds": [agent_id] }),
+            )
+            .await;
             false
         }
         Action::FetchProviders => {

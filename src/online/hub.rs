@@ -1,10 +1,21 @@
-//! Minimal `ait-hub-v1` account link: receives the host list and keeps presence.
+//! Minimal `ait-hub-v1` account link: receives the host list, keeps presence,
+//! and carries `rpc` sessions to sibling nodes (one business connection per
+//! session, payloads are the remote daemon's protocol texts).
 use super::*;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{
+    SinkExt, StreamExt,
+    stream::{SplitSink, SplitStream},
+};
 use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::{
+    Arc, Mutex as StdMutex,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::Duration;
 use tokio::{
     net::TcpStream,
+    sync::{Mutex as TokioMutex, mpsc},
     time::{MissedTickBehavior, interval, timeout},
 };
 use tokio_tungstenite::{
@@ -57,6 +68,169 @@ async fn write(socket: &mut Socket, header: &Value, body: &[u8]) -> Result<(), S
         .map_err(|_| "Hub write failed.".to_owned())
 }
 
+type HubWriter = Arc<TokioMutex<SplitSink<Socket, Message>>>;
+
+async fn write_frame(
+    writer: &HubWriter,
+    header: &Value,
+    body: &[u8],
+) -> Result<(), String> {
+    let packet = encode(header, body)?;
+    let mut guard = writer.lock().await;
+    timeout(Duration::from_secs(12), guard.send(packet))
+        .await
+        .map_err(|_| "Hub write timed out.".to_owned())?
+        .map_err(|_| "Hub write failed.".to_owned())
+}
+
+/// What happened on one opened session, in arrival order.
+#[derive(Debug)]
+pub(crate) enum HubSessionEvent {
+    /// The peer accepted; payload is its first business message (server_info).
+    Accepted(Vec<u8>),
+    Message(Vec<u8>),
+    Closed(String),
+}
+
+/// Session registry and current-link writer shared between the account handle
+/// and the link loop. Sessions are not resumed across reconnects: a dropped
+/// link fails them all and callers reopen.
+pub(crate) struct HubInner {
+    writer: TokioMutex<Option<HubWriter>>,
+    seq: AtomicU64,
+    sessions: StdMutex<HashMap<uuid::Uuid, mpsc::Sender<HubSessionEvent>>>,
+    pending: StdMutex<Vec<(uuid::Uuid, String, Vec<u8>)>>,
+}
+
+/// Sending side of one opened session; payloads are business texts.
+#[derive(Clone)]
+pub(crate) struct HubSessionHandle {
+    id: uuid::Uuid,
+    inner: Arc<HubInner>,
+}
+
+impl HubInner {
+    pub(super) fn new() -> Self {
+        Self {
+            writer: TokioMutex::new(None),
+            seq: AtomicU64::new(0),
+            sessions: StdMutex::new(HashMap::new()),
+            pending: StdMutex::new(Vec::new()),
+        }
+    }
+
+    async fn write_sequenced(
+        &self,
+        writer: &HubWriter,
+        header: &Value,
+        payload: &[u8],
+    ) -> Result<(), String> {
+        let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut header = header.clone();
+        if let Some(object) = header.as_object_mut() {
+            object.insert("seq".to_owned(), json!(seq));
+        }
+        write_frame(writer, &header, payload).await
+    }
+
+    /// Register a session to `target_node` and send its `open` frame carrying
+    /// `hello` now, or queue the open until a link attaches.
+    pub(super) async fn open(
+        self: &Arc<Self>,
+        target_node: &str,
+        hello: Vec<u8>,
+    ) -> Result<(HubSessionHandle, mpsc::Receiver<HubSessionEvent>), String> {
+        let id = uuid::Uuid::new_v4();
+        let (tx, rx) = mpsc::channel(64);
+        self.sessions
+            .lock()
+            .map_err(|_| "Hub session registry poisoned.".to_owned())?
+            .insert(id, tx);
+        let handle = HubSessionHandle {
+            id,
+            inner: self.clone(),
+        };
+        let writer = self.writer.lock().await.clone();
+        match writer {
+            Some(writer) => {
+                let header = json!({"t":"open","s":id.to_string(),"to":{"node":target_node}});
+                self.write_sequenced(&writer, &header, &hello).await?;
+            }
+            None => {
+                self.pending
+                    .lock()
+                    .map_err(|_| "Hub session registry poisoned.".to_owned())?
+                    .push((id, target_node.to_owned(), hello));
+            }
+        }
+        Ok((handle, rx))
+    }
+
+    async fn attach(&self, writer: HubWriter) {
+        *self.writer.lock().await = Some(writer.clone());
+        let pending: Vec<_> = self
+            .pending
+            .lock()
+            .map(|mut pending| std::mem::take(&mut *pending))
+            .unwrap_or_default();
+        for (id, target, hello) in pending {
+            let header = json!({"t":"open","s":id.to_string(),"to":{"node":target}});
+            let _ = self.write_sequenced(&writer, &header, &hello).await;
+        }
+    }
+
+    async fn detach(&self) {
+        *self.writer.lock().await = None;
+        self.seq.store(0, Ordering::SeqCst);
+        if let Ok(mut sessions) = self.sessions.lock() {
+            for (_, sender) in sessions.drain() {
+                let _ = sender.try_send(HubSessionEvent::Closed("hub_disconnected".to_owned()));
+            }
+        }
+        if let Ok(mut pending) = self.pending.lock() {
+            pending.clear();
+        }
+    }
+
+    fn route(&self, id: uuid::Uuid, event: HubSessionEvent) {
+        let closed = matches!(event, HubSessionEvent::Closed(_));
+        if let Ok(mut sessions) = self.sessions.lock() {
+            if let Some(sender) = sessions.get(&id) {
+                let _ = sender.try_send(event);
+            }
+            if closed {
+                sessions.remove(&id);
+            }
+        }
+    }
+}
+
+impl HubSessionHandle {
+    /// Send one business payload (a daemon protocol text) to the peer.
+    pub(crate) async fn send(&self, payload: Vec<u8>) -> Result<(), String> {
+        let writer = self
+            .inner
+            .writer
+            .lock()
+            .await
+            .clone()
+            .ok_or_else(|| "Hub link is not connected.".to_owned())?;
+        let header = json!({"t":"msg","s":self.id.to_string(),"pt":"text"});
+        self.inner.write_sequenced(&writer, &header, &payload).await
+    }
+
+    pub(crate) async fn close(&self) {
+        if let Some(writer) = self.inner.writer.lock().await.clone() {
+            let header =
+                json!({"t":"close","s":self.id.to_string(),"code":"closed"});
+            let _ = self.inner.write_sequenced(&writer, &header, &[]).await;
+        }
+        if let Ok(mut sessions) = self.inner.sessions.lock() {
+            sessions.remove(&self.id);
+        }
+    }
+}
+
 async fn read(socket: &mut Socket) -> Result<(Value, Vec<u8>), String> {
     loop {
         let frame = socket
@@ -82,7 +256,9 @@ async fn read(socket: &mut Socket) -> Result<(Value, Vec<u8>), String> {
 }
 
 struct Link {
-    socket: Socket,
+    reader: SplitStream<Socket>,
+    writer: HubWriter,
+    inner: Arc<HubInner>,
     received: u64,
     version: Option<u64>,
     ping: Duration,
@@ -91,7 +267,37 @@ struct Link {
 }
 
 impl Link {
-    async fn connect(access: &mut auth::Access) -> Result<Self, AccountError> {
+    async fn read_next(&mut self) -> Result<(Value, Vec<u8>), String> {
+        loop {
+            let frame = self
+                .reader
+                .next()
+                .await
+                .ok_or_else(|| "Hub link ended.".to_owned())?
+                .map_err(|_| "Hub link failed.".to_owned())?;
+            match frame {
+                Message::Binary(data) => {
+                    let (header, payload) = decode(&data)?;
+                    return Ok((header, payload.to_vec()));
+                }
+                Message::Ping(payload) => {
+                    let mut guard = self.writer.lock().await;
+                    let _ = guard.send(Message::Pong(payload)).await;
+                }
+                Message::Pong(_) => continue,
+                Message::Close(_) => {
+                    return Err("The account service closed the connection.".to_owned());
+                }
+                _ => return Err("Expected an Ait Hub binary frame.".to_owned()),
+            }
+        }
+    }
+
+    async fn connect(
+        access: &mut auth::Access,
+        inner: &Arc<HubInner>,
+        state: &tokio::sync::watch::Sender<Snapshot>,
+    ) -> Result<Self, AccountError> {
         let ticket = access.ticket().await?;
         let mut url = url::Url::parse(&format!("{}/v1/hub", access.center))
             .map_err(|_| AccountError::new(400, "invalid_center", "Invalid service address."))?;
@@ -149,8 +355,17 @@ impl Link {
         write(&mut socket, &json!({"t":"state","visible":true}), &[])
             .await
             .map_err(|message| AccountError::new(0, "hub", message))?;
+        if !access.node.is_empty() {
+            let own_node = access.node.clone();
+            state.send_modify(|snapshot| snapshot.own_node = Some(own_node));
+        }
+        let (sink, stream) = socket.split();
+        let writer: HubWriter = Arc::new(TokioMutex::new(sink));
+        inner.attach(writer.clone()).await;
         Ok(Self {
-            socket,
+            reader: stream,
+            writer,
+            inner: inner.clone(),
             received: 0,
             version: None,
             ping,
@@ -190,7 +405,7 @@ impl Link {
             return Ok(());
         }
         self.received = seq;
-        write(&mut self.socket, &json!({"t":"ack","a":seq}), &[])
+        write_frame(&self.writer, &json!({"t":"ack","a":seq}), &[])
             .await
             .map_err(|message| AccountError::new(0, "hub", message))?;
         if kind == "hosts" {
@@ -231,6 +446,21 @@ impl Link {
             self.version = Some(ver);
             return Ok(());
         }
+        // Session frames for sessions this client opened on sibling nodes.
+        if matches!(kind, "accept" | "msg" | "close")
+            && let Some(id) = header["s"]
+                .as_str()
+                .and_then(|text| uuid::Uuid::parse_str(text).ok())
+        {
+            let event = match kind {
+                "accept" => HubSessionEvent::Accepted(body),
+                "msg" => HubSessionEvent::Message(body),
+                _ => HubSessionEvent::Closed(
+                    header["code"].as_str().unwrap_or("closed").to_owned(),
+                ),
+            };
+            self.inner.route(id, event);
+        }
         Ok(())
     }
 
@@ -243,7 +473,7 @@ impl Link {
         let start = Instant::now();
         loop {
             tokio::select! {
-                result = read(&mut self.socket) => {
+                result = self.read_next() => {
                     let (header, body) = result.map_err(|message| AccountError::new(0, "hub", message))?;
                     self.handle(header, body, state).await?;
                 }
@@ -255,8 +485,8 @@ impl Link {
                         return Err(AccountError::new(0, "hub", "Hub heartbeat expired."));
                     }
                     self.ping_counter += 1;
-                    write(
-                        &mut self.socket,
+                    write_frame(
+                        &self.writer,
                         &json!({"t":"ping","n":self.ping_counter}),
                         &[],
                     )
@@ -268,12 +498,17 @@ impl Link {
     }
 }
 
-pub(super) async fn run(access: &mut auth::Access, state: &tokio::sync::watch::Sender<Snapshot>) {
+pub(super) async fn run(
+    access: &mut auth::Access,
+    state: &tokio::sync::watch::Sender<Snapshot>,
+    inner: &Arc<HubInner>,
+) {
     let mut failures = 0u32;
     loop {
-        let result = match timeout(Duration::from_secs(30), Link::connect(access)).await {
+        let result = match timeout(Duration::from_secs(30), Link::connect(access, inner, state)).await {
             Ok(Ok(mut link)) => {
                 let result = link.serve(state).await;
+                inner.detach().await;
                 if link.version.is_some() {
                     failures = 0;
                 }

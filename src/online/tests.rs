@@ -83,6 +83,16 @@ async fn handle_gateway_connection(mut stream: TcpStream) {
                 let pong = json!({"t":"pong","n":value["n"]});
                 let frame = hub::encode(&pong, &[]).unwrap();
                 ws.send(WsMessage::Binary(frame.into_data())).await.unwrap();
+            } else if value["t"] == "open" {
+                let accept = json!({"t":"accept","seq":2,"s":value["s"].clone()});
+                let payload = br#"{"type":"server_info","info":{"version":"0.3.21","server_id":"srv-remote"},"connection_id":"conn-remote","negotiated_capabilities":[]}"#;
+                let frame = hub::encode(&accept, payload).unwrap();
+                ws.send(WsMessage::Binary(frame.into_data())).await.unwrap();
+            } else if value["t"] == "msg" {
+                let (_, body) = hub::decode(&data).unwrap();
+                let echoed = json!({"t":"msg","seq":3,"s":value["s"].clone(),"pt":"text"});
+                let frame = hub::encode(&echoed, body).unwrap();
+                ws.send(WsMessage::Binary(frame.into_data())).await.unwrap();
             } else if value["t"] == "close" {
                 break;
             }
@@ -449,6 +459,90 @@ async fn stored_session_resumes_without_browser() {
     assert_eq!(snapshot.name, "Test User");
     assert_eq!(snapshot.hosts.len(), 1);
     assert!(snapshot.hosts[0].online());
+    account.logout();
+    server.abort();
+}
+
+#[tokio::test]
+async fn hub_rpc_session_open_accept_and_echo() {
+    use crate::online::hub::HubSessionEvent;
+
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(gateway(listener));
+    let account = Account::login(
+        Entry::Custom(format!("http://{address}/api")),
+        "installation".to_owned(),
+        LoginMode::Local,
+    );
+    let browser_url = timeout(Duration::from_secs(5), async {
+        loop {
+            let snapshot = account.snapshot();
+            if let Some(url) = snapshot.browser_url {
+                break url;
+            }
+            if let Phase::Failed(error) = snapshot.phase {
+                panic!("login failed: {error}");
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let parsed = url::Url::parse(&browser_url).unwrap();
+    let query = |key: &str| {
+        parsed
+            .query_pairs()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.into_owned())
+            .unwrap()
+    };
+    let redirect = query("redirect_uri");
+    let state = query("state");
+    let callback = reqwest::get(format!("{redirect}?code={}&state={state}", "a".repeat(64)))
+        .await
+        .unwrap();
+    assert_eq!(callback.status(), 200);
+    timeout(Duration::from_secs(5), async {
+        loop {
+            match &account.snapshot().phase {
+                Phase::Online => break,
+                Phase::Failed(error) => panic!("online service failed: {error}"),
+                _ => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    let (handle, mut events) = account
+        .open_rpc("node_1", br#"{"type":"hello"}"#.to_vec())
+        .await
+        .unwrap();
+    let first = timeout(Duration::from_secs(5), events.recv())
+        .await
+        .unwrap()
+        .expect("accept event");
+    match first {
+        HubSessionEvent::Accepted(payload) => {
+            let text = String::from_utf8(payload).unwrap();
+            assert!(text.contains("srv-remote"), "accept payload: {text}");
+        }
+        other => panic!("expected Accepted, got {other:?}"),
+    }
+    let sent = br#"{"type":"request","id":"r1","method":"workspace.list.request","params":{}}"#
+        .to_vec();
+    handle.send(sent.clone()).await.unwrap();
+    let second = timeout(Duration::from_secs(5), events.recv())
+        .await
+        .unwrap()
+        .expect("message event");
+    match second {
+        HubSessionEvent::Message(payload) => assert_eq!(payload, sent),
+        other => panic!("expected Message echo, got {other:?}"),
+    }
+    handle.close().await;
     account.logout();
     server.abort();
 }
