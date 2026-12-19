@@ -153,17 +153,20 @@
 
 ### 3.7 Modal — NewAgent（新建 Agent）
 
-打开时默认沿用上次选中的 Agent 的 provider/model（有模型缓存时立即带出），并直接聚焦 Prompt；provider/model 列表仍在后台加载，加载完成前也可直接提交。
+打开时默认沿用上次选中的 Agent 的 provider/model（有模型缓存时立即带出），并默认聚焦 Search（全局模型搜索）；provider/model 列表仍在后台加载，加载完成前也可直接提交。
 
 | 按键 | 动作 |
 |---|---|
 | `Esc` | 关闭弹窗 |
 | `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 提交创建（任意焦点下优先判断） |
-| `Tab` / `Shift+Tab` | 在 Provider → Model → Prompt 间切换焦点 |
+| `Tab` / `Shift+Tab` | 在 Provider → Model → Search → Prompt 间切换焦点 |
 | Provider 焦点：`↑` / `k`、`↓` / `j` | 切换 Provider 并拉取模型列表 |
 | Provider 焦点：`Enter` | 进入 Model 焦点 |
 | Model 焦点：`↑` / `k`、`↓` / `j` | 切换模型 |
 | Model 焦点：`Enter` | 进入 Prompt 焦点 |
+| Search 焦点：字符 / `Backspace` / 粘贴 | 按模型名（provider、id、label，忽略大小写）跨全部可用 provider 过滤全局模型列表 |
+| Search 焦点：`↑` / `↓`、滚轮 | 在全局匹配结果中移动选中（结果行显示 `[provider] model`） |
+| Search 焦点：`Enter` / 点击结果 | 选中该模型：自动切到对应 provider + model 并进入 Prompt 焦点 |
 | Prompt 焦点：`Enter` | 输入换行 |
 | Prompt 焦点：其他编辑键 | 走 `Composer::apply_edit_key` |
 

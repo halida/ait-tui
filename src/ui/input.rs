@@ -229,6 +229,29 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
             }
             Vec::new()
         }
+        ModalFocus::Search => {
+            match key.code {
+                KeyCode::Up => state.move_new_agent_search(-1),
+                KeyCode::Down => state.move_new_agent_search(1),
+                KeyCode::Enter => {
+                    state.choose_new_agent_search_match();
+                }
+                KeyCode::Backspace => {
+                    if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+                        modal.search_filter.pop();
+                        modal.search_idx = 0;
+                    }
+                }
+                KeyCode::Char(ch) if !ctrl && !alt => {
+                    if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+                        modal.search_filter.push(ch);
+                        modal.search_idx = 0;
+                    }
+                }
+                _ => {}
+            }
+            Vec::new()
+        }
         ModalFocus::Prompt => {
             if let Some(Modal::NewAgent(modal)) = &mut state.modal {
                 if key.code == KeyCode::Enter {
@@ -833,9 +856,15 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
             }
         }
         Some(Modal::NewAgent(modal)) => {
-            // Provider/Model are selection lists; only the Prompt field takes text.
-            if modal.focus == ModalFocus::Prompt {
-                insert_paste_multiline(&mut modal.prompt, text);
+            // Provider/Model are selection lists; Search and Prompt take text.
+            match modal.focus {
+                ModalFocus::Prompt => insert_paste_multiline(&mut modal.prompt, text),
+                ModalFocus::Search => {
+                    let cleaned: String = text.chars().filter(|ch| !ch.is_control()).collect();
+                    modal.search_filter.push_str(&cleaned);
+                    modal.search_idx = 0;
+                }
+                _ => {}
             }
         }
         Some(Modal::RenameAgent(modal)) => {
@@ -1195,7 +1224,13 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                 picker.move_selection(-1);
             } else if let Some(Modal::NewAgent(modal)) = &mut state.modal {
                 let target_focus = if let Some(layout) = &state.layout.modal {
-                    if layout.provider_rows.iter().any(|(y, _)| *y == mouse.row) {
+                    let on_search = layout
+                        .search_area
+                        .is_some_and(|area| mouse.row >= area.y && mouse.row < area.y + area.height)
+                        || layout.search_rows.iter().any(|(y, _)| *y == mouse.row);
+                    if on_search {
+                        ModalFocus::Search
+                    } else if layout.provider_rows.iter().any(|(y, _)| *y == mouse.row) {
                         ModalFocus::Provider
                     } else if layout.model_rows.iter().any(|(y, _)| *y == mouse.row) {
                         ModalFocus::Model
@@ -1214,6 +1249,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                             .unwrap_or_default();
                     }
                     ModalFocus::Model => modal.move_model(-1),
+                    ModalFocus::Search => {
+                        let count = modal.global_matches(&state.provider_models_cache).len();
+                        modal.move_search(-1, count);
+                    }
                     ModalFocus::Prompt => {}
                 }
             } else if rect_contains(state.layout.tab_bar, pos) {
@@ -1238,7 +1277,13 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                 picker.move_selection(1);
             } else if let Some(Modal::NewAgent(modal)) = &mut state.modal {
                 let target_focus = if let Some(layout) = &state.layout.modal {
-                    if layout.provider_rows.iter().any(|(y, _)| *y == mouse.row) {
+                    let on_search = layout
+                        .search_area
+                        .is_some_and(|area| mouse.row >= area.y && mouse.row < area.y + area.height)
+                        || layout.search_rows.iter().any(|(y, _)| *y == mouse.row);
+                    if on_search {
+                        ModalFocus::Search
+                    } else if layout.provider_rows.iter().any(|(y, _)| *y == mouse.row) {
                         ModalFocus::Provider
                     } else if layout.model_rows.iter().any(|(y, _)| *y == mouse.row) {
                         ModalFocus::Model
@@ -1257,6 +1302,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                             .unwrap_or_default();
                     }
                     ModalFocus::Model => modal.move_model(1),
+                    ModalFocus::Search => {
+                        let count = modal.global_matches(&state.provider_models_cache).len();
+                        modal.move_search(1, count);
+                    }
                     ModalFocus::Prompt => {}
                 }
             } else if rect_contains(state.layout.tab_bar, pos) {
@@ -1329,6 +1378,18 @@ fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
             return Vec::new();
         }
         if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+            if modal_layout
+                .search_area
+                .is_some_and(|area| area.contains(pos))
+            {
+                modal.focus = ModalFocus::Search;
+                return Vec::new();
+            }
+            if let Some((_, idx)) = modal_layout.search_rows.iter().find(|(y, _)| *y == pos.y) {
+                modal.search_idx = *idx;
+                state.choose_new_agent_search_match();
+                return Vec::new();
+            }
             if let Some((_, idx)) = modal_layout.provider_rows.iter().find(|(y, _)| *y == pos.y) {
                 return modal
                     .select_provider(*idx)
@@ -1518,6 +1579,73 @@ mod tests {
     }
 
     #[test]
+    fn new_agent_global_search_typing_filters_and_enter_applies_model() {
+        use crate::client::protocol::{ModelInfo, ProviderInfo};
+
+        let mut state = AppState::new("ws://example.invalid".to_owned());
+        state.provider_models_cache.insert(
+            "codex".to_owned(),
+            vec![ModelInfo {
+                id: "gpt-5".to_owned(),
+                label: "GPT-5".to_owned(),
+                thinking_options: vec![],
+            }],
+        );
+        state.provider_models_cache.insert(
+            "opencode".to_owned(),
+            vec![ModelInfo {
+                id: "claude-x".to_owned(),
+                label: "Claude X".to_owned(),
+                thinking_options: vec![],
+            }],
+        );
+        state.modal = Some(Modal::NewAgent(NewAgentModal {
+            providers: vec![
+                ProviderInfo {
+                    provider: "codex".to_owned(),
+                    available: true,
+                    error: None,
+                },
+                ProviderInfo {
+                    provider: "opencode".to_owned(),
+                    available: true,
+                    error: None,
+                },
+            ],
+            focus: ModalFocus::Search,
+            ..Default::default()
+        }));
+        for ch in "claude".chars() {
+            input_handle_key(&mut state, KeyCode::Char(ch));
+        }
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal expected");
+        };
+        assert_eq!(modal.search_filter, "claude");
+        assert_eq!(modal.global_matches(&state.provider_models_cache).len(), 1);
+
+        // Backspace edits the query; typing again matches, and Enter applies it.
+        input_handle_key(&mut state, KeyCode::Backspace);
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal expected");
+        };
+        assert_eq!(modal.search_filter, "claud");
+        input_handle_key(&mut state, KeyCode::Char('e'));
+        input_handle_key(&mut state, KeyCode::Enter);
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal expected");
+        };
+        assert_eq!(modal.focus, ModalFocus::Prompt);
+        assert_eq!(modal.desired_provider.as_deref(), Some("opencode"));
+        assert_eq!(modal.desired_model.as_deref(), Some("claude-x"));
+        assert_eq!(modal.models.first().map(|m| m.id.as_str()), Some("claude-x"));
+    }
+
+    fn input_handle_key(state: &mut AppState, code: KeyCode) {
+        handle_key(state, KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    #[test]
     fn paste_into_new_agent_prompt_only_when_prompt_focused() {
         let mut state = state_in_insert();
         let modal = NewAgentModal {
@@ -1539,6 +1667,15 @@ mod tests {
             panic!("new agent modal expected");
         };
         assert_eq!(modal.prompt.text(), "fix it\nthen test");
+
+        if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+            modal.focus = ModalFocus::Search;
+        }
+        handle_paste(&mut state, "claude\nx");
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal expected");
+        };
+        assert_eq!(modal.search_filter, "claudex");
     }
 
     #[test]

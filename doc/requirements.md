@@ -65,6 +65,8 @@
 | 2026-12-19 | 视图/交互 | 「agent 输出太多，用户有时只想看对话部分」→ 新增只显示对话的视图模式：条目分为对话（user/assistant 消息）、关键事件（error/通知/权限/轮次失败取消，可压一行）与过程（工具调用、思考、todo、compaction 等）；对话模式下连续过程折叠为一行占位（如 `⋯ 12 个工具调用 · 3 段思考`），可选中按 Enter 展开/收起并按折叠段记录状态；运行中且最后一段为过程时占位行显示最新过程状态（如 `运行中: Bash cargo test`）；Normal 下 `v` 在全部/对话间切换（默认全部），Timeline 标题显示当前模式；渲染层用 `ProjectionCache` 投影 `Vec<Row>`（`Item(idx)`/`Collapsed{range,summary}`）不修改底层 timeline，前缀缓存仅重算最后一个 turn，滚动锚点按原始条目定位；帮助面板与 `doc/keybindings.md` 同步 |
 | 2026-12-19 | 功能 | 「在 ait-tui 里复刻 ait 桌面/移动端的『计划（Schedules）』页面」（方案见 `schedules_tui_plan.md`，一期列表/详情/运行记录/暂停恢复/立即运行/删除，二期新建/编辑表单） | 已实现，工作区未提交；Normal 下 `S` 打开 `Modal::Schedules` 全屏弹窗：按主机路由 `schedule.list.request` 合并本机+在线主机计划并支持 `Tab` 主机过滤、状态推导/分桶/排序/中文文案与 `+` 加载更多；详情 `schedule.inspect.request` 展示完整 prompt/配置/最近 runs，Enter 跳转关联 Agent；`Space` 暂停/恢复、`R` 立即运行、`d` 二次确认删除、`r` 刷新；新建/编辑表单支持 Host/Workspace/Name/Prompt/once|every|cron/Target（新 Agent Provider/Model/cwd 或已有 Agent）/Max runs/Expires at/Run on create，编辑只提交变化字段，new-agent 配置走 `newAgentConfig`；协议能力加入 `CAPABILITIES`，新增 `src/schedules.rs`（DTO/推导/文案/表单 JSON 构造，含单测）与 `src/ui/schedules.rs`；帮助面板、`doc/keybindings.md` 3.13 与 README 同步 |
 
+| 2026-12-19 | 功能 | 「ait-tui worktree update add agent window, can global search model by name across all the agents.」 | 已实现，工作区未提交（分支 `feat/global-model-search`，独立 worktree `.worktree/global-model-search`）；新建 Agent 弹窗新增全局模型搜索焦点 `ModalFocus::Search`：Provider / Model 加载时预取全部可用 provider 的模型缓存，输入模型名（匹配 provider / id / label，忽略大小写）跨全部 provider 过滤，结果行显示 `[provider] model`，↑/↓、滚轮、点击选择；Enter 或点击结果后自动切换对应 provider + model 并聚焦 Prompt；并发模型响应按 provider 隔离，不互相覆盖选中 provider 的模型列表；支持粘贴与鼠标点击搜索行/结果；New Agent 弹窗打开时默认聚焦 Search；帮助、`doc/keybindings.md`、测试同步更新 |
+
 ## 维护约定
 
 - 新增或变更需求时，先在表末追加一行（或更新原行状态），保留用户原话/核心意图与对应提交/文件。

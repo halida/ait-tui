@@ -268,6 +268,10 @@ pub struct ModalLayout {
     pub rect: Rect,
     pub provider_rows: Vec<(u16, usize)>,
     pub model_rows: Vec<(u16, usize)>,
+    /// Global model search input line (click focuses search).
+    pub search_area: Option<Rect>,
+    /// Visible global model search result rows: `(y, match_idx)`.
+    pub search_rows: Vec<(u16, usize)>,
     pub picker_rows: Vec<(u16, usize)>,
     pub prompt_area: Option<Rect>,
 }
@@ -307,6 +311,7 @@ pub enum ModalFocus {
     #[default]
     Provider,
     Model,
+    Search,
     Prompt,
 }
 
@@ -320,6 +325,10 @@ pub struct NewAgentModal {
     pub models_loading: bool,
     pub models_error: Option<String>,
     pub focus: ModalFocus,
+    /// Query typed in the global model search (matches across all available providers).
+    pub search_filter: String,
+    /// Selected index into `global_matches`.
+    pub search_idx: usize,
     pub prompt: Composer,
     pub error: Option<String>,
     /// 默认/选中的 provider，列表返回前即可用于提交与展示。
@@ -403,12 +412,81 @@ impl NewAgentModal {
     pub fn cycle_focus(&mut self, backward: bool) {
         self.focus = match (self.focus, backward) {
             (ModalFocus::Provider, false) => ModalFocus::Model,
-            (ModalFocus::Model, false) => ModalFocus::Prompt,
+            (ModalFocus::Model, false) => ModalFocus::Search,
+            (ModalFocus::Search, false) => ModalFocus::Prompt,
             (ModalFocus::Prompt, false) => ModalFocus::Provider,
             (ModalFocus::Provider, true) => ModalFocus::Prompt,
             (ModalFocus::Model, true) => ModalFocus::Provider,
-            (ModalFocus::Prompt, true) => ModalFocus::Model,
+            (ModalFocus::Search, true) => ModalFocus::Model,
+            (ModalFocus::Prompt, true) => ModalFocus::Search,
         };
+    }
+
+    /// Models from every available provider, filtered by `search_filter` on
+    /// provider id, model id or model label (case-insensitive).
+    pub fn global_matches(
+        &self,
+        cache: &HashMap<String, Vec<ModelInfo>>,
+    ) -> Vec<(String, ModelInfo)> {
+        let needle = self.search_filter.trim().to_lowercase();
+        let mut matches = Vec::new();
+        for provider in &self.providers {
+            if !provider.available {
+                continue;
+            }
+            let Some(models) = cache.get(&provider.provider) else {
+                continue;
+            };
+            for model in models {
+                let hit = needle.is_empty()
+                    || provider.provider.to_lowercase().contains(&needle)
+                    || model.id.to_lowercase().contains(&needle)
+                    || model.label.to_lowercase().contains(&needle);
+                if hit {
+                    matches.push((provider.provider.clone(), model.clone()));
+                }
+            }
+        }
+        matches
+    }
+
+    pub fn move_search(&mut self, delta: isize, match_count: usize) {
+        if match_count == 0 {
+            self.search_idx = 0;
+            return;
+        }
+        let len = match_count as isize;
+        let current = self.search_idx.min(match_count - 1) as isize;
+        self.search_idx = (current + delta).rem_euclid(len) as usize;
+    }
+
+    /// Apply a global search result: switch provider, select its cached model,
+    /// and move focus to the Prompt field.
+    pub fn choose_global_model(&mut self, provider: &str, model_id: &str, models: Vec<ModelInfo>) {
+        let Some(provider_idx) = self
+            .providers
+            .iter()
+            .position(|p| p.provider == provider && p.available)
+        else {
+            return;
+        };
+        let model_idx = models
+            .iter()
+            .position(|m| m.id == model_id)
+            .unwrap_or(0);
+        self.provider_idx = provider_idx;
+        self.desired_provider = Some(provider.to_owned());
+        self.models = models;
+        self.model_idx = model_idx;
+        self.desired_model = self
+            .models
+            .get(self.model_idx)
+            .map(|model| model.id.clone());
+        self.models_loading = false;
+        self.models_error = None;
+        self.search_idx = 0;
+        self.search_filter.clear();
+        self.focus = ModalFocus::Prompt;
     }
 
     pub fn set_providers(&mut self, providers: Vec<ProviderInfo>) -> Option<String> {
@@ -2398,10 +2476,26 @@ impl AppState {
             "provider.available.list.request" => {
                 let parsed = ProvidersResult::from_value(&result);
                 let mut actions = Vec::new();
-                if let Some(Modal::NewAgent(modal)) = &mut self.modal
-                    && let Some(provider) = modal.set_providers(parsed.providers.clone())
-                {
-                    actions.push(Action::FetchModels { provider });
+                if let Some(Modal::NewAgent(modal)) = &mut self.modal {
+                    let selected = modal.set_providers(parsed.providers.clone());
+                    // Prefetch models for every available provider so the New
+                    // Agent window can search models globally by name.
+                    for provider in &modal.providers {
+                        if !provider.available
+                            || actions.iter().any(|action| {
+                                matches!(action, Action::FetchModels { provider: p } if p == &provider.provider)
+                            })
+                        {
+                            continue;
+                        }
+                        if !self.provider_models_cache.contains_key(&provider.provider)
+                            || selected.as_deref() == Some(provider.provider.as_str())
+                        {
+                            actions.push(Action::FetchModels {
+                                provider: provider.provider.clone(),
+                            });
+                        }
+                    }
                 }
                 actions.extend(self.apply_schedule_provider_list(parsed.providers));
                 actions
@@ -2421,21 +2515,27 @@ impl AppState {
                 self.apply_schedule_models_result(&parsed);
                 match &mut self.modal {
                     Some(Modal::NewAgent(modal)) => {
-                        modal.models_loading = false;
-                        if let Some(error) = parsed.error {
-                            modal.models_error = Some(error);
-                            if modal.models.is_empty() {
-                                modal.model_idx = 0;
-                            }
-                        } else {
-                            modal.models = parsed.models;
-                            modal.model_idx = modal
-                                .desired_model
-                                .as_deref()
-                                .and_then(|id| modal.models.iter().position(|m| m.id == id))
-                                .unwrap_or(0);
-                            if let Some(model) = modal.models.get(modal.model_idx) {
-                                modal.desired_model = Some(model.id.clone());
+                        let is_current = match modal.selected_provider() {
+                            Some(provider) => provider.provider == parsed.provider,
+                            None => modal.desired_provider.as_deref() == Some(parsed.provider.as_str()),
+                        };
+                        if is_current {
+                            modal.models_loading = false;
+                            if let Some(error) = parsed.error {
+                                modal.models_error = Some(error);
+                                if modal.models.is_empty() {
+                                    modal.model_idx = 0;
+                                }
+                            } else {
+                                modal.models = parsed.models;
+                                modal.model_idx = modal
+                                    .desired_model
+                                    .as_deref()
+                                    .and_then(|id| modal.models.iter().position(|m| m.id == id))
+                                    .unwrap_or(0);
+                                if let Some(model) = modal.models.get(modal.model_idx) {
+                                    modal.desired_model = Some(model.id.clone());
+                                }
                             }
                         }
                     }
@@ -3989,16 +4089,11 @@ impl AppState {
             .get(model_idx)
             .map(|model| model.id.clone())
             .or(requested_model);
-        let focus = if desired_provider.is_some() {
-            // 已经知道默认配置，直接聚焦 Prompt：输入后 Ctrl+S 即可创建，无需等列表加载。
-            ModalFocus::Prompt
-        } else {
-            ModalFocus::Provider
-        };
         let models_loading = desired_provider.is_some() && cached_models.is_empty();
         self.modal = Some(Modal::NewAgent(NewAgentModal {
             providers_loading: true,
-            focus,
+            // 默认聚焦全局模型搜索：打开即可按名称搜索模型；Tab 进入 Prompt。
+            focus: ModalFocus::Search,
             desired_provider,
             desired_model,
             models: cached_models,
@@ -4007,6 +4102,44 @@ impl AppState {
             ..Default::default()
         }));
         vec![Action::FetchProviders]
+    }
+
+    pub fn move_new_agent_search(&mut self, delta: isize) {
+        if let Some(Modal::NewAgent(modal)) = &mut self.modal {
+            let count = modal.global_matches(&self.provider_models_cache).len();
+            modal.move_search(delta, count);
+        }
+    }
+
+    /// Choose the highlighted global model search result (across providers).
+    /// Returns true when a result was applied to the modal.
+    pub fn choose_new_agent_search_match(&mut self) -> bool {
+        let selected = match &self.modal {
+            Some(Modal::NewAgent(modal)) => {
+                let matches = modal.global_matches(&self.provider_models_cache);
+                if matches.is_empty() {
+                    None
+                } else {
+                    let idx = modal.search_idx.min(matches.len() - 1);
+                    matches.get(idx).cloned()
+                }
+            }
+            _ => None,
+        };
+        let Some((provider, model)) = selected else {
+            return false;
+        };
+        let models = self
+            .provider_models_cache
+            .get(&provider)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(Modal::NewAgent(modal)) = &mut self.modal {
+            modal.choose_global_model(&provider, &model.id, models);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn submit_new_agent_modal(&mut self) -> Vec<Action> {
@@ -4301,13 +4434,14 @@ mod tests {
         let Some(Modal::NewAgent(modal)) = &state.modal else {
             panic!("new agent modal");
         };
-        assert_eq!(modal.focus, ModalFocus::Prompt);
+        assert_eq!(modal.focus, ModalFocus::Search);
         assert_eq!(modal.desired_provider.as_deref(), Some("opencode"));
         assert_eq!(modal.desired_model.as_deref(), Some("m2"));
         assert_eq!(modal.model_idx, 1);
         assert_eq!(modal.models.len(), 2);
 
-        // providers 到达后仍定位到上次的 provider，并请求其模型列表。
+        // providers 到达后仍定位到上次的 provider，并为全部可用 provider
+        // 拉取模型（未缓存的 codex + 当前选中的 opencode 刷新）。
         let actions = state.on_rpc_result(
             "provider.available.list.request",
             json!({"providers": [
@@ -4317,14 +4451,15 @@ mod tests {
         );
         assert!(matches!(
             actions.as_slice(),
-            [Action::FetchModels { provider }] if provider == "opencode"
+            [Action::FetchModels { provider: first }, Action::FetchModels { provider: second }]
+                if first == "codex" && second == "opencode"
         ));
         let Some(Modal::NewAgent(modal)) = &state.modal else {
             panic!("new agent modal");
         };
         assert_eq!(modal.provider_idx, 1);
         assert_eq!(modal.desired_model.as_deref(), Some("m2"));
-        assert_eq!(modal.focus, ModalFocus::Prompt);
+        assert_eq!(modal.focus, ModalFocus::Search);
 
         // 最新模型列表返回后按 id 保持上次模型选中。
         state.on_rpc_result(
@@ -4343,6 +4478,80 @@ mod tests {
         };
         assert_eq!(modal.model_idx, 2);
         assert_eq!(modal.desired_model.as_deref(), Some("m2"));
+    }
+
+    #[test]
+    fn new_agent_global_model_search_matches_across_providers_and_applies_selection() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [{
+                    "agent": {"id": "a1", "provider": "opencode", "model": "m1",
+                              "cwd": "/tmp/w", "status": "idle",
+                              "title": "current", "pendingPermissions": []}
+                }]
+            }),
+        );
+        state.provider_models_cache.insert(
+            "codex".to_owned(),
+            vec![ModelInfo {
+                id: "gpt-5".to_owned(),
+                label: "GPT-5".to_owned(),
+                thinking_options: vec![],
+            }],
+        );
+        state.provider_models_cache.insert(
+            "opencode".to_owned(),
+            vec![ModelInfo {
+                id: "m1".to_owned(),
+                label: "Model One".to_owned(),
+                thinking_options: vec![],
+            }],
+        );
+        state.open_new_agent_modal();
+        state.on_rpc_result(
+            "provider.available.list.request",
+            json!({"providers": [
+                {"provider": "codex", "available": true},
+                {"provider": "opencode", "available": true}
+            ]}),
+        );
+        // 其他 provider 的模型响应不应覆盖当前选中 provider 的模型列表。
+        state.on_rpc_result(
+            "provider.models.list.request",
+            json!({"provider": "codex", "models": [{"id": "gpt-5", "label": "GPT-5"}]}),
+        );
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal");
+        };
+        assert_eq!(modal.models.first().map(|m| m.id.as_str()), Some("m1"));
+        let all = modal.global_matches(&state.provider_models_cache);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].0, "codex");
+        assert_eq!(all[1].0, "opencode");
+
+        if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+            modal.focus = ModalFocus::Search;
+            modal.search_filter = "gpt".to_owned();
+        }
+        state.move_new_agent_search(1);
+        assert!(state.choose_new_agent_search_match());
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal");
+        };
+        assert_eq!(modal.focus, ModalFocus::Prompt);
+        assert_eq!(modal.desired_provider.as_deref(), Some("codex"));
+        assert_eq!(modal.desired_model.as_deref(), Some("gpt-5"));
+        assert_eq!(modal.models.first().map(|m| m.id.as_str()), Some("gpt-5"));
+        assert!(modal.search_filter.is_empty());
+
+        let actions = state.submit_new_agent_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::CreateAgent { provider, model, .. }]
+                if provider == "codex" && model.as_deref() == Some("gpt-5")
+        ));
     }
 
     #[test]

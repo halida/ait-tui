@@ -1074,7 +1074,7 @@ mod tests {
     }
 
     #[test]
-    fn new_agent_modal_defaults_to_last_agent_and_focuses_prompt() {
+    fn new_agent_modal_defaults_to_last_agent_and_focuses_search() {
         let mut state = sample_state();
         state.selected_agent = Some("agent-1".to_owned());
         state.selected_workspace = Some("wks_1".to_owned());
@@ -1085,12 +1085,16 @@ mod tests {
         ));
         assert!(matches!(
             state.modal,
-            Some(Modal::NewAgent(ref modal)) if modal.focus == crate::state::ModalFocus::Prompt
+            Some(Modal::NewAgent(ref modal)) if modal.focus == crate::state::ModalFocus::Search
         ));
         render(&mut state, 120, 36);
 
-        // 默认聚焦 Prompt：直接键入文字，再 Ctrl+S 即用上次 Agent 的 provider/model 创建。
+        // 默认聚焦 Search：Tab 进入 Prompt 输入，再 Ctrl+S 用上次 Agent 的 provider/model 创建。
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+        );
         input::handle_key(
             &mut state,
             KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE),
@@ -1714,6 +1718,28 @@ mod tests {
         }));
         render(&mut state, 120, 36);
         render(&mut state, 80, 24);
+
+        // NewAgent global model search results render at 80x24 without panic.
+        state.provider_models_cache.insert(
+            "codex".to_owned(),
+            vec![crate::client::protocol::ModelInfo {
+                id: "gpt-5".to_owned(),
+                label: "GPT-5".to_owned(),
+                thinking_options: vec![],
+            }],
+        );
+        state.modal = Some(Modal::NewAgent(crate::state::NewAgentModal {
+            providers: vec![crate::client::protocol::ProviderInfo {
+                provider: "codex".to_owned(),
+                available: true,
+                error: None,
+            }],
+            focus: crate::state::ModalFocus::Search,
+            search_filter: "gpt".to_owned(),
+            ..Default::default()
+        }));
+        render(&mut state, 80, 24);
+        render(&mut state, 120, 36);
 
         state.modal = Some(Modal::Help);
         render(&mut state, 120, 36);

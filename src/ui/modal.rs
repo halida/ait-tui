@@ -1050,7 +1050,7 @@ fn help_right_rows() -> Vec<HelpRow> {
         HelpRow::Section("弹窗：新建 Agent（n）"),
         HelpRow::Entry("↑/↓ Tab", "选择 / 切焦点"),
         HelpRow::Entry("Enter / Esc", "下一步 / 取消"),
-        HelpRow::Entry("Ctrl+S", "创建（Ctrl+Enter）"),
+        HelpRow::Entry("Ctrl+S / 搜索", "创建 / 打字全局搜模型"),
     ]
 }
 
@@ -1349,7 +1349,71 @@ fn render_new_agent(
         model_label.to_owned(),
         model_label_style,
     )));
-    if let Some(error) = &modal.models_error {
+    // Global model search input (matches across every available provider).
+    let search_row_y = inner.y + lines.len() as u16;
+    if search_row_y < inner.y + inner.height {
+        layout.search_area = Some(Rect {
+            x: inner.x,
+            y: search_row_y,
+            width: inner.width,
+            height: 1,
+        });
+    }
+    let search_style = if modal.focus == ModalFocus::Search {
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::DarkGray)
+    };
+    let search_text = if modal.focus == ModalFocus::Search {
+        format!("  ⌕ {}█", modal.search_filter)
+    } else if modal.search_filter.is_empty() {
+        "  ⌕ Search models across all providers [Tab]".to_owned()
+    } else {
+        format!("  ⌕ {}", modal.search_filter)
+    };
+    lines.push(Line::from(Span::styled(
+        fit_text(&search_text, width),
+        search_style,
+    )));
+    if modal.focus == ModalFocus::Search {
+        let matches = modal.global_matches(&state.provider_models_cache);
+        if matches.is_empty() {
+            lines.push(Line::from(Span::styled(
+                fit_text("  (no matching models)", width),
+                Style::default().fg(Color::DarkGray),
+            )));
+        } else {
+            let window = 4usize;
+            let selected = modal.search_idx.min(matches.len() - 1);
+            let start = selected
+                .saturating_sub(window.saturating_sub(1))
+                .min(matches.len().saturating_sub(window));
+            for (index, (provider, model)) in matches.iter().enumerate().skip(start).take(window) {
+                let is_selected = index == selected;
+                let text = format!(
+                    "{} [{}] {}",
+                    if is_selected { "❯" } else { " " },
+                    provider,
+                    model.display()
+                );
+                let style = if is_selected {
+                    Style::default()
+                        .bg(Color::DarkGray)
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(Color::White)
+                };
+                let row_y = inner.y + lines.len() as u16;
+                if row_y < inner.y + inner.height {
+                    layout.search_rows.push((row_y, index));
+                }
+                lines.push(Line::from(Span::styled(fit_text(&text, width), style)));
+            }
+        }
+    } else if let Some(error) = &modal.models_error {
         lines.push(Line::from(Span::styled(
             fit_text(&format!("  error: {error}"), width),
             Style::default().fg(Color::Red),
@@ -1469,6 +1533,9 @@ fn render_new_agent(
     let hint = match modal.focus {
         ModalFocus::Provider | ModalFocus::Model => {
             "Tab 切换  ↑/↓ j/k 选择  Enter 下一步  Ctrl+S 创建  Esc 取消"
+        }
+        ModalFocus::Search => {
+            "输入模型名全局搜索（跨全部 provider） ↑/↓ 选择  Enter 确认  Ctrl+S 创建  Esc 取消"
         }
         ModalFocus::Prompt => "输入 Prompt（Enter 换行）  Tab 切换  Ctrl+S 创建  Esc 取消",
     };
