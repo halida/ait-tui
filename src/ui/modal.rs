@@ -226,6 +226,16 @@ fn render_new_workspace(
     };
     lines.push(Line::from(vec![
         Span::styled(
+            format!("{} Host      ", field_marker(WorkspaceField::Host)),
+            label_style(modal.field == WorkspaceField::Host),
+        ),
+        Span::styled(
+            format!("◀ {} ▶", modal.selected_host_label()),
+            value_style(modal.field == WorkspaceField::Host),
+        ),
+    ]));
+    lines.push(Line::from(vec![
+        Span::styled(
             format!("{} Kind      ", field_marker(WorkspaceField::Kind)),
             label_style(modal.field == WorkspaceField::Kind),
         ),

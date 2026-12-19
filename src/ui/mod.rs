@@ -1285,6 +1285,87 @@ mod tests {
     }
 
     #[test]
+    fn new_workspace_modal_routes_creation_to_selected_host() {
+        use crate::state::{HostInfo, Modal as StateModal, WorkspaceField};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut state = sample_state();
+        state.hosts.push(HostInfo {
+            id: "node-1".to_owned(),
+            label: "t14".to_owned(),
+        });
+        state.open_new_workspace_modal();
+        // Default host is the current workspace's host (local here).
+        assert!(matches!(
+            &state.modal,
+            Some(StateModal::NewWorkspace(modal))
+                if modal.selected_host_id() == "local"
+        ));
+        render(&mut state, 120, 36);
+
+        // Tab backwards from Path lands on Kind, then Host; → picks t14.
+        input::handle_key(&mut state, KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+        input::handle_key(&mut state, KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+        assert!(matches!(
+            &state.modal,
+            Some(StateModal::NewWorkspace(modal)) if modal.field == WorkspaceField::Host
+        ));
+        input::handle_key(&mut state, KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert!(matches!(
+            &state.modal,
+            Some(StateModal::NewWorkspace(modal)) if modal.selected_host_id() == "node-1"
+        ));
+        // Paste while a toggle field is focused must not leak into Path.
+        let path_before = match &state.modal {
+            Some(StateModal::NewWorkspace(modal)) => modal.path.text().to_owned(),
+            _ => unreachable!(),
+        };
+        input::handle_paste(&mut state, "/evil");
+        assert!(matches!(
+            &state.modal,
+            Some(StateModal::NewWorkspace(modal)) if modal.path.text() == path_before
+        ));
+
+        if let Some(StateModal::NewWorkspace(modal)) = &mut state.modal {
+            modal.path.set_text("/tmp/remote-proj");
+        }
+        let actions = state.submit_new_workspace_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::RequestTo { host_id, method, params }]
+                if host_id == "node-1"
+                    && method == "workspace.create.request"
+                    && params["source"]["kind"] == "directory"
+                    && params["source"]["path"] == "/tmp/remote-proj"
+        ));
+
+        // The created workspace is tagged with the routed host on success.
+        state.on_rpc_result_for_host(
+            "workspace.create.request",
+            json!({
+                "workspace": {
+                    "id": "wks_remote_new",
+                    "projectId": "prj_9",
+                    "projectDisplayName": "remote-proj",
+                    "name": "remote-proj",
+                    "workspaceDirectory": "/tmp/remote-proj",
+                    "status": "done",
+                    "labels": []
+                },
+                "error": null
+            }),
+            "node-1",
+        );
+        let created = state
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.id == "wks_remote_new")
+            .expect("created remote workspace");
+        assert_eq!(created.host_id, "node-1");
+        assert_eq!(state.selected_workspace.as_deref(), Some("wks_remote_new"));
+    }
+
+    #[test]
     fn ctrl_enter_queues_running_agent_message() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 

@@ -552,6 +552,7 @@ impl WorktreeAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WorkspaceField {
+    Host,
     Kind,
     #[default]
     Path,
@@ -566,6 +567,9 @@ pub struct NewWorkspaceModal {
     pub kind: WorkspaceKind,
     pub action: WorktreeAction,
     pub field: WorkspaceField,
+    /// Hosts offered at open time (local first); the choice routes creation.
+    pub hosts: Vec<HostInfo>,
+    pub host_idx: usize,
     pub path: Composer,
     pub title: Composer,
     pub branch: Composer,
@@ -576,15 +580,40 @@ pub struct NewWorkspaceModal {
 }
 
 impl NewWorkspaceModal {
+    pub fn selected_host_id(&self) -> String {
+        self.hosts
+            .get(self.host_idx)
+            .map(|host| host.id.clone())
+            .unwrap_or_else(|| LOCAL_HOST_ID.to_owned())
+    }
+
+    pub fn selected_host_label(&self) -> String {
+        self.hosts
+            .get(self.host_idx)
+            .map(|host| host.label.clone())
+            .unwrap_or_else(|| "Local".to_owned())
+    }
+
+    pub fn cycle_host(&mut self, delta: isize) {
+        if self.hosts.is_empty() {
+            return;
+        }
+        let len = self.hosts.len() as isize;
+        self.host_idx = (self.host_idx as isize + delta).rem_euclid(len) as usize;
+        self.error = None;
+    }
+
     pub fn fields(&self) -> Vec<WorkspaceField> {
         match self.kind {
             WorkspaceKind::Directory => vec![
+                WorkspaceField::Host,
                 WorkspaceField::Kind,
                 WorkspaceField::Path,
                 WorkspaceField::Title,
             ],
             WorkspaceKind::Worktree => {
                 let mut fields = vec![
+                    WorkspaceField::Host,
                     WorkspaceField::Kind,
                     WorkspaceField::Path,
                     WorkspaceField::Action,
@@ -642,7 +671,7 @@ impl NewWorkspaceModal {
             WorkspaceField::Title => &mut self.title,
             WorkspaceField::Branch => &mut self.branch,
             WorkspaceField::BaseBranch => &mut self.base_branch,
-            WorkspaceField::Kind | WorkspaceField::Action => &mut self.path,
+            WorkspaceField::Host | WorkspaceField::Kind | WorkspaceField::Action => &mut self.path,
         }
     }
 }
@@ -3206,6 +3235,26 @@ impl AppState {
         if !path.is_empty() {
             modal.path.set_text(path);
         }
+        modal.hosts = self.hosts.clone();
+        if modal.hosts.is_empty() {
+            modal.hosts.push(HostInfo {
+                id: LOCAL_HOST_ID.to_owned(),
+                label: "Local".to_owned(),
+            });
+        }
+        // Default to the host owning the currently selected workspace.
+        let current_host = self
+            .selected_workspace
+            .as_deref()
+            .map(|workspace_id| self.host_for_workspace(workspace_id));
+        modal.host_idx = current_host
+            .and_then(|host_id| {
+                modal
+                    .hosts
+                    .iter()
+                    .position(|host| host.id == host_id)
+            })
+            .unwrap_or(0);
         self.modal = Some(Modal::NewWorkspace(modal));
         self.mode = InputMode::Normal;
         Vec::new()
@@ -3226,6 +3275,13 @@ impl AppState {
             };
             if let Some(Modal::NewWorkspace(modal)) = &mut self.modal {
                 modal.error = Some(message.to_owned());
+            }
+            return Vec::new();
+        }
+        let host_id = modal.selected_host_id();
+        if !self.hosts.iter().any(|host| host.id == host_id) {
+            if let Some(Modal::NewWorkspace(modal)) = &mut self.modal {
+                modal.error = Some("Selected host is not online".to_owned());
             }
             return Vec::new();
         }
@@ -3279,10 +3335,18 @@ impl AppState {
             modal.error = None;
         }
         self.status_message = "Creating workspace…".to_owned();
-        vec![Action::Request {
-            method: "workspace.create.request".to_owned(),
-            params,
-        }]
+        if host_id == LOCAL_HOST_ID {
+            vec![Action::Request {
+                method: "workspace.create.request".to_owned(),
+                params,
+            }]
+        } else {
+            vec![Action::RequestTo {
+                host_id,
+                method: "workspace.create.request".to_owned(),
+                params,
+            }]
+        }
     }
 
     pub fn open_new_agent_modal(&mut self) -> Vec<Action> {

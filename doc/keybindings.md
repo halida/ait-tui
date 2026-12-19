@@ -168,7 +168,7 @@
 
 ### 3.9 Modal — New Workspace（新建 Workspace）
 
-Normal 下按 `N` 打开。默认类型为 `Directory` 并预填当前 Workspace 目录（没有时预填当前 Agent 的 cwd），直接提交调用 `workspace.create.request`（`source = { kind: "directory", path }`，`title` 可选）。
+Normal 下按 `N` 打开。默认类型为 `Directory` 并预填当前 Workspace 目录（没有时预填当前 Agent 的 cwd），直接提交调用 `workspace.create.request`（`source = { kind: "directory", path }`，`title` 可选）。`Host` 字段在 `Kind` 之前，打开时含本机与全部在线主机、默认选中当前 Workspace 所属主机；提交时按所选主机路由（本机走直连，其余走 Hub session），所选主机已离线则报错不提交。远程主机的 Path 按其自身文件系统解释，需填该主机上的路径。
 
 切换到 `Worktree` 后：
 - `Action = Branch off`：`source = { kind: "worktree", cwd, action: "branch-off", branchName?, baseBranch? }`，`New branch` 留空由 daemon 生成分支名，`Base` 留空使用默认分支。
@@ -178,9 +178,9 @@ Normal 下按 `N` 打开。默认类型为 `Directory` 并预填当前 Workspace
 
 | 按键 | 动作 |
 |---|---|
-| `Tab` / `Shift+Tab`、`↑` / `↓` | 在 Kind / Path / Action / Branch / Base / Title 间切换焦点（跳过当前类型不适用字段） |
-| `←` / `→`、`Space`、`Enter` | 焦点在 Kind 或 Action 时切换选项 |
-| 文本编辑键 / 粘贴 | 编辑当前字段（`Composer::apply_edit_key`）；`Ctrl+A/E/U` 同样可用 |
+| `Tab` / `Shift+Tab`、`↑` / `↓` | 在 Host / Kind / Path / Action / Branch / Base / Title 间切换焦点（跳过当前类型不适用字段） |
+| `←` / `→`、`Space`、`Enter` | 焦点在 Host 时切换主机（`←` 上一个、其余下一个，循环）；在 Kind 或 Action 时切换选项 |
+| 文本编辑键 / 粘贴 | 编辑当前文本字段（`Composer::apply_edit_key`）；Host/Kind/Action 为切换字段不接收粘贴；`Ctrl+A/E/U` 同样可用 |
 | `Enter` | 文本字段上切到下一字段；最后一个字段上直接创建 |
 | `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 提交创建 |
 | `Esc` | 取消并关闭弹窗 |

@@ -317,6 +317,21 @@ fn handle_new_workspace_key(
         _ => return Vec::new(),
     };
     match field {
+        WorkspaceField::Host => match key.code {
+            KeyCode::Left => {
+                if let Some(Modal::NewWorkspace(modal)) = &mut state.modal {
+                    modal.cycle_host(-1);
+                }
+                Vec::new()
+            }
+            KeyCode::Right | KeyCode::Char(' ') | KeyCode::Enter => {
+                if let Some(Modal::NewWorkspace(modal)) = &mut state.modal {
+                    modal.cycle_host(1);
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        },
         WorkspaceField::Kind => match key.code {
             KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') | KeyCode::Enter => {
                 if let Some(Modal::NewWorkspace(modal)) = &mut state.modal {
@@ -476,7 +491,16 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
             }
         }
         Some(Modal::NewWorkspace(modal)) => {
-            if !modal.pending {
+            // Only text fields take pasted text; Host/Kind/Action are toggles.
+            if !modal.pending
+                && matches!(
+                    modal.field,
+                    WorkspaceField::Path
+                        | WorkspaceField::Title
+                        | WorkspaceField::Branch
+                        | WorkspaceField::BaseBranch
+                )
+            {
                 insert_paste_single_line(modal.active_composer_mut(), text);
                 modal.error = None;
             }
