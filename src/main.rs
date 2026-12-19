@@ -169,7 +169,9 @@ async fn tui_loop(
                     }
                 }
             }
-            _ = tick.tick() => {}
+            _ = tick.tick() => {
+                state.animation_tick = state.animation_tick.wrapping_add(1);
+            }
         }
     }
     Ok(())

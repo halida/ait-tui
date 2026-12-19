@@ -62,6 +62,12 @@ fn wrap_limited(text: &str, width: usize, max_lines: usize) -> Vec<String> {
     lines
 }
 
+const WORKING_SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+pub fn working_spinner(tick: u64) -> &'static str {
+    WORKING_SPINNER[(tick % WORKING_SPINNER.len() as u64) as usize]
+}
+
 fn role_header_line(
     selection_marker: &str,
     role: &str,
@@ -109,15 +115,22 @@ pub fn render_timeline(
     timeline: Option<&Timeline>,
     view: &mut TimelineView,
     focused: bool,
+    animation_tick: u64,
 ) -> Vec<(u16, usize, bool)> {
+    let title_style = Style::default()
+        .fg(Color::White)
+        .add_modifier(Modifier::BOLD);
     let title = match agent {
-        Some(agent) => format!(
-            " Agent: {} [{} · {}] ",
-            agent.display_title(),
-            agent.provider,
-            agent.status
-        ),
-        None => " Agent: (none) ".to_owned(),
+        Some(agent) => Line::from(Span::styled(
+            format!(
+                " Agent: {} [{} · {}] ",
+                agent.display_title(),
+                agent.provider,
+                agent.status
+            ),
+            title_style,
+        )),
+        None => Line::from(Span::styled(" Agent: (none) ", title_style)),
     };
     let entries: &[TimelineEntry] = timeline.map(|t| t.entries.as_slice()).unwrap_or(&[]);
     let border_style = if focused {
@@ -125,19 +138,15 @@ pub fn render_timeline(
     } else {
         Style::default().fg(Color::DarkGray)
     };
-    let mut block = Block::bordered()
-        .title(Span::styled(
-            title,
-            Style::default()
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
-        ))
-        .border_style(border_style);
+    let mut block = Block::bordered().title(title).border_style(border_style);
     if agent.is_some_and(|agent| agent.status == "running") {
         block = block.title_bottom(Line::from(Span::styled(
-            " x / Ctrl+C 停止运行中的 Agent ",
+            format!(
+                " {} 正在工作… · x / Ctrl+C 停止 ",
+                working_spinner(animation_tick)
+            ),
             Style::default()
-                .fg(Color::Yellow)
+                .fg(Color::Green)
                 .add_modifier(Modifier::BOLD),
         )));
     } else if agent.is_some_and(|agent| !matches!(agent.status.as_str(), "initializing"))

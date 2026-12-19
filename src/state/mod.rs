@@ -571,6 +571,7 @@ pub struct AppState {
     pub timeline_subscription_id: Option<String>,
     pub timeline_subscription_agent: Option<String>,
     pub layout: UiLayout,
+    pub animation_tick: u64,
     pub should_quit: bool,
 }
 
@@ -606,6 +607,7 @@ impl AppState {
             timeline_subscription_id: None,
             timeline_subscription_agent: None,
             layout: UiLayout::default(),
+            animation_tick: 0,
             should_quit: false,
         }
     }

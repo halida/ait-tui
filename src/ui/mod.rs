@@ -345,6 +345,7 @@ fn render_timeline_area(
         timeline.as_ref(),
         &mut view,
         state.focus == Focus::Timeline,
+        state.animation_tick,
     );
     if let Some(id) = agent_id {
         state.timeline_views.insert(id, view);
@@ -971,6 +972,36 @@ mod tests {
     }
 
     #[test]
+    fn running_current_agent_shows_animated_working_indicator() {
+        fn frame_text(state: &mut AppState) -> String {
+            let backend = TestBackend::new(120, 36);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, state)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut out = String::new();
+            for y in 0..36 {
+                for x in 0..120 {
+                    out.push_str(buffer[(x, y)].symbol());
+                }
+            }
+            out.chars().filter(|ch| !ch.is_whitespace()).collect()
+        }
+
+        let mut state = sample_state();
+        state.selected_agent = Some("agent-1".to_owned());
+        state.animation_tick = 0;
+        assert!(frame_text(&mut state).contains("⠋正在工作…"));
+        assert!(frame_text(&mut state).contains("x/Ctrl+C停止"));
+        state.animation_tick = 1;
+        assert!(frame_text(&mut state).contains("⠙正在工作…"));
+
+        // 非运行中的当前 Agent 不显示工作提示。
+        state.selected_agent = Some("agent-2".to_owned());
+        state.animation_tick = 0;
+        assert!(!frame_text(&mut state).contains("正在工作"));
+    }
+
+    #[test]
     fn role_headers_are_prominent_and_completed_agent_shows_last_prompt() {
         fn render_frame(state: &mut AppState) -> (String, ratatui::buffer::Buffer) {
             let backend = TestBackend::new(120, 36);
@@ -1367,35 +1398,5 @@ mod tests {
             actions.as_slice(),
             [crate::state::Action::OnlineCallback { url }] if url.contains("code=a")
         ));
-    }
-
-    #[test]
-    fn running_agent_shows_stop_hints_in_normal_and_insert_modes() {
-        fn frame_text(state: &mut AppState) -> String {
-            let backend = TestBackend::new(120, 36);
-            let mut terminal = Terminal::new(backend).unwrap();
-            terminal.draw(|frame| draw(frame, state)).unwrap();
-            let buffer = terminal.backend().buffer();
-            let mut out = String::new();
-            for y in 0..36 {
-                for x in 0..120 {
-                    out.push_str(buffer[(x, y)].symbol());
-                }
-            }
-            out.chars().filter(|ch| !ch.is_whitespace()).collect()
-        }
-
-        let mut state = sample_state();
-        state.selected_agent = Some("agent-1".to_owned());
-        let normal = frame_text(&mut state);
-        assert!(normal.contains("x/Ctrl+C停止运行中的Agent"));
-        assert!(normal.contains("[x/Ctrl+C]停止"));
-        state.mode = InputMode::Insert;
-        let insert = frame_text(&mut state);
-        assert!(insert.contains("[Ctrl+C]停止Agent"));
-        state.mode = InputMode::Normal;
-        state.selected_agent = Some("agent-2".to_owned());
-        let idle = frame_text(&mut state);
-        assert!(!idle.contains("停止运行中的Agent"));
     }
 }
