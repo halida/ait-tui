@@ -249,15 +249,22 @@ async fn dispatch_action(action: Action, client: &client::ClientHandle) -> bool 
                 .await;
             false
         }
-        Action::FetchTimeline { agent_id } => {
+        Action::FetchTimeline {
+            agent_id,
+            allow_cached,
+        } => {
+            let mut params = serde_json::json!({
+                "agentId": agent_id,
+                "direction": "tail",
+                "limit": 200,
+            });
+            if allow_cached {
+                params["allowCached"] = serde_json::Value::Bool(true);
+            }
             let _ = client
                 .send(ClientCommand::Request {
                     method: "agent.timeline.get.request".to_owned(),
-                    params: serde_json::json!({
-                        "agentId": agent_id,
-                        "direction": "tail",
-                        "limit": 200,
-                    }),
+                    params,
                 })
                 .await;
             false

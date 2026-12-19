@@ -592,6 +592,7 @@ pub struct TimelinePage {
     pub gap: bool,
     pub has_older: bool,
     pub has_newer: bool,
+    pub history_needs_refresh: Option<bool>,
     pub entries: Vec<TimelineEntry>,
 }
 
@@ -614,6 +615,7 @@ impl TimelinePage {
             gap: val_bool(value, "gap"),
             has_older: val_bool(value, "hasOlder"),
             has_newer: val_bool(value, "hasNewer"),
+            history_needs_refresh: value.get("historyNeedsRefresh").and_then(Value::as_bool),
             entries,
         }
     }
@@ -936,6 +938,7 @@ mod tests {
     fn timeline_and_live_event_parsing() {
         let page = TimelinePage::from_value(&json!({
             "agentId": "a1", "epoch": "e1", "reset": false, "hasOlder": true,
+            "historyNeedsRefresh": true,
             "entries": [
                 {"provider": "codex", "timestamp": "t", "seqStart": 3, "seqEnd": 4,
                  "item": {"type": "permission...", "text": "ignored"}},
@@ -944,6 +947,7 @@ mod tests {
             ]
         }));
         assert_eq!(page.agent_id, "a1");
+        assert_eq!(page.history_needs_refresh, Some(true));
         assert_eq!(page.entries.len(), 2);
         assert_eq!(page.entries[1].item_type(), "assistant_message");
 

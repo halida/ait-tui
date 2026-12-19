@@ -53,6 +53,7 @@ pub enum Action {
     },
     FetchTimeline {
         agent_id: String,
+        allow_cached: bool,
     },
     SubscribeTimeline {
         agent_id: String,
@@ -496,6 +497,7 @@ pub struct AppState {
     pub timelines: HashMap<String, Timeline>,
     pub timeline_views: HashMap<String, TimelineView>,
     pub provider_models_cache: HashMap<String, Vec<ModelInfo>>,
+    pub server_features: Vec<String>,
     pub modal: Option<Modal>,
     pub status_message: String,
     pub workspace_subscription_id: Option<String>,
@@ -525,6 +527,7 @@ impl AppState {
             timelines: HashMap::new(),
             timeline_views: HashMap::new(),
             provider_models_cache: HashMap::new(),
+            server_features: Vec::new(),
             modal: None,
             status_message: "Connecting…".to_owned(),
             workspace_subscription_id: None,
@@ -533,6 +536,19 @@ impl AppState {
             timeline_subscription_agent: None,
             layout: UiLayout::default(),
             should_quit: false,
+        }
+    }
+
+    pub fn supports_cached_timeline(&self) -> bool {
+        self.server_features
+            .iter()
+            .any(|feature| feature == "agent-timeline-cached-reads-v1")
+    }
+
+    fn fetch_timeline_action(&self, agent_id: String) -> Action {
+        Action::FetchTimeline {
+            agent_id,
+            allow_cached: self.supports_cached_timeline(),
         }
     }
 
@@ -951,6 +967,17 @@ impl AppState {
                 negotiated_capabilities,
             } => {
                 self.url = url;
+                self.server_features = server_info
+                    .get("features")
+                    .and_then(Value::as_array)
+                    .map(|features| {
+                        features
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let version = server_info
                     .get("version")
                     .and_then(Value::as_str)
@@ -983,9 +1010,7 @@ impl AppState {
                     },
                 ];
                 if let Some(agent_id) = self.selected_agent.clone() {
-                    actions.push(Action::FetchTimeline {
-                        agent_id: agent_id.clone(),
-                    });
+                    actions.push(self.fetch_timeline_action(agent_id.clone()));
                     actions.push(Action::SubscribeTimeline { agent_id });
                 }
                 actions
@@ -1072,6 +1097,7 @@ impl AppState {
                 if agent_id.is_empty() {
                     return Vec::new();
                 }
+                let needs_refresh = page.history_needs_refresh == Some(true);
                 if let Some(agent) = page.agent.clone() {
                     self.upsert_agent(agent);
                 }
@@ -1093,7 +1119,14 @@ impl AppState {
                 } else if view.selected_entry.is_none_or(|selected| selected >= len) {
                     view.selected_entry = Some(len - 1);
                 }
-                Vec::new()
+                let mut actions = Vec::new();
+                if needs_refresh {
+                    actions.push(Action::FetchTimeline {
+                        agent_id,
+                        allow_cached: false,
+                    });
+                }
+                actions
             }
             "agent.timeline.set_subscription.request" => {
                 if let Some(id) = result.get("subscriptionId").and_then(Value::as_str) {
@@ -1311,7 +1344,7 @@ impl AppState {
                             view.selected_entry = Some(len - 1);
                         }
                         if reset && self.selected_agent.as_deref() == Some(agent_id.as_str()) {
-                            actions.push(Action::FetchTimeline { agent_id });
+                            actions.push(self.fetch_timeline_action(agent_id));
                         }
                     }
                     LiveEvent::Replacement { agent_id, epoch } => {
@@ -1320,7 +1353,7 @@ impl AppState {
                         let view = self.view_mut(&agent_id);
                         view.selected_entry = None;
                         if self.selected_agent.as_deref() == Some(agent_id.as_str()) {
-                            actions.push(Action::FetchTimeline { agent_id });
+                            actions.push(self.fetch_timeline_action(agent_id));
                         }
                     }
                     LiveEvent::PermissionRequested { agent_id, request } => {
@@ -1457,9 +1490,7 @@ impl AppState {
             actions.push(Action::ReleaseSubscription(old));
         }
         self.timeline_subscription_agent = None;
-        actions.push(Action::FetchTimeline {
-            agent_id: agent_id.clone(),
-        });
+        actions.push(self.fetch_timeline_action(agent_id.clone()));
         actions.push(Action::SubscribeTimeline { agent_id });
         actions
     }
@@ -1534,9 +1565,7 @@ impl AppState {
             params: json!({ "scope": "active", "subscribe": {} }),
         });
         if let Some(agent_id) = self.selected_agent.clone() {
-            actions.push(Action::FetchTimeline {
-                agent_id: agent_id.clone(),
-            });
+            actions.push(self.fetch_timeline_action(agent_id.clone()));
             actions.push(Action::SubscribeTimeline { agent_id });
         }
         self.status_message = "Refreshed".to_owned();
@@ -1929,11 +1958,9 @@ mod tests {
                 }]
             }),
         );
-        assert!(
-            actions
-                .iter()
-                .any(|a| matches!(a, Action::FetchTimeline { agent_id } if agent_id == "a1"))
-        );
+        assert!(actions.iter().any(
+            |a| matches!(a, Action::FetchTimeline { agent_id, allow_cached } if agent_id == "a1" && !allow_cached)
+        ));
 
         let actions = state.on_event(
             "agent_stream",
@@ -1960,5 +1987,68 @@ mod tests {
         );
         assert_eq!(state.total_pending_permissions(), 0);
         assert!(state.current_permission().is_none());
+    }
+
+    #[test]
+    fn cached_timeline_page_is_shown_then_revalidated() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_client_event(ClientEvent::Connected {
+            url: "ws://test/v1/ws".to_owned(),
+            server_info: json!({
+                "version": "0.3.21",
+                "features": ["agent-timeline-cached-reads-v1"]
+            }),
+            connection_id: "conn-1".to_owned(),
+            negotiated_capabilities: Vec::new(),
+        });
+        assert!(state.supports_cached_timeline());
+
+        let actions = state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [{
+                    "agent": {"id": "a1", "provider": "opencode", "status": "idle",
+                              "title": "cached", "pendingPermissions": []}
+                }]
+            }),
+        );
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::FetchTimeline { agent_id, allow_cached: true } if agent_id == "a1"
+        )));
+
+        let actions = state.on_rpc_result(
+            "agent.timeline.get.request",
+            json!({
+                "agentId": "a1",
+                "epoch": "e1",
+                "historyNeedsRefresh": true,
+                "entries": [{
+                    "provider": "opencode", "timestamp": "t1",
+                    "seqStart": 1, "seqEnd": 1,
+                    "item": {"type": "user_message", "text": "history"}
+                }]
+            }),
+        );
+        assert_eq!(state.current_timeline().unwrap().entries.len(), 1);
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::FetchTimeline { agent_id, allow_cached: false }] if agent_id == "a1"
+        ));
+
+        let actions = state.on_rpc_result(
+            "agent.timeline.get.request",
+            json!({
+                "agentId": "a1",
+                "epoch": "e1",
+                "entries": [{
+                    "provider": "opencode", "timestamp": "t1",
+                    "seqStart": 1, "seqEnd": 1,
+                    "item": {"type": "user_message", "text": "history"}
+                }]
+            }),
+        );
+        assert!(actions.is_empty());
+        assert_eq!(state.current_timeline().unwrap().entries.len(), 1);
     }
 }
