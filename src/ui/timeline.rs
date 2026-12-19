@@ -83,7 +83,7 @@ pub fn render_timeline(
     } else {
         Style::default().fg(Color::DarkGray)
     };
-    let block = Block::bordered()
+    let mut block = Block::bordered()
         .title(Span::styled(
             title,
             Style::default()
@@ -91,6 +91,14 @@ pub fn render_timeline(
                 .add_modifier(Modifier::BOLD),
         ))
         .border_style(border_style);
+    if agent.is_some_and(|agent| agent.status == "running") {
+        block = block.title_bottom(Line::from(Span::styled(
+            " x / Ctrl+C 停止运行中的 Agent ",
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        )));
+    }
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height < 1 {

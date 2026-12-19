@@ -1617,7 +1617,18 @@ impl AppState {
                 Vec::new()
             }
             "agent.cancel.request" => {
-                self.status_message = "Cancel requested".to_owned();
+                let mut still_running = true;
+                if let Some(agent) = result.get("agent").and_then(AgentSnapshot::from_value) {
+                    still_running = matches!(agent.status.as_str(), "running" | "initializing");
+                    self.upsert_agent(agent);
+                }
+                if let Some(error) = result.get("error").and_then(Value::as_str) {
+                    self.status_message = format!("Cancel failed: {error}");
+                } else if still_running {
+                    self.status_message = "Cancel requested".to_owned();
+                } else {
+                    self.status_message = "Agent stopped".to_owned();
+                }
                 Vec::new()
             }
             "agent.archive.request" => {
@@ -2942,5 +2953,47 @@ mod tests {
             actions.as_slice(),
             [Action::OnlineCallback { url }] if url.contains("code=abc")
         ));
+    }
+
+    #[test]
+    fn cancel_current_stops_running_agent_and_applies_response() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.agents.push(
+            AgentSnapshot::from_value(&json!({
+                "id": "a1",
+                "provider": "opencode",
+                "status": "running",
+                "title": "working",
+                "pendingPermissions": []
+            }))
+            .unwrap(),
+        );
+        state.selected_agent = Some("a1".to_owned());
+
+        let actions = state.cancel_current();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::CancelAgent { agent_id }] if agent_id == "a1"
+        ));
+        assert_eq!(state.status_message, "Cancelling agent…");
+
+        state.on_rpc_result(
+            "agent.cancel.request",
+            json!({
+                "agentId": "a1",
+                "error": null,
+                "agent": {
+                    "id": "a1",
+                    "provider": "opencode",
+                    "status": "idle",
+                    "title": "working",
+                    "pendingPermissions": []
+                }
+            }),
+        );
+        assert_eq!(state.current_agent().unwrap().status, "idle");
+        assert_eq!(state.status_message, "Agent stopped");
+        assert!(state.cancel_current().is_empty());
+        assert_eq!(state.status_message, "Agent is idle; nothing to cancel");
     }
 }

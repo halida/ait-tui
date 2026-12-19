@@ -447,8 +447,19 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
 }
 
 fn render_status(frame: &mut Frame, area: Rect, state: &AppState) {
-    let hints =
-        " [i]输入 [j/k]工作区 [H/L]切Tab [s]分组 [n]新建 [x]取消 [b]侧栏 [r]刷新 [?]帮助 [q]退出 ";
+    let running = state.current_agent_running();
+    let hints = match state.mode {
+        InputMode::Insert if running => {
+            " [Enter]发送 [Shift+Enter]换行 [Esc]导航 [Ctrl+C]停止Agent [Ctrl+Q]退出 "
+        }
+        InputMode::Insert => " [Enter]发送 [Shift+Enter]换行 [Esc]导航 [Ctrl+Q]退出 ",
+        InputMode::Normal if running => {
+            " [i]输入 [j/k]工作区 [H/L]切Tab [s]分组 [n]新建 [x/Ctrl+C]停止 [b]侧栏 [r]刷新 [?]帮助 [q]退出 "
+        }
+        InputMode::Normal => {
+            " [i]输入 [j/k]工作区 [H/L]切Tab [s]分组 [n]新建 [x]取消/停止 [b]侧栏 [r]刷新 [?]帮助 [q]退出 "
+        }
+    };
     let mode = match state.mode {
         InputMode::Normal => state.focus_label(),
         InputMode::Insert => "INSERT",
@@ -1316,5 +1327,35 @@ mod tests {
             actions.as_slice(),
             [crate::state::Action::OnlineCallback { url }] if url.contains("code=a")
         ));
+    }
+
+    #[test]
+    fn running_agent_shows_stop_hints_in_normal_and_insert_modes() {
+        fn frame_text(state: &mut AppState) -> String {
+            let backend = TestBackend::new(120, 36);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, state)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut out = String::new();
+            for y in 0..36 {
+                for x in 0..120 {
+                    out.push_str(buffer[(x, y)].symbol());
+                }
+            }
+            out.chars().filter(|ch| !ch.is_whitespace()).collect()
+        }
+
+        let mut state = sample_state();
+        state.selected_agent = Some("agent-1".to_owned());
+        let normal = frame_text(&mut state);
+        assert!(normal.contains("x/Ctrl+C停止运行中的Agent"));
+        assert!(normal.contains("[x/Ctrl+C]停止"));
+        state.mode = InputMode::Insert;
+        let insert = frame_text(&mut state);
+        assert!(insert.contains("[Ctrl+C]停止Agent"));
+        state.mode = InputMode::Normal;
+        state.selected_agent = Some("agent-2".to_owned());
+        let idle = frame_text(&mut state);
+        assert!(!idle.contains("停止运行中的Agent"));
     }
 }
