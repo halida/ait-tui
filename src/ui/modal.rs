@@ -32,7 +32,10 @@ fn centered_rect(area: Rect, max_width: u16, max_height: u16) -> Rect {
     }
 }
 
-pub fn render_modal(frame: &mut Frame, area: Rect, state: &AppState) -> Option<ModalLayout> {
+pub fn render_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> Option<ModalLayout> {
+    if matches!(state.modal, Some(Modal::Usage(_))) {
+        return Some(crate::ui::usage::render_usage(frame, area, state));
+    }
     let modal = state.modal.as_ref()?;
     match modal {
         Modal::Help => Some(render_help(frame, area)),
@@ -40,6 +43,7 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &AppState) -> Option<M
         Modal::NewWorkspace(modal) => Some(render_new_workspace(frame, area, modal)),
         Modal::Picker(modal) => Some(render_picker(frame, area, modal)),
         Modal::Online(modal) => Some(render_online(frame, area, modal, state)),
+        Modal::Usage(_) => None,
         Modal::RenameAgent(modal) => Some(render_rename(frame, area, modal)),
     }
 }
@@ -773,7 +777,7 @@ fn help_right_rows() -> Vec<HelpRow> {
         HelpRow::Entry("Ctrl+Enter", "暂存消息到下一轮"),
         HelpRow::Entry("Esc / Ctrl+A/E/U", "返回 / 行首行尾 / 清空"),
         HelpRow::Section("全局（任意位置）"),
-        HelpRow::Entry("o", "打开在线服务（登录/账号）"),
+        HelpRow::Entry("o / u", "在线服务 / 用量额度"),
         HelpRow::Entry("N", "新建 Workspace"),
         HelpRow::Entry("Ctrl+Q / Ctrl+C", "退出 / 取消运行"),
         HelpRow::Entry("?", "打开/关闭帮助"),

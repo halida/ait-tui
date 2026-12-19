@@ -23,6 +23,8 @@ pub const CAPABILITIES: &[&str] = &[
     "agent.timeline.set_subscription.request",
     "provider.available.list.request",
     "provider.models.list.request",
+    "provider.usage.list.request",
+    "provider.usage.ledger.request",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -3,6 +3,7 @@ mod config;
 mod online;
 mod state;
 mod ui;
+mod usage;
 
 use std::io::Write;
 use std::time::Duration;

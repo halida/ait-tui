@@ -16,6 +16,9 @@ use crate::online::{
     normalize as normalize_center,
 };
 use crate::ui::composer::Composer;
+use crate::usage::{
+    self, UsageDisplayAs, UsageLedgerSummary, UsageListResult, UsageRange,
+};
 
 use self::timeline::Timeline;
 
@@ -457,6 +460,24 @@ pub struct OnlineModal {
 }
 
 #[derive(Debug, Clone, Default)]
+pub struct UsageModal {
+    pub supports_list: bool,
+    pub supports_ledger: bool,
+    pub list: Option<UsageListResult>,
+    pub list_loading: bool,
+    pub list_refreshing: bool,
+    pub list_error: Option<String>,
+    pub range: UsageRange,
+    pub ledger: Option<UsageLedgerSummary>,
+    pub ledger_loading: bool,
+    pub ledger_error: Option<String>,
+    pub ledger_inflight: Option<UsageRange>,
+    pub ledger_from: Option<i64>,
+    pub display_as: UsageDisplayAs,
+    pub scroll: u16,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct RenameAgentModal {
     pub agent_id: String,
     pub name: Composer,
@@ -600,6 +621,7 @@ pub enum Modal {
     NewWorkspace(NewWorkspaceModal),
     Picker(PickerModal),
     Online(OnlineModal),
+    Usage(UsageModal),
     RenameAgent(RenameAgentModal),
 }
 
@@ -695,6 +717,7 @@ pub struct AppState {
     /// 用户手动调整后的 Tab 顺序，按 Workspace 记录 Agent id。
     pub workspace_tab_order: HashMap<String, Vec<String>>,
     pub server_features: Vec<String>,
+    pub server_capabilities: Vec<String>,
     pub online: OnlineSnapshot,
     pub online_active: bool,
     pub online_saved: crate::online::SavedEntry,
@@ -731,6 +754,7 @@ impl AppState {
             last_agent_selection: None,
             workspace_tab_order: HashMap::new(),
             server_features: Vec::new(),
+            server_capabilities: Vec::new(),
             online: OnlineSnapshot::default(),
             online_active: false,
             online_saved: crate::online::SavedEntry::default(),
@@ -750,6 +774,160 @@ impl AppState {
         self.server_features
             .iter()
             .any(|feature| feature == "agent-timeline-cached-reads-v1")
+    }
+
+    pub fn supports_method(&self, method: &str) -> bool {
+        self.server_capabilities.iter().any(|item| item == method)
+    }
+
+    pub fn supports_usage_list(&self) -> bool {
+        self.supports_method(usage::USAGE_LIST_METHOD)
+    }
+
+    pub fn supports_usage_ledger(&self) -> bool {
+        self.supports_method(usage::USAGE_LEDGER_METHOD)
+    }
+
+    pub fn open_usage_modal(&mut self) -> Vec<Action> {
+        if matches!(self.modal, Some(Modal::Usage(_))) {
+            return Vec::new();
+        }
+        let supports_list = self.supports_usage_list();
+        let supports_ledger = supports_list && self.supports_usage_ledger();
+        let modal = UsageModal {
+            supports_list,
+            supports_ledger,
+            list_loading: supports_list,
+            ledger_loading: supports_ledger,
+            ..Default::default()
+        };
+        self.modal = Some(Modal::Usage(modal));
+        let mut actions = Vec::new();
+        if supports_list {
+            actions.push(Action::Request {
+                method: usage::USAGE_LIST_METHOD.to_owned(),
+                params: json!({}),
+            });
+            if supports_ledger {
+                actions.extend(self.request_usage_ledger_action());
+            }
+        }
+        actions
+    }
+
+    pub fn refresh_usage_modal(&mut self) -> Vec<Action> {
+        let (supported, ledger_available) = match &self.modal {
+            Some(Modal::Usage(modal)) => (
+                modal.supports_list,
+                modal.supports_ledger && modal.ledger_inflight.is_none(),
+            ),
+            _ => return Vec::new(),
+        };
+        if !supported {
+            return Vec::new();
+        }
+        if let Some(Modal::Usage(modal)) = &mut self.modal {
+            modal.list_refreshing = true;
+            modal.list_error = None;
+        }
+        let mut actions = vec![Action::Request {
+            method: usage::USAGE_LIST_METHOD.to_owned(),
+            params: json!({ "forceRefresh": true }),
+        }];
+        if ledger_available {
+            actions.extend(self.request_usage_ledger_action());
+        }
+        actions
+    }
+
+    pub fn set_usage_range(&mut self, range: UsageRange) -> Vec<Action> {
+        let should_request = match &mut self.modal {
+            Some(Modal::Usage(modal)) => {
+                if modal.range == range {
+                    return Vec::new();
+                }
+                modal.range = range;
+                modal.ledger = None;
+                modal.ledger_error = None;
+                modal.scroll = 0;
+                if !modal.supports_ledger {
+                    return Vec::new();
+                }
+                if modal.ledger_inflight.is_some() {
+                    modal.ledger_loading = true;
+                    return Vec::new();
+                }
+                modal.ledger_loading = true;
+                true
+            }
+            _ => return Vec::new(),
+        };
+        if should_request {
+            self.request_usage_ledger_action().into_iter().collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn cycle_usage_range(&mut self, forward: bool) -> Vec<Action> {
+        let Some(Modal::Usage(modal)) = &self.modal else {
+            return Vec::new();
+        };
+        let range = if forward {
+            modal.range.next()
+        } else {
+            modal.range.previous()
+        };
+        self.set_usage_range(range)
+    }
+
+    pub fn toggle_usage_display(&mut self) {
+        if let Some(Modal::Usage(modal)) = &mut self.modal {
+            modal.display_as = modal.display_as.toggled();
+        }
+    }
+
+    pub fn scroll_usage(&mut self, delta: isize) {
+        if let Some(Modal::Usage(modal)) = &mut self.modal {
+            modal.scroll = if delta < 0 {
+                modal.scroll.saturating_sub(delta.unsigned_abs().min(u16::MAX as usize) as u16)
+            } else {
+                modal
+                    .scroll
+                    .saturating_add(delta.min(u16::MAX as isize) as u16)
+            };
+        }
+    }
+
+    pub fn usage_scroll_home(&mut self) {
+        if let Some(Modal::Usage(modal)) = &mut self.modal {
+            modal.scroll = 0;
+        }
+    }
+
+    pub fn usage_scroll_end(&mut self) {
+        if let Some(Modal::Usage(modal)) = &mut self.modal {
+            modal.scroll = u16::MAX;
+        }
+    }
+
+    fn request_usage_ledger_action(&mut self) -> Option<Action> {
+        let range = match &mut self.modal {
+            Some(Modal::Usage(modal)) if modal.supports_ledger => modal.range,
+            _ => return None,
+        };
+        let now = chrono::Utc::now().timestamp_millis();
+        let from = now - range.duration_ms();
+        if let Some(Modal::Usage(modal)) = &mut self.modal {
+            modal.ledger_loading = true;
+            modal.ledger_error = None;
+            modal.ledger_inflight = Some(range);
+            modal.ledger_from = Some(from);
+        }
+        Some(Action::Request {
+            method: usage::USAGE_LEDGER_METHOD.to_owned(),
+            params: usage::ledger_params(range, now),
+        })
     }
 
     fn fetch_timeline_action(&self, agent_id: String) -> Action {
@@ -1429,6 +1607,22 @@ impl AppState {
                             .collect()
                     })
                     .unwrap_or_default();
+                let implemented = server_info
+                    .get("implemented_capabilities")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                self.server_capabilities = if implemented.is_empty() {
+                    negotiated_capabilities.clone()
+                } else {
+                    implemented
+                };
                 let version = server_info
                     .get("version")
                     .and_then(Value::as_str)
@@ -1474,6 +1668,7 @@ impl AppState {
                 self.agent_subscription_id = None;
                 self.timeline_subscription_id = None;
                 self.timeline_subscription_agent = None;
+                self.server_capabilities.clear();
                 self.status_message = format!("Disconnected: {reason}");
                 Vec::new()
             }
@@ -1509,8 +1704,32 @@ impl AppState {
                     modal.error = Some(text.clone());
                     modal.idempotency_key = uuid::Uuid::new_v4().to_string();
                 }
+                let mut actions = Vec::new();
+                if method == usage::USAGE_LIST_METHOD
+                    && let Some(Modal::Usage(modal)) = &mut self.modal
+                {
+                    modal.list_loading = false;
+                    modal.list_refreshing = false;
+                    modal.list_error = Some(text.clone());
+                }
+                let mut rerequest_ledger = false;
+                if method == usage::USAGE_LEDGER_METHOD
+                    && let Some(Modal::Usage(modal)) = &mut self.modal
+                {
+                    let inflight = modal.ledger_inflight.take();
+                    modal.ledger_from = None;
+                    if inflight.is_some() && inflight != Some(modal.range) {
+                        rerequest_ledger = true;
+                    } else {
+                        modal.ledger_loading = false;
+                        modal.ledger_error = Some(text.clone());
+                    }
+                }
+                if rerequest_ledger {
+                    actions.extend(self.request_usage_ledger_action());
+                }
                 self.status_message = text;
-                Vec::new()
+                actions
             }
             ClientEvent::Event { method, params } => self.on_event(&method, &params),
         }
@@ -1846,6 +2065,36 @@ impl AppState {
                     self.remove_permission(&agent_id, &request_id);
                 }
                 self.status_message = "Permission resolved".to_owned();
+                Vec::new()
+            }
+            usage::USAGE_LIST_METHOD => {
+                if let Some(Modal::Usage(modal)) = &mut self.modal {
+                    modal.list = Some(UsageListResult::from_value(&result));
+                    modal.list_loading = false;
+                    modal.list_refreshing = false;
+                    modal.list_error = None;
+                }
+                Vec::new()
+            }
+            usage::USAGE_LEDGER_METHOD => {
+                let parsed = UsageLedgerSummary::from_value(&result, 0);
+                let mut rerequest = false;
+                if let Some(Modal::Usage(modal)) = &mut self.modal {
+                    let inflight = modal.ledger_inflight.take();
+                    let from = modal.ledger_from.take().unwrap_or(0);
+                    if inflight == Some(modal.range) {
+                        let mut summary = parsed;
+                        summary.from = from;
+                        modal.ledger = Some(summary);
+                        modal.ledger_loading = false;
+                        modal.ledger_error = None;
+                    } else if modal.supports_ledger {
+                        rerequest = true;
+                    }
+                }
+                if rerequest {
+                    return self.request_usage_ledger_action().into_iter().collect();
+                }
                 Vec::new()
             }
             _ => Vec::new(),
@@ -3309,4 +3558,127 @@ mod tests {
         assert_eq!(state.status_message, "Agent is idle; nothing to cancel");
     }
 
+    #[test]
+    fn usage_modal_requests_quota_and_ledger_and_handles_results() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_client_event(ClientEvent::Connected {
+            url: "ws://test/v1/ws".to_owned(),
+            server_info: json!({
+                "version": "0.3.21",
+                "features": [],
+                "implemented_capabilities": [
+                    "provider.usage.list.request",
+                    "provider.usage.ledger.request"
+                ]
+            }),
+            connection_id: "conn-1".to_owned(),
+            negotiated_capabilities: vec![],
+        });
+        assert!(state.supports_usage_list());
+        assert!(state.supports_usage_ledger());
+
+        let actions = state.open_usage_modal();
+        assert_eq!(actions.len(), 2);
+        assert!(matches!(
+            &actions[0],
+            Action::Request { method, params }
+                if method == "provider.usage.list.request" && params == &json!({})
+        ));
+        assert!(matches!(
+            &actions[1],
+            Action::Request { method, params }
+                if method == "provider.usage.ledger.request"
+                    && params["groupBy"] == json!(["provider", "model", "day"])
+                    && params["from"].as_i64().unwrap() < params["to"].as_i64().unwrap()
+        ));
+
+        state.on_rpc_result(
+            "provider.usage.list.request",
+            json!({
+                "fetchedAt": "2026-12-19T11:34:42Z",
+                "providers": [{
+                    "providerId": "minimax-code",
+                    "displayName": "MiniMax Code",
+                    "status": "available",
+                    "planLabel": "Go",
+                    "windows": [{
+                        "id": "five_hour", "label": "5 hours", "shortLabel": "5h",
+                        "usedPct": 27.7
+                    }]
+                }, {
+                    "providerId": "hidden",
+                    "displayName": "Hidden",
+                    "status": "unavailable"
+                }]
+            }),
+        );
+        let Some(Modal::Usage(modal)) = &state.modal else {
+            panic!("usage modal closed");
+        };
+        assert!(!modal.list_loading);
+        assert_eq!(modal.list.as_ref().unwrap().reports.len(), 1);
+
+        // Switching range while the default request is still in flight is deferred: no second
+        // request goes out until the in-flight one is answered.
+        let deferred = state.set_usage_range(UsageRange::Hours24);
+        assert!(deferred.is_empty());
+        // The in-flight request for the previous range is answered first: its result is dropped
+        // and a fresh request for the newly selected range is issued.
+        let refetch = state.on_rpc_result(
+            "provider.usage.ledger.request",
+            json!({
+                "rows": [{
+                    "key": {"provider": "codex", "model": "gpt-5", "day": "2026-12-18"},
+                    "calls": 1, "requests": 1, "inputTokens": 10, "outputTokens": 5
+                }],
+                "since": 1_700_000_000_000i64
+            }),
+        );
+        assert!(matches!(
+            refetch.as_slice(),
+            [Action::Request { method, params }]
+                if method == "provider.usage.ledger.request"
+                    && params["to"].as_i64().unwrap() - params["from"].as_i64().unwrap()
+                        == UsageRange::Hours24.duration_ms()
+        ));
+        state.on_rpc_result(
+            "provider.usage.ledger.request",
+            json!({
+                "rows": [{
+                    "key": {"provider": "codex", "model": "gpt-5", "day": "2026-12-18"},
+                    "calls": 1, "requests": 1, "inputTokens": 10, "outputTokens": 5
+                }],
+                "since": 1_700_000_000_000i64
+            }),
+        );
+        let Some(Modal::Usage(modal)) = &state.modal else {
+            panic!("usage modal closed");
+        };
+        assert!(!modal.ledger_loading);
+        let history = modal.ledger.as_ref().unwrap().history();
+        assert_eq!(history.totals.total_tokens(), 15);
+        assert_eq!(history.by_model.len(), 1);
+    }
+
+    #[test]
+    fn usage_modal_requires_host_usage_capability() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_client_event(ClientEvent::Connected {
+            url: "ws://test/v1/ws".to_owned(),
+            server_info: json!({
+                "version": "0.3.21",
+                "features": [],
+                "implemented_capabilities": ["workspace.list.request"]
+            }),
+            connection_id: "conn-1".to_owned(),
+            negotiated_capabilities: vec![],
+        });
+        assert!(state.open_usage_modal().is_empty());
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Usage(modal)) if !modal.supports_list
+        ));
+        assert!(state.refresh_usage_modal().is_empty());
+        assert!(state.set_usage_range(UsageRange::Days30).is_empty());
+    }
 }

@@ -74,6 +74,7 @@
 | `p` | 跳到下一个有待审批的 Agent |
 | `r` | 刷新列表与当前 Timeline |
 | `o` | 打开在线服务弹窗（浏览器登录 / 账号与在线主机 / 退出登录） |
+| `u` | 打开 Usage 弹窗（额度窗口 / 余额 / Token 用量历史） |
 | `s` | 切换侧边栏分组（Status / Project） |
 | `m` / `t` / `M` | 打开当前 Agent 的 Model / Thinking / Mode 选择器 |
 | `h` / `l`（`H` / `L` 亦兼容） | 在当前 Workspace 的 Agent Tabs 间左/右切换 |
@@ -182,11 +183,29 @@ Normal 下按 `N` 打开。默认类型为 `Directory` 并预填当前 Workspace
 | `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 提交创建 |
 | `Esc` | 取消并关闭弹窗 |
 
+### 3.10 Modal — Usage（用量额度与历史）
+
+Normal 下按 `u` 打开。打开时分别调用 `provider.usage.list.request`（各 provider 的额度窗口 / 余额 / 明细）和 `provider.usage.ledger.request`（Token 历史，`groupBy: ["provider", "model", "day"]`，默认 7 天）；两者都要求握手 `implemented_capabilities`（或协商 capabilities）里声明对应方法，缺失时不发请求，弹窗内显示不可用提示。`unavailable` 的报告会被隐藏；`error` 报告保留最后一次成功内容并在标题标红。
+
+- 额度区：按报告显示名称 / 套餐 / 账号 / 来源 / 更新时间，窗口显示百分比、进度条与重置时间（`retained` 时不显示相对倒计时），余额显示金额或上限比例，明细逐行展示。
+- 历史区：按 24h / 7d / 30d 统计 calls、requests、输入/输出/cache token 与 reported cost，并分 By Provider / By Model / By Day 三张表，附占比。切换周期立即发起新查询；若已有请求在途，则等旧响应到达并丢弃后补发新周期的请求，避免把旧周期数据当成新周期。
+
+| 按键 | 动作 |
+|---|---|
+| `Esc` / `q` | 关闭弹窗 |
+| `j` / `k`、`↑` / `↓`、鼠标滚轮 | 向下/向上滚动 1 行（滚轮 3 行） |
+| `PgDn` / `PgUp` | 翻页（10 行） |
+| `g` / `Home`、`G` / `End` | 跳到顶部 / 底部 |
+| `r` | 强制刷新额度列表（`forceRefresh: true`）并刷新当前周期历史 |
+| `t` | 切换百分比显示：已用（`used`）/ 剩余（`left`） |
+| `1` / `2` / `3` | 历史周期切到 24h / 7d / 30d |
+| `Tab` / `]`、`Shift+Tab` / `[` | 历史周期向前/向后循环切换 |
+
 ## 4. 新增/修改按键的规范
 
 1. **先定层级**：全局动作放进 `handle_key` 顶部 `Ctrl+<key>` 分支；模式内动作放进对应 `handle_*_key`；不要跨层重复绑定同一组合键。
 2. **Ctrl 留给全局与文本编辑**：新全局键统一用 `Ctrl+<小写字母>`，在 Modal 打开时也生效；若像 `Ctrl+W` 这样会破坏/归档上下文的动作，必须加 `state.modal.is_none()` 保护。
-3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o n N x y d p r s m t g k j h l R H L M G` 以及 `? [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode），新键优先复用这组语义。
+3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u n N x y d p r s m t g k j h l R H L M G` 以及 `? [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode），新键优先复用这组语义。
 4. **破坏性操作需显式键且不复用 Enter**：取消、归档、拒绝用专门字母（`x`、`d`、`Ctrl+W`），并且未选中对象时走 `status_message` 提示而不是 panic。
 5. **列表交互统一**：上下选择 `j/k` 或 `↑/↓`，确认 `Enter`，多焦点切换 `Tab/Shift+Tab`；主界面 `Tab` 固定用于 Sidebar↔Timeline 焦点切换，Modal 内才用于字段切换。
 6. **文本输入只走 Composer**：所有输入框统一调用 `Composer::apply_edit_key`，不要另写编辑逻辑；输入态 `Esc` 必须能退回 Normal。

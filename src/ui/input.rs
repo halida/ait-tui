@@ -4,6 +4,7 @@ use ratatui::layout::{Position, Rect};
 use crate::state::{
     Action, AppState, Focus, InputMode, Modal, ModalFocus, WorkspaceField,
 };
+use crate::usage::UsageRange;
 
 pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -78,6 +79,10 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
 
     if matches!(state.modal, Some(Modal::Online(_))) {
         return handle_online_key(state, key, ctrl, alt);
+    }
+
+    if matches!(state.modal, Some(Modal::Usage(_))) {
+        return handle_usage_key(state, key);
     }
 
     if matches!(state.modal, Some(Modal::RenameAgent(_))) {
@@ -213,6 +218,27 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
             Vec::new()
         }
     }
+}
+
+fn handle_usage_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => state.modal = None,
+        KeyCode::Up | KeyCode::Char('k') => state.scroll_usage(-1),
+        KeyCode::Down | KeyCode::Char('j') => state.scroll_usage(1),
+        KeyCode::PageUp => state.scroll_usage(-10),
+        KeyCode::PageDown => state.scroll_usage(10),
+        KeyCode::Home | KeyCode::Char('g') => state.usage_scroll_home(),
+        KeyCode::End | KeyCode::Char('G') => state.usage_scroll_end(),
+        KeyCode::Char('r') => return state.refresh_usage_modal(),
+        KeyCode::Char('t') => state.toggle_usage_display(),
+        KeyCode::Tab | KeyCode::Char(']') => return state.cycle_usage_range(true),
+        KeyCode::BackTab | KeyCode::Char('[') => return state.cycle_usage_range(false),
+        KeyCode::Char('1') => return state.set_usage_range(UsageRange::Hours24),
+        KeyCode::Char('2') => return state.set_usage_range(UsageRange::Days7),
+        KeyCode::Char('3') => return state.set_usage_range(UsageRange::Days30),
+        _ => {}
+    }
+    Vec::new()
 }
 
 fn handle_rename_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
@@ -429,6 +455,7 @@ fn handle_normal_key(state: &mut AppState, key: KeyEvent, _shift: bool, alt: boo
             state.open_online_modal();
             Vec::new()
         }
+        KeyCode::Char('u') => state.open_usage_modal(),
         KeyCode::Char('q') => {
             state.should_quit = true;
             vec![Action::Quit]
@@ -608,6 +635,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
     let pos = Position::new(mouse.column, mouse.row);
     match mouse.kind {
         MouseEventKind::ScrollUp => {
+            if matches!(state.modal, Some(Modal::Usage(_))) {
+                state.scroll_usage(-3);
+                return Vec::new();
+            }
             if let Some(Modal::Picker(picker)) = &mut state.modal {
                 picker.move_selection(-1);
             } else if let Some(Modal::NewAgent(modal)) = &mut state.modal {
@@ -643,6 +674,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             Vec::new()
         }
         MouseEventKind::ScrollDown => {
+            if matches!(state.modal, Some(Modal::Usage(_))) {
+                state.scroll_usage(3);
+                return Vec::new();
+            }
             if let Some(Modal::Picker(picker)) = &mut state.modal {
                 picker.move_selection(1);
             } else if let Some(Modal::NewAgent(modal)) = &mut state.modal {

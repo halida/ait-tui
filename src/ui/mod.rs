@@ -3,6 +3,7 @@ pub mod input;
 pub mod modal;
 pub mod sidebar;
 pub mod timeline;
+pub mod usage;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -1186,6 +1187,171 @@ mod tests {
         render_help_text(40, 12);
         render_help_text(120, 36);
         render_help_text(16, 6);
+    }
+
+    #[test]
+    fn usage_modal_renders_quotas_history_and_keys() {
+        use crate::state::UsageModal;
+        use crate::usage::{UsageLedgerSummary, UsageListResult, UsageRange};
+
+        fn frame_text(state: &mut AppState, width: u16, height: u16) -> String {
+            let backend = TestBackend::new(width, height);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, state)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut out = String::new();
+            for y in 0..height {
+                for x in 0..width {
+                    out.push_str(buffer[(x, y)].symbol());
+                }
+                out.push('\n');
+            }
+            out
+        }
+
+        let mut state = sample_state();
+        state.server_capabilities = vec![
+            "provider.usage.list.request".to_owned(),
+            "provider.usage.ledger.request".to_owned(),
+        ];
+        let actions = input::handle_key(
+            &mut state,
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('u'),
+                crossterm::event::KeyModifiers::NONE,
+            ),
+        );
+        assert_eq!(actions.len(), 2);
+        assert!(matches!(state.modal, Some(Modal::Usage(_))));
+        state.modal = Some(Modal::Usage(UsageModal {
+            supports_list: true,
+            supports_ledger: true,
+            list: Some(UsageListResult::from_value(&json!({
+                "fetchedAt": "2026-12-19T11:34:42Z",
+                "providers": [{
+                    "providerId": "antigravity",
+                    "displayName": "Antigravity",
+                    "status": "available",
+                    "planLabel": "Pro",
+                    "accountLabel": "me@example.test",
+                    "sourceLabel": "Antigravity CLI /usage",
+                    "windows": [{
+                        "id": "gemini-5h", "label": "Gemini Models · 5 hours",
+                        "shortLabel": "5h", "usedPct": 27.7, "remainingPct": 72.3,
+                        "resetsAt": "2099-12-19T12:06:36Z", "tone": "ok"
+                    }],
+                    "balances": [{
+                        "id": "credits", "label": "Credits", "remaining": 400, "unit": "credits"
+                    }],
+                    "details": [{
+                        "id": "api", "label": "API", "value": "Balance available"
+                    }]
+                }]
+            }))),
+            ledger: Some(UsageLedgerSummary::from_value(
+                &json!({
+                    "rows": [{
+                        "key": {"provider": "codex", "model": "gpt-5", "day": "2026-12-18"},
+                        "calls": 2, "failedCalls": 1, "requests": 2,
+                        "inputTokens": 100, "outputTokens": 20,
+                        "cacheReadTokens": 30, "cacheWriteTokens": 40,
+                        "reportedCostUsd": 0.25, "costReportedRequests": 2
+                    }],
+                    "since": 1_700_000_000_000i64
+                }),
+                1_690_000_000_000i64,
+            )),
+            range: UsageRange::Days7,
+            ledger_loading: false,
+            ..Default::default()
+        }));
+
+        let text = frame_text(&mut state, 120, 40);
+        assert!(text.contains("Plan Usage"), "{text}");
+        assert!(text.contains("Antigravity"));
+        assert!(text.contains("28% used"), "{text}");
+        assert!(text.contains("Credits"));
+        assert!(text.contains("Usage History"));
+        assert!(text.contains("By Provider"));
+        assert!(text.contains("Reported cost $0.25"));
+        assert!(text.contains("7d"));
+
+        // `t` switches percentages to remaining, `r` forces a refresh.
+        input::handle_key(
+            &mut state,
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('t'),
+                crossterm::event::KeyModifiers::NONE,
+            ),
+        );
+        let text = frame_text(&mut state, 120, 40);
+        assert!(text.contains("72% left"));
+
+        let actions = input::handle_key(
+            &mut state,
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('r'),
+                crossterm::event::KeyModifiers::NONE,
+            ),
+        );
+        assert_eq!(actions.len(), 2);
+        assert!(matches!(
+            &actions[0],
+            crate::state::Action::Request { method, params }
+                if method == "provider.usage.list.request"
+                    && params == &json!({"forceRefresh": true})
+        ));
+
+        // `r` issued a fresh ledger request for 7d; answer it before switching range.
+        state.on_rpc_result(
+            "provider.usage.ledger.request",
+            json!({ "rows": [], "since": 1_700_000_000_000i64 }),
+        );
+
+        // `1` switches the history range to 24h.
+        let actions = input::handle_key(
+            &mut state,
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('1'),
+                crossterm::event::KeyModifiers::NONE,
+            ),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::Request { method, params }]
+                if method == "provider.usage.ledger.request"
+                    && params["to"].as_i64().unwrap() - params["from"].as_i64().unwrap()
+                        == UsageRange::Hours24.duration_ms()
+        ));
+
+        // Scroll keys move the modal scroll offset; `j` increases it.
+        let before = match &state.modal {
+            Some(Modal::Usage(modal)) => modal.scroll,
+            _ => 0,
+        };
+        input::handle_key(
+            &mut state,
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('j'),
+                crossterm::event::KeyModifiers::NONE,
+            ),
+        );
+        let after = match &state.modal {
+            Some(Modal::Usage(modal)) => modal.scroll,
+            _ => 0,
+        };
+        assert!(after >= before);
+
+        // Narrow terminal also renders without panic; Esc closes.
+        let _ = frame_text(&mut state, 80, 24);
+        input::handle_key(
+            &mut state,
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Esc,
+                crossterm::event::KeyModifiers::NONE,
+            ),
+        );
+        assert!(state.modal.is_none());
     }
 
     #[test]

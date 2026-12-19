@@ -115,6 +115,7 @@ ait-tui --url ws://127.0.0.1:7316/v1/ws --token "$AIT_SERVER_TOKEN"
 | `m` / `t` / `M` | 选择当前 Agent 的 Model / Thinking / Mode（也可点击 Composer 底边框） |
 | `y` / `d` / `p` | 允许 / 拒绝当前审批 / 跳到下一个待审批 Agent |
 | `o` | 打开在线服务登录与在线主机列表 |
+| `u` | 查看用量额度与 Token 历史（`r` 刷新、`t` 切换已用/剩余、`1/2/3` 切换周期） |
 | `x` | 取消当前运行中的 Agent |
 | `r` | 刷新列表与当前 Timeline |
 | `Ctrl+B` | 折叠/展开侧边栏 |
