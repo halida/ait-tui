@@ -1,6 +1,9 @@
 pub mod timeline;
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 
 use ratatui::layout::Rect;
 use serde_json::{Value, json};
@@ -40,6 +43,16 @@ pub enum Action {
         agent_id: String,
         text: String,
         active_turn_behavior: Option<String>,
+        /// Inline base64 images (`{data, mimeType}`) for image attachments.
+        images: Vec<Value>,
+        /// Uploaded-file attachments returned by `file.upload.request`.
+        attachments: Vec<Value>,
+    },
+    /// Stream one local file to the daemon via `file.upload.request`.
+    UploadFile {
+        request_id: String,
+        params: Value,
+        path: PathBuf,
     },
     CancelAgent {
         agent_id: String,
@@ -691,12 +704,102 @@ pub struct ArchiveWorkspaceModal {
     pub pending: bool,
 }
 
+pub const FILE_UPLOAD_METHOD: &str = "file.upload.request";
+/// Same 256MiB cap the web/mobile clients apply before upload.
+pub const MAX_ATTACHMENT_BYTES: u64 = 256 * 1024 * 1024;
+/// Raw image bytes whose base64 form stays under the 32MiB wire limit.
+pub const MAX_IMAGE_ATTACHMENT_BYTES: u64 = 24 * 1024 * 1024;
+pub const MAX_DRAFT_ATTACHMENTS: usize = 50;
+
+/// One file attached to the current composer draft. Images are sent inline
+/// as base64; other files upload first and reference the daemon-side path.
+#[derive(Debug, Clone)]
+pub struct DraftAttachment {
+    pub path: PathBuf,
+    pub file_name: String,
+    pub mime_type: String,
+    pub size: u64,
+}
+
+impl DraftAttachment {
+    pub fn is_image(&self) -> bool {
+        matches!(
+            self.mime_type.as_str(),
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+        )
+    }
+}
+
+/// MIME type by file extension; unknown types upload as octet-stream.
+pub fn mime_for_path(path: &std::path::Path) -> String {
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "txt" => "text/plain",
+        "md" => "text/markdown",
+        "json" => "application/json",
+        "pdf" => "application/pdf",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    }
+    .to_owned()
+}
+
+pub fn format_file_size(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = 1024 * KIB;
+    if bytes >= MIB {
+        format!("{:.1} MiB", bytes as f64 / MIB as f64)
+    } else if bytes >= KIB {
+        format!("{:.1} KiB", bytes as f64 / KIB as f64)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Local-to-this-host file sharing: the modal shows a command for the
+/// user's local terminal; whatever lands in `drop_dir` becomes an attachment.
+#[derive(Debug, Clone)]
+pub struct ShareFileModal {
+    pub drop_dir: PathBuf,
+    /// Ready-to-paste command for the local terminal (also OSC 52-copied).
+    pub command: String,
+    /// Generic command when the clipboard does not hold a Finder-copied file.
+    pub generic_command: String,
+    pub received: Option<DraftAttachment>,
+    /// (path, size) seen on the previous poll; a file counts as received
+    /// only once its size is stable across polls (transfer finished).
+    candidate: Option<(PathBuf, u64)>,
+    pub error: Option<String>,
+}
+
+/// A composer send waiting for file uploads to finish before the message
+/// request goes out. On failure the taken text becomes the draft again.
+#[derive(Debug, Clone)]
+pub struct PendingSend {
+    pub agent_id: String,
+    pub text: String,
+    pub active_turn_behavior: Option<String>,
+    pub images: Vec<Value>,
+    pub files: Vec<DraftAttachment>,
+    pub uploaded: Vec<Value>,
+    pub original: Vec<DraftAttachment>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Modal {
     Help,
     NewAgent(NewAgentModal),
     NewWorkspace(NewWorkspaceModal),
     ArchiveWorkspace(ArchiveWorkspaceModal),
+    ShareFile(ShareFileModal),
     Picker(PickerModal),
     Online(OnlineModal),
     Usage(UsageModal),
@@ -806,6 +909,10 @@ pub struct AppState {
     /// to dedupe its online-list twin.
     pub local_server_id: String,
     pub modal: Option<Modal>,
+    /// Files attached to the current composer draft (sent with the next message).
+    pub draft_attachments: Vec<DraftAttachment>,
+    /// A send blocked on file uploads; resolved by the upload results.
+    pub pending_send: Option<PendingSend>,
     pub status_message: String,
     pub workspace_subscription_id: Option<String>,
     pub agent_subscription_id: Option<String>,
@@ -849,6 +956,8 @@ impl AppState {
             }],
             local_server_id: String::new(),
             modal: None,
+            draft_attachments: Vec::new(),
+            pending_send: None,
             status_message: "Connecting…".to_owned(),
             workspace_subscription_id: None,
             agent_subscription_id: None,
@@ -876,6 +985,10 @@ impl AppState {
 
     pub fn supports_usage_ledger(&self) -> bool {
         self.supports_method(usage::USAGE_LEDGER_METHOD)
+    }
+
+    pub fn supports_file_upload(&self) -> bool {
+        self.supports_method(FILE_UPLOAD_METHOD)
     }
 
     pub fn open_usage_modal(&mut self) -> Vec<Action> {
@@ -1999,6 +2112,10 @@ impl AppState {
                 self.timeline_subscription_id = None;
                 self.timeline_subscription_agent = None;
                 self.server_capabilities.clear();
+                if self.pending_send.is_some() {
+                    // The upload will never be answered; put the draft back.
+                    self.fail_pending_send("Disconnected during upload; draft restored".to_owned());
+                }
                 self.status_message = format!("Disconnected: {reason}");
                 Vec::new()
             }
@@ -2009,7 +2126,7 @@ impl AppState {
                 result,
             } => self.on_rpc_result_for_host(&method, result, &host_id),
             ClientEvent::RpcError {
-                host_id: _,
+                host_id,
                 method,
                 request_id: _,
                 code,
@@ -2065,6 +2182,15 @@ impl AppState {
                 }
                 if rerequest_ledger {
                     actions.extend(self.request_usage_ledger_action());
+                }
+                if method == FILE_UPLOAD_METHOD
+                    && host_id == LOCAL_HOST_ID
+                    && self.pending_send.is_some()
+                {
+                    self.fail_pending_send(format!(
+                        "Attachment upload failed ({code}: {message}); draft restored"
+                    ));
+                    return actions;
                 }
                 self.status_message = text;
                 actions
@@ -2482,6 +2608,44 @@ impl AppState {
                 }
                 self.status_message = "Permission resolved".to_owned();
                 Vec::new()
+            }
+            FILE_UPLOAD_METHOD => {
+                if host_id != LOCAL_HOST_ID || self.pending_send.is_none() {
+                    return Vec::new();
+                }
+                let error = result
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .filter(|error| !error.trim().is_empty())
+                    .map(str::to_owned);
+                let file = result.get("file").filter(|file| file.is_object()).cloned();
+                if let Some(error) = error {
+                    self.fail_pending_send(format!(
+                        "Attachment upload failed: {error}; draft restored"
+                    ));
+                    return Vec::new();
+                }
+                let Some(file) = file else {
+                    self.fail_pending_send(
+                        "Attachment upload failed: empty response; draft restored".to_owned(),
+                    );
+                    return Vec::new();
+                };
+                if let Some(pending) = &mut self.pending_send {
+                    pending.uploaded.push(file);
+                }
+                let remaining = self
+                    .pending_send
+                    .as_ref()
+                    .map(|pending| pending.files.len())
+                    .unwrap_or(0);
+                if remaining == 0 {
+                    self.status_message = "Upload complete".to_owned();
+                    self.finalize_pending_send()
+                } else {
+                    self.status_message = "Uploading attachment…".to_owned();
+                    self.next_upload_action().into_iter().collect()
+                }
             }
             usage::USAGE_LIST_METHOD => {
                 if let Some(Modal::Usage(modal)) = &mut self.modal {
@@ -2908,6 +3072,176 @@ impl AppState {
         vec![Action::ArchiveAgent { agent_id }]
     }
 
+    /// Open the share-file window: prepare a one-shot drop directory on this
+    /// host and hand the user a command to run in their local terminal.
+    /// The command is also returned as `CopyText` for OSC 52 delivery.
+    pub fn open_share_file_modal(&mut self) -> Vec<Action> {
+        if matches!(self.modal, Some(Modal::ShareFile(_))) {
+            return Vec::new();
+        }
+        let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        let drop_dir = std::env::temp_dir()
+            .join("ait-tui-share")
+            .join(short_id);
+        if let Err(error) = std::fs::create_dir_all(&drop_dir) {
+            self.status_message = format!("Failed to prepare share folder: {error}");
+            return Vec::new();
+        }
+        let user = std::env::var("USER").unwrap_or_else(|_| "user".to_owned());
+        let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .ok()
+            .and_then(|text| {
+                let host = text.trim().to_owned();
+                (!host.is_empty()).then_some(host)
+            })
+            .or_else(|| std::env::var("HOSTNAME").ok())
+            .unwrap_or_else(|| "HOST".to_owned());
+        let target = format!("{user}@{host}:{}", drop_dir.display());
+        let generic_command = format!("scp '<local file path>' {target}");
+        let command = format!(
+            "f=$(wl-paste 2>/dev/null|head -1);test -z \"$f\"&&f=$(pbpaste 2>/dev/null);f=$(echo \"$f\"|sed 's|^file://||;s/%20/ /g');scp \"$f\" {target}/\"$(basename \"$f\")\""
+        );
+        self.modal = Some(Modal::ShareFile(ShareFileModal {
+            drop_dir,
+            command: command.clone(),
+            generic_command,
+            received: None,
+            candidate: None,
+            error: None,
+        }));
+        self.status_message = "Share command copied to clipboard; run it in your local terminal".to_owned();
+        vec![Action::CopyText { text: command }]
+    }
+
+    /// Close the share window and delete its drop directory.
+    pub fn close_share_file_modal(&mut self) -> Vec<Action> {
+        if let Some(Modal::ShareFile(modal)) = self.modal.take() {
+            let _ = std::fs::remove_dir_all(&modal.drop_dir);
+        }
+        Vec::new()
+    }
+
+    /// Called on every UI tick while the share window is open: a file in the
+    /// drop directory counts as received once its size stops changing.
+    pub fn poll_share_file(&mut self) {
+        let Some(Modal::ShareFile(modal)) = &mut self.modal else {
+            return;
+        };
+        if modal.received.is_some() {
+            return;
+        }
+        let mut found: Option<(PathBuf, u64)> = None;
+        if let Ok(entries) = std::fs::read_dir(&modal.drop_dir) {
+            let mut paths: Vec<PathBuf> = entries
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .filter(|path| path.is_file())
+                .collect();
+            paths.sort();
+            if let Some(path) = paths.into_iter().next() {
+                let size = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+                found = Some((path, size));
+            }
+        }
+        match found {
+            Some((path, size)) if modal.candidate.as_ref() == Some(&(path.clone(), size)) => {
+                modal.received = Some(DraftAttachment {
+                    file_name: path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "file".to_owned()),
+                    mime_type: mime_for_path(&path),
+                    path,
+                    size,
+                });
+                modal.error = None;
+            }
+            other => {
+                modal.candidate = other;
+            }
+        }
+    }
+
+    /// Attach the received file to the current draft and close the window.
+    pub fn confirm_share_file_modal(&mut self) -> Vec<Action> {
+        let Some(Modal::ShareFile(modal)) = &self.modal else {
+            return Vec::new();
+        };
+        let Some(received) = modal.received.clone() else {
+            if let Some(Modal::ShareFile(modal)) = &mut self.modal {
+                modal.error =
+                    Some("No file received yet — run the command in your local terminal first".to_owned());
+            }
+            return Vec::new();
+        };
+        let error = if received.size > MAX_ATTACHMENT_BYTES {
+            Some(format!(
+                "File too large: {} (max 256 MiB)",
+                format_file_size(received.size)
+            ))
+        } else if received.is_image() && received.size > MAX_IMAGE_ATTACHMENT_BYTES {
+            Some(format!(
+                "Image too large: {} (max 24 MiB)",
+                format_file_size(received.size)
+            ))
+        } else if !received.is_image() && !self.supports_file_upload() {
+            Some("This host does not support file upload — update the host to share files".to_owned())
+        } else if self.draft_attachments.len() >= MAX_DRAFT_ATTACHMENTS {
+            Some(format!("At most {MAX_DRAFT_ATTACHMENTS} attachments per message"))
+        } else {
+            None
+        };
+        if let Some(error) = error {
+            if let Some(Modal::ShareFile(modal)) = &mut self.modal {
+                modal.error = Some(error);
+            }
+            return Vec::new();
+        }
+        let name = received.file_name.clone();
+        let size = received.size;
+        // Move the file out of the drop dir first: closing the modal deletes
+        // the drop dir. Same-filesystem rename, copy as fallback.
+        let store_dir = std::env::temp_dir()
+            .join("ait-tui-drafts")
+            .join(&uuid::Uuid::new_v4().simple().to_string()[..8]);
+        let mut received = received;
+        let dest = store_dir.join(&received.file_name);
+        let stored = std::fs::create_dir_all(&store_dir)
+            .and_then(|()| std::fs::rename(&received.path, &dest))
+            .or_else(|_| std::fs::copy(&received.path, &dest).map(|_| ()));
+        if let Err(error) = stored {
+            if let Some(Modal::ShareFile(modal)) = &mut self.modal {
+                modal.error = Some(format!("Failed to keep the received file: {error}"));
+            }
+            return Vec::new();
+        }
+        received.path = dest;
+        self.draft_attachments.push(received);
+        self.close_share_file_modal();
+        self.status_message = format!(
+            "Attached {name} ({}) — it is sent with your next message",
+            format_file_size(size)
+        );
+        Vec::new()
+    }
+
+    pub fn remove_last_draft_attachment(&mut self) {
+        match self.draft_attachments.pop() {
+            Some(removed) => {
+                let _ = std::fs::remove_file(&removed.path);
+                self.status_message = format!("Removed attachment {}", removed.file_name);
+            }
+            None => {
+                self.status_message = "No attachment to remove".to_owned();
+            }
+        }
+    }
+
+    pub fn clear_draft_attachments(&mut self) {
+        for attachment in self.draft_attachments.drain(..) {
+            let _ = std::fs::remove_file(&attachment.path);
+        }
+    }
+
     pub fn open_archive_workspace_modal(&mut self) -> Vec<Action> {
         let Some(workspace) = self
             .selected_workspace
@@ -3237,22 +3571,122 @@ impl AppState {
             self.status_message = "No agent selected".to_owned();
             return Vec::new();
         };
-        let text = self.composer.take();
-        if text.trim().is_empty() {
+        if self.pending_send.is_some() {
+            self.status_message = "Waiting for the previous upload to finish…".to_owned();
+            return Vec::new();
+        }
+        let text = self.composer.text().to_owned();
+        if text.trim().is_empty() && self.draft_attachments.is_empty() {
             self.status_message = "Empty message not sent".to_owned();
             return Vec::new();
         }
+        // Images go inline as base64; other files upload first and the
+        // returned `uploaded_file` attachments ride along with the message.
+        let mut images: Vec<Value> = Vec::new();
+        let mut files: Vec<DraftAttachment> = Vec::new();
+        for attachment in &self.draft_attachments {
+            if attachment.is_image() {
+                match std::fs::read(&attachment.path) {
+                    Ok(bytes) => images.push(json!({
+                        "data": BASE64.encode(bytes),
+                        "mimeType": attachment.mime_type,
+                    })),
+                    Err(error) => {
+                        self.status_message =
+                            format!("Cannot read attached file {}: {error}", attachment.file_name);
+                        return Vec::new();
+                    }
+                }
+            } else {
+                files.push(attachment.clone());
+            }
+        }
+        if !files.is_empty() && self.host_for_agent(&agent_id) != LOCAL_HOST_ID {
+            // Uploaded files land on the local daemon; a remote-host agent
+            // could not read them back by path. Images (inline) still work.
+            self.status_message =
+                "File attachments only work with local agents; remove the file or pick a local agent"
+                    .to_owned();
+            return Vec::new();
+        }
+        let original = self.draft_attachments.clone();
+        let text = self.composer.take();
         let queued = active_turn_behavior.as_deref() == Some("queue");
+        let verb = if queued { "Message queued" } else { "Sending message…" };
+        if files.is_empty() {
+            self.clear_draft_attachments();
+            self.status_message = verb.to_owned();
+            return vec![Action::SendMessage {
+                agent_id,
+                text,
+                active_turn_behavior,
+                images,
+                attachments: Vec::new(),
+            }];
+        }
+        self.draft_attachments.clear();
+        self.pending_send = Some(PendingSend {
+            agent_id,
+            text,
+            active_turn_behavior,
+            images,
+            files,
+            uploaded: Vec::new(),
+            original,
+        });
+        self.status_message = "Uploading attachment…".to_owned();
+        self.next_upload_action().into_iter().collect()
+    }
+
+    fn next_upload_action(&mut self) -> Option<Action> {
+        let pending = self.pending_send.as_mut()?;
+        let file = pending.files.first()?.clone();
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let action = Action::UploadFile {
+            request_id,
+            params: json!({
+                "fileName": file.file_name,
+                "mimeType": file.mime_type,
+                "size": file.size,
+                "modifiedAt": chrono::Utc::now().to_rfc3339(),
+            }),
+            path: file.path.clone(),
+        };
+        if let Some(pending) = self.pending_send.as_mut() {
+            pending.files.remove(0);
+        }
+        Some(action)
+    }
+
+    fn finalize_pending_send(&mut self) -> Vec<Action> {
+        let Some(pending) = self.pending_send.take() else {
+            return Vec::new();
+        };
+        for attachment in &pending.original {
+            let _ = std::fs::remove_file(&attachment.path);
+        }
+        let queued = pending.active_turn_behavior.as_deref() == Some("queue");
         self.status_message = if queued {
             "Message queued".to_owned()
         } else {
             "Sending message…".to_owned()
         };
         vec![Action::SendMessage {
-            agent_id,
-            text,
-            active_turn_behavior,
+            agent_id: pending.agent_id,
+            text: pending.text,
+            active_turn_behavior: pending.active_turn_behavior,
+            images: pending.images,
+            attachments: pending.uploaded,
         }]
+    }
+
+    fn fail_pending_send(&mut self, message: String) {
+        let Some(pending) = self.pending_send.take() else {
+            return;
+        };
+        self.composer.set_text(pending.text);
+        self.draft_attachments = pending.original;
+        self.status_message = message;
     }
 
     pub fn open_rename_agent_modal(&mut self) -> Vec<Action> {
@@ -4373,5 +4807,116 @@ mod tests {
         assert!(state.workspaces.iter().any(|w| w.id == "wks-remote"));
         state.remove_host_records("node-1");
         assert!(!state.workspaces.iter().any(|w| w.id == "wks-remote"));
+    }
+
+    #[test]
+    fn send_with_image_attachment_inlines_base64() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+
+        let dir = std::env::temp_dir().join(format!("ait-tui-attach-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shot.png");
+        std::fs::write(&path, b"\x89PNGdata").unwrap();
+
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.selected_agent = Some("agent-1".to_owned());
+        state.agents.push(AgentSnapshot::from_value(&json!({
+            "id": "agent-1", "provider": "codex", "status": "idle", "title": "t"
+        })).unwrap());
+        state.draft_attachments.push(DraftAttachment {
+            path: path.clone(),
+            file_name: "shot.png".to_owned(),
+            mime_type: "image/png".to_owned(),
+            size: 8,
+        });
+        state.composer.set_text("看图");
+
+        let actions = state.send_current_composer();
+        assert_eq!(actions.len(), 1);
+        match &actions[0] {
+            Action::SendMessage { text, images, attachments, .. } => {
+                assert_eq!(text, "看图");
+                assert_eq!(images.len(), 1);
+                assert_eq!(images[0]["mimeType"], "image/png");
+                assert_eq!(images[0]["data"], BASE64.encode(b"\x89PNGdata"));
+                assert!(attachments.is_empty());
+            }
+            other => panic!("expected SendMessage, got {other:?}"),
+        }
+        assert!(state.draft_attachments.is_empty());
+        assert!(state.pending_send.is_none());
+        assert!(!path.exists(), "attachment file cleaned after send");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn send_with_file_attachment_uploads_then_sends_and_restores_on_failure() {
+        let dir = std::env::temp_dir().join(format!("ait-tui-attach-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("log.txt");
+        std::fs::write(&path, b"hello log").unwrap();
+
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.selected_agent = Some("agent-1".to_owned());
+        state.agents.push(AgentSnapshot::from_value(&json!({
+            "id": "agent-1", "provider": "codex", "status": "idle", "title": "t"
+        })).unwrap());
+        state.draft_attachments.push(DraftAttachment {
+            path: path.clone(),
+            file_name: "log.txt".to_owned(),
+            mime_type: "text/plain".to_owned(),
+            size: 9,
+        });
+        state.composer.set_text("看日志");
+
+        // First send only starts the upload; the message waits.
+        let actions = state.send_current_composer();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::UploadFile { params, path: upload_path, .. }]
+                if params["fileName"] == "log.txt" && params["mimeType"] == "text/plain"
+                    && params["size"] == 9 && upload_path == &path
+        ));
+        assert!(state.pending_send.is_some());
+        assert!(state.draft_attachments.is_empty());
+        assert!(state.composer.is_empty());
+
+        // Upload failure restores text and attachments.
+        let actions = state.on_rpc_result_for_host(
+            FILE_UPLOAD_METHOD,
+            json!({"file": null, "error": "boom"}),
+            LOCAL_HOST_ID,
+        );
+        assert!(actions.is_empty());
+        assert!(state.pending_send.is_none());
+        assert_eq!(state.composer.text(), "看日志");
+        assert_eq!(state.draft_attachments.len(), 1);
+        assert!(state.status_message.contains("boom"));
+
+        // Retry: upload again, then success finalizes into SendMessage.
+        let actions = state.send_current_composer();
+        assert!(matches!(actions.as_slice(), [Action::UploadFile { .. }]));
+        let actions = state.on_rpc_result_for_host(
+            FILE_UPLOAD_METHOD,
+            json!({
+                "file": {
+                    "type": "uploaded_file", "id": "f1", "fileName": "log.txt",
+                    "mimeType": "text/plain", "size": 9, "path": "/tmp/uploaded/log.txt"
+                },
+                "error": null
+            }),
+            LOCAL_HOST_ID,
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::SendMessage { text, attachments, .. }]
+                if text == "看日志"
+                    && attachments.len() == 1
+                    && attachments[0]["type"] == "uploaded_file"
+                    && attachments[0]["path"] == "/tmp/uploaded/log.txt"
+        ));
+        assert!(state.pending_send.is_none());
+        assert!(!path.exists(), "attachment file cleaned after send");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,4 +1,5 @@
 /target
+/.todo/
 TASK.md
 **/*.rs.bk
 *.log

@@ -8,7 +8,7 @@ use crate::online::Phase as OnlinePhase;
 use crate::state::{
     AppState, ArchiveWorkspaceModal, Modal, ModalFocus, ModalLayout, NewAgentModal,
     NewWorkspaceModal, ONLINE_ENTRY_LABELS, OnlineModal, PickerModal, RenameAgentModal,
-    WorkspaceField, WorkspaceKind, WorktreeAction,
+    ShareFileModal, WorkspaceField, WorkspaceKind, WorktreeAction, format_file_size,
 };
 use crate::ui::composer::display_width;
 use crate::ui::sidebar::{AGENT_STATUS_LEGEND, fit_text};
@@ -42,6 +42,7 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> Opti
         Modal::NewAgent(modal) => Some(render_new_agent(frame, area, modal, state)),
         Modal::NewWorkspace(modal) => Some(render_new_workspace(frame, area, modal)),
         Modal::ArchiveWorkspace(modal) => Some(render_archive_workspace(frame, area, modal)),
+        Modal::ShareFile(modal) => Some(render_share_file(frame, area, modal)),
         Modal::Picker(modal) => Some(render_picker(frame, area, modal)),
         Modal::Online(modal) => Some(render_online(frame, area, modal, state)),
         Modal::Usage(_) => None,
@@ -112,6 +113,128 @@ fn render_archive_workspace(
     };
     lines.push(Line::from(Span::styled(
         fit_text(hint, width),
+        Style::default().fg(Color::DarkGray),
+    )));
+    let max_lines = inner.height as usize;
+    if lines.len() > max_lines {
+        lines.truncate(max_lines);
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+    layout
+}
+
+fn wrap_command(text: &str, width: usize) -> Vec<String> {
+    if width == 0 {
+        return vec![text.to_owned()];
+    }
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for ch in text.chars() {
+        if !current.is_empty() && display_width(&current) + display_width(&ch.to_string()) > width {
+            lines.push(std::mem::take(&mut current));
+        }
+        current.push(ch);
+    }
+    if !current.is_empty() || lines.is_empty() {
+        lines.push(current);
+    }
+    lines
+}
+
+fn render_share_file(frame: &mut Frame, area: Rect, modal: &ShareFileModal) -> ModalLayout {
+    // Full-page width so the (long) transfer commands stay on one line;
+    // height stays centered and capped.
+    let height = area.height.min(14);
+    let rect = Rect {
+        x: area.x,
+        y: area.y + area
+            .height
+            .saturating_sub(height) / 2,
+        width: area.width,
+        height,
+    };
+    let layout = ModalLayout {
+        rect,
+        ..Default::default()
+    };
+    frame.render_widget(Clear, rect);
+    let block = Block::bordered()
+        .title(Span::styled(
+            " Share File ",
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .border_style(Style::default().fg(Color::Cyan));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    if inner.width == 0 || inner.height == 0 {
+        return layout;
+    }
+    let width = inner.width as usize;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    lines.push(Line::from(Span::styled(
+        fit_text("在本地终端执行命令，把文件传到本机后附加到当前对话", width),
+        Style::default()
+            .fg(Color::White)
+            .add_modifier(Modifier::BOLD),
+    )));
+    lines.push(Line::from(Span::styled(
+        fit_text("命令已复制到剪贴板，在本地终端粘贴执行（未生效时手动复制）：", width),
+        Style::default().fg(Color::Gray),
+    )));
+    for line in wrap_command(&modal.command, width) {
+        lines.push(Line::from(Span::styled(
+            line,
+            Style::default().fg(Color::Yellow),
+        )));
+    }
+    lines.push(Line::from(Span::styled(
+        fit_text("或通用版（把路径换成你要传的文件）：", width),
+        Style::default().fg(Color::Gray),
+    )));
+    for line in wrap_command(&modal.generic_command, width) {
+        lines.push(Line::from(Span::styled(
+            line,
+            Style::default().fg(Color::Yellow),
+        )));
+    }
+    lines.push(Line::from(Span::styled(
+        fit_text(&format!("投递目录：{}", modal.drop_dir.display()), width),
+        Style::default().fg(Color::DarkGray),
+    )));
+    lines.push(Line::from(""));
+    match &modal.received {
+        Some(received) => {
+            lines.push(Line::from(Span::styled(
+                fit_text(
+                    &format!(
+                        "已收到：{}（{}），按 Enter 确认附加到当前对话",
+                        received.file_name,
+                        format_file_size(received.size)
+                    ),
+                    width,
+                ),
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
+            )));
+        }
+        None => {
+            lines.push(Line::from(Span::styled(
+                fit_text("等待文件到达…（在本地终端执行命令后回到这里）", width),
+                Style::default().fg(Color::Gray),
+            )));
+        }
+    }
+    if let Some(error) = &modal.error {
+        lines.push(Line::from(Span::styled(
+            fit_text(&format!("! {error}"), width),
+            Style::default().fg(Color::Red),
+        )));
+    }
+    lines.push(Line::from(Span::styled(
+        fit_text("Enter / 点击窗口 确认附加   Esc 关闭", width),
         Style::default().fg(Color::DarkGray),
     )));
     let max_lines = inner.height as usize;
@@ -912,7 +1035,7 @@ fn help_right_rows() -> Vec<HelpRow> {
         HelpRow::Entry("Ctrl+Enter", "暂存消息到下一轮"),
         HelpRow::Entry("Esc / Ctrl+A/E/U", "返回 / 行首行尾 / 清空"),
         HelpRow::Section("全局（任意位置）"),
-        HelpRow::Entry("o / u", "在线服务 / 用量额度"),
+        HelpRow::Entry("o / u / f", "在线·用量·分享"),
         HelpRow::Entry("N", "新建 Workspace"),
         HelpRow::Entry("A", "归档当前 Workspace"),
         HelpRow::Entry("Ctrl+Q / Ctrl+C", "退出 / 取消运行 / ? 帮助"),

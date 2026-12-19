@@ -76,6 +76,7 @@
 | `r` | 刷新列表与当前 Timeline |
 | `o` | 打开在线服务弹窗（浏览器登录 / 账号与在线主机 / 退出登录） |
 | `u` | 打开 Usage 弹窗（额度窗口 / 余额 / Token 用量历史） |
+| `f` | 打开 Share File 弹窗（生成本地传输命令，把本地文件传到本机附加到当前对话） |
 | `s` | 切换侧边栏分组（Status / Project / Host）；Host 模式按主机分组显示全部主机（本机 + 已登录在线服务）的 Workspace |
 | `m` / `t` / `M` | 打开当前 Agent 的 Model / Thinking / Mode 选择器 |
 | `h` / `l`（`H` / `L` 亦兼容） | 在当前 Workspace 的 Agent Tabs 间左/右切换 |
@@ -107,7 +108,8 @@
 | 普通字符、`Backspace`、`Delete`、`←/→`、`Home/End` | 文本编辑（`Composer::apply_edit_key`） |
 | 终端粘贴（Bracketed paste，如 `Cmd+V` / `Ctrl+Shift+V`，tmux 会转发） | 在光标处插入多行文本，换行保留且不触发发送；仅 Insert 模式有效，Normal 下粘贴只提示按 `i` 进入输入 |
 | `Ctrl+A` / `Ctrl+E` | 光标移到行首 / 行尾 |
-| `Ctrl+U` | 清空草稿 |
+| `Ctrl+U` | 清空草稿（连同已附加文件一并清空） |
+| `Alt+Backspace` | 移除最后一个附件文件（无附件时仅在状态栏提示） |
 
 ### 3.4 Modal — Help
 
@@ -215,11 +217,29 @@ Normal 下按 `A` 打开（任意焦点）；没有选中的真实 Workspace（�
 | `Esc` | 取消并关闭弹窗 |
 | 其他 | 忽略（pending 期间忽略全部按键） |
 
+### 3.12 Modal — Share File（分享本地文件到当前对话）
+
+Normal 下按 `f` 打开。终端 paste 只能传文本、文件本体无法直接粘贴进来，因此弹窗在 ait-tui 所在机器创建一次性投递目录（`$TMPDIR/ait-tui-share/<短id>/`），并生成两条在**本地终端**执行的命令:
+
+- 剪贴板版：先在文件管理器里复制文件（或复制其路径），命令优先用 `wl-paste`（Wayland）读取剪贴板文件 URI，为空时回退 `pbpaste`（macOS），再去掉 `file://` 前缀、解码 `%20` 并用 `basename` 取文件名后 `scp` 到投递目录并以该文件名落盘；打开弹窗时该命令即经 OSC 52 复制到剪贴板（tmux 未启用 `set-clipboard` 时可能静默失败，弹窗中同时显示全文可手动复制）。
+- 通用版：`scp '<本地文件路径>' <user>@<host>:<投递目录>`，把路径换成你要传的文件；`<user>@<host>` 取 ait-tui 所在机器的 `$USER` 与主机名，与你的 SSH 目标不一致时改这一处即可。
+
+弹窗打开期间 UI tick 轮询投递目录；文件大小稳定（跨两次轮询不变）即视为传输完成并在弹窗内显示文件名与大小。`Enter`（或点击窗口内）确认后，文件先移入本机的草稿附件存储（`$TMPDIR/ait-tui-drafts/<短id>/`），投递目录随即删除，附件登记在 Composer 标题上（「附件: 文件名…」），随下一条消息一并发送。大小上限：普通文件 256MiB，图片另受下限约束；普通文件附件要求握手 `implemented_capabilities` 含 `file.upload.request`（门禁在确认时检查，弹窗内报错）。
+
+发送流程：图片（png/jpg/jpeg/gif/webp）读取后 base64 内联到 `agent.message.send.request` 的 `images`；其余文件逐个经 `file.upload.request` + 二进制帧（Begin/Chunk/End，128KiB 分片）上传，全部成功后才发消息并在 `attachments` 中引用返回的 `uploaded_file`。上传期间 Composer 已清空、文本转存为待发送状态；任一上传失败（含断连、RPC 错误）自动把文本与附件恢复回草稿并在状态栏说明原因。文件附件仅支持本机 Agent（上传后的路径在本机 daemon 上），远端 Agent 只发送图片时不受此限。
+
+| 按键 | 动作 |
+|---|---|
+| `Enter` / 点击窗口内 | 文件已到达时确认附件加入草稿并关闭弹窗；未到达时在弹窗内提示先执行命令 |
+| `Esc` / 点击弹窗外 | 关闭弹窗并删除投递目录 |
+
+Insert 模式下另有两处附件快捷键（见 3.3）：`Alt+Backspace` 移除最后一个附件；`Ctrl+U` 清空文本时一并清空全部附件。
+
 ## 4. 新增/修改按键的规范
 
 1. **先定层级**：全局动作放进 `handle_key` 顶部 `Ctrl+<key>` 分支；模式内动作放进对应 `handle_*_key`；不要跨层重复绑定同一组合键。
 2. **Ctrl 留给全局与文本编辑**：新全局键统一用 `Ctrl+<小写字母>`，在 Modal 打开时也生效；若像 `Ctrl+W` 这样会破坏/归档上下文的动作，必须加 `state.modal.is_none()` 保护。
-3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u n N A x y d p r s m t g k j h l R H L M G` 以及 `? [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode；`n`/`N`：新建 Agent/Workspace），新键优先复用这组语义。
+3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u f n N A x y d p r s m t g k j h l R H L M G` 以及 `? [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode；`n`/`N`：新建 Agent/Workspace），新键优先复用这组语义。
 4. **破坏性操作需显式键且不复用 Enter**：取消、归档、拒绝用专门字母（`x`、`d`、`Ctrl+W`），并且未选中对象时走 `status_message` 提示而不是 panic。
 5. **列表交互统一**：上下选择 `j/k` 或 `↑/↓`，确认 `Enter`，多焦点切换 `Tab/Shift+Tab`；主界面 `Tab` 固定用于 Sidebar↔Timeline 焦点切换，Modal 内才用于字段切换。
 6. **文本输入只走 Composer**：所有输入框统一调用 `Composer::apply_edit_key`，不要另写编辑逻辑；输入态 `Esc` 必须能退回 Normal。

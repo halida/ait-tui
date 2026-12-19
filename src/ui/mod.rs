@@ -86,8 +86,19 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
     let composer_title = match state.mode {
         InputMode::Insert => {
             "Composer · Insert (Enter 发送 · Ctrl+Enter 暂存 · Shift+Enter 换行 · Esc 返回)"
+                .to_owned()
         }
-        InputMode::Normal => "Composer · Normal (按 i/a 或点击输入)",
+        InputMode::Normal => "Composer · Normal (按 i/a 或点击输入)".to_owned(),
+    };
+    let composer_title = if state.draft_attachments.is_empty() {
+        composer_title
+    } else {
+        let names: Vec<String> = state
+            .draft_attachments
+            .iter()
+            .map(|attachment| attachment.file_name.clone())
+            .collect();
+        format!("{composer_title} · 附件: {}", names.join("、"))
     };
     let current_agent = state.current_agent().cloned();
     let controls_layout = composer::render_composer(
@@ -95,7 +106,7 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         composer_area,
         &state.composer,
         state.mode == InputMode::Insert,
-        composer_title,
+        &composer_title,
         current_agent.as_ref(),
     );
     state.layout.composer_model = controls_layout.model;
@@ -1098,6 +1109,107 @@ mod tests {
     }
 
     #[test]
+    fn share_file_modal_flow_attaches_received_file() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut state = sample_state();
+        state.selected_workspace = Some("wks_1".to_owned());
+        state.selected_agent = Some("agent-1".to_owned());
+        state.server_capabilities = vec!["file.upload.request".to_owned()];
+
+        // f 打开分享窗口：建投递目录、命令含 scp 与目录、并回复制到剪贴板。
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::CopyText { text }]
+                if text.contains("scp") && text.contains("ait-tui-share")
+        ));
+        let drop_dir = match &state.modal {
+            Some(Modal::ShareFile(modal)) => {
+                assert!(modal.command.contains("wl-paste"));
+                assert!(modal.command.contains("pbpaste"));
+                assert!(modal.command.contains("basename"));
+                assert!(modal.command.contains("scp"));
+                assert!(modal.generic_command.contains("scp '<local file path>'"));
+                assert!(modal.received.is_none());
+                modal.drop_dir.clone()
+            }
+            other => panic!("share modal expected, got {other:?}"),
+        };
+        assert!(drop_dir.is_dir());
+        render(&mut state, 120, 36);
+        // 分享窗口占整页宽，命令尽量保持单行。
+        assert_eq!(
+            state.layout.modal.as_ref().map(|layout| layout.rect.width),
+            Some(120)
+        );
+        render(&mut state, 80, 24);
+
+        // 尚未收到文件时 Enter 只提示，不关闭、不附加。
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        assert!(actions.is_empty());
+        assert!(matches!(state.modal, Some(Modal::ShareFile(_))));
+        assert!(state.draft_attachments.is_empty());
+
+        // 模拟本地把文件传到投递目录；两次 poll 后（大小稳定）才算收到。
+        std::fs::write(drop_dir.join("note.txt"), b"hello").unwrap();
+        state.poll_share_file();
+        assert!(matches!(&state.modal, Some(Modal::ShareFile(modal)) if modal.received.is_none()));
+        state.poll_share_file();
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::ShareFile(modal))
+                if modal.received.as_ref().is_some_and(|file| file.file_name == "note.txt" && file.size == 5)
+        ));
+        render(&mut state, 120, 36);
+
+        // Enter 确认：文件移入草稿存储、附加到草稿、关闭窗口、清理投递目录。
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        assert!(actions.is_empty());
+        assert!(state.modal.is_none());
+        assert_eq!(state.draft_attachments.len(), 1);
+        assert_eq!(state.draft_attachments[0].file_name, "note.txt");
+        assert_eq!(state.draft_attachments[0].mime_type, "text/plain");
+        assert!(state.draft_attachments[0].path.is_file(), "stored attachment must exist");
+        assert!(!drop_dir.exists(), "drop dir must be cleaned up");
+        assert!(state.status_message.contains("note.txt"));
+    }
+
+    #[test]
+    fn share_file_modal_esc_cleans_up_drop_dir() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut state = sample_state();
+        state.selected_agent = Some("agent-1".to_owned());
+        let _ = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE),
+        );
+        let drop_dir = match &state.modal {
+            Some(Modal::ShareFile(modal)) => modal.drop_dir.clone(),
+            other => panic!("share modal expected, got {other:?}"),
+        };
+        assert!(drop_dir.is_dir());
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        );
+        assert!(actions.is_empty());
+        assert!(state.modal.is_none());
+        assert!(!drop_dir.exists());
+        assert!(state.draft_attachments.is_empty());
+    }
+
+    #[test]
     fn archive_workspace_opens_confirm_and_removes_workspace_on_success() {
         use crate::state::OTHER_WORKSPACE_ID;
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -1429,6 +1541,7 @@ mod tests {
                 agent_id,
                 text,
                 active_turn_behavior,
+                ..
             }] if agent_id == "agent-1"
                 && text == "follow up after this turn"
                 && active_turn_behavior.as_deref() == Some("queue")
@@ -1449,6 +1562,7 @@ mod tests {
                 agent_id,
                 text,
                 active_turn_behavior,
+                ..
             }] if agent_id == "agent-2"
                 && text == "send now"
                 && active_turn_behavior.is_none()
@@ -1662,6 +1776,7 @@ mod tests {
             "暂存消息到下一轮",
             "新建 Workspace",
             "归档当前 Workspace",
+            "分享",
             "Ctrl+S",
             "Tab / Shift+Tab",
             "y / d",

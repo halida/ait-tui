@@ -57,8 +57,15 @@ fn handle_insert_key(
             Vec::new()
         }
         KeyCode::Enter => state.send_current_composer(),
+        KeyCode::Backspace if alt => {
+            state.remove_last_draft_attachment();
+            Vec::new()
+        }
         _ => {
             state.composer.apply_edit_key(&key);
+            if ctrl && key.code == KeyCode::Char('u') {
+                state.clear_draft_attachments();
+            }
             Vec::new()
         }
     }
@@ -94,6 +101,10 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
 
     if matches!(state.modal, Some(Modal::ArchiveWorkspace(_))) {
         return handle_archive_workspace_key(state, key);
+    }
+
+    if matches!(state.modal, Some(Modal::ShareFile(_))) {
+        return handle_share_file_key(state, key);
     }
 
     if matches!(state.modal, Some(Modal::Picker(_))) {
@@ -392,6 +403,14 @@ fn handle_archive_workspace_key(state: &mut AppState, key: KeyEvent) -> Vec<Acti
     }
 }
 
+fn handle_share_file_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
+    match key.code {
+        KeyCode::Esc => state.close_share_file_modal(),
+        KeyCode::Enter => state.confirm_share_file_modal(),
+        _ => Vec::new(),
+    }
+}
+
 fn handle_online_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) -> Vec<Action> {
     if ctrl && key.code == KeyCode::Char('y') && state.online.browser_url.is_some() {
         return state.copy_online_url();
@@ -522,8 +541,14 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
             modal.filter.push_str(&cleaned);
             modal.selected_idx = 0;
         }
-        // Help / Usage / ArchiveWorkspace have no text field; None handled above.
-        Some(Modal::Help | Modal::Usage(_) | Modal::ArchiveWorkspace(_)) | None => {}
+        // Help / Usage / ArchiveWorkspace / ShareFile have no text field.
+        Some(
+            Modal::Help
+            | Modal::Usage(_)
+            | Modal::ArchiveWorkspace(_)
+            | Modal::ShareFile(_),
+        )
+        | None => {}
     }
     Vec::new()
 }
@@ -546,6 +571,7 @@ fn handle_normal_key(state: &mut AppState, key: KeyEvent, _shift: bool, alt: boo
             Vec::new()
         }
         KeyCode::Char('u') => state.open_usage_modal(),
+        KeyCode::Char('f') => state.open_share_file_modal(),
         KeyCode::Char('q') => {
             state.should_quit = true;
             vec![Action::Quit]
@@ -826,6 +852,9 @@ fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
             return Vec::new();
         };
         if !modal_layout.rect.contains(pos) {
+            if matches!(state.modal, Some(Modal::ShareFile(_))) {
+                return state.close_share_file_modal();
+            }
             state.modal = None;
             return Vec::new();
         }
@@ -844,6 +873,9 @@ fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
                 return state.confirm_online_modal();
             }
             return Vec::new();
+        }
+        if matches!(state.modal, Some(Modal::ShareFile(_))) {
+            return state.confirm_share_file_modal();
         }
         if let Some(Modal::Picker(picker)) = &mut state.modal {
             if let Some((_, filtered_pos)) = modal_layout

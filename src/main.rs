@@ -256,6 +256,7 @@ async fn tui_loop(
             }
             _ = tick.tick() => {
                 state.animation_tick = state.animation_tick.wrapping_add(1);
+                state.poll_share_file();
             }
         }
     }
@@ -387,6 +388,8 @@ async fn dispatch_action(
             agent_id,
             text,
             active_turn_behavior,
+            images,
+            attachments,
         } => {
             let host_id = state.host_for_agent(&agent_id);
             let message_id = uuid::Uuid::new_v4().to_string();
@@ -398,6 +401,12 @@ async fn dispatch_action(
             if let Some(behavior) = active_turn_behavior {
                 params["activeTurnBehavior"] = serde_json::json!(behavior);
             }
+            if !images.is_empty() {
+                params["images"] = serde_json::json!(images);
+            }
+            if !attachments.is_empty() {
+                params["attachments"] = serde_json::json!(attachments);
+            }
             send_request_to(
                 state,
                 client,
@@ -407,6 +416,20 @@ async fn dispatch_action(
                 params,
             )
             .await;
+            false
+        }
+        Action::UploadFile {
+            request_id,
+            params,
+            path,
+        } => {
+            let _ = client
+                .send(ClientCommand::Upload {
+                    request_id,
+                    params,
+                    path,
+                })
+                .await;
             false
         }
         Action::CancelAgent { agent_id } => {
