@@ -2,7 +2,10 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use ratatui::layout::{Position, Rect};
 
 use crate::state::timeline::{Row, TimelineMode, collapsed_segment_key, project_rows};
-use crate::state::{Action, AppState, Focus, InputMode, Modal, ModalFocus, WorkspaceField};
+use crate::state::{
+    Action, AppState, Focus, InputMode, Modal, ModalFocus, ScheduleField, SchedulesView,
+    WorkspaceField,
+};
 use crate::ui::composer::Composer;
 use crate::usage::UsageRange;
 
@@ -90,6 +93,10 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
 
     if matches!(state.modal, Some(Modal::Usage(_))) {
         return handle_usage_key(state, key);
+    }
+
+    if matches!(state.modal, Some(Modal::Schedules(_))) {
+        return handle_schedules_key(state, key, ctrl, alt);
     }
 
     if matches!(state.modal, Some(Modal::RenameAgent(_))) {
@@ -254,6 +261,302 @@ fn handle_usage_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
         _ => {}
     }
     Vec::new()
+}
+
+fn handle_schedules_key(
+    state: &mut AppState,
+    key: KeyEvent,
+    ctrl: bool,
+    alt: bool,
+) -> Vec<Action> {
+    let view = match &state.modal {
+        Some(Modal::Schedules(modal)) => modal.view,
+        _ => return Vec::new(),
+    };
+    match view {
+        SchedulesView::List => handle_schedules_list_key(state, key),
+        SchedulesView::Detail => handle_schedules_detail_key(state, key),
+        SchedulesView::Form => handle_schedules_form_key(state, key, ctrl, alt),
+        SchedulesView::ConfirmDelete => handle_schedules_confirm_key(state, key),
+    }
+}
+
+fn handle_schedules_list_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => {
+            state.modal = None;
+            Vec::new()
+        }
+        KeyCode::Char('j') | KeyCode::Down => {
+            state.move_schedule_selection(1);
+            Vec::new()
+        }
+        KeyCode::Char('k') | KeyCode::Up => {
+            state.move_schedule_selection(-1);
+            Vec::new()
+        }
+        KeyCode::PageDown => {
+            state.move_schedule_selection(10);
+            Vec::new()
+        }
+        KeyCode::PageUp => {
+            state.move_schedule_selection(-10);
+            Vec::new()
+        }
+        KeyCode::Char('g') | KeyCode::Home => {
+            state.move_schedule_selection(-100_000);
+            Vec::new()
+        }
+        KeyCode::Char('G') | KeyCode::End => {
+            state.move_schedule_selection(100_000);
+            Vec::new()
+        }
+        KeyCode::Enter => state.open_schedule_detail(),
+        KeyCode::Char(' ') => state.toggle_selected_schedule_pause(),
+        KeyCode::Char('R') => state.run_selected_schedule_now(),
+        KeyCode::Char('d') => state.request_delete_selected_schedule(),
+        KeyCode::Char('n') => state.open_schedule_create_form(),
+        KeyCode::Char('e') => state.open_schedule_edit_form(),
+        KeyCode::Tab => state.cycle_schedule_host_filter(true),
+        KeyCode::BackTab => state.cycle_schedule_host_filter(false),
+        KeyCode::Char('r') => state.refresh_schedules_modal(),
+        KeyCode::Char('+') | KeyCode::Char('=') => {
+            state.load_more_schedules();
+            Vec::new()
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn handle_schedules_detail_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
+    match key.code {
+        KeyCode::Esc => {
+            state.back_to_schedule_list();
+            Vec::new()
+        }
+        KeyCode::Char('q') => {
+            state.modal = None;
+            Vec::new()
+        }
+        KeyCode::Char('j') | KeyCode::Down => {
+            state.move_schedule_run_selection(1);
+            Vec::new()
+        }
+        KeyCode::Char('k') | KeyCode::Up => {
+            state.move_schedule_run_selection(-1);
+            Vec::new()
+        }
+        KeyCode::PageDown => {
+            state.scroll_schedule_detail(10);
+            Vec::new()
+        }
+        KeyCode::PageUp => {
+            state.scroll_schedule_detail(-10);
+            Vec::new()
+        }
+        KeyCode::Char('g') | KeyCode::Home => {
+            if let Some(Modal::Schedules(modal)) = &mut state.modal
+                && let Some(detail) = &mut modal.detail
+            {
+                detail.scroll = 0;
+            }
+            Vec::new()
+        }
+        KeyCode::Char('G') | KeyCode::End => {
+            if let Some(Modal::Schedules(modal)) = &mut state.modal
+                && let Some(detail) = &mut modal.detail
+            {
+                detail.scroll = u16::MAX;
+            }
+            Vec::new()
+        }
+        KeyCode::Enter => state.activate_selected_schedule_run(),
+        KeyCode::Char(' ') => state.toggle_selected_schedule_pause(),
+        KeyCode::Char('R') => state.run_selected_schedule_now(),
+        KeyCode::Char('d') => state.request_delete_selected_schedule(),
+        KeyCode::Char('e') => state.open_schedule_edit_form(),
+        KeyCode::Char('r') => state.refresh_schedule_detail(),
+        _ => Vec::new(),
+    }
+}
+
+fn handle_schedules_confirm_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
+    let pending = matches!(
+        &state.modal,
+        Some(Modal::Schedules(modal))
+            if modal.confirm.as_ref().is_some_and(|confirm| {
+                modal
+                    .pending_for(&confirm.host_id, &confirm.schedule_id)
+                    .is_some()
+            })
+    );
+    if pending {
+        return Vec::new();
+    }
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('n') => {
+            state.cancel_schedule_delete();
+            Vec::new()
+        }
+        KeyCode::Enter | KeyCode::Char('y') => state.confirm_schedule_delete(),
+        _ => Vec::new(),
+    }
+}
+
+fn handle_schedules_form_key(
+    state: &mut AppState,
+    key: KeyEvent,
+    ctrl: bool,
+    alt: bool,
+) -> Vec<Action> {
+    let pending = matches!(
+        &state.modal,
+        Some(Modal::Schedules(modal)) if modal.form.as_ref().is_some_and(|form| form.pending)
+    );
+    if pending {
+        return Vec::new();
+    }
+    match key.code {
+        KeyCode::Esc => {
+            if let Some(Modal::Schedules(modal)) = &mut state.modal {
+                let from_detail = modal.form.take().is_some_and(|form| form.from_detail);
+                modal.error = None;
+                if from_detail && modal.detail.is_some() {
+                    modal.view = SchedulesView::Detail;
+                } else {
+                    modal.view = SchedulesView::List;
+                    modal.detail = None;
+                }
+            }
+            return Vec::new();
+        }
+        KeyCode::Char('s') if ctrl => return state.submit_schedule_form(),
+        KeyCode::Enter if ctrl || alt => return state.submit_schedule_form(),
+        KeyCode::Tab => {
+            state.schedule_form_cycle_field(false);
+            return Vec::new();
+        }
+        KeyCode::BackTab => {
+            state.schedule_form_cycle_field(true);
+            return Vec::new();
+        }
+        _ => {}
+    }
+    let field = match &state.modal {
+        Some(Modal::Schedules(modal)) => match &modal.form {
+            Some(form) => form.field,
+            None => return Vec::new(),
+        },
+        _ => return Vec::new(),
+    };
+    match field {
+        ScheduleField::Host => match key.code {
+            KeyCode::Left => {
+                state.schedule_form_move_host(-1);
+                Vec::new()
+            }
+            KeyCode::Right | KeyCode::Char(' ') | KeyCode::Enter => {
+                state.schedule_form_move_host(1)
+            }
+            _ => Vec::new(),
+        },
+        ScheduleField::Workspace => match key.code {
+            KeyCode::Left => {
+                state.schedule_form_move_workspace(-1);
+                Vec::new()
+            }
+            KeyCode::Right | KeyCode::Char(' ') | KeyCode::Enter => {
+                state.schedule_form_move_workspace(1);
+                Vec::new()
+            }
+            _ => Vec::new(),
+        },
+        ScheduleField::CadenceType => match key.code {
+            KeyCode::Left => {
+                state.schedule_form_cycle_cadence(false);
+                Vec::new()
+            }
+            KeyCode::Right | KeyCode::Char(' ') | KeyCode::Enter => {
+                state.schedule_form_cycle_cadence(true);
+                Vec::new()
+            }
+            _ => Vec::new(),
+        },
+        ScheduleField::TargetKind => match key.code {
+            KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') | KeyCode::Enter => {
+                state.schedule_form_toggle_target()
+            }
+            _ => Vec::new(),
+        },
+        ScheduleField::Provider => match key.code {
+            KeyCode::Left | KeyCode::Up | KeyCode::Char('k') => {
+                state.schedule_form_move_provider(-1)
+            }
+            KeyCode::Right | KeyCode::Down | KeyCode::Char('j') | KeyCode::Char(' ')
+            | KeyCode::Enter => state.schedule_form_move_provider(1),
+            _ => Vec::new(),
+        },
+        ScheduleField::Model => match key.code {
+            KeyCode::Left | KeyCode::Up | KeyCode::Char('k') => {
+                state.schedule_form_move_model(-1);
+                Vec::new()
+            }
+            KeyCode::Right | KeyCode::Down | KeyCode::Char('j') | KeyCode::Char(' ')
+            | KeyCode::Enter => {
+                state.schedule_form_move_model(1);
+                Vec::new()
+            }
+            _ => Vec::new(),
+        },
+        ScheduleField::Agent => match key.code {
+            KeyCode::Left | KeyCode::Up | KeyCode::Char('k') => {
+                state.schedule_form_move_agent(-1);
+                Vec::new()
+            }
+            KeyCode::Right | KeyCode::Down | KeyCode::Char('j') | KeyCode::Char(' ')
+            | KeyCode::Enter => {
+                state.schedule_form_move_agent(1);
+                Vec::new()
+            }
+            _ => Vec::new(),
+        },
+        ScheduleField::RunOnCreate => match key.code {
+            KeyCode::Char(' ') | KeyCode::Enter | KeyCode::Left | KeyCode::Right => {
+                state.schedule_form_toggle_run_on_create();
+                Vec::new()
+            }
+            _ => Vec::new(),
+        },
+        _ => {
+            if field == ScheduleField::Prompt && key.code == KeyCode::Enter && !ctrl && !alt {
+                if let Some(Modal::Schedules(modal)) = &mut state.modal
+                    && let Some(form) = &mut modal.form
+                {
+                    form.prompt.insert_char('\n');
+                    form.errors.remove(&field);
+                    form.error = None;
+                }
+                return Vec::new();
+            }
+            if field != ScheduleField::Prompt && key.code == KeyCode::Enter && !ctrl && !alt {
+                state.schedule_form_advance_field();
+                return Vec::new();
+            }
+            let mut handled = false;
+            if let Some(Modal::Schedules(modal)) = &mut state.modal
+                && let Some(form) = &mut modal.form
+                && let Some(composer) = form.active_composer_mut()
+            {
+                handled = composer.apply_edit_key(&key);
+                if handled {
+                    form.errors.remove(&field);
+                    form.error = None;
+                }
+            }
+            let _ = handled;
+            Vec::new()
+        }
+    }
 }
 
 fn handle_rename_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
@@ -498,6 +801,10 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
         }
         return Vec::new();
     }
+    if matches!(state.modal, Some(Modal::Schedules(_))) {
+        state.schedule_form_paste(text);
+        return Vec::new();
+    }
     let awaiting = state.online_active && state.online.awaiting_callback;
     let logged_out = !state.online_active;
     match &mut state.modal {
@@ -542,6 +849,7 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
             modal.filter.push_str(&cleaned);
             modal.selected_idx = 0;
         }
+        Some(Modal::Schedules(_)) => {}
         // Help / Usage / ArchiveWorkspace / ShareFile have no text field.
         Some(
             Modal::Help
@@ -572,6 +880,7 @@ fn handle_normal_key(state: &mut AppState, key: KeyEvent, _shift: bool, alt: boo
             Vec::new()
         }
         KeyCode::Char('u') => state.open_usage_modal(),
+        KeyCode::Char('S') if !alt => state.open_schedules_modal(),
         KeyCode::Char('f') => state.open_share_file_modal(),
         KeyCode::Char('q') => {
             state.should_quit = true;
@@ -878,6 +1187,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                 state.scroll_usage(-3);
                 return Vec::new();
             }
+            if matches!(state.modal, Some(Modal::Schedules(_))) {
+                state.schedules_handle_scroll(-1);
+                return Vec::new();
+            }
             if let Some(Modal::Picker(picker)) = &mut state.modal {
                 picker.move_selection(-1);
             } else if let Some(Modal::NewAgent(modal)) = &mut state.modal {
@@ -915,6 +1228,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
         MouseEventKind::ScrollDown => {
             if matches!(state.modal, Some(Modal::Usage(_))) {
                 state.scroll_usage(3);
+                return Vec::new();
+            }
+            if matches!(state.modal, Some(Modal::Schedules(_))) {
+                state.schedules_handle_scroll(1);
                 return Vec::new();
             }
             if let Some(Modal::Picker(picker)) = &mut state.modal {

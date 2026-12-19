@@ -27,6 +27,15 @@ pub const CAPABILITIES: &[&str] = &[
     "provider.usage.list.request",
     "provider.usage.ledger.request",
     "file.upload.request",
+    "schedule.list.request",
+    "schedule.inspect.request",
+    "schedule.logs.request",
+    "schedule.pause.request",
+    "schedule.resume.request",
+    "schedule.run_once.request",
+    "schedule.delete.request",
+    "schedule.create.request",
+    "schedule.update.request",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -863,6 +872,8 @@ mod tests {
         assert!(caps.iter().any(|c| c == "workspace.archive.request"));
         assert!(caps.iter().any(|c| c == "agent.permission.resolve.request"));
         assert!(caps.iter().any(|c| c == "file.upload.request"));
+        assert!(caps.iter().any(|c| c == "schedule.list.request"));
+        assert!(caps.iter().any(|c| c == "schedule.create.request"));
         assert_eq!(value["required_capabilities"], json!([]));
         let roundtrip: ClientMessage = serde_json::from_value(value).unwrap();
         assert_eq!(roundtrip, msg);

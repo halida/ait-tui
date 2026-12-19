@@ -1,6 +1,7 @@
 mod client;
 mod config;
 mod online;
+mod schedules;
 mod state;
 mod ui;
 mod usage;

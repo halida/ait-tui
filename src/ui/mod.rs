@@ -1,6 +1,7 @@
 pub mod composer;
 pub mod input;
 pub mod modal;
+pub mod schedules;
 pub mod sidebar;
 pub mod timeline;
 pub mod usage;
@@ -1788,6 +1789,7 @@ mod tests {
             "新建 Workspace",
             "归档当前 Workspace",
             "分享",
+            "计划",
             "Ctrl+S",
             "Tab / Shift+Tab",
             "y / d",
@@ -2525,5 +2527,232 @@ mod tests {
         );
         let text = frame_text(&mut state);
         assert!(text.contains("全部"), "{text}");
+    }
+
+    fn squash_ui(text: &str) -> String {
+        text.chars().filter(|ch| !ch.is_whitespace()).collect()
+    }
+
+    fn schedule_ui_state() -> AppState {
+        let mut state = sample_state();
+        state.server_capabilities = crate::schedules::SCHEDULE_METHODS
+            .iter()
+            .map(|method| (*method).to_owned())
+            .chain([
+                "provider.available.list.request".to_owned(),
+                "provider.models.list.request".to_owned(),
+            ])
+            .collect();
+        state
+            .host_capabilities
+            .insert("local".to_owned(), state.server_capabilities.clone());
+        state
+    }
+
+    fn schedule_ui_json(id: &str, extra: serde_json::Value) -> serde_json::Value {
+        let mut value = json!({
+            "id": id,
+            "workspaceId": "wks_1",
+            "name": "每日报告",
+            "prompt": "总结今天的进展",
+            "cadence": {"type": "cron", "expression": "0 9 * * *", "timezone": "Asia/Shanghai"},
+            "target": {"type": "new-agent", "config": {
+                "provider": "claude", "cwd": "/tmp/ait", "model": "sonnet"
+            }},
+            "status": "active",
+            "createdAt": "2026-12-19T10:00:00Z",
+            "updatedAt": "2026-12-19T10:00:00Z",
+            "nextRunAt": "2099-12-20T01:00:00Z",
+            "lastRunAt": null,
+            "pausedAt": null,
+            "expiresAt": null,
+            "maxRuns": null
+        });
+        if let (Some(dst), Some(src)) = (value.as_object_mut(), extra.as_object()) {
+            for (key, item) in src {
+                dst.insert(key.clone(), item.clone());
+            }
+        }
+        value
+    }
+
+    #[test]
+    fn schedules_modal_opens_empty_pauses_and_confirms_delete() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let frame_text = |state: &mut AppState, width: u16, height: u16| -> String {
+            render(state, width, height);
+            let backend = TestBackend::new(width, height);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, state)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut out = String::new();
+            for y in 0..height {
+                for x in 0..width {
+                    out.push_str(buffer[(x, y)].symbol());
+                }
+                out.push('\n');
+            }
+            out
+        };
+
+        let mut state = schedule_ui_state();
+        let actions = input::handle_key(&mut state, key(KeyCode::Char('S')));
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::Request { method, .. }]
+                if method == crate::schedules::SCHEDULE_LIST_METHOD
+        ));
+        assert!(matches!(state.modal, Some(Modal::Schedules(_))));
+        state.on_rpc_result(
+            crate::schedules::SCHEDULE_LIST_METHOD,
+            json!({"schedules": [], "error": null}),
+        );
+        let text = frame_text(&mut state, 80, 24);
+        assert!(text.contains("Schedules"), "{text}");
+        let flat = squash_ui(&text);
+        assert!(flat.contains("主机:全部"), "{text}");
+        assert!(flat.contains("进行中(0)"), "{text}");
+        assert!(flat.contains("已结束(0)"), "{text}");
+        assert!(flat.contains("暂无计划"), "{text}");
+
+        state.on_rpc_result(
+            crate::schedules::SCHEDULE_LIST_METHOD,
+            json!({"schedules": [schedule_ui_json("s1", json!({}))], "error": null}),
+        );
+        let text = frame_text(&mut state, 100, 30);
+        let flat = squash_ui(&text);
+        assert!(flat.contains("每日报告"), "{text}");
+        assert!(text.contains("claude"), "{text}");
+        assert!(text.contains("[active]"), "{text}");
+
+        let actions = input::handle_key(&mut state, key(KeyCode::Char(' ')));
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::Request { method, params }]
+                if method == crate::schedules::SCHEDULE_PAUSE_METHOD
+                    && params["scheduleId"] == "s1"
+        ));
+        state.on_rpc_result(
+            crate::schedules::SCHEDULE_PAUSE_METHOD,
+            json!({
+                "schedule": schedule_ui_json("s1", json!({"status": "paused"})),
+                "error": null
+            }),
+        );
+        let text = frame_text(&mut state, 100, 30);
+        assert!(text.contains("[paused]"), "{text}");
+
+        input::handle_key(&mut state, key(KeyCode::Char('d')));
+        let text = frame_text(&mut state, 100, 30);
+        let flat = squash_ui(&text);
+        assert!(flat.contains("删除计划"), "{text}");
+        assert!(flat.contains("每日报告"), "{text}");
+        let actions = input::handle_key(&mut state, key(KeyCode::Char('y')));
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::Request { method, params }]
+                if method == crate::schedules::SCHEDULE_DELETE_METHOD
+                    && params["scheduleId"] == "s1"
+        ));
+        state.on_rpc_result(
+            crate::schedules::SCHEDULE_DELETE_METHOD,
+            json!({"scheduleId": "s1", "error": null}),
+        );
+        let text = frame_text(&mut state, 80, 24);
+        assert!(squash_ui(&text).contains("暂无计划"), "{text}");
+    }
+
+    #[test]
+    fn schedule_detail_opens_run_agent_and_form_renders() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let frame_text = |state: &mut AppState, width: u16, height: u16| -> String {
+            render(state, width, height);
+            let backend = TestBackend::new(width, height);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, state)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut out = String::new();
+            for y in 0..height {
+                for x in 0..width {
+                    out.push_str(buffer[(x, y)].symbol());
+                }
+                out.push('\n');
+            }
+            out
+        };
+
+        let mut state = schedule_ui_state();
+        input::handle_key(&mut state, key(KeyCode::Char('S')));
+        state.on_rpc_result(
+            crate::schedules::SCHEDULE_LIST_METHOD,
+            json!({"schedules": [schedule_ui_json("s1", json!({
+                "name": "检查任务",
+                "prompt": "检查登录问题",
+                "target": {"type": "agent", "agentId": "agent-1"}
+            }))], "error": null}),
+        );
+        let actions = input::handle_key(&mut state, key(KeyCode::Enter));
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::Request { method, params }]
+                if method == crate::schedules::SCHEDULE_INSPECT_METHOD
+                    && params["scheduleId"] == "s1"
+        ));
+        state.on_rpc_result(
+            crate::schedules::SCHEDULE_INSPECT_METHOD,
+            json!({
+                "schedule": schedule_ui_json("s1", json!({
+                    "name": "检查任务",
+                    "prompt": "检查登录问题",
+                    "target": {"type": "agent", "agentId": "agent-1"},
+                    "runs": [{
+                        "id": "r1", "scheduledFor": "2026-12-19T10:00:00Z",
+                        "startedAt": "2026-12-19T10:00:00Z",
+                        "endedAt": "2026-12-19T10:00:05Z",
+                        "status": "succeeded", "agentId": "agent-1",
+                        "output": "done", "error": null
+                    }]
+                })),
+                "error": null
+            }),
+        );
+        let text = frame_text(&mut state, 100, 40);
+        let flat = squash_ui(&text);
+        assert!(flat.contains("检查任务"), "{text}");
+        assert!(flat.contains("检查登录问题"), "{text}");
+        assert!(flat.contains("运行记录(1)"), "{text}");
+        assert!(text.contains("[succeeded]"), "{text}");
+        assert!(flat.contains("agentagent-1"), "{text}");
+
+        input::handle_key(&mut state, key(KeyCode::Enter));
+        assert!(state.modal.is_none());
+        assert_eq!(state.selected_agent.as_deref(), Some("agent-1"));
+
+        // Open the create form from the schedules list.
+        input::handle_key(&mut state, key(KeyCode::Char('S')));
+        state.on_rpc_result(
+            crate::schedules::SCHEDULE_LIST_METHOD,
+            json!({"schedules": [schedule_ui_json("s2", json!({}))], "error": null}),
+        );
+        input::handle_key(&mut state, key(KeyCode::Char('n')));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Schedules(modal)) if modal.view == crate::state::SchedulesView::Form
+        ));
+        let text = frame_text(&mut state, 100, 40);
+        let flat = squash_ui(&text);
+        assert!(flat.contains("新建计划"), "{text}");
+        assert!(flat.contains("工作区"), "{text}");
+        assert!(flat.contains("提示词"), "{text}");
+        assert!(flat.contains("触发方式"), "{text}");
+        assert!(flat.contains("Cron表达式"), "{text}");
+        assert!(flat.contains("Ctrl+S提交"), "{text}");
+        input::handle_key(&mut state, key(KeyCode::Esc));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Schedules(modal)) if modal.view == crate::state::SchedulesView::List
+        ));
     }
 }

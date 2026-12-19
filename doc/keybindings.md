@@ -77,6 +77,7 @@
 | `v` | 切换 Timeline 视图：`全部`（默认）/ `对话`（只显示对话与关键事件，过程条目折叠为一行占位）；当前模式显示在 Timeline 标题 |
 | `o` | 打开在线服务弹窗（浏览器登录 / 账号与在线主机 / 退出登录） |
 | `u` | 打开 Usage 弹窗（额度窗口 / 余额 / Token 用量历史） |
+| `S` | 打开 Schedules 弹窗（跨主机计划列表 / 详情与运行记录 / 暂停恢复、立即运行、删除、新建与编辑） |
 | `f` | 打开 Share File 弹窗（生成本地传输命令，把本地文件传到本机附加到当前对话） |
 | `s` | 切换侧边栏分组（Status / Project / Host）；Host 模式按主机分组显示全部主机（本机 + 已登录在线服务）的 Workspace |
 | `m` / `t` / `M` | 打开当前 Agent 的 Model / Thinking / Mode 选择器 |
@@ -117,7 +118,7 @@
 | `Ctrl+U` | 清空草稿（连同已附加文件一并清空） |
 | `Alt+Backspace` | 移除最后一个附件文件（无附件时仅在状态栏提示） |
 
-上述移动键同样适用于复用了 `Composer::apply_edit_key` 的弹窗输入框（新建 Agent Prompt、重命名、新建 Workspace、在线服务 URL 等）。
+上述移动键同样适用于复用了 `Composer::apply_edit_key` 的弹窗输入框（新建 Agent Prompt、重命名、新建 Workspace、在线服务 URL、计划新建/编辑表单等）。
 
 ### 3.4 Modal — Help
 
@@ -243,11 +244,36 @@ Normal 下按 `f` 打开。终端 paste 只能传文本、文件本体无法直�
 
 Insert 模式下另有两处附件快捷键（见 3.3）：`Alt+Backspace` 移除最后一个附件；`Ctrl+U` 清空文本时一并清空全部附件。
 
+### 3.13 Modal — Schedules（计划）
+
+Normal 下按 `S` 打开全屏弹窗，对应 ait 桌面/移动端的「计划（Schedules）」页面。打开时对本机与所有在线主机分别发 `schedule.list.request`（按主机路由，校验协商能力，缺失则不发请求并在主机分组提示不可用）；多主机时行内 meta 标注主机名，单主机或已过滤到某主机时不显示。列表按派生状态分为「进行中」（active / paused，按 createdAt 降序）与「已结束」（expired / finished / targetGone，按结束时间降序，默认显示 10 条，`+` 再加载 10 条）。每条三行：标题 + 状态徽标（active 绿，paused/expired/finished 灰，targetGone 红）、目标行（Agent 标题 / 新 Agent 配置目录或项目名，带工作区名前缀）、meta 行（cadence · 创建时间 · 上次运行/尚未运行 · 下次运行）。操作进行中在行上显示 `…` 并禁止重复触发，失败在弹窗底部或表单内显示错误。
+
+| 按键 | 动作 |
+|---|---|
+| `Esc` / `q` | 列表视图关闭弹窗；详情视图 `Esc` 返回列表；删除确认 `Esc`/`n` 取消；表单 `Esc` 取消并返回列表/详情 |
+| `j` / `k`、`↑` / `↓` | 列表/详情选择（详情选择运行记录） |
+| `PgDn` / `PgUp`、`g` / `G`、`Home` / `End` | 列表翻页/首尾选择；详情滚动/首尾 |
+| `Enter` | 列表进入选中计划详情（`schedule.inspect.request`）；详情中在选中 run 上若有 `agentId` 则关闭弹窗并跳到该 Agent Tab |
+| `Space` | 暂停 / 恢复选中计划（仅 active / paused，`schedule.pause/resume.request`） |
+| `R` | 立即运行选中计划（仅 target=new-agent 且 active / paused，`schedule.run_once.request`） |
+| `d` | 打开删除二次确认；确认视图 `y` / `Enter` 发 `schedule.delete.request` |
+| `n` / `e` | 新建计划（`schedule.create.request`）/ 编辑选中计划（`schedule.update.request`，只提交有变化的字段） |
+| `Tab` / `Shift+Tab` | 循环主机过滤（全部 / 各主机） |
+| `r` | 刷新列表（详情视图重新 `schedule.inspect.request`） |
+| `+` / `=` | 「已结束」再显示 10 条 |
+| 表单：`Tab` / `Shift+Tab` | 切换字段（跳过当前类型不适用字段） |
+| 表单：`←` / `→`、`↑` / `↓`、`Space`、`Enter` | Host / Workspace / 触发方式 / 目标类型 / Provider / Model / Agent / Run on create 等选择字段切换选项 |
+| 表单：文本编辑键 / 粘贴 | 编辑文本字段（统一走 `Composer::apply_edit_key`）；Prompt 多行，`Enter` 换行；其余单行字段 `Enter` 切下一字段 |
+| 表单：`Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 校验并提交；校验失败在字段旁显示提示 |
+| 鼠标滚轮 | 列表移动选择，详情滚动内容 |
+
+计划表单字段：Host（新建时）、Workspace、Name、Prompt、触发方式（单次执行 `YYYY-MM-DD HH:MM` / 固定间隔 `30m`、`2h`、`1d` / 日历 Cron 表达式 + IANA 时区，默认 `Asia/Shanghai`）、执行 Agent（每次新建 Agent 的 Provider / Model / cwd，或已有 Agent）、最多运行次数、截止时间、Run on create。编辑时预填，new-agent 配置走 `newAgentConfig`。
+
 ## 4. 新增/修改按键的规范
 
 1. **先定层级**：全局动作放进 `handle_key` 顶部 `Ctrl+<key>` 分支；模式内动作放进对应 `handle_*_key`；不要跨层重复绑定同一组合键。
 2. **Ctrl 留给全局与文本编辑**：新全局键统一用 `Ctrl+<小写字母>`，在 Modal 打开时也生效；若像 `Ctrl+W` 这样会破坏/归档上下文的动作，必须加 `state.modal.is_none()` 保护。
-3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u f n N A x y d p r s m t g k j h l R H L M G v` 以及 `? [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode；`n`/`N`：新建 Agent/Workspace），新键优先复用这组语义。
+3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u f S n N A x y d p r s m t g k j h l R H L M G v` 以及 `? [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode；`n`/`N`：新建 Agent/Workspace），新键优先复用这组语义。
 4. **破坏性操作需显式键且不复用 Enter**：取消、归档、拒绝用专门字母（`x`、`d`、`Ctrl+W`），并且未选中对象时走 `status_message` 提示而不是 panic。
 5. **列表交互统一**：上下选择 `j/k` 或 `↑/↓`，确认 `Enter`，多焦点切换 `Tab/Shift+Tab`；主界面 `Tab` 固定用于 Sidebar↔Timeline 焦点切换，Modal 内才用于字段切换。
 6. **文本输入只走 Composer**：所有输入框统一调用 `Composer::apply_edit_key`，不要另写编辑逻辑；输入态 `Esc` 必须能退回 Normal。
