@@ -118,6 +118,106 @@ impl Composer {
             .unwrap_or(self.text.len());
     }
 
+    pub fn move_document_start(&mut self) {
+        self.cursor = 0;
+    }
+
+    pub fn move_document_end(&mut self) {
+        self.cursor = self.text.len();
+    }
+
+    /// Move to the start of the previous word: skip whitespace backwards,
+    /// then skip the word (any run of non-whitespace characters).
+    pub fn move_left_word(&mut self) {
+        let mut chars: Vec<(usize, char)> = self.text[..self.cursor].char_indices().collect();
+        let mut target = self.cursor;
+        while let Some(&(index, ch)) = chars.last() {
+            if !ch.is_whitespace() {
+                break;
+            }
+            target = index;
+            chars.pop();
+        }
+        while let Some(&(index, ch)) = chars.last() {
+            if ch.is_whitespace() {
+                break;
+            }
+            target = index;
+            chars.pop();
+        }
+        self.cursor = target;
+    }
+
+    /// Move to the end of the next word: skip whitespace forwards, then
+    /// skip the word (any run of non-whitespace characters).
+    pub fn move_right_word(&mut self) {
+        let mut iter = self.text[self.cursor..].char_indices().peekable();
+        let mut target = self.text.len();
+        while let Some((index, ch)) = iter.next() {
+            if ch.is_whitespace() {
+                continue;
+            }
+            if let Some((_, next_ch)) = iter.peek()
+                && !next_ch.is_whitespace()
+            {
+                continue;
+            }
+            target = self.cursor + index + ch.len_utf8();
+            break;
+        }
+        self.cursor = target;
+    }
+
+    /// Move the cursor one logical line up, keeping the display column.
+    pub fn move_up(&mut self) {
+        let line_start = self.text[..self.cursor]
+            .rfind('\n')
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        if line_start == 0 {
+            return;
+        }
+        let column = display_width(&self.text[line_start..self.cursor]);
+        let prev_line_end = line_start - 1;
+        let prev_line_start = self.text[..prev_line_end]
+            .rfind('\n')
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        self.cursor = byte_at_display_column(
+            &self.text,
+            prev_line_start,
+            prev_line_end,
+            column,
+        );
+    }
+
+    /// Move the cursor one logical line down, keeping the display column.
+    pub fn move_down(&mut self) {
+        let line_end = self.text[self.cursor..]
+            .find('\n')
+            .map(|offset| self.cursor + offset)
+            .unwrap_or(self.text.len());
+        if line_end >= self.text.len() {
+            return;
+        }
+        let line_start = self.text[..self.cursor]
+            .rfind('\n')
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        let column = display_width(&self.text[line_start..self.cursor]);
+        let next_line_start = line_end + 1;
+        let next_line_end = self.text[next_line_start..]
+            .find('\n')
+            .map(|offset| next_line_start + offset)
+            .unwrap_or(self.text.len());
+        self.cursor = byte_at_display_column(
+            &self.text,
+            next_line_start,
+            next_line_end,
+            column,
+        );
+    }
+
     /// Apply editing keys that don't have mode-specific meaning (Enter/Esc are caller-owned).
     pub fn apply_edit_key(&mut self, key: &KeyEvent) -> bool {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -129,17 +229,41 @@ impl Composer {
                 self.text.clear();
                 self.cursor = 0;
             }
+            KeyCode::Char('b') if alt => self.move_left_word(),
+            KeyCode::Char('f') if alt => self.move_right_word(),
             KeyCode::Char(c) if !ctrl && !alt => self.insert_char(c),
             KeyCode::Backspace => self.backspace(),
             KeyCode::Delete => self.delete(),
+            KeyCode::Left if ctrl || alt => self.move_left_word(),
+            KeyCode::Right if ctrl || alt => self.move_right_word(),
             KeyCode::Left => self.move_left(),
             KeyCode::Right => self.move_right(),
+            KeyCode::Up => self.move_up(),
+            KeyCode::Down => self.move_down(),
+            KeyCode::Home if ctrl => self.move_document_start(),
+            KeyCode::End if ctrl => self.move_document_end(),
             KeyCode::Home => self.move_home(),
             KeyCode::End => self.move_end(),
             _ => return false,
         }
         true
     }
+}
+
+/// Byte offset within `text[line_start..line_end]` at the given display
+/// column, clamped to the line's end (wide characters stop before overflow).
+fn byte_at_display_column(text: &str, line_start: usize, line_end: usize, column: usize) -> usize {
+    let mut used = 0;
+    let mut offset = line_start;
+    for (index, ch) in text[line_start..line_end].char_indices() {
+        let width = char_width(ch);
+        if used + width > column {
+            break;
+        }
+        used += width;
+        offset = line_start + index + ch.len_utf8();
+    }
+    offset
 }
 
 fn char_width(ch: char) -> usize {
@@ -478,6 +602,63 @@ mod tests {
         composer.move_home();
         composer.delete();
         assert_eq!(composer.text(), "好");
+    }
+
+    #[test]
+    fn movement_keys_cover_words_lines_and_document_edges() {
+        fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+            KeyEvent::new(code, modifiers)
+        }
+        let mut composer = Composer::default();
+        composer.set_text("hello world\n第二行 abc");
+        let ctrl = KeyModifiers::CONTROL;
+        let alt = KeyModifiers::ALT;
+
+        // ←/→ 单字符；Ctrl+A / Ctrl+E 当前行首尾（Ctrl+B/F、Ctrl+P/N 留给 tmux，不绑定）。
+        composer.apply_edit_key(&key(KeyCode::Left, KeyModifiers::NONE));
+        assert_eq!(composer.cursor(), "hello world\n第二行 ab".len());
+        composer.apply_edit_key(&key(KeyCode::Right, KeyModifiers::NONE));
+        assert_eq!(composer.cursor(), composer.text().len());
+        composer.apply_edit_key(&key(KeyCode::Char('a'), ctrl));
+        assert_eq!(composer.cursor(), "hello world\n".len());
+        composer.apply_edit_key(&key(KeyCode::Char('e'), ctrl));
+        assert_eq!(composer.cursor(), composer.text().len());
+        // Ctrl+B/F 在 Composer 内不产生字符也不移动光标（由全局/终端处理）。
+        let before = composer.cursor();
+        composer.apply_edit_key(&key(KeyCode::Char('b'), ctrl));
+        composer.apply_edit_key(&key(KeyCode::Char('f'), ctrl));
+        assert_eq!(composer.cursor(), before);
+
+        // Ctrl/Alt+左：按词后退；Ctrl/Alt+右：按词前进（Alt+B/F 同义）。
+        composer.apply_edit_key(&key(KeyCode::Left, ctrl));
+        assert_eq!(composer.cursor(), "hello world\n第二行 ".len());
+        composer.apply_edit_key(&key(KeyCode::Char('b'), alt));
+        assert_eq!(composer.cursor(), "hello world\n".len());
+        composer.apply_edit_key(&key(KeyCode::Char('f'), alt));
+        assert_eq!(composer.cursor(), "hello world\n第二行".len());
+        composer.apply_edit_key(&key(KeyCode::Right, alt));
+        assert_eq!(composer.cursor(), composer.text().len());
+
+        // ↑/↓：跨行移动并保持显示列（宽字符按宽度算）。
+        // 末尾列宽 10 → 上一行 "hello world" 同一列（字节 10）。
+        composer.apply_edit_key(&key(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(composer.cursor(), 10);
+        composer.apply_edit_key(&key(KeyCode::End, KeyModifiers::NONE));
+        assert_eq!(composer.cursor(), "hello world".len());
+        composer.apply_edit_key(&key(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(composer.cursor(), "hello world\n第二行 abc".len());
+        composer.apply_edit_key(&key(KeyCode::Home, KeyModifiers::NONE));
+        composer.apply_edit_key(&key(KeyCode::Right, KeyModifiers::NONE));
+        composer.apply_edit_key(&key(KeyCode::Up, KeyModifiers::NONE));
+        assert_eq!(composer.cursor(), 2);
+        composer.apply_edit_key(&key(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(composer.cursor(), "hello world\n第".len());
+
+        // Ctrl+Home / Ctrl+End：全文首尾。
+        composer.apply_edit_key(&key(KeyCode::Home, ctrl));
+        assert_eq!(composer.cursor(), 0);
+        composer.apply_edit_key(&key(KeyCode::End, ctrl));
+        assert_eq!(composer.cursor(), composer.text().len());
     }
 
     #[test]

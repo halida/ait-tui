@@ -105,11 +105,18 @@
 | `Ctrl+Enter` | 当前 Agent 运行中时暂存/排队到下一轮（`activeTurnBehavior: "queue"`，不打断当前轮）；空闲时等同发送 |
 | `Shift+Enter` / `Alt+Enter` | 插入换行 |
 | `Esc` | 回到 Normal |
-| 普通字符、`Backspace`、`Delete`、`←/→`、`Home/End` | 文本编辑（`Composer::apply_edit_key`） |
+| 普通字符、`Backspace`、`Delete` | 文本编辑（`Composer::apply_edit_key`） |
 | 终端粘贴（Bracketed paste，如 `Cmd+V` / `Ctrl+Shift+V`，tmux 会转发） | 在光标处插入多行文本，换行保留且不触发发送；仅 Insert 模式有效，Normal 下粘贴只提示按 `i` 进入输入 |
-| `Ctrl+A` / `Ctrl+E` | 光标移到行首 / 行尾 |
+| `←/→` | 光标左 / 右移动一字符 |
+| `↑/↓` | 光标上 / 下移动一行，保持显示列（宽字符按宽度计算，超出行尾则截到行尾） |
+| `Ctrl+←/→`、`Alt+←/→`、`Alt+B` / `Alt+F` | 光标按词左 / 右移动（非空白字符算一个词；tmux 下请用 `Ctrl+←/→`） |
+| `Home` / `End`、`Ctrl+A` / `Ctrl+E` | 光标移到当前行首 / 行尾 |
+| `Ctrl+Home` / `Ctrl+End` | 光标移到全文开头 / 结尾 |
+| `Ctrl+B` / `Ctrl+F`、`Ctrl+P` / `Ctrl+N` | **不绑定**：`Ctrl+B` 是 tmux 默认 prefix，`Ctrl+F/P/N` 留给终端/复用层，避免与 tmux 冲突 |
 | `Ctrl+U` | 清空草稿（连同已附加文件一并清空） |
 | `Alt+Backspace` | 移除最后一个附件文件（无附件时仅在状态栏提示） |
+
+上述移动键同样适用于复用了 `Composer::apply_edit_key` 的弹窗输入框（新建 Agent Prompt、重命名、新建 Workspace、在线服务 URL 等）。
 
 ### 3.4 Modal — Help
 
