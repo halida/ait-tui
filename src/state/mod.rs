@@ -30,6 +30,7 @@ pub enum Action {
     SendMessage {
         agent_id: String,
         text: String,
+        active_turn_behavior: Option<String>,
     },
     CancelAgent {
         agent_id: String,
@@ -2266,6 +2267,19 @@ impl AppState {
     }
 
     pub fn send_current_composer(&mut self) -> Vec<Action> {
+        self.send_composer_with_behavior(None)
+    }
+
+    /// Ctrl+Enter: queue the draft behind the active turn when the agent is running.
+    pub fn queue_current_composer(&mut self) -> Vec<Action> {
+        let behavior = self
+            .current_agent_running()
+            .then_some("queue")
+            .map(str::to_owned);
+        self.send_composer_with_behavior(behavior)
+    }
+
+    fn send_composer_with_behavior(&mut self, active_turn_behavior: Option<String>) -> Vec<Action> {
         let Some(agent_id) = self.selected_agent.clone() else {
             self.status_message = "No agent selected".to_owned();
             return Vec::new();
@@ -2275,8 +2289,17 @@ impl AppState {
             self.status_message = "Empty message not sent".to_owned();
             return Vec::new();
         }
-        self.status_message = "Sending message…".to_owned();
-        vec![Action::SendMessage { agent_id, text }]
+        let queued = active_turn_behavior.as_deref() == Some("queue");
+        self.status_message = if queued {
+            "Message queued".to_owned()
+        } else {
+            "Sending message…".to_owned()
+        };
+        vec![Action::SendMessage {
+            agent_id,
+            text,
+            active_turn_behavior,
+        }]
     }
 
     pub fn open_rename_agent_modal(&mut self) -> Vec<Action> {

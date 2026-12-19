@@ -80,7 +80,9 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
     }
     state.layout.composer = Some(composer_area);
     let composer_title = match state.mode {
-        InputMode::Insert => "Composer · Insert (Enter 发送 · Shift+Enter 换行 · Esc 返回)",
+        InputMode::Insert => {
+            "Composer · Insert (Enter 发送 · Ctrl+Enter 暂存 · Shift+Enter 换行 · Esc 返回)"
+        }
         InputMode::Normal => "Composer · Normal (按 i/a 或点击输入)",
     };
     let current_agent = state.current_agent().cloned();
@@ -459,7 +461,9 @@ fn render_status(frame: &mut Frame, area: Rect, state: &AppState) {
         InputMode::Insert if running => {
             " [Enter]发送 [Shift+Enter]换行 [Esc]导航 [Ctrl+C]停止Agent [Ctrl+Q]退出 "
         }
-        InputMode::Insert => " [Enter]发送 [Shift+Enter]换行 [Esc]导航 [Ctrl+Q]退出 ",
+        InputMode::Insert => {
+            " [Enter]发送 [Ctrl+Enter]暂存 [Shift+Enter]换行 [Esc]导航 [Ctrl+Q]退出 "
+        }
         InputMode::Normal if running => {
             " [i]输入 [j/k]工作区 [H/L]切Tab [s]分组 [n]新建 [x/Ctrl+C]停止 [b]侧栏 [r]刷新 [?]帮助 [q]退出 "
         }
@@ -756,6 +760,51 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_enter_queues_running_agent_message() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut state = sample_state();
+        state.selected_agent = Some("agent-1".to_owned());
+        state.mode = InputMode::Insert;
+        state.composer.set_text("follow up after this turn");
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::SendMessage {
+                agent_id,
+                text,
+                active_turn_behavior,
+            }] if agent_id == "agent-1"
+                && text == "follow up after this turn"
+                && active_turn_behavior.as_deref() == Some("queue")
+        ));
+        assert_eq!(state.status_message, "Message queued");
+        assert!(state.composer.is_empty());
+
+        // 空闲 Agent：Ctrl+Enter 等同普通发送，不带 activeTurnBehavior。
+        state.selected_agent = Some("agent-2".to_owned());
+        state.composer.set_text("send now");
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::SendMessage {
+                agent_id,
+                text,
+                active_turn_behavior,
+            }] if agent_id == "agent-2"
+                && text == "send now"
+                && active_turn_behavior.is_none()
+        ));
+        assert_eq!(state.status_message, "Sending message…");
+    }
+
+    #[test]
     fn alt_h_l_moves_current_tab_in_tab_bar() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -957,6 +1006,8 @@ mod tests {
             "Ctrl+W",
             "PgUp / PgDn",
             "Shift+Enter",
+            "Ctrl+Enter",
+            "暂存消息到下一轮",
             "Ctrl+S",
             "Tab / Shift+Tab",
             "y / d",
@@ -978,6 +1029,10 @@ mod tests {
         assert!(
             flat.contains(&squash("Esc / ? / q / Enter 关闭")),
             "missing close hint:\n{text}"
+        );
+        assert!(
+            flat.contains(&squash("Esc / Ctrl+A/E/U")),
+            "missing composer edit hint:\n{text}"
         );
         // Narrow and wide terminals render without panic.
         render_help_text(40, 12);

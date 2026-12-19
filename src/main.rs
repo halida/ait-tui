@@ -249,16 +249,24 @@ async fn dispatch_action(
                 .await;
             false
         }
-        Action::SendMessage { agent_id, text } => {
+        Action::SendMessage {
+            agent_id,
+            text,
+            active_turn_behavior,
+        } => {
             let message_id = uuid::Uuid::new_v4().to_string();
+            let mut params = serde_json::json!({
+                "agentId": agent_id,
+                "text": text,
+                "messageId": message_id,
+            });
+            if let Some(behavior) = active_turn_behavior {
+                params["activeTurnBehavior"] = serde_json::json!(behavior);
+            }
             let _ = client
                 .send(ClientCommand::Request {
                     method: "agent.message.send.request".to_owned(),
-                    params: serde_json::json!({
-                        "agentId": agent_id,
-                        "text": text,
-                        "messageId": message_id,
-                    }),
+                    params,
                 })
                 .await;
             false

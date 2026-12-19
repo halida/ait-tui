@@ -98,6 +98,7 @@
 | 按键 | 动作 |
 |---|---|
 | `Enter` | 发送当前草稿（空消息不发送） |
+| `Ctrl+Enter` | 当前 Agent 运行中时暂存/排队到下一轮（`activeTurnBehavior: "queue"`，不打断当前轮）；空闲时等同发送 |
 | `Shift+Enter` / `Alt+Enter` | 插入换行 |
 | `Esc` | 回到 Normal |
 | 普通字符、`Backspace`、`Delete`、`←/→`、`Home/End` | 文本编辑（`Composer::apply_edit_key`） |

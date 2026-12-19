@@ -32,17 +32,24 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
     }
 
     match state.mode {
-        InputMode::Insert => handle_insert_key(state, key, shift, alt),
+        InputMode::Insert => handle_insert_key(state, key, ctrl, shift, alt),
         InputMode::Normal => handle_normal_key(state, key, shift, alt),
     }
 }
 
-fn handle_insert_key(state: &mut AppState, key: KeyEvent, shift: bool, alt: bool) -> Vec<Action> {
+fn handle_insert_key(
+    state: &mut AppState,
+    key: KeyEvent,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+) -> Vec<Action> {
     match key.code {
         KeyCode::Esc => {
             state.mode = InputMode::Normal;
             Vec::new()
         }
+        KeyCode::Enter if ctrl => state.queue_current_composer(),
         KeyCode::Enter if shift || alt => {
             state.composer.insert_char('\n');
             Vec::new()
