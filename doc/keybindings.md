@@ -1,0 +1,156 @@
+# 按键系统设计
+
+**结论**：ait-tui 采用"三层优先 + 单一入口"的按键模型。所有键盘、鼠标事件只在 `src/ui/input.rs` 中解释，转换成 `AppState` 变更或 `Vec<Action>` 交给主循环执行；按键处理不直接做网络 IO。分层优先级固定为：**全局 Ctrl 键 → Modal → Insert / Normal → 区域焦点**。新增按键必须按本文规范分配，并同步帮助面板与按键表。
+
+## 1. 设计原则
+
+1. **单一入口**：键盘（`handle_key`）与鼠标（`handle_mouse`）都只在 `src/ui/input.rs` 分派，其他地方不监听按键。
+2. **按键只产出 Action**：需要访问 daemon 的操作通过返回 `Vec<Action>` 表达，由主循环发 RPC；纯本地状态（焦点、模式、折叠、选中）直接改 `AppState`。
+3. **模式显式互斥**：Normal 导航、Insert 输入、Modal 弹窗三层不混用。Modal 是 `Option<Modal>` 叠加在 `InputMode` 之上，不修改 `mode`，关闭后回到原模式。
+4. **全局键先行**：`Ctrl+Q/B/C/W` 在任何模式最前面判断，不受焦点与弹窗遮挡（`Ctrl+W` 例外，见下）。
+5. **Esc 永远可退**：Insert → Normal，Modal → 关闭弹窗。
+6. **帮助与实现同源**：`?` 帮助面板（`src/ui/modal.rs` 的 `render_help`）与本文第 3 节按键表必须同步更新。
+
+## 2. 状态与优先级链
+
+### 2.1 状态定义
+
+| 状态 | 位置 | 取值 |
+|---|---|---|
+| 输入模式 `InputMode` | `state/mod.rs` | `Normal`、`Insert` |
+| 焦点 `Focus` | `state/mod.rs` | `Sidebar`、`Timeline`（仅 Normal 下有影响） |
+| 弹窗 `Modal` | `state/mod.rs` | `Help`、`NewAgent(NewAgentModal)`、`Picker(PickerModal)` |
+| 新建弹窗内焦点 `ModalFocus` | `state/mod.rs` | `Provider`、`Model`、`Prompt` |
+
+### 2.2 键盘分派顺序（`handle_key`）
+
+1. `Ctrl+Q`：无条件退出。
+2. `Ctrl+B`：无条件折叠/展开侧边栏。
+3. `Ctrl+W`（仅 `modal.is_none()`）：归档当前 Agent Tab；在 Insert 模式下同样生效。
+4. `Ctrl+C`：当前 Agent 运行中则取消运行；否则退出（Modal 打开时同样生效）。
+5. `modal.is_some()` → `handle_modal_key`，后续分派全部跳过。
+6. `InputMode::Insert` → `handle_insert_key`。
+7. `InputMode::Normal` → `handle_normal_key`：先匹配与焦点无关的键，未命中再按 `state.focus` 分派侧边栏/时间线动作。
+
+### 2.3 鼠标分派顺序（`handle_mouse`）
+
+- **滚轮**：Modal（Picker 选择移动 / NewAgent 按行命中移动 Provider 或 Model）→ Tab 栏（切换 Agent Tab）→ 侧边栏（移动选中）→ 时间线（滚动 3 行）。
+- **左键 `handle_left_click`**：
+  1. Modal 打开时：点击弹窗外关闭；Help 任意点击关闭；Picker 点行即选中并确认；NewAgent 点 provider/model 行或 prompt 区域切焦点。
+  2. 待审批角标/允许/拒绝/下一个审批按钮。
+  3. Composer 上的 Model / Thinking / Mode 控件（打开对应 Picker）。
+  4. Composer 区域（进入 Insert）。
+  5. Tab 栏 `+`（新建 Agent）；Tab 关闭按钮（归档该 Agent）；Tab 项（切到该 Agent 并聚焦 Timeline）。
+  6. 侧边栏头（切换分组模式）、分组行（折叠/展开）、Workspace 行（选中）。
+  7. 时间线：工具调用行切换折叠，其他行选中。
+- **中键**：点击 Tab 项归档该 Agent（仅无 Modal 时）。
+
+左键落到非输入区域时会把 `mode` 复位为 `Normal`，保证从 Insert 误点后回到导航态。
+
+## 3. 按键表（现状）
+
+### 3.1 全局键（任何状态）
+
+| 按键 | 动作 |
+|---|---|
+| `Ctrl+Q` | 退出 |
+| `Ctrl+C` | 当前 Agent 运行中则取消运行；否则退出 |
+| `Ctrl+B` | 折叠/展开侧边栏 |
+| `Ctrl+W`（无弹窗时） | 归档当前 Agent Tab |
+
+### 3.2 Normal 模式
+
+与焦点无关的键（先匹配）：
+
+| 按键 | 动作 |
+|---|---|
+| `?` | 打开/关闭帮助 |
+| `q` | 退出 |
+| `i` / `a` | 进入 Insert（需已选中 Agent，否则状态栏提示 `No agent selected`） |
+| `n` | 打开新建 Agent 弹窗 |
+| `x` | 取消当前运行中的 Agent |
+| `y` / `d` | 允许 / 拒绝当前待审批权限 |
+| `p` | 跳到下一个有待审批的 Agent |
+| `r` | 刷新列表与当前 Timeline |
+| `s` | 切换侧边栏分组（Status / Project） |
+| `m` / `t` / `M` | 打开当前 Agent 的 Model / Thinking / Mode 选择器 |
+| `H` / `L` | 在当前 Workspace 的 Agent Tabs 间左/右切换 |
+| `1`–`9` | 跳到第 N 个 Agent Tab |
+| `Tab` / `Shift+Tab` | 在 Sidebar 与 Timeline 之间切焦点 |
+| `[` / `]` | 选择上一条/下一条 Timeline 条目 |
+
+按焦点分派：
+
+| 焦点 | 按键 | 动作 |
+|---|---|---|
+| Sidebar | `j` / `↓`、`k` / `↑` | 下/上移动选中 |
+| Sidebar | `Enter` | 聚焦 Timeline |
+| Timeline | `j` / `↓`、`k` / `↑` | 向下/向上滚动 1 行 |
+| Timeline | `PgDn` / `PgUp` | 翻页 |
+| Timeline | `g` / `Home`、`G` / `End` | 跳到顶 / 底 |
+| Timeline | `Enter` / `Space` | 折叠/展开选中工具调用（未选中时取最近工具调用） |
+
+### 3.3 Insert 模式（Composer）
+
+| 按键 | 动作 |
+|---|---|
+| `Enter` | 发送当前草稿（空消息不发送） |
+| `Shift+Enter` / `Alt+Enter` | 插入换行 |
+| `Esc` | 回到 Normal |
+| 普通字符、`Backspace`、`Delete`、`←/→`、`Home/End` | 文本编辑（`Composer::apply_edit_key`） |
+| `Ctrl+A` / `Ctrl+E` | 光标移到行首 / 行尾 |
+| `Ctrl+U` | 清空草稿 |
+
+### 3.4 Modal — Help
+
+| 按键 | 动作 |
+|---|---|
+| `Esc` / `?` / `q` / `Enter` | 关闭帮助 |
+| 其他 | 忽略 |
+
+### 3.5 Modal — Picker（Model / Thinking / Mode 选择器）
+
+| 按键 | 动作 |
+|---|---|
+| `Esc` | 关闭 |
+| `Enter` | 确认当前项并关闭 |
+| `↑` / `↓` | 上/下移动选中 |
+| `Backspace` | 删除过滤字符 |
+| 非 Ctrl/Alt 可见字符 | 追加到过滤串并重置选中到第 0 项 |
+
+### 3.6 Modal — NewAgent（新建 Agent）
+
+| 按键 | 动作 |
+|---|---|
+| `Esc` | 关闭弹窗 |
+| `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 提交创建（任意焦点下优先判断） |
+| `Tab` / `Shift+Tab` | 在 Provider → Model → Prompt 间切换焦点 |
+| Provider 焦点：`↑` / `k`、`↓` / `j` | 切换 Provider 并拉取模型列表 |
+| Provider 焦点：`Enter` | 进入 Model 焦点 |
+| Model 焦点：`↑` / `k`、`↓` / `j` | 切换模型 |
+| Model 焦点：`Enter` | 进入 Prompt 焦点 |
+| Prompt 焦点：`Enter` | 输入换行 |
+| Prompt 焦点：其他编辑键 | 走 `Composer::apply_edit_key` |
+
+## 4. 新增/修改按键的规范
+
+1. **先定层级**：全局动作放进 `handle_key` 顶部 `Ctrl+<key>` 分支；模式内动作放进对应 `handle_*_key`；不要跨层重复绑定同一组合键。
+2. **Ctrl 留给全局与文本编辑**：新全局键统一用 `Ctrl+<小写字母>`，在 Modal 打开时也生效；若像 `Ctrl+W` 这样会破坏/归档上下文的动作，必须加 `state.modal.is_none()` 保护。
+3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a n x y d p r s m t g k j H L M`（`G` 已被占用）以及 `? [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode），新键优先复用这组语义。
+4. **破坏性操作需显式键且不复用 Enter**：取消、归档、拒绝用专门字母（`x`、`d`、`Ctrl+W`），并且未选中对象时走 `status_message` 提示而不是 panic。
+5. **列表交互统一**：上下选择 `j/k` 或 `↑/↓`，确认 `Enter`，多焦点切换 `Tab/Shift+Tab`；主界面 `Tab` 固定用于 Sidebar↔Timeline 焦点切换，Modal 内才用于字段切换。
+6. **文本输入只走 Composer**：所有输入框统一调用 `Composer::apply_edit_key`，不要另写编辑逻辑；输入态 `Esc` 必须能退回 Normal。
+7. **Modal 必须能被 Esc 关闭**，Help 额外接受 `?`/`q`/`Enter`；点击弹窗外也关闭。
+8. **状态提示要可读**：条件不满足（未选中 Agent、无可用模型、无模式、无待审批、无工具调用可折叠）时设置 `status_message`，不要静默吞掉或 panic。
+9. **一次改齐四处**：按键分派（`src/ui/input.rs`）、帮助面板（`src/ui/modal.rs` 的 `render_help`）、本文第 3 节、相关单元测试（`src/ui/mod.rs`、`src/state/mod.rs` 的测试模块）。
+10. **Action 走通道**：任何需要 daemon 的按键只返回 `Action`（如 `Action::Request`、`Action::CancelAgent`、`Action::ArchiveAgent`），不直接调用客户端。
+
+## 5. 源码对照
+
+| 关注点 | 文件 |
+|---|---|
+| 键盘/鼠标分派与优先级 | `src/ui/input.rs` |
+| `Action`、`InputMode`、`Focus`、`Modal` 定义及状态变更 | `src/state/mod.rs` |
+| 文本编辑（`Composer::apply_edit_key`） | `src/ui/composer.rs` |
+| 帮助面板文案与弹窗渲染 | `src/ui/modal.rs` |
+| Tab 栏/时间线/侧边栏渲染 | `src/ui/mod.rs`、`src/ui/sidebar.rs`、`src/ui/timeline.rs` |
