@@ -110,7 +110,7 @@ fn restore_terminal() {
 /// abort those whose host left the online snapshot.
 fn sync_remote_clients(
     account: &online::Account,
-    state: &AppState,
+    state: &mut AppState,
     remotes: &mut HashMap<String, (client::ClientHandle, tokio::task::JoinHandle<()>)>,
     ev_tx: &tokio::sync::mpsc::Sender<ClientEvent>,
     logger: &Logger,
@@ -126,6 +126,13 @@ fn sync_remote_clients(
         if state.online.own_node.as_deref() == Some(node_id) {
             continue;
         }
+        // The local daemon's own online entry would duplicate the direct
+        // connection's lists; dedupe by server_id.
+        if !state.local_server_id.is_empty()
+            && host.server_id.as_deref() == Some(state.local_server_id.as_str())
+        {
+            continue;
+        }
         desired.push((node_id.to_owned(), host.label()));
     }
     remotes.retain(|id, (_, task)| {
@@ -133,6 +140,9 @@ fn sync_remote_clients(
             true
         } else {
             task.abort();
+            // Aborting kills the task without a Disconnected event; drop
+            // its records here so no stale duplicates linger.
+            state.remove_host_records(id);
             false
         }
     });

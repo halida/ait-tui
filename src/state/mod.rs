@@ -149,6 +149,9 @@ pub fn effective_host_id(raw: &str) -> &str {
 pub struct HostInfo {
     pub id: String,
     pub label: String,
+    /// Daemon server id when known; the local daemon also appears in the
+    /// online hosts list under its own node, so dedupe keys on this.
+    pub server_id: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -796,6 +799,9 @@ pub struct AppState {
     /// Known hosts in display order: local daemon first, then online
     /// sibling hosts (id = Hub node id).
     pub hosts: Vec<HostInfo>,
+    /// Server id of the directly connected local daemon, once known; used
+    /// to dedupe its online-list twin.
+    pub local_server_id: String,
     pub modal: Option<Modal>,
     pub status_message: String,
     pub workspace_subscription_id: Option<String>,
@@ -836,7 +842,9 @@ impl AppState {
             hosts: vec![HostInfo {
                 id: LOCAL_HOST_ID.to_owned(),
                 label: "Local".to_owned(),
+                server_id: String::new(),
             }],
+            local_server_id: String::new(),
             modal: None,
             status_message: "Connecting…".to_owned(),
             workspace_subscription_id: None,
@@ -1071,6 +1079,7 @@ impl AppState {
         let mut hosts = vec![HostInfo {
             id: LOCAL_HOST_ID.to_owned(),
             label: local_label,
+            server_id: self.local_server_id.clone(),
         }];
         if self.online_active {
             for host in &self.online.hosts {
@@ -1083,12 +1092,20 @@ impl AppState {
                 if self.online.own_node.as_deref() == Some(node_id) {
                     continue;
                 }
+                // The local daemon also appears in the online list under its
+                // own node; its server_id matches the direct connection.
+                if !self.local_server_id.is_empty()
+                    && host.server_id.as_deref() == Some(self.local_server_id.as_str())
+                {
+                    continue;
+                }
                 if hosts.iter().any(|known| known.id == node_id) {
                     continue;
                 }
                 hosts.push(HostInfo {
                     id: node_id.to_owned(),
                     label: host.label(),
+                    server_id: host.server_id.clone().unwrap_or_default(),
                 });
             }
         }
@@ -1102,6 +1119,42 @@ impl AppState {
             .find(|host| host.id == effective)
             .map(|host| host.label.clone())
             .unwrap_or_else(|| effective.to_owned())
+    }
+
+    /// True when `host_id` is the local daemon reached through the Hub
+    /// (same server_id as the direct connection): its records duplicate
+    /// the local ones and must never enter the merged lists.
+    pub fn is_local_duplicate_host(&self, host_id: &str) -> bool {
+        host_id != LOCAL_HOST_ID
+            && !self.local_server_id.is_empty()
+            && self.hosts.iter().any(|host| {
+                host.id == host_id
+                    && !host.server_id.is_empty()
+                    && host.server_id == self.local_server_id
+            })
+    }
+
+    /// Drop every workspace/agent record belonging to `host_id`, clearing
+    /// dangling selections. Used on remote disconnect and task teardown.
+    pub fn remove_host_records(&mut self, host_id: &str) {
+        self.workspaces
+            .retain(|workspace| effective_host_id(&workspace.host_id) != host_id);
+        self.agents
+            .retain(|agent| effective_host_id(&agent.host_id) != host_id);
+        if self
+            .selected_agent
+            .as_deref()
+            .is_some_and(|id| self.agent_by_id(id).is_none())
+        {
+            self.selected_agent = None;
+        }
+        if self
+            .selected_workspace
+            .as_deref()
+            .is_some_and(|id| !self.workspaces.iter().any(|w| w.id == id))
+        {
+            self.selected_workspace = None;
+        }
     }
 
     /// Host that owns a workspace (local when unknown or untagged).
@@ -1804,14 +1857,30 @@ impl AppState {
                 if host_id != LOCAL_HOST_ID {
                     // Remote host: register it and bootstrap its lists without
                     // touching the local connection status.
+                    let remote_server_id = server_info
+                        .get("server_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    if !remote_server_id.is_empty()
+                        && remote_server_id == self.local_server_id
+                    {
+                        // The local daemon reached through the Hub: its
+                        // direct connection already lists these records.
+                        return Vec::new();
+                    }
                     if let Some(known) = self.hosts.iter_mut().find(|h| h.id == host_id) {
                         if !url.is_empty() {
                             known.label = url;
+                        }
+                        if known.server_id.is_empty() {
+                            known.server_id = remote_server_id;
                         }
                     } else {
                         self.hosts.push(HostInfo {
                             id: host_id.clone(),
                             label: url,
+                            server_id: remote_server_id,
                         });
                     }
                     return vec![
@@ -1864,6 +1933,14 @@ impl AppState {
                     .get("server_id")
                     .and_then(Value::as_str)
                     .unwrap_or("-");
+                if server_id != "-" {
+                    self.local_server_id = server_id.to_owned();
+                    if let Some(local) =
+                        self.hosts.iter_mut().find(|host| host.id == LOCAL_HOST_ID)
+                    {
+                        local.server_id = server_id.to_owned();
+                    }
+                }
                 self.connection = ConnectionStatus::Connected {
                     version: version.clone(),
                 };
@@ -1895,24 +1972,7 @@ impl AppState {
             ClientEvent::Disconnected { host_id, reason } => {
                 if host_id != LOCAL_HOST_ID {
                     // Drop the remote host's records; reselect if needed.
-                    self.workspaces
-                        .retain(|w| effective_host_id(&w.host_id) != host_id);
-                    self.agents
-                        .retain(|a| effective_host_id(&a.host_id) != host_id);
-                    let selected_agent_gone = self
-                        .selected_agent
-                        .as_deref()
-                        .is_some_and(|id| self.agent_by_id(id).is_none());
-                    if selected_agent_gone {
-                        self.selected_agent = None;
-                    }
-                    let selected_workspace_gone = self
-                        .selected_workspace
-                        .as_deref()
-                        .is_some_and(|id| !self.workspaces.iter().any(|w| w.id == id));
-                    if selected_workspace_gone {
-                        self.selected_workspace = None;
-                    }
+                    self.remove_host_records(&host_id);
                     if let Some(first) = self.ordered_workspace_ids().first().cloned() {
                         return self.select_workspace(first);
                     }
@@ -2015,6 +2075,9 @@ impl AppState {
         result: Value,
         host_id: &str,
     ) -> Vec<Action> {
+        if self.is_local_duplicate_host(host_id) {
+            return Vec::new();
+        }
         match method {
             "workspace.list.request" => {
                 let mut parsed = WorkspaceListResult::from_value(&result);
@@ -2452,6 +2515,9 @@ impl AppState {
         params: &Value,
         host_id: &str,
     ) -> Vec<Action> {
+        if self.is_local_duplicate_host(host_id) {
+            return Vec::new();
+        }
         match method {
             "workspace.update" => {
                 let kind = params
@@ -3240,6 +3306,7 @@ impl AppState {
             modal.hosts.push(HostInfo {
                 id: LOCAL_HOST_ID.to_owned(),
                 label: "Local".to_owned(),
+                server_id: self.local_server_id.clone(),
             });
         }
         // Default to the host owning the currently selected workspace.
@@ -4213,5 +4280,72 @@ mod tests {
         assert_eq!(groups[1].items[0].workspace_id, "wks-remote");
         assert_eq!(SidebarGroupMode::Project.toggle(), SidebarGroupMode::Host);
         assert_eq!(SidebarGroupMode::Host.toggle(), SidebarGroupMode::Status);
+    }
+
+    #[test]
+    fn local_daemon_online_twin_is_deduped_by_server_id() {
+        use crate::online::{Host as OnlineHost, Snapshot as OnlineSnapshot};
+
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_client_event(ClientEvent::Connected {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            url: "ws://test/v1/ws".to_owned(),
+            server_info: json!({"version": "0.3.21", "server_id": "srv-local"}),
+            connection_id: "conn-1".to_owned(),
+            negotiated_capabilities: Vec::new(),
+        });
+        let mk_host = |name: &str, node: &str, server: &str| OnlineHost {
+            host_id: format!("host-{name}"),
+            name: name.to_owned(),
+            node_id: Some(node.to_owned()),
+            server_id: Some(server.to_owned()),
+            instance_id: Some("inst".to_owned()),
+            state: "online".to_owned(),
+            ..Default::default()
+        };
+        state.apply_online_snapshot(OnlineSnapshot {
+            phase: crate::online::Phase::Online,
+            own_node: Some("node-tui".to_owned()),
+            hosts: vec![
+                mk_host("t14-daemon", "node-dup", "srv-local"),
+                mk_host("e490", "node-1", "srv-remote"),
+            ],
+            ..Default::default()
+        });
+        let ids: Vec<&str> = state.hosts.iter().map(|host| host.id.as_str()).collect();
+        assert_eq!(ids, ["local", "node-1"], "local twin node-dup excluded");
+
+        // Even if a duplicate session slips through, its lists are dropped.
+        state.hosts.push(HostInfo {
+            id: "node-dup".to_owned(),
+            label: "t14-daemon".to_owned(),
+            server_id: "srv-local".to_owned(),
+        });
+        assert!(state.is_local_duplicate_host("node-dup"));
+        state.on_rpc_result_for_host(
+            "workspace.list.request",
+            json!({"entries": [{
+                "id": "wks-dup", "name": "dup-proj",
+                "workspaceDirectory": "/tmp/dup", "status": "done"
+            }]}),
+            "node-dup",
+        );
+        assert!(
+            !state.workspaces.iter().any(|w| w.id == "wks-dup"),
+            "duplicate host list must not enter the sidebar"
+        );
+
+        // Teardown of a remote task drops its records (abort path).
+        state.on_rpc_result_for_host(
+            "workspace.list.request",
+            json!({"entries": [{
+                "id": "wks-remote", "name": "remote-proj",
+                "workspaceDirectory": "/tmp/remote", "status": "done"
+            }]}),
+            "node-1",
+        );
+        assert!(state.workspaces.iter().any(|w| w.id == "wks-remote"));
+        state.remove_host_records("node-1");
+        assert!(!state.workspaces.iter().any(|w| w.id == "wks-remote"));
     }
 }
