@@ -1,6 +1,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
+use crate::state::timeline::{Row, TimelineMode, collapsed_segment_key, project_rows};
 use crate::state::{Action, AppState, Focus, InputMode, Modal, ModalFocus, WorkspaceField};
 use crate::ui::composer::Composer;
 use crate::usage::UsageRange;
@@ -592,6 +593,10 @@ fn handle_normal_key(state: &mut AppState, key: KeyEvent, _shift: bool, alt: boo
         KeyCode::Char('d') => state.resolve_current_permission(false),
         KeyCode::Char('p') => state.select_next_pending(),
         KeyCode::Char('r') => state.refresh_actions(),
+        KeyCode::Char('v') => {
+            state.toggle_timeline_mode();
+            Vec::new()
+        }
         KeyCode::Char('s') => {
             state.toggle_sidebar_group_mode();
             Vec::new()
@@ -673,18 +678,60 @@ fn cycle_entry(state: &mut AppState, delta: isize) -> Vec<Action> {
     let Some(agent_id) = state.selected_agent.clone() else {
         return Vec::new();
     };
-    let len = state
+    let Some(entries) = state
         .timelines
         .get(&agent_id)
-        .map(|timeline| timeline.entries.len())
-        .unwrap_or(0);
+        .map(|timeline| timeline.entries.clone())
+    else {
+        return Vec::new();
+    };
+    let len = entries.len();
     if len == 0 {
+        return Vec::new();
+    }
+    if state.timeline_mode == TimelineMode::Conversation {
+        let expanded = state
+            .timeline_views
+            .get(&agent_id)
+            .map(|view| view.expanded.clone())
+            .unwrap_or_default();
+        let rows = project_rows(&entries, TimelineMode::Conversation, false);
+        let mut targets: Vec<(usize, Option<usize>)> = Vec::new();
+        for row in rows {
+            match row {
+                Row::Item(index) => targets.push((index, None)),
+                Row::Collapsed { range, .. } => {
+                    let key = collapsed_segment_key(&entries, range.start);
+                    targets.push((range.start, Some(range.start)));
+                    if expanded.contains(&key) {
+                        targets.extend(range.map(|index| (index, None)));
+                    }
+                }
+            }
+        }
+        if targets.is_empty() {
+            return Vec::new();
+        }
+        let view = state.view_mut(&agent_id);
+        let current = (
+            view.selected_entry.unwrap_or(len - 1).min(len - 1),
+            view.selected_collapsed,
+        );
+        let position = targets
+            .iter()
+            .position(|target| *target == current)
+            .unwrap_or(targets.len() - 1) as isize;
+        let next = (position + delta).clamp(0, targets.len() as isize - 1) as usize;
+        let (anchor, collapsed) = targets[next];
+        view.selected_entry = Some(anchor);
+        view.selected_collapsed = collapsed;
         return Vec::new();
     }
     let view = state.view_mut(&agent_id);
     let current = view.selected_entry.unwrap_or(len - 1).min(len - 1) as isize;
     let next = (current + delta).clamp(0, len as isize - 1) as usize;
     view.selected_entry = Some(next);
+    view.selected_collapsed = None;
     Vec::new()
 }
 
@@ -700,6 +747,60 @@ fn toggle_selected_tool(state: &mut AppState) -> Vec<Action> {
         return Vec::new();
     };
     if entries.is_empty() {
+        return Vec::new();
+    }
+    if state.timeline_mode == TimelineMode::Conversation {
+        let rows = project_rows(&entries, TimelineMode::Conversation, false);
+        let selected_collapsed = state
+            .timeline_views
+            .get(&agent_id)
+            .and_then(|view| view.selected_collapsed);
+        let selected = state
+            .timeline_views
+            .get(&agent_id)
+            .and_then(|view| view.selected_entry)
+            .unwrap_or(entries.len() - 1)
+            .min(entries.len() - 1);
+        if let Some(start) = selected_collapsed
+            && let Some(range) = rows.iter().find_map(|row| match row {
+                Row::Collapsed { range, .. } if range.start == start => Some(range.clone()),
+                _ => None,
+            })
+        {
+            let key = collapsed_segment_key(&entries, range.start);
+            let view = state.view_mut(&agent_id);
+            view.selected_entry = Some(range.start);
+            view.selected_collapsed = Some(range.start);
+            if !view.expanded.remove(&key) {
+                view.expanded.insert(key);
+            }
+            return Vec::new();
+        }
+        if let Some(range) = rows.iter().find_map(|row| match row {
+            Row::Collapsed { range, .. } if range.contains(&selected) => Some(range.clone()),
+            _ => None,
+        }) {
+            let key = collapsed_segment_key(&entries, range.start);
+            let view = state.view_mut(&agent_id);
+            if !view.expanded.contains(&key) {
+                view.selected_entry = Some(range.start);
+                view.selected_collapsed = Some(range.start);
+                view.expanded.insert(key);
+                return Vec::new();
+            }
+            if view.selected_collapsed.take().is_some() {
+                view.selected_entry = Some(range.start);
+                view.expanded.remove(&key);
+                return Vec::new();
+            }
+            if entries[selected].item_type() == "tool_call" {
+                let entry_key = entries[selected].entry_key();
+                if !view.expanded.remove(&entry_key) {
+                    view.expanded.insert(entry_key);
+                }
+            }
+            return Vec::new();
+        }
         return Vec::new();
     }
     let view = state.view_mut(&agent_id);
@@ -718,6 +819,7 @@ fn toggle_selected_tool(state: &mut AppState) -> Vec<Action> {
         return Vec::new();
     };
     view.selected_entry = Some(index);
+    view.selected_collapsed = None;
     let key = entries[index].entry_key();
     if !view.expanded.remove(&key) {
         view.expanded.insert(key);
@@ -743,6 +845,26 @@ fn toggle_timeline_entry(state: &mut AppState, index: usize) {
     };
     let view = state.view_mut(&agent_id);
     view.selected_entry = Some(index);
+    view.selected_collapsed = None;
+    if !view.expanded.remove(&key) {
+        view.expanded.insert(key);
+    }
+}
+
+fn toggle_collapsed_row(state: &mut AppState, start: usize, _end: usize) {
+    let Some(agent_id) = state.selected_agent.clone() else {
+        return;
+    };
+    let Some(key) = state
+        .timelines
+        .get(&agent_id)
+        .map(|timeline| collapsed_segment_key(&timeline.entries, start))
+    else {
+        return;
+    };
+    let view = state.view_mut(&agent_id);
+    view.selected_entry = Some(start);
+    view.selected_collapsed = Some(start);
     if !view.expanded.remove(&key) {
         view.expanded.insert(key);
     }
@@ -1018,7 +1140,15 @@ fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
     if rect_contains(state.layout.timeline, pos) {
         state.mode = InputMode::Normal;
         state.focus = Focus::Timeline;
-        if let Some((_, entry_idx, is_tool)) = state
+        if let Some((_, start, end)) = state
+            .layout
+            .timeline_collapsed_rows
+            .iter()
+            .find(|(y, _, _)| *y == pos.y)
+            .copied()
+        {
+            toggle_collapsed_row(state, start, end);
+        } else if let Some((_, entry_idx, is_tool)) = state
             .layout
             .timeline_rows
             .iter()
@@ -1029,6 +1159,7 @@ fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
                 toggle_timeline_entry(state, entry_idx);
             } else if let Some(view) = state.current_view_mut() {
                 view.selected_entry = Some(entry_idx);
+                view.selected_collapsed = None;
             }
         }
         return Vec::new();
@@ -1072,8 +1203,10 @@ mod tests {
     #[test]
     fn paste_into_new_agent_prompt_only_when_prompt_focused() {
         let mut state = state_in_insert();
-        let mut modal = NewAgentModal::default();
-        modal.focus = ModalFocus::Provider;
+        let modal = NewAgentModal {
+            focus: ModalFocus::Provider,
+            ..Default::default()
+        };
         state.modal = Some(Modal::NewAgent(modal));
         handle_paste(&mut state, "ignored");
         let Some(Modal::NewAgent(modal)) = &state.modal else {

@@ -74,6 +74,7 @@
 | `y` / `d` | 允许 / 拒绝当前待审批权限 |
 | `p` | 跳到下一个有待审批的 Agent |
 | `r` | 刷新列表与当前 Timeline |
+| `v` | 切换 Timeline 视图：`全部`（默认）/ `对话`（只显示对话与关键事件，过程条目折叠为一行占位）；当前模式显示在 Timeline 标题 |
 | `o` | 打开在线服务弹窗（浏览器登录 / 账号与在线主机 / 退出登录） |
 | `u` | 打开 Usage 弹窗（额度窗口 / 余额 / Token 用量历史） |
 | `f` | 打开 Share File 弹窗（生成本地传输命令，把本地文件传到本机附加到当前对话） |
@@ -95,7 +96,7 @@
 | Timeline | `j` / `↓`、`k` / `↑` | 向下/向上滚动 1 行 |
 | Timeline | `PgDn` / `PgUp` | 翻页 |
 | Timeline | `g` / `Home`、`G` / `End` | 跳到顶 / 底 |
-| Timeline | `Enter` / `Space` | 折叠/展开选中工具调用（未选中时取最近工具调用） |
+| Timeline | `Enter` / `Space` | 折叠/展开选中工具调用（未选中时取最近工具调用）；对话视图下选中过程折叠占位行时展开/收起该段（状态按折叠段记录） |
 
 ### 3.3 Insert 模式（Composer）
 
@@ -246,7 +247,7 @@ Insert 模式下另有两处附件快捷键（见 3.3）：`Alt+Backspace` 移�
 
 1. **先定层级**：全局动作放进 `handle_key` 顶部 `Ctrl+<key>` 分支；模式内动作放进对应 `handle_*_key`；不要跨层重复绑定同一组合键。
 2. **Ctrl 留给全局与文本编辑**：新全局键统一用 `Ctrl+<小写字母>`，在 Modal 打开时也生效；若像 `Ctrl+W` 这样会破坏/归档上下文的动作，必须加 `state.modal.is_none()` 保护。
-3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u f n N A x y d p r s m t g k j h l R H L M G` 以及 `? [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode；`n`/`N`：新建 Agent/Workspace），新键优先复用这组语义。
+3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u f n N A x y d p r s m t g k j h l R H L M G v` 以及 `? [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode；`n`/`N`：新建 Agent/Workspace），新键优先复用这组语义。
 4. **破坏性操作需显式键且不复用 Enter**：取消、归档、拒绝用专门字母（`x`、`d`、`Ctrl+W`），并且未选中对象时走 `status_message` 提示而不是 panic。
 5. **列表交互统一**：上下选择 `j/k` 或 `↑/↓`，确认 `Enter`，多焦点切换 `Tab/Shift+Tab`；主界面 `Tab` 固定用于 Sidebar↔Timeline 焦点切换，Modal 内才用于字段切换。
 6. **文本输入只走 Composer**：所有输入框统一调用 `Composer::apply_edit_key`，不要另写编辑逻辑；输入态 `Esc` 必须能退回 Normal。

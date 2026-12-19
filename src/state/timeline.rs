@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use serde_json::Value;
 
 use crate::client::protocol::{TimelineEntry, TimelinePage};
@@ -191,6 +193,322 @@ fn set_text(item: &mut Value, text: String) {
         object.insert("text".to_owned(), Value::String(text));
     } else {
         *item = serde_json::json!({"type": "unknown", "text": text});
+    }
+}
+
+/// Timeline display mode. `All` keeps the original full stream; `Conversation`
+/// shows only conversation messages and key events, folding process runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TimelineMode {
+    #[default]
+    All,
+    Conversation,
+}
+
+impl TimelineMode {
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::All => Self::Conversation,
+            Self::Conversation => Self::All,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Conversation => "对话",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemCategory {
+    Conversation,
+    KeyEvent,
+    Process,
+}
+
+/// Single source of truth for how a timeline item behaves in conversation view.
+pub fn item_category(kind: &str) -> ItemCategory {
+    match kind {
+        "user_message" | "assistant_message" => ItemCategory::Conversation,
+        "error"
+        | "notification"
+        | "permission_request"
+        | "permission_requested"
+        | "turn_failed"
+        | "turn_canceled"
+        | "turn_cancelled" => ItemCategory::KeyEvent,
+        _ => ItemCategory::Process,
+    }
+}
+
+/// One projected timeline row. Indices always refer to the original
+/// `Timeline.entries` slice; projection never mutates the timeline itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Row {
+    Item(usize),
+    Collapsed {
+        range: Range<usize>,
+        summary: String,
+    },
+}
+
+/// Stable identity of a folded process segment (anchored on its first entry).
+/// Expansion state is stored in `TimelineView.expanded` under this key.
+pub fn collapsed_segment_key(entries: &[TimelineEntry], start: usize) -> String {
+    match entries.get(start) {
+        Some(entry) => format!("process:{}", entry.entry_key()),
+        None => format!("process:{start}"),
+    }
+}
+
+fn process_categories(kind: &str) -> ProcessKind {
+    match kind {
+        "tool_call" => ProcessKind::ToolCall,
+        "reasoning" => ProcessKind::Reasoning,
+        "todo" => ProcessKind::Todo,
+        "compaction" => ProcessKind::Compaction,
+        "plugin" => ProcessKind::Plugin,
+        "voice" => ProcessKind::Voice,
+        _ => ProcessKind::Other,
+    }
+}
+
+enum ProcessKind {
+    ToolCall,
+    Reasoning,
+    Todo,
+    Compaction,
+    Plugin,
+    Voice,
+    Other,
+}
+
+fn tool_brief_detail(item: &Value) -> String {
+    let detail = item.get("detail");
+    let kind = detail
+        .and_then(|d| d.get("type"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let raw = match kind {
+        "shell" => detail
+            .and_then(|d| d.get("command"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        "read" | "edit" | "write" => detail
+            .and_then(|d| d.get("filePath"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        "search" => {
+            let query = detail
+                .and_then(|d| d.get("query"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let path = detail
+                .and_then(|d| d.get("path"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            format!("{query} {path}").trim().to_owned()
+        }
+        "fetch" => detail
+            .and_then(|d| d.get("url"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        "sub_agent" => detail
+            .and_then(|d| d.get("prompt"))
+            .or_else(|| detail.and_then(|d| d.get("description")))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        "plan" | "plain_text" => detail
+            .and_then(|d| d.get("text"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        "unknown" => detail
+            .and_then(|d| d.get("input"))
+            .map(|value| compact_json(value, 48))
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    let first_line = raw.lines().next().unwrap_or_default();
+    truncate_chars(first_line, 60)
+}
+
+/// One-line status for the latest process entry while the agent is running.
+pub fn latest_process_status(entry: &TimelineEntry) -> String {
+    let kind = item_type(&entry.item);
+    match kind {
+        "tool_call" => {
+            let name = tool_name(&entry.item);
+            let detail = tool_brief_detail(&entry.item);
+            if detail.is_empty() {
+                format!("运行中: {name}")
+            } else {
+                format!("运行中: {name} {detail}")
+            }
+        }
+        "reasoning" => {
+            let compact = item_text(&entry.item)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if compact.is_empty() {
+                "运行中: 思考中".to_owned()
+            } else {
+                format!("运行中: 思考 {}", truncate_chars(&compact, 40))
+            }
+        }
+        "todo" => "运行中: 更新待办".to_owned(),
+        "compaction" => "运行中: 压缩上下文".to_owned(),
+        "plugin" => "运行中: 插件处理".to_owned(),
+        "voice" => "运行中: 语音处理".to_owned(),
+        _ => "运行中: 处理中".to_owned(),
+    }
+}
+
+fn process_summary(entries: &[TimelineEntry], range: Range<usize>, running: bool) -> String {
+    let (mut tools, mut thinking, mut todos, mut compactions, mut plugins, mut voices, mut other) =
+        (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    for entry in &entries[range.clone()] {
+        match process_categories(item_type(&entry.item)) {
+            ProcessKind::ToolCall => tools += 1,
+            ProcessKind::Reasoning => thinking += 1,
+            ProcessKind::Todo => todos += 1,
+            ProcessKind::Compaction => compactions += 1,
+            ProcessKind::Plugin => plugins += 1,
+            ProcessKind::Voice => voices += 1,
+            ProcessKind::Other => other += 1,
+        }
+    }
+    let mut parts = Vec::new();
+    if tools > 0 {
+        parts.push(format!("{tools} 个工具调用"));
+    }
+    if thinking > 0 {
+        parts.push(format!("{thinking} 段思考"));
+    }
+    if todos > 0 {
+        parts.push(format!("{todos} 个待办"));
+    }
+    if compactions > 0 {
+        parts.push(format!("{compactions} 次上下文压缩"));
+    }
+    if plugins > 0 {
+        parts.push(format!("{plugins} 个插件事件"));
+    }
+    if voices > 0 {
+        parts.push(format!("{voices} 条语音"));
+    }
+    if other > 0 {
+        parts.push(format!("{other} 个过程条目"));
+    }
+    if parts.is_empty() {
+        parts.push("0 个过程条目".to_owned());
+    }
+    let mut summary = format!("⋯ {}", parts.join(" · "));
+    if running
+        && range.end == entries.len()
+        && let Some(last) = entries.get(range.end.saturating_sub(1))
+    {
+        summary.push_str(" · ");
+        summary.push_str(&latest_process_status(last));
+    }
+    summary
+}
+
+fn project_range(
+    entries: &[TimelineEntry],
+    start: usize,
+    end: usize,
+    mode: TimelineMode,
+    running: bool,
+) -> Vec<Row> {
+    let mut rows = Vec::new();
+    if mode == TimelineMode::All {
+        rows.extend((start..end).map(Row::Item));
+        return rows;
+    }
+    let mut index = start;
+    while index < end {
+        if item_category(item_type(&entries[index].item)) == ItemCategory::Process {
+            let seg_start = index;
+            while index < end
+                && item_category(item_type(&entries[index].item)) == ItemCategory::Process
+            {
+                index += 1;
+            }
+            let range = seg_start..index;
+            let summary = process_summary(entries, range.clone(), running);
+            rows.push(Row::Collapsed { range, summary });
+        } else {
+            rows.push(Row::Item(index));
+            index += 1;
+        }
+    }
+    rows
+}
+
+/// Project original timeline entries into render rows (pure, no mutation).
+pub fn project_rows(entries: &[TimelineEntry], mode: TimelineMode, running: bool) -> Vec<Row> {
+    project_range(entries, 0, entries.len(), mode, running)
+}
+
+/// Incremental projection cache. Prefix rows before the last user message are
+/// reused; only the last turn is recomputed on streaming updates.
+#[derive(Debug, Clone, Default)]
+pub struct ProjectionCache {
+    mode: Option<TimelineMode>,
+    prefix_len: usize,
+    prefix_rows_len: usize,
+    first_key: Option<String>,
+    rows: Vec<Row>,
+}
+
+impl ProjectionCache {
+    pub fn rows(&mut self, entries: &[TimelineEntry], mode: TimelineMode, running: bool) -> &[Row] {
+        let turn_start = entries
+            .iter()
+            .rposition(|entry| item_type(&entry.item) == "user_message")
+            .unwrap_or(0);
+        let first_key = entries.first().map(TimelineEntry::entry_key);
+        let valid = self.mode == Some(mode)
+            && self.prefix_len <= turn_start
+            && self.prefix_len <= entries.len()
+            && self.prefix_rows_len <= self.rows.len()
+            && self.first_key == first_key;
+        if !valid {
+            self.mode = Some(mode);
+            self.prefix_len = 0;
+            self.prefix_rows_len = 0;
+            self.first_key = first_key;
+            self.rows.clear();
+        }
+        if self.prefix_len < turn_start {
+            self.rows.truncate(self.prefix_rows_len);
+            let extra = project_range(entries, self.prefix_len, turn_start, mode, false);
+            self.rows.extend(extra);
+            self.prefix_rows_len = self.rows.len();
+            self.prefix_len = turn_start;
+        }
+        self.rows.truncate(self.prefix_rows_len);
+        self.rows.extend(project_range(
+            entries,
+            turn_start,
+            entries.len(),
+            mode,
+            running,
+        ));
+        &self.rows
+    }
+
+    #[cfg(test)]
+    fn cached_prefix_len(&self) -> usize {
+        self.prefix_len
     }
 }
 
@@ -586,5 +904,211 @@ mod tests {
             item_text(&json!({"type":"notification","level":"warning","message":"careful"}))
                 .contains("careful")
         );
+    }
+
+    #[test]
+    fn classifies_all_known_item_types() {
+        for kind in ["user_message", "assistant_message"] {
+            assert_eq!(item_category(kind), ItemCategory::Conversation, "{kind}");
+        }
+        for kind in [
+            "error",
+            "notification",
+            "permission_request",
+            "permission_requested",
+            "turn_failed",
+            "turn_canceled",
+            "turn_cancelled",
+        ] {
+            assert_eq!(item_category(kind), ItemCategory::KeyEvent, "{kind}");
+        }
+        for kind in [
+            "tool_call",
+            "reasoning",
+            "todo",
+            "compaction",
+            "plugin",
+            "voice",
+            "unknown",
+            "mystery_kind",
+        ] {
+            assert_eq!(item_category(kind), ItemCategory::Process, "{kind}");
+        }
+    }
+
+    #[test]
+    fn projects_mixed_sequence_into_conversation_rows() {
+        let entries = vec![
+            entry(1, json!({"type":"user_message","text":"hi"})),
+            entry(2, json!({"type":"reasoning","text":"check"})),
+            entry(
+                3,
+                json!({"type":"tool_call","callId":"c1","name":"Bash","status":"completed",
+                       "detail":{"type":"shell","command":"cargo test"}}),
+            ),
+            entry(
+                4,
+                json!({"type":"tool_call","callId":"c2","name":"Read","status":"completed",
+                       "detail":{"type":"read","filePath":"src/lib.rs"}}),
+            ),
+            entry(5, json!({"type":"assistant_message","text":"done"})),
+            entry(6, json!({"type":"error","message":"boom"})),
+            entry(7, json!({"type":"user_message","text":"again"})),
+            entry(8, json!({"type":"todo","items":[]})),
+            entry(9, json!({"type":"compaction","status":"completed"})),
+            entry(10, json!({"type":"assistant_message","text":"ok"})),
+        ];
+
+        let rows = project_rows(&entries, TimelineMode::Conversation, false);
+        assert_eq!(
+            rows,
+            vec![
+                Row::Item(0),
+                Row::Collapsed {
+                    range: 1..4,
+                    summary: "⋯ 2 个工具调用 · 1 段思考".to_owned(),
+                },
+                Row::Item(4),
+                Row::Item(5),
+                Row::Item(6),
+                Row::Collapsed {
+                    range: 7..9,
+                    summary: "⋯ 1 个待办 · 1 次上下文压缩".to_owned(),
+                },
+                Row::Item(9),
+            ]
+        );
+
+        let all_rows = project_rows(&entries, TimelineMode::All, false);
+        assert_eq!(
+            all_rows,
+            (0..entries.len()).map(Row::Item).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn projection_shows_running_status_for_trailing_process_segment() {
+        let entries = vec![
+            entry(1, json!({"type":"user_message","text":"run tests"})),
+            entry(2, json!({"type":"assistant_message","text":"starting"})),
+            entry(
+                3,
+                json!({"type":"tool_call","callId":"c1","name":"Bash","status":"running",
+                       "detail":{"type":"shell","command":"cargo test"}}),
+            ),
+        ];
+        let rows = project_rows(&entries, TimelineMode::Conversation, true);
+        assert_eq!(
+            rows.last(),
+            Some(&Row::Collapsed {
+                range: 2..3,
+                summary: "⋯ 1 个工具调用 · 运行中: Bash cargo test".to_owned(),
+            })
+        );
+        let idle_rows = project_rows(&entries, TimelineMode::Conversation, false);
+        let Some(Row::Collapsed { summary, .. }) = idle_rows.last() else {
+            panic!("expected collapsed row");
+        };
+        assert!(!summary.contains("运行中"));
+
+        // A process run followed by a key event is not the trailing segment.
+        let mut with_error = entries.clone();
+        with_error.push(entry(4, json!({"type":"error","message":"cancelled"})));
+        let rows = project_rows(&with_error, TimelineMode::Conversation, true);
+        let Some(Row::Collapsed { summary, .. }) = rows.get(2) else {
+            panic!("expected collapsed row");
+        };
+        assert!(!summary.contains("运行中"));
+    }
+
+    #[test]
+    fn collapsed_segment_expansion_key_stays_stable_as_segment_grows() {
+        let mut entries = vec![
+            entry(1, json!({"type":"user_message","text":"hi"})),
+            entry(2, json!({"type":"reasoning","text":"think"})),
+            entry(
+                3,
+                json!({"type":"tool_call","callId":"c1","name":"Bash","status":"running",
+                       "detail":{"type":"shell","command":"cargo test"}}),
+            ),
+        ];
+        let rows = project_rows(&entries, TimelineMode::Conversation, false);
+        let Row::Collapsed { range, .. } = &rows[1] else {
+            panic!("expected collapsed row");
+        };
+        let key = collapsed_segment_key(&entries, range.start);
+        assert_eq!(key, "process:seq:2");
+        let mut expanded = std::collections::HashSet::new();
+        expanded.insert(key.clone());
+
+        entries.push(entry(
+            4,
+            json!({"type":"tool_call","callId":"c2","name":"Read","status":"running",
+                   "detail":{"type":"read","filePath":"src/lib.rs"}}),
+        ));
+        let rows = project_rows(&entries, TimelineMode::Conversation, false);
+        let Row::Collapsed { range, summary } = &rows[1] else {
+            panic!("expected collapsed row");
+        };
+        assert_eq!(range, &(1..4));
+        assert!(summary.contains("2 个工具调用"));
+        assert_eq!(collapsed_segment_key(&entries, range.start), key);
+        assert!(expanded.contains(&collapsed_segment_key(&entries, range.start)));
+        expanded.remove(&key);
+        assert!(expanded.is_empty());
+    }
+
+    #[test]
+    fn projection_cache_reuses_prefix_and_recomputes_last_turn() {
+        let mut entries = vec![
+            entry(1, json!({"type":"user_message","text":"first"})),
+            entry(
+                2,
+                json!({"type":"tool_call","callId":"c1","name":"Bash","status":"running",
+                       "detail":{"type":"shell","command":"ls"}}),
+            ),
+            entry(3, json!({"type":"assistant_message","text":"done"})),
+            entry(4, json!({"type":"user_message","text":"second"})),
+            entry(
+                5,
+                json!({"type":"tool_call","callId":"c2","name":"Bash","status":"running",
+                       "detail":{"type":"shell","command":"pwd"}}),
+            ),
+        ];
+        let mut cache = ProjectionCache::default();
+        let rows = cache
+            .rows(&entries, TimelineMode::Conversation, false)
+            .to_vec();
+        assert_eq!(cache.cached_prefix_len(), 3);
+        assert_eq!(rows.len(), 5);
+        assert!(matches!(&rows[4], Row::Collapsed { range, .. } if *range == (4..5)));
+
+        // Streaming append inside the last turn reuses the prefix and updates status.
+        entries.push(entry(6, json!({"type":"reasoning","text":"next"})));
+        let rows = cache
+            .rows(&entries, TimelineMode::Conversation, true)
+            .to_vec();
+        assert_eq!(cache.cached_prefix_len(), 3);
+        assert_eq!(rows.len(), 5);
+        let Row::Collapsed { range, summary } = &rows[4] else {
+            panic!("expected collapsed row");
+        };
+        assert_eq!(range, &(4..6));
+        assert!(summary.contains("1 个工具调用"));
+        assert!(summary.contains("1 段思考"));
+        assert!(summary.contains("运行中: 思考 next"));
+
+        // A new user message advances the cached prefix.
+        entries.push(entry(7, json!({"type":"user_message","text":"third"})));
+        let rows = cache
+            .rows(&entries, TimelineMode::Conversation, false)
+            .to_vec();
+        assert_eq!(cache.cached_prefix_len(), 6);
+        assert_eq!(rows.last(), Some(&Row::Item(6)));
+
+        // Switching to 全部 rebuilds all rows as Item.
+        let rows = cache.rows(&entries, TimelineMode::All, false).to_vec();
+        assert_eq!(cache.cached_prefix_len(), 6);
+        assert_eq!(rows, (0..entries.len()).map(Row::Item).collect::<Vec<_>>());
     }
 }

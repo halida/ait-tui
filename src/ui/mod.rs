@@ -77,7 +77,9 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
     render_agent_tabs(frame, tab_bar_area, state);
 
     state.layout.timeline = Some(timeline_area);
-    state.layout.timeline_rows = render_timeline_area(frame, timeline_area, state);
+    let timeline_rows = render_timeline_area(frame, timeline_area, state);
+    state.layout.timeline_rows = timeline_rows.items;
+    state.layout.timeline_collapsed_rows = timeline_rows.collapsed;
     if permission_height > 0 {
         state.layout.permission_bar = Some(permission_area);
         render_permission(frame, permission_area, state);
@@ -465,7 +467,7 @@ fn render_timeline_area(
     frame: &mut Frame,
     area: Rect,
     state: &mut AppState,
-) -> Vec<(u16, usize, bool)> {
+) -> timeline::TimelineRenderRows {
     let agent = state.current_agent().cloned();
     let timeline = state.current_timeline().cloned();
     let agent_id = state.selected_agent.clone();
@@ -478,6 +480,7 @@ fn render_timeline_area(
         area,
         agent.as_ref(),
         timeline.as_ref(),
+        state.timeline_mode,
         &mut view,
         state.focus == Focus::Timeline,
         state.animation_tick,
@@ -2412,5 +2415,115 @@ mod tests {
             actions.as_slice(),
             [crate::state::Action::OnlineCallback { url }] if url.contains("code=a")
         ));
+    }
+
+    #[test]
+    fn conversation_view_toggles_folds_and_expands_process_segment() {
+        fn frame_text(state: &mut AppState) -> String {
+            let backend = TestBackend::new(120, 36);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, state)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut out = String::new();
+            for y in 0..36 {
+                for x in 0..120 {
+                    out.push_str(buffer[(x, y)].symbol());
+                }
+            }
+            out.chars().filter(|ch| !ch.is_whitespace()).collect()
+        }
+        let key =
+            |code| crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
+
+        let mut state = sample_state();
+        state.focus = Focus::Timeline;
+        let text = frame_text(&mut state);
+        assert!(text.contains("全部"), "{text}");
+        assert!(
+            state
+                .layout
+                .timeline_rows
+                .iter()
+                .any(|(_, idx, _)| *idx == 3),
+            "all mode should render tool call row"
+        );
+
+        input::handle_key(&mut state, key(crossterm::event::KeyCode::Char('v')));
+        assert_eq!(
+            state.timeline_mode,
+            crate::state::timeline::TimelineMode::Conversation
+        );
+        let text = frame_text(&mut state);
+        assert!(text.contains("对话"), "{text}");
+        assert!(text.contains("1个工具调用"), "{text}");
+        assert!(text.contains("1段思考"), "{text}");
+        assert!(text.contains("运行中:处理中"), "{text}");
+        assert!(
+            state
+                .layout
+                .timeline_collapsed_rows
+                .iter()
+                .any(|(_, start, end)| *start == 2 && *end == 5),
+            "process entries 2..5 should fold into one row"
+        );
+        assert!(
+            state
+                .layout
+                .timeline_rows
+                .iter()
+                .all(|(_, idx, _)| *idx < 2),
+            "folded process entries should be hidden"
+        );
+
+        // Enter on a selected folded segment expands it in place, and again collapses it.
+        state
+            .timeline_views
+            .entry("agent-1".to_owned())
+            .or_default()
+            .selected_entry = Some(2);
+        input::handle_key(&mut state, key(crossterm::event::KeyCode::Enter));
+        let expanded_key = "process:seq:3".to_owned();
+        assert!(
+            state
+                .timeline_views
+                .get("agent-1")
+                .is_some_and(|view| view.expanded.contains(&expanded_key))
+        );
+        let text = frame_text(&mut state);
+        assert!(text.contains("收起"), "{text}");
+        assert!(text.contains("[Tool]"), "{text}");
+        assert!(
+            state
+                .layout
+                .timeline_rows
+                .iter()
+                .any(|(_, idx, _)| *idx == 3),
+            "expanded segment should render process entries"
+        );
+
+        input::handle_key(&mut state, key(crossterm::event::KeyCode::Enter));
+        assert!(
+            state
+                .timeline_views
+                .get("agent-1")
+                .is_some_and(|view| !view.expanded.contains(&expanded_key))
+        );
+        frame_text(&mut state);
+        assert!(
+            state
+                .layout
+                .timeline_rows
+                .iter()
+                .all(|(_, idx, _)| *idx < 2),
+            "collapsed again hides process entries"
+        );
+
+        input::handle_key(&mut state, key(crossterm::event::KeyCode::Char('v')));
+        assert_eq!(
+            state.timeline_mode,
+            crate::state::timeline::TimelineMode::All
+        );
+        let text = frame_text(&mut state);
+        assert!(text.contains("全部"), "{text}");
     }
 }

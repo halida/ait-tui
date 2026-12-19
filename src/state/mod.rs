@@ -23,7 +23,7 @@ use crate::usage::{
     self, UsageDisplayAs, UsageLedgerSummary, UsageListResult, UsageRange,
 };
 
-use self::timeline::Timeline;
+use self::timeline::{ProjectionCache, Timeline, TimelineMode};
 
 #[derive(Debug, Clone)]
 pub enum Action {
@@ -281,6 +281,8 @@ pub struct UiLayout {
     pub tab_new_button: Option<Rect>,
     pub timeline: Option<Rect>,
     pub timeline_rows: Vec<(u16, usize, bool)>,
+    /// Visible collapsed process rows: `(y, range_start, range_end_exclusive)`.
+    pub timeline_collapsed_rows: Vec<(u16, usize, usize)>,
     pub permission_bar: Option<Rect>,
     pub permission_allow: Option<Rect>,
     pub permission_deny: Option<Rect>,
@@ -812,6 +814,13 @@ pub struct TimelineView {
     pub follow: bool,
     pub expanded: HashSet<String>,
     pub selected_entry: Option<usize>,
+    /// When the selected row is a folded process segment header, its start index.
+    pub selected_collapsed: Option<usize>,
+    /// Original entry index at the top of the viewport (for mode-switch anchoring).
+    pub top_entry: Option<usize>,
+    /// Entry index to restore to the top on the next render after a mode switch.
+    pub pending_scroll_entry: Option<usize>,
+    pub projection: ProjectionCache,
     pub height: usize,
     pub total_lines: usize,
 }
@@ -823,6 +832,10 @@ impl Default for TimelineView {
             follow: true,
             expanded: HashSet::new(),
             selected_entry: None,
+            selected_collapsed: None,
+            top_entry: None,
+            pending_scroll_entry: None,
+            projection: ProjectionCache::default(),
             height: 10,
             total_lines: 0,
         }
@@ -889,6 +902,7 @@ pub struct AppState {
     pub sidebar_visible: bool,
     pub sidebar_group_mode: SidebarGroupMode,
     pub collapsed_groups: HashSet<String>,
+    pub timeline_mode: TimelineMode,
     pub composer: Composer,
     pub timelines: HashMap<String, Timeline>,
     pub timeline_views: HashMap<String, TimelineView>,
@@ -938,6 +952,7 @@ impl AppState {
             sidebar_visible: true,
             sidebar_group_mode: SidebarGroupMode::Status,
             collapsed_groups: HashSet::new(),
+            timeline_mode: TimelineMode::All,
             composer: Composer::default(),
             timelines: HashMap::new(),
             timeline_views: HashMap::new(),
@@ -1933,6 +1948,19 @@ impl AppState {
     pub fn current_view_mut(&mut self) -> Option<&mut TimelineView> {
         let id = self.selected_agent.clone()?;
         Some(self.view_mut(&id))
+    }
+
+    /// Toggle 全部/对话 view. When not following the bottom, remember the
+    /// original entry currently at the top so the next render keeps position.
+    pub fn toggle_timeline_mode(&mut self) {
+        self.timeline_mode = self.timeline_mode.toggle();
+        if let Some(agent_id) = self.selected_agent.clone() {
+            let view = self.view_mut(&agent_id);
+            if !view.follow {
+                view.pending_scroll_entry = view.top_entry.or(view.selected_entry);
+            }
+        }
+        self.status_message = format!("Timeline view: {}", self.timeline_mode.label());
     }
 
     pub fn total_pending_permissions(&self) -> usize {

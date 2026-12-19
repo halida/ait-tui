@@ -8,8 +8,8 @@ use unicode_width::UnicodeWidthChar;
 use crate::client::protocol::{AgentSnapshot, TimelineEntry};
 use crate::state::TimelineView;
 use crate::state::timeline::{
-    Timeline, item_role_label, item_text, item_type, tool_detail_lines, tool_summary,
-    truncate_chars,
+    ItemCategory, Row, Timeline, TimelineMode, collapsed_segment_key, item_category,
+    item_role_label, item_text, item_type, tool_detail_lines, tool_summary, truncate_chars,
 };
 use crate::ui::sidebar::fit_text;
 
@@ -108,38 +108,208 @@ fn latest_user_prompt(entries: &[TimelineEntry]) -> Option<String> {
         .filter(|text| !text.is_empty())
 }
 
+#[derive(Debug, Clone, Copy)]
+enum LineTarget {
+    Entry { index: usize, is_tool: bool },
+    Collapsed { start: usize, end: usize },
+}
+
+#[derive(Debug, Default)]
+pub struct TimelineRenderRows {
+    pub items: Vec<(u16, usize, bool)>,
+    pub collapsed: Vec<(u16, usize, usize)>,
+}
+
+fn entry_anchor(target: LineTarget) -> usize {
+    match target {
+        LineTarget::Entry { index, .. } => index,
+        LineTarget::Collapsed { start, .. } => start,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_entry_lines(
+    lines: &mut Vec<Line<'static>>,
+    line_meta: &mut Vec<Option<LineTarget>>,
+    index: usize,
+    entry: &TimelineEntry,
+    selected: bool,
+    expanded: bool,
+    width: usize,
+    compact_key_event: bool,
+) {
+    let selection_marker = if selected { "▌" } else { " " };
+    let kind = item_type(&entry.item);
+    let role = item_role_label(&entry.item);
+    let role_color = match kind {
+        "user_message" => Color::Cyan,
+        "assistant_message" => Color::Green,
+        "reasoning" => Color::Yellow,
+        "tool_call" => Color::Magenta,
+        "error" => Color::Red,
+        "notification" => Color::LightYellow,
+        _ => Color::Gray,
+    };
+    let is_tool = kind == "tool_call";
+    if compact_key_event {
+        let text = item_text(&entry.item);
+        let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let body = truncate_chars(&compact, 240);
+        let header = if body.is_empty() {
+            format!("{selection_marker}[{role}]")
+        } else {
+            format!("{selection_marker}[{role}] {body}")
+        };
+        lines.push(Line::from(Span::styled(
+            fit_text(&header, width.max(1)),
+            Style::default().fg(role_color).add_modifier(Modifier::BOLD),
+        )));
+        line_meta.resize(lines.len(), Some(LineTarget::Entry { index, is_tool }));
+        lines.push(Line::from(""));
+        line_meta.push(None);
+        return;
+    }
+    match kind {
+        "user_message" | "assistant_message" => {
+            lines.push(role_header_line(selection_marker, role, role_color, width));
+            let text = item_text(&entry.item);
+            if !text.trim().is_empty() {
+                let bar = if kind == "user_message" { "┃" } else { "│" };
+                let bar_style = Style::default().fg(role_color).add_modifier(Modifier::BOLD);
+                let wrapped = wrap_limited(&text, width.saturating_sub(2).max(1), 300);
+                for line in wrapped {
+                    lines.push(Line::from(vec![
+                        Span::styled(format!("{bar} "), bar_style),
+                        Span::styled(line, Style::default().fg(Color::White)),
+                    ]));
+                }
+            }
+        }
+        "tool_call" => {
+            let marker = if expanded { "▾" } else { "▸" };
+            let summary = tool_summary(&entry.item);
+            let header = format!(
+                "{marker} [Tool] {summary} <Enter {}>",
+                if expanded { "折叠" } else { "展开" }
+            );
+            let wrapped = wrap_limited(&header, width, 6);
+            for (line_index, text) in wrapped.into_iter().enumerate() {
+                let style = if line_index == 0 {
+                    Style::default().fg(role_color).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(role_color)
+                };
+                let prefix = if line_index == 0 {
+                    selection_marker
+                } else {
+                    " "
+                };
+                lines.push(Line::from(Span::styled(format!("{prefix}{text}"), style)));
+            }
+            if expanded {
+                let details = tool_detail_lines(&entry.item);
+                let mut emitted = 0usize;
+                for detail in details {
+                    if emitted >= 80 {
+                        lines.push(Line::from(Span::styled(
+                            "     … (truncated)",
+                            Style::default().fg(Color::DarkGray),
+                        )));
+                        break;
+                    }
+                    let wrapped = wrap_limited(&detail, width.saturating_sub(6).max(1), 40);
+                    for text in wrapped {
+                        lines.push(Line::from(Span::styled(
+                            format!("     {text}"),
+                            Style::default().fg(Color::Gray),
+                        )));
+                        emitted += 1;
+                    }
+                }
+            }
+        }
+        "reasoning" => {
+            let text = item_text(&entry.item);
+            let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let summary = truncate_chars(&compact, 220);
+            let header = format!("[{role}] {summary}");
+            let wrapped = wrap_limited(&header, width, 8);
+            for (line_index, text) in wrapped.into_iter().enumerate() {
+                let prefix = if line_index == 0 {
+                    selection_marker
+                } else {
+                    " "
+                };
+                lines.push(Line::from(Span::styled(
+                    format!("{prefix}{text}"),
+                    Style::default()
+                        .fg(role_color)
+                        .add_modifier(Modifier::ITALIC),
+                )));
+            }
+        }
+        _ => {
+            let header = format!("[{role}]");
+            lines.push(Line::from(Span::styled(
+                format!("{selection_marker}{header}"),
+                Style::default().fg(role_color).add_modifier(Modifier::BOLD),
+            )));
+            let text = item_text(&entry.item);
+            if !text.trim().is_empty() {
+                let wrapped = wrap_limited(&text, width.saturating_sub(2).max(1), 300);
+                for line in wrapped {
+                    lines.push(Line::from(Span::styled(
+                        format!("  {line}"),
+                        Style::default().fg(Color::White),
+                    )));
+                }
+            }
+        }
+    }
+    line_meta.resize(lines.len(), Some(LineTarget::Entry { index, is_tool }));
+    lines.push(Line::from(""));
+    line_meta.push(None);
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn render_timeline(
     frame: &mut Frame,
     area: Rect,
     agent: Option<&AgentSnapshot>,
     timeline: Option<&Timeline>,
+    mode: TimelineMode,
     view: &mut TimelineView,
     focused: bool,
     animation_tick: u64,
-) -> Vec<(u16, usize, bool)> {
+) -> TimelineRenderRows {
     let title_style = Style::default()
         .fg(Color::White)
         .add_modifier(Modifier::BOLD);
     let title = match agent {
         Some(agent) => Line::from(Span::styled(
             format!(
-                " Agent: {} [{} · {}] ",
+                " Agent: {} [{} · {}] · {} ",
                 agent.display_title(),
                 agent.provider,
-                agent.status
+                agent.status,
+                mode.label()
             ),
             title_style,
         )),
-        None => Line::from(Span::styled(" Agent: (none) ", title_style)),
+        None => Line::from(Span::styled(
+            format!(" Agent: (none) · {} ", mode.label()),
+            title_style,
+        )),
     };
     let entries: &[TimelineEntry] = timeline.map(|t| t.entries.as_slice()).unwrap_or(&[]);
+    let running = agent.is_some_and(|agent| agent.status == "running");
     let border_style = if focused {
         Style::default().fg(Color::Cyan)
     } else {
         Style::default().fg(Color::DarkGray)
     };
     let mut block = Block::bordered().title(title).border_style(border_style);
-    if agent.is_some_and(|agent| agent.status == "running") {
+    if running {
         block = block.title_bottom(Line::from(Span::styled(
             format!(
                 " {} 正在工作… · x / Ctrl+C 停止 ",
@@ -168,7 +338,7 @@ pub fn render_timeline(
     if inner.width == 0 || inner.height < 1 {
         view.height = 0;
         view.total_lines = 0;
-        return Vec::new();
+        return TimelineRenderRows::default();
     }
 
     let width = inner.width as usize;
@@ -177,6 +347,8 @@ pub fn render_timeline(
         view.height = height;
         view.total_lines = 1;
         view.scroll = 0;
+        view.top_entry = None;
+        view.pending_scroll_entry = None;
         let line = Line::from(Span::styled(
             if agent.is_some() {
                 "  No timeline entries yet."
@@ -186,133 +358,84 @@ pub fn render_timeline(
             Style::default().fg(Color::DarkGray),
         ));
         frame.render_widget(Paragraph::new(vec![line]), inner);
-        return Vec::new();
+        return TimelineRenderRows::default();
     }
 
+    let pending_anchor = view.pending_scroll_entry.take();
+    let rows = view.projection.rows(entries, mode, running);
     let mut lines: Vec<Line<'static>> = Vec::new();
-    let mut line_meta: Vec<Option<(usize, bool)>> = Vec::new();
-    for (index, entry) in entries.iter().enumerate() {
-        let start_line = lines.len();
-        let selected = view.selected_entry == Some(index);
-        let key = entry.entry_key();
-        let expanded = view.expanded.contains(&key);
-        let selection_marker = if selected { "▌" } else { " " };
-        let kind = item_type(&entry.item);
-        let role = item_role_label(&entry.item);
-        let role_color = match kind {
-            "user_message" => Color::Cyan,
-            "assistant_message" => Color::Green,
-            "reasoning" => Color::Yellow,
-            "tool_call" => Color::Magenta,
-            "error" => Color::Red,
-            "notification" => Color::LightYellow,
-            _ => Color::Gray,
-        };
-
-        match kind {
-            "user_message" | "assistant_message" => {
-                lines.push(role_header_line(selection_marker, role, role_color, width));
-                let text = item_text(&entry.item);
-                if !text.trim().is_empty() {
-                    let bar = if kind == "user_message" { "┃" } else { "│" };
-                    let bar_style = Style::default().fg(role_color).add_modifier(Modifier::BOLD);
-                    let wrapped = wrap_limited(&text, width.saturating_sub(2).max(1), 300);
-                    for line in wrapped {
-                        lines.push(Line::from(vec![
-                            Span::styled(format!("{bar} "), bar_style),
-                            Span::styled(line, Style::default().fg(Color::White)),
-                        ]));
-                    }
-                }
-            }
-            "tool_call" => {
-                let marker = if expanded { "▾" } else { "▸" };
-                let summary = tool_summary(&entry.item);
-                let header = format!(
-                    "{marker} [Tool] {summary} <Enter {}>",
-                    if expanded { "折叠" } else { "展开" }
+    let mut line_meta: Vec<Option<LineTarget>> = Vec::new();
+    for row in rows {
+        match row {
+            Row::Item(index) => {
+                let index = *index;
+                let entry = &entries[index];
+                let selected =
+                    view.selected_entry == Some(index) && view.selected_collapsed.is_none();
+                let expanded = view.expanded.contains(&entry.entry_key());
+                let compact = mode == TimelineMode::Conversation
+                    && item_category(item_type(&entry.item)) == ItemCategory::KeyEvent;
+                push_entry_lines(
+                    &mut lines,
+                    &mut line_meta,
+                    index,
+                    entry,
+                    selected,
+                    expanded,
+                    width,
+                    compact,
                 );
-                let wrapped = wrap_limited(&header, width, 6);
-                for (line_index, text) in wrapped.into_iter().enumerate() {
-                    let style = if line_index == 0 {
-                        Style::default().fg(role_color).add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().fg(role_color)
-                    };
-                    let prefix = if line_index == 0 {
-                        selection_marker
-                    } else {
-                        " "
-                    };
-                    lines.push(Line::from(Span::styled(format!("{prefix}{text}"), style)));
-                }
-                if expanded {
-                    let details = tool_detail_lines(&entry.item);
-                    let mut emitted = 0usize;
-                    for detail in details {
-                        if emitted >= 80 {
-                            lines.push(Line::from(Span::styled(
-                                "     … (truncated)",
-                                Style::default().fg(Color::DarkGray),
-                            )));
-                            break;
-                        }
-                        let wrapped = wrap_limited(&detail, width.saturating_sub(6).max(1), 40);
-                        for text in wrapped {
-                            lines.push(Line::from(Span::styled(
-                                format!("     {text}"),
-                                Style::default().fg(Color::Gray),
-                            )));
-                            emitted += 1;
-                        }
-                    }
-                }
             }
-            "reasoning" => {
-                let text = item_text(&entry.item);
-                let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                let summary = truncate_chars(&compact, 220);
-                let header = format!("[{role}] {summary}");
-                let wrapped = wrap_limited(&header, width, 8);
-                for (line_index, text) in wrapped.into_iter().enumerate() {
-                    let prefix = if line_index == 0 {
-                        selection_marker
-                    } else {
-                        " "
-                    };
-                    lines.push(Line::from(Span::styled(
-                        format!("{prefix}{text}"),
-                        Style::default()
-                            .fg(role_color)
-                            .add_modifier(Modifier::ITALIC),
-                    )));
-                }
-            }
-            _ => {
-                let header = format!("[{role}]");
+            Row::Collapsed { range, summary } => {
+                let range = range.clone();
+                let key = collapsed_segment_key(entries, range.start);
+                let expanded = view.expanded.contains(&key);
+                let selected = if expanded {
+                    view.selected_collapsed == Some(range.start)
+                } else {
+                    view.selected_collapsed == Some(range.start)
+                        || view.selected_entry.is_some_and(|i| range.contains(&i))
+                };
+                let marker = if selected { "▌" } else { " " };
+                let arrow = if expanded { "▾" } else { "▸" };
+                let action = if expanded { "收起" } else { "展开" };
+                let header = format!("{marker}{arrow} {summary}  <Enter {action}>");
+                let style = Style::default().fg(Color::Gray).add_modifier(if selected {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                });
                 lines.push(Line::from(Span::styled(
-                    format!("{selection_marker}{header}"),
-                    Style::default().fg(role_color).add_modifier(Modifier::BOLD),
+                    fit_text(&header, width.max(1)),
+                    style,
                 )));
-                let text = item_text(&entry.item);
-                if !text.trim().is_empty() {
-                    let wrapped = wrap_limited(&text, width.saturating_sub(2).max(1), 300);
-                    for line in wrapped {
-                        lines.push(Line::from(Span::styled(
-                            format!("  {line}"),
-                            Style::default().fg(Color::White),
-                        )));
+                line_meta.push(Some(LineTarget::Collapsed {
+                    start: range.start,
+                    end: range.end,
+                }));
+                if expanded {
+                    for index in range {
+                        let entry = &entries[index];
+                        let child_selected =
+                            view.selected_entry == Some(index) && view.selected_collapsed.is_none();
+                        let child_expanded = view.expanded.contains(&entry.entry_key());
+                        push_entry_lines(
+                            &mut lines,
+                            &mut line_meta,
+                            index,
+                            entry,
+                            child_selected,
+                            child_expanded,
+                            width,
+                            false,
+                        );
                     }
+                } else {
+                    lines.push(Line::from(""));
+                    line_meta.push(None);
                 }
             }
         }
-        let is_tool = kind == "tool_call";
-        while line_meta.len() < lines.len() {
-            line_meta.push(Some((index, is_tool)));
-        }
-        let _ = start_line;
-        lines.push(Line::from(""));
-        line_meta.push(None);
     }
 
     let total = lines.len();
@@ -321,20 +444,43 @@ pub fn render_timeline(
     if view.follow {
         view.scroll = total.saturating_sub(height);
     } else {
+        if let Some(anchor) = pending_anchor
+            && let Some(line_index) = line_meta.iter().position(|meta| match meta {
+                Some(LineTarget::Entry { index, .. }) => *index == anchor,
+                Some(LineTarget::Collapsed { start, end }) => *start <= anchor && anchor < *end,
+                None => false,
+            })
+        {
+            view.scroll = line_index;
+        }
         view.scroll = view.scroll.min(total.saturating_sub(height));
     }
     let start = view.scroll.min(total);
     let end = (start + height).min(total);
+    view.top_entry = line_meta
+        .get(start..total)
+        .and_then(|rest| rest.iter().flatten().next().copied())
+        .map(entry_anchor);
     let visible: Vec<Line> = lines[start..end].to_vec();
     frame.render_widget(Paragraph::new(visible), inner);
 
-    line_meta[start..end]
-        .iter()
-        .enumerate()
-        .filter_map(|(offset, meta)| {
-            meta.map(|(entry_idx, is_tool)| (inner.y + offset as u16, entry_idx, is_tool))
-        })
-        .collect()
+    let mut rendered = TimelineRenderRows::default();
+    for (offset, meta) in line_meta[start..end].iter().enumerate() {
+        match meta {
+            Some(LineTarget::Entry { index, is_tool }) => {
+                rendered
+                    .items
+                    .push((inner.y + offset as u16, *index, *is_tool))
+            }
+            Some(LineTarget::Collapsed { start, end }) => {
+                rendered
+                    .collapsed
+                    .push((inner.y + offset as u16, *start, *end))
+            }
+            None => {}
+        }
+    }
+    rendered
 }
 
 #[cfg(test)]

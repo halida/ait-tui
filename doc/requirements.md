@@ -62,6 +62,7 @@
 | 2026-12-19 | 问答/现状 | 「我发现ait-tui当agent完成对话的时候，当前tab会跳转到完成的agent,是不是这样？」 | 仅问答/现状记录：不会主动切换选中 Agent（无完成时调用 `select_agent` 的代码）；观感来自未手动排序时 Tab 按 `updated_at` 降序排（`agents_in_workspace`），完成的 Agent 时间戳变新后挤到第一个位置、选中的 Tab 随之位移；用 `Alt+h/l` 调整过一次顺序后写入 `workspace_tab_order` 锁定显式顺序，不再被时间戳打乱 |
 | 2026-12-19 | 交互/帮助 | 「? 里面 全局区域 应该放到左上」 | 已实现，工作区未提交；帮助面板左栏顺序改为「全局（任意位置）」置顶，随后顶部 Tab 栏 / 左侧 Sidebar / 权限审批条；主区 Timeline 移到右栏与 Composer/弹窗并列，两栏各 19 行，80×24 仍完整可见 |
 | 2026-12-19 | 交互/输入 | 「输入框里面应该支持位置移动快捷键」「composer里面移动的键位要类似终端里面输入命令的键位」 | 已实现，工作区未提交（方案回退）：因 tmux 下 `Ctrl+B` 是默认 prefix 冲突，最终采用最初方案：`←/→` 左右字符，`↑/↓` 跨行保持显示列，`Ctrl/Alt+←/→`、`Alt+B/F` 按词，`Home/End`、`Ctrl+A/E` 行首尾，`Ctrl+Home/End` 全文首尾；不绑定 `Ctrl+B/F`、`Ctrl+P/N`，`Ctrl+B` 保持侧边栏显隐全局键；文档见 `doc/keybindings.md` 3.3 |
+| 2026-12-19 | 视图/交互 | 「agent 输出太多，用户有时只想看对话部分」→ 新增只显示对话的视图模式：条目分为对话（user/assistant 消息）、关键事件（error/通知/权限/轮次失败取消，可压一行）与过程（工具调用、思考、todo、compaction 等）；对话模式下连续过程折叠为一行占位（如 `⋯ 12 个工具调用 · 3 段思考`），可选中按 Enter 展开/收起并按折叠段记录状态；运行中且最后一段为过程时占位行显示最新过程状态（如 `运行中: Bash cargo test`）；Normal 下 `v` 在全部/对话间切换（默认全部），Timeline 标题显示当前模式；渲染层用 `ProjectionCache` 投影 `Vec<Row>`（`Item(idx)`/`Collapsed{range,summary}`）不修改底层 timeline，前缀缓存仅重算最后一个 turn，滚动锚点按原始条目定位；帮助面板与 `doc/keybindings.md` 同步 |
 
 ## 维护约定
 
