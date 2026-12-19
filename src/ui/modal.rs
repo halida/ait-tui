@@ -1000,9 +1000,15 @@ enum HelpRow {
 
 const HELP_KEY_WIDTH: usize = 15;
 
-/// 左栏：界面主体从上到下（顶部 Tab 栏 → 左侧 Sidebar → 主区 Timeline → 权限审批条）。
+/// 左栏：全局键放左上角，随后界面主体从上到下（顶部 Tab 栏 → 左侧 Sidebar → 权限审批条）。
 fn help_left_rows() -> Vec<HelpRow> {
     vec![
+        HelpRow::Section("全局（任意位置）"),
+        HelpRow::Entry("o / u / f", "在线·用量·分享"),
+        HelpRow::Entry("N", "新建 Workspace"),
+        HelpRow::Entry("A", "归档当前 Workspace"),
+        HelpRow::Entry("Ctrl+Q / Ctrl+C", "退出 / 取消运行 / ? 帮助"),
+        HelpRow::Entry("Tab / Shift+Tab", "焦点 侧栏/主区"),
         HelpRow::Section("顶部 Tab 栏"),
         HelpRow::Entry("h / l", "左右切换 Agent Tab"),
         HelpRow::Entry("Alt+h / l", "左/右移动当前 Tab"),
@@ -1013,33 +1019,27 @@ fn help_left_rows() -> Vec<HelpRow> {
         HelpRow::Entry("j / k", "移动选中（↑/↓）"),
         HelpRow::Entry("Enter", "聚焦 Timeline"),
         HelpRow::Entry("s / Ctrl+B", "切换分组 / 显隐侧栏"),
-        HelpRow::Section("主区 Timeline"),
-        HelpRow::Entry("j / k", "上下滚动（↑/↓）"),
-        HelpRow::Entry("PgUp / PgDn g/G", "翻页 / 顶部底部"),
-        HelpRow::Entry("[ / ]", "选择上/下一条"),
-        HelpRow::Entry("Enter / Space", "折叠/展开工具调用"),
-        HelpRow::Entry("r / x", "刷新 / 取消运行中"),
         HelpRow::Section("权限审批条（Timeline 下方）"),
         HelpRow::Entry("y / d", "允许 / 拒绝"),
         HelpRow::Entry("p", "跳到下一个待审批"),
     ]
 }
 
-/// 右栏：底部 Composer、全局键与弹窗（对应界面底部/覆盖层）。
+/// 右栏：主区 Timeline、底部 Composer 与弹窗（对应界面主区/底部/覆盖层）。
 fn help_right_rows() -> Vec<HelpRow> {
     vec![
+        HelpRow::Section("主区 Timeline"),
+        HelpRow::Entry("j / k", "上下滚动（↑/↓）"),
+        HelpRow::Entry("PgUp / PgDn g/G", "翻页 / 顶部底部"),
+        HelpRow::Entry("[ / ]", "选择上/下一条"),
+        HelpRow::Entry("Enter / Space", "折叠/展开工具调用"),
+        HelpRow::Entry("r / x", "刷新 / 取消运行中"),
         HelpRow::Section("底部 Composer（输入区）"),
         HelpRow::Entry("i / a", "进入输入"),
         HelpRow::Entry("m / t / M", "模型 / 思考 / 模式"),
         HelpRow::Entry("Enter / Shift+Enter", "发送 / 换行"),
         HelpRow::Entry("Ctrl+Enter", "暂存消息到下一轮"),
         HelpRow::Entry("Esc / Ctrl+A/E/U", "返回 / 行首行尾 / 清空"),
-        HelpRow::Section("全局（任意位置）"),
-        HelpRow::Entry("o / u / f", "在线·用量·分享"),
-        HelpRow::Entry("N", "新建 Workspace"),
-        HelpRow::Entry("A", "归档当前 Workspace"),
-        HelpRow::Entry("Ctrl+Q / Ctrl+C", "退出 / 取消运行 / ? 帮助"),
-        HelpRow::Entry("Tab / Shift+Tab", "焦点 侧栏/主区"),
         HelpRow::Section("弹窗：Picker（m/t/M，打字过滤）"),
         HelpRow::Entry("↑/↓ Enter Esc", "选择 / 确认 / 关闭"),
         HelpRow::Entry("Backspace", "删除过滤字符"),

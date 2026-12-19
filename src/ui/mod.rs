@@ -1764,6 +1764,14 @@ mod tests {
                 "help missing heading {heading}:\n{text}"
             );
         }
+        // 全局区域位于左上角：在渲染文本中最先出现，早于其他分区标题。
+        let global_pos = flat.find(&squash("全局")).unwrap();
+        for heading in ["顶部 Tab 栏", "主区 Timeline", "底部 Composer"] {
+            assert!(
+                global_pos < flat.find(&squash(heading)).unwrap(),
+                "全局 should be top-left, before {heading}:\n{text}"
+            );
+        }
         for entry in [
             "h / l",
             "Alt+h / l",

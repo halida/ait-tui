@@ -59,6 +59,7 @@
 
 | 2026-12-19 | 布局 | 「现在2个connected, 本地connected没有必要显示这个词。在线服务这四个字改成 在线， 去掉connected」 | 已实现，工作区未提交；本地连接正常态只显示版本 `[v0.3.21]`（Connecting/Disconnected 保留文案）；在线提示改为 `● 在线 <账号名> · 主机 N`，在线状态不显示 Connected（仅 Connecting/Retrying 显示状态词，圆点颜色表状态）；更新顶行测试断言无 Connected/在线服务 |
 | 2026-12-19 | 问答/现状 | 「我发现ait-tui当agent完成对话的时候，当前tab会跳转到完成的agent,是不是这样？」 | 仅问答/现状记录：不会主动切换选中 Agent（无完成时调用 `select_agent` 的代码）；观感来自未手动排序时 Tab 按 `updated_at` 降序排（`agents_in_workspace`），完成的 Agent 时间戳变新后挤到第一个位置、选中的 Tab 随之位移；用 `Alt+h/l` 调整过一次顺序后写入 `workspace_tab_order` 锁定显式顺序，不再被时间戳打乱 |
+| 2026-12-19 | 交互/帮助 | 「? 里面 全局区域 应该放到左上」 | 已实现，工作区未提交；帮助面板左栏顺序改为「全局（任意位置）」置顶，随后顶部 Tab 栏 / 左侧 Sidebar / 权限审批条；主区 Timeline 移到右栏与 Composer/弹窗并列，两栏各 19 行，80×24 仍完整可见 |
 
 ## 维护约定
 
