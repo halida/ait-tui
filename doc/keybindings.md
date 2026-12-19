@@ -68,6 +68,7 @@
 | `q` | 退出 |
 | `i` / `a` | 进入 Insert（需已选中 Agent，否则状态栏提示 `No agent selected`） |
 | `n` | 打开新建 Agent 弹窗 |
+| `N` | 打开新建 Workspace 弹窗（Directory / Worktree） |
 | `x` | 取消当前运行中的 Agent |
 | `y` / `d` | 允许 / 拒绝当前待审批权限 |
 | `p` | 跳到下一个有待审批的 Agent |
@@ -162,11 +163,30 @@
 | `Esc` | 取消并关闭弹窗 |
 | 编辑键 | 走 `Composer::apply_edit_key`（单行输入，不支持换行） |
 
+### 3.9 Modal — New Workspace（新建 Workspace）
+
+Normal 下按 `N` 打开。默认类型为 `Directory` 并预填当前 Workspace 目录（没有时预填当前 Agent 的 cwd），直接提交调用 `workspace.create.request`（`source = { kind: "directory", path }`，`title` 可选）。
+
+切换到 `Worktree` 后：
+- `Action = Branch off`：`source = { kind: "worktree", cwd, action: "branch-off", branchName?, baseBranch? }`，`New branch` 留空由 daemon 生成分支名，`Base` 留空使用默认分支。
+- `Action = Checkout`：`source = { kind: "worktree", cwd, action: "checkout", refName }`，`Branch` 必填。
+
+请求带 `idempotencyKey`；成功后新 Workspace 加入侧边栏并自动选中，弹窗关闭；失败（含 RPC 错误）保留弹窗、显示错误并刷新幂等键以便重试。
+
+| 按键 | 动作 |
+|---|---|
+| `Tab` / `Shift+Tab`、`↑` / `↓` | 在 Kind / Path / Action / Branch / Base / Title 间切换焦点（跳过当前类型不适用字段） |
+| `←` / `→`、`Space`、`Enter` | 焦点在 Kind 或 Action 时切换选项 |
+| 文本编辑键 / 粘贴 | 编辑当前字段（`Composer::apply_edit_key`）；`Ctrl+A/E/U` 同样可用 |
+| `Enter` | 文本字段上切到下一字段；最后一个字段上直接创建 |
+| `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 提交创建 |
+| `Esc` | 取消并关闭弹窗 |
+
 ## 4. 新增/修改按键的规范
 
 1. **先定层级**：全局动作放进 `handle_key` 顶部 `Ctrl+<key>` 分支；模式内动作放进对应 `handle_*_key`；不要跨层重复绑定同一组合键。
 2. **Ctrl 留给全局与文本编辑**：新全局键统一用 `Ctrl+<小写字母>`，在 Modal 打开时也生效；若像 `Ctrl+W` 这样会破坏/归档上下文的动作，必须加 `state.modal.is_none()` 保护。
-3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o n x y d p r s m t g k j h l R H L M G` 以及 `? [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode），新键优先复用这组语义。
+3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o n N x y d p r s m t g k j h l R H L M G` 以及 `? [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode），新键优先复用这组语义。
 4. **破坏性操作需显式键且不复用 Enter**：取消、归档、拒绝用专门字母（`x`、`d`、`Ctrl+W`），并且未选中对象时走 `status_message` 提示而不是 panic。
 5. **列表交互统一**：上下选择 `j/k` 或 `↑/↓`，确认 `Enter`，多焦点切换 `Tab/Shift+Tab`；主界面 `Tab` 固定用于 Sidebar↔Timeline 焦点切换，Modal 内才用于字段切换。
 6. **文本输入只走 Composer**：所有输入框统一调用 `Composer::apply_edit_key`，不要另写编辑逻辑；输入态 `Esc` 必须能退回 Normal。

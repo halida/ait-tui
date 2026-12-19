@@ -6,8 +6,9 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 
 use crate::online::Phase as OnlinePhase;
 use crate::state::{
-    AppState, Modal, ModalFocus, ModalLayout, NewAgentModal, ONLINE_ENTRY_LABELS, OnlineModal,
-    PickerModal, RenameAgentModal,
+    AppState, Modal, ModalFocus, ModalLayout, NewAgentModal, NewWorkspaceModal,
+    ONLINE_ENTRY_LABELS, OnlineModal, PickerModal, RenameAgentModal, WorkspaceField, WorkspaceKind,
+    WorktreeAction,
 };
 use crate::ui::composer::display_width;
 use crate::ui::sidebar::{AGENT_STATUS_LEGEND, fit_text};
@@ -36,6 +37,7 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &AppState) -> Option<M
     match modal {
         Modal::Help => Some(render_help(frame, area)),
         Modal::NewAgent(modal) => Some(render_new_agent(frame, area, modal, state)),
+        Modal::NewWorkspace(modal) => Some(render_new_workspace(frame, area, modal)),
         Modal::Picker(modal) => Some(render_picker(frame, area, modal)),
         Modal::Online(modal) => Some(render_online(frame, area, modal, state)),
         Modal::RenameAgent(modal) => Some(render_rename(frame, area, modal)),
@@ -89,6 +91,212 @@ fn render_rename(frame: &mut Frame, area: Rect, modal: &RenameAgentModal) -> Mod
         fit_text(hint, width),
         Style::default().fg(Color::DarkGray),
     )));
+    frame.render_widget(Paragraph::new(lines), inner);
+    layout
+}
+
+fn render_new_workspace(
+    frame: &mut Frame,
+    area: Rect,
+    modal: &NewWorkspaceModal,
+) -> ModalLayout {
+    let rect = centered_rect(area, 78, 14);
+    let layout = ModalLayout {
+        rect,
+        ..Default::default()
+    };
+    frame.render_widget(Clear, rect);
+    let block = Block::bordered()
+        .title(Span::styled(
+            " New Workspace ",
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .border_style(Style::default().fg(Color::Cyan));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    if inner.width == 0 || inner.height == 0 {
+        return layout;
+    }
+    let width = inner.width as usize;
+    let label_style = |focused: bool| {
+        if focused {
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Gray)
+        }
+    };
+    let value_style = |focused: bool| {
+        if focused {
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::White)
+        }
+    };
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let field_marker = |field: WorkspaceField| {
+        if modal.field == field {
+            "❯"
+        } else {
+            " "
+        }
+    };
+    lines.push(Line::from(vec![
+        Span::styled(
+            format!("{} Kind      ", field_marker(WorkspaceField::Kind)),
+            label_style(modal.field == WorkspaceField::Kind),
+        ),
+        Span::styled(
+            format!("◀ {} ▶", modal.kind.label()),
+            value_style(modal.field == WorkspaceField::Kind),
+        ),
+    ]));
+
+    let path_label = match modal.kind {
+        WorkspaceKind::Directory => "Directory",
+        WorkspaceKind::Worktree => "Repository",
+    };
+    let path_value = if modal.path.text().is_empty() && modal.field != WorkspaceField::Path {
+        match modal.kind {
+            WorkspaceKind::Directory => "(existing folder)".to_owned(),
+            WorkspaceKind::Worktree => "(existing repository)".to_owned(),
+        }
+    } else {
+        format!("{}█", modal.path.text())
+    };
+    lines.push(Line::from(vec![
+        Span::styled(
+            format!(
+                "{} {path_label:<9} ",
+                field_marker(WorkspaceField::Path)
+            ),
+            label_style(modal.field == WorkspaceField::Path),
+        ),
+        Span::styled(
+            format!("› {path_value}"),
+            if modal.path.text().is_empty() && modal.field != WorkspaceField::Path {
+                Style::default().fg(Color::DarkGray)
+            } else {
+                value_style(modal.field == WorkspaceField::Path)
+            },
+        ),
+    ]));
+
+    if modal.kind == WorkspaceKind::Worktree {
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("{} Action    ", field_marker(WorkspaceField::Action)),
+                label_style(modal.field == WorkspaceField::Action),
+            ),
+            Span::styled(
+                format!("◀ {} ▶", modal.action.label()),
+                value_style(modal.field == WorkspaceField::Action),
+            ),
+        ]));
+        let branch_label = match modal.action {
+            WorktreeAction::BranchOff => "New branch",
+            WorktreeAction::Checkout => "Branch    ",
+        };
+        let branch_empty = modal.branch.text().is_empty();
+        let branch_value = if branch_empty && modal.field != WorkspaceField::Branch {
+            match modal.action {
+                WorktreeAction::BranchOff => "(generated if empty)".to_owned(),
+                WorktreeAction::Checkout => "(existing branch name)".to_owned(),
+            }
+        } else {
+            format!("{}█", modal.branch.text())
+        };
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!(
+                    "{} {branch_label} ",
+                    field_marker(WorkspaceField::Branch)
+                ),
+                label_style(modal.field == WorkspaceField::Branch),
+            ),
+            Span::styled(
+                format!("› {branch_value}"),
+                if branch_empty && modal.field != WorkspaceField::Branch {
+                    Style::default().fg(Color::DarkGray)
+                } else {
+                    value_style(modal.field == WorkspaceField::Branch)
+                },
+            ),
+        ]));
+        if modal.action == WorktreeAction::BranchOff {
+            let base_empty = modal.base_branch.text().is_empty();
+            let base_value = if base_empty && modal.field != WorkspaceField::BaseBranch {
+                "(default branch if empty)".to_owned()
+            } else {
+                format!("{}█", modal.base_branch.text())
+            };
+            lines.push(Line::from(vec![
+                Span::styled(
+                    format!(
+                        "{} Base      ",
+                        field_marker(WorkspaceField::BaseBranch)
+                    ),
+                    label_style(modal.field == WorkspaceField::BaseBranch),
+                ),
+                Span::styled(
+                    format!("› {base_value}"),
+                    if base_empty && modal.field != WorkspaceField::BaseBranch {
+                        Style::default().fg(Color::DarkGray)
+                    } else {
+                        value_style(modal.field == WorkspaceField::BaseBranch)
+                    },
+                ),
+            ]));
+        }
+    }
+
+    let title_empty = modal.title.text().is_empty();
+    let title_value = if title_empty && modal.field != WorkspaceField::Title {
+        "(optional)".to_owned()
+    } else {
+        format!("{}█", modal.title.text())
+    };
+    lines.push(Line::from(vec![
+        Span::styled(
+            format!("{} Title     ", field_marker(WorkspaceField::Title)),
+            label_style(modal.field == WorkspaceField::Title),
+        ),
+        Span::styled(
+            format!("› {title_value}"),
+            if title_empty && modal.field != WorkspaceField::Title {
+                Style::default().fg(Color::DarkGray)
+            } else {
+                value_style(modal.field == WorkspaceField::Title)
+            },
+        ),
+    ]));
+
+    if let Some(error) = &modal.error {
+        lines.push(Line::from(Span::styled(
+            fit_text(&format!("! {error}"), width),
+            Style::default().fg(Color::Red),
+        )));
+    }
+    let hint = if modal.pending {
+        "Creating workspace…"
+    } else {
+        "Tab/↑↓ 切字段  ←/→ 切换  Enter 下一步/提交  Ctrl+S 创建  Esc 取消"
+    };
+    let max_lines = inner.height as usize;
+    if lines.len() > max_lines {
+        lines.truncate(max_lines);
+    }
+    if lines.len() < max_lines {
+        lines.push(Line::from(Span::styled(
+            fit_text(hint, width),
+            Style::default().fg(Color::DarkGray),
+        )));
+    }
     frame.render_widget(Paragraph::new(lines), inner);
     layout
 }
@@ -566,6 +774,7 @@ fn help_right_rows() -> Vec<HelpRow> {
         HelpRow::Entry("Esc / Ctrl+A/E/U", "返回 / 行首行尾 / 清空"),
         HelpRow::Section("全局（任意位置）"),
         HelpRow::Entry("o", "打开在线服务（登录/账号）"),
+        HelpRow::Entry("N", "新建 Workspace"),
         HelpRow::Entry("Ctrl+Q / Ctrl+C", "退出 / 取消运行"),
         HelpRow::Entry("?", "打开/关闭帮助"),
         HelpRow::Entry("Tab / Shift+Tab", "焦点 侧栏/主区"),
@@ -604,7 +813,7 @@ fn render_help_rows(rows: &[HelpRow]) -> Vec<Line<'static>> {
         .collect()
 }
 
-fn help_status_line(items: &[(&str, &str, &str, Color)]) -> Line<'static> {
+fn help_status_spans(items: &[(&str, &str, &str, Color)]) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     for (index, (name, symbol, description, color)) in items.iter().enumerate() {
         if index > 0 {
@@ -615,19 +824,20 @@ fn help_status_line(items: &[(&str, &str, &str, Color)]) -> Line<'static> {
             Style::default().fg(*color),
         ));
     }
-    Line::from(spans)
+    spans
 }
 
 fn help_color_legend() -> Vec<Line<'static>> {
+    let mut first = vec![Span::styled(
+        "▍颜色图例  ",
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD),
+    )];
+    first.extend(help_status_spans(&AGENT_STATUS_LEGEND[0..3]));
     vec![
-        Line::from(Span::styled(
-            "▍颜色图例（Tab / Sidebar Agent 状态）",
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        )),
-        help_status_line(&AGENT_STATUS_LEGEND[0..3]),
-        help_status_line(&AGENT_STATUS_LEGEND[3..6]),
+        Line::from(first),
+        Line::from(help_status_spans(&AGENT_STATUS_LEGEND[3..6])),
         Line::from(vec![
             Span::styled(
                 " 选中 Tab：青底黑字 ",

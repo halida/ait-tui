@@ -464,10 +464,140 @@ pub struct RenameAgentModal {
     pub pending: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WorkspaceKind {
+    #[default]
+    Directory,
+    Worktree,
+}
+
+impl WorkspaceKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Directory => "Directory",
+            Self::Worktree => "Worktree",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WorktreeAction {
+    #[default]
+    BranchOff,
+    Checkout,
+}
+
+impl WorktreeAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::BranchOff => "Branch off",
+            Self::Checkout => "Checkout",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WorkspaceField {
+    Kind,
+    #[default]
+    Path,
+    Title,
+    Action,
+    Branch,
+    BaseBranch,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct NewWorkspaceModal {
+    pub kind: WorkspaceKind,
+    pub action: WorktreeAction,
+    pub field: WorkspaceField,
+    pub path: Composer,
+    pub title: Composer,
+    pub branch: Composer,
+    pub base_branch: Composer,
+    pub error: Option<String>,
+    pub pending: bool,
+    pub idempotency_key: String,
+}
+
+impl NewWorkspaceModal {
+    pub fn fields(&self) -> Vec<WorkspaceField> {
+        match self.kind {
+            WorkspaceKind::Directory => vec![
+                WorkspaceField::Kind,
+                WorkspaceField::Path,
+                WorkspaceField::Title,
+            ],
+            WorkspaceKind::Worktree => {
+                let mut fields = vec![
+                    WorkspaceField::Kind,
+                    WorkspaceField::Path,
+                    WorkspaceField::Action,
+                    WorkspaceField::Branch,
+                ];
+                if self.action == WorktreeAction::BranchOff {
+                    fields.push(WorkspaceField::BaseBranch);
+                }
+                fields.push(WorkspaceField::Title);
+                fields
+            }
+        }
+    }
+
+    pub fn cycle_field(&mut self, backward: bool) {
+        let fields = self.fields();
+        let current = fields
+            .iter()
+            .position(|field| *field == self.field)
+            .unwrap_or(0);
+        let next = if backward {
+            (current + fields.len() - 1) % fields.len()
+        } else {
+            (current + 1) % fields.len()
+        };
+        self.field = fields[next];
+        self.error = None;
+    }
+
+    pub fn toggle_kind(&mut self) {
+        self.kind = match self.kind {
+            WorkspaceKind::Directory => WorkspaceKind::Worktree,
+            WorkspaceKind::Worktree => WorkspaceKind::Directory,
+        };
+        if !self.fields().contains(&self.field) {
+            self.field = WorkspaceField::Path;
+        }
+        self.error = None;
+    }
+
+    pub fn toggle_action(&mut self) {
+        self.action = match self.action {
+            WorktreeAction::BranchOff => WorktreeAction::Checkout,
+            WorktreeAction::Checkout => WorktreeAction::BranchOff,
+        };
+        if !self.fields().contains(&self.field) {
+            self.field = WorkspaceField::Action;
+        }
+        self.error = None;
+    }
+
+    pub fn active_composer_mut(&mut self) -> &mut Composer {
+        match self.field {
+            WorkspaceField::Path => &mut self.path,
+            WorkspaceField::Title => &mut self.title,
+            WorkspaceField::Branch => &mut self.branch,
+            WorkspaceField::BaseBranch => &mut self.base_branch,
+            WorkspaceField::Kind | WorkspaceField::Action => &mut self.path,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Modal {
     Help,
     NewAgent(NewAgentModal),
+    NewWorkspace(NewWorkspaceModal),
     Picker(PickerModal),
     Online(OnlineModal),
     RenameAgent(RenameAgentModal),
@@ -1372,6 +1502,13 @@ impl AppState {
                     modal.pending = false;
                     modal.error = Some(text.clone());
                 }
+                if method == "workspace.create.request"
+                    && let Some(Modal::NewWorkspace(modal)) = &mut self.modal
+                {
+                    modal.pending = false;
+                    modal.error = Some(text.clone());
+                    modal.idempotency_key = uuid::Uuid::new_v4().to_string();
+                }
                 self.status_message = text;
                 Vec::new()
             }
@@ -1586,6 +1723,51 @@ impl AppState {
                     _ => "Mode updated".to_owned(),
                 };
                 Vec::new()
+            }
+            "workspace.create.request" => {
+                let mut actions = Vec::new();
+                let error = result
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                if let Some(error) = error {
+                    if let Some(Modal::NewWorkspace(modal)) = &mut self.modal {
+                        modal.pending = false;
+                        modal.error = Some(error.clone());
+                        modal.idempotency_key = uuid::Uuid::new_v4().to_string();
+                    }
+                    self.status_message = format!("Create workspace failed: {error}");
+                    return actions;
+                }
+                let Some(workspace) =
+                    result.get("workspace").and_then(Workspace::from_value)
+                else {
+                    if let Some(Modal::NewWorkspace(modal)) = &mut self.modal {
+                        modal.pending = false;
+                        modal.error = Some("Workspace was not returned".to_owned());
+                        modal.idempotency_key = uuid::Uuid::new_v4().to_string();
+                    }
+                    self.status_message = "Create workspace failed: empty response".to_owned();
+                    return actions;
+                };
+                let workspace_id = workspace.id.clone();
+                let workspace_name = workspace.display_name().to_owned();
+                if let Some(existing) = self
+                    .workspaces
+                    .iter_mut()
+                    .find(|existing| existing.id == workspace_id)
+                {
+                    *existing = workspace;
+                } else {
+                    self.workspaces.push(workspace);
+                }
+                if matches!(self.modal, Some(Modal::NewWorkspace(_))) {
+                    self.modal = None;
+                }
+                self.mode = InputMode::Normal;
+                self.status_message = format!("Created workspace {workspace_name}");
+                actions.extend(self.select_workspace(workspace_id));
+                actions
             }
             "agent.create.request" => {
                 let mut actions = Vec::new();
@@ -2343,6 +2525,103 @@ impl AppState {
         }]
     }
 
+    pub fn open_new_workspace_modal(&mut self) -> Vec<Action> {
+        let mut modal = NewWorkspaceModal {
+            idempotency_key: uuid::Uuid::new_v4().to_string(),
+            ..Default::default()
+        };
+        let path = self
+            .current_workspace()
+            .map(|workspace| workspace.workspace_directory.clone())
+            .filter(|path| !path.trim().is_empty())
+            .or_else(|| {
+                self.current_agent()
+                    .map(|agent| agent.cwd.clone())
+                    .filter(|cwd| !cwd.trim().is_empty())
+            })
+            .unwrap_or_default();
+        if !path.is_empty() {
+            modal.path.set_text(path);
+        }
+        self.modal = Some(Modal::NewWorkspace(modal));
+        self.mode = InputMode::Normal;
+        Vec::new()
+    }
+
+    pub fn submit_new_workspace_modal(&mut self) -> Vec<Action> {
+        let Some(Modal::NewWorkspace(modal)) = self.modal.clone() else {
+            return Vec::new();
+        };
+        if modal.pending {
+            return Vec::new();
+        }
+        let path = modal.path.text().trim().to_owned();
+        if path.is_empty() {
+            let message = match modal.kind {
+                WorkspaceKind::Directory => "Enter a directory path",
+                WorkspaceKind::Worktree => "Enter a repository path",
+            };
+            if let Some(Modal::NewWorkspace(modal)) = &mut self.modal {
+                modal.error = Some(message.to_owned());
+            }
+            return Vec::new();
+        }
+        let title = modal.title.text().trim().to_owned();
+        let mut params = json!({
+            "idempotencyKey": modal.idempotency_key,
+        });
+        if !title.is_empty() {
+            params["title"] = json!(title);
+        }
+        match modal.kind {
+            WorkspaceKind::Directory => {
+                params["source"] = json!({
+                    "kind": "directory",
+                    "path": path,
+                });
+            }
+            WorkspaceKind::Worktree => {
+                let branch = modal.branch.text().trim().to_owned();
+                let base = modal.base_branch.text().trim().to_owned();
+                let mut source = json!({
+                    "kind": "worktree",
+                    "cwd": path,
+                });
+                match modal.action {
+                    WorktreeAction::BranchOff => {
+                        source["action"] = json!("branch-off");
+                        if !branch.is_empty() {
+                            source["branchName"] = json!(branch);
+                        }
+                        if !base.is_empty() {
+                            source["baseBranch"] = json!(base);
+                        }
+                    }
+                    WorktreeAction::Checkout => {
+                        if branch.is_empty() {
+                            if let Some(Modal::NewWorkspace(modal)) = &mut self.modal {
+                                modal.error = Some("Enter an existing branch name".to_owned());
+                            }
+                            return Vec::new();
+                        }
+                        source["action"] = json!("checkout");
+                        source["refName"] = json!(branch);
+                    }
+                }
+                params["source"] = source;
+            }
+        }
+        if let Some(Modal::NewWorkspace(modal)) = &mut self.modal {
+            modal.pending = true;
+            modal.error = None;
+        }
+        self.status_message = "Creating workspace…".to_owned();
+        vec![Action::Request {
+            method: "workspace.create.request".to_owned(),
+            params,
+        }]
+    }
+
     pub fn open_new_agent_modal(&mut self) -> Vec<Action> {
         // 默认沿用上次选中的 Agent 的 provider/model；没有当前 Agent 时回退到上次新建选项。
         let selection = self
@@ -3029,4 +3308,5 @@ mod tests {
         assert!(state.cancel_current().is_empty());
         assert_eq!(state.status_message, "Agent is idle; nothing to cancel");
     }
+
 }

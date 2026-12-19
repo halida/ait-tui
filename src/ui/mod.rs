@@ -760,6 +760,153 @@ mod tests {
     }
 
     #[test]
+    fn new_workspace_modal_creates_directory_and_worktree_requests() {
+        use crate::state::{Modal as StateModal, WorkspaceField, WorkspaceKind, WorktreeAction};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut state = sample_state();
+        state.selected_workspace = Some("wks_1".to_owned());
+        state.selected_agent = Some("agent-1".to_owned());
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT),
+        );
+        assert!(actions.is_empty());
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::NewWorkspace(modal))
+                if modal.kind == WorkspaceKind::Directory
+                    && modal.field == WorkspaceField::Path
+                    && modal.path.text() == "/tmp/ait"
+        ));
+        render(&mut state, 120, 36);
+        render(&mut state, 80, 24);
+
+        // Shift+Tab 切到 Kind，→ 切到 Worktree，再 Tab 回 Path。
+        input::handle_key(&mut state, KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT));
+        assert!(matches!(
+            state.modal,
+            Some(Modal::NewWorkspace(ref modal)) if modal.field == WorkspaceField::Kind
+        ));
+        input::handle_key(&mut state, KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
+        assert!(matches!(
+            state.modal,
+            Some(Modal::NewWorkspace(ref modal))
+                if modal.kind == WorkspaceKind::Worktree
+                    && modal.action == WorktreeAction::BranchOff
+        ));
+        input::handle_key(&mut state, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert!(matches!(
+            state.modal,
+            Some(Modal::NewWorkspace(ref modal)) if modal.field == WorkspaceField::Path
+        ));
+
+        // 空路径校验。
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+        );
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
+        );
+        assert!(actions.is_empty());
+        assert!(matches!(
+            state.modal,
+            Some(Modal::NewWorkspace(ref modal))
+                if modal.error.as_deref() == Some("Enter a repository path")
+        ));
+
+        // Worktree branch-off 请求。
+        if let Some(Modal::NewWorkspace(modal)) = &mut state.modal {
+            modal.kind = WorkspaceKind::Worktree;
+            modal.path.set_text("/tmp/repo");
+            modal.branch.set_text("feat/new");
+            modal.base_branch.set_text("main");
+            modal.title.set_text("New Worktree");
+        }
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::Request { method, params }]
+                if method == "workspace.create.request"
+                    && params["source"]["kind"] == "worktree"
+                    && params["source"]["cwd"] == "/tmp/repo"
+                    && params["source"]["action"] == "branch-off"
+                    && params["source"]["branchName"] == "feat/new"
+                    && params["source"]["baseBranch"] == "main"
+                    && params["title"] == "New Worktree"
+                    && params["idempotencyKey"].as_str().is_some_and(|key| !key.is_empty())
+        ));
+        assert!(matches!(
+            state.modal,
+            Some(Modal::NewWorkspace(ref modal)) if modal.pending
+        ));
+
+        // 创建失败：保留弹窗并显示错误，同时换新的幂等键。
+        let key_before = match &state.modal {
+            Some(Modal::NewWorkspace(modal)) => modal.idempotency_key.clone(),
+            _ => unreachable!(),
+        };
+        state.on_rpc_result(
+            "workspace.create.request",
+            json!({"workspace": null, "error": "Directory does not exist"}),
+        );
+        assert!(matches!(
+            state.modal,
+            Some(Modal::NewWorkspace(ref modal))
+                if !modal.pending
+                    && modal.error.as_deref() == Some("Directory does not exist")
+                    && modal.idempotency_key != key_before
+        ));
+
+        // 成功：加入列表、关闭弹窗并选中新 Workspace。
+        let actions = state.on_rpc_result(
+            "workspace.create.request",
+            json!({
+                "workspace": {
+                    "id": "wks_new",
+                    "projectId": "prj_1",
+                    "projectDisplayName": "repo",
+                    "name": "new-worktree",
+                    "title": "New Worktree",
+                    "workspaceDirectory": "/tmp/new-worktree",
+                    "status": "done",
+                    "labels": []
+                },
+                "error": null
+            }),
+        );
+        assert!(state.modal.is_none());
+        assert_eq!(state.selected_workspace.as_deref(), Some("wks_new"));
+        assert!(state.workspaces.iter().any(|ws| ws.id == "wks_new"));
+        assert_eq!(state.status_message, "Created workspace New Worktree");
+        let _ = actions;
+
+        // Directory kind 请求。
+        let mut directory_modal = crate::state::NewWorkspaceModal {
+            idempotency_key: "dir-key".to_owned(),
+            ..Default::default()
+        };
+        directory_modal.path.set_text("/tmp/plain-dir");
+        directory_modal.title.set_text("Plain Dir");
+        state.modal = Some(StateModal::NewWorkspace(directory_modal));
+        let actions = state.submit_new_workspace_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::Request { method, params }]
+                if method == "workspace.create.request"
+                    && params["source"]["kind"] == "directory"
+                    && params["source"]["path"] == "/tmp/plain-dir"
+                    && params["title"] == "Plain Dir"
+                    && params["idempotencyKey"] == "dir-key"
+        ));
+    }
+
+    #[test]
     fn ctrl_enter_queues_running_agent_message() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -1008,6 +1155,7 @@ mod tests {
             "Shift+Enter",
             "Ctrl+Enter",
             "暂存消息到下一轮",
+            "新建 Workspace",
             "Ctrl+S",
             "Tab / Shift+Tab",
             "y / d",

@@ -1,7 +1,9 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
-use crate::state::{Action, AppState, Focus, InputMode, Modal, ModalFocus};
+use crate::state::{
+    Action, AppState, Focus, InputMode, Modal, ModalFocus, WorkspaceField,
+};
 
 pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -80,6 +82,10 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
 
     if matches!(state.modal, Some(Modal::RenameAgent(_))) {
         return handle_rename_key(state, key);
+    }
+
+    if matches!(state.modal, Some(Modal::NewWorkspace(_))) {
+        return handle_new_workspace_key(state, key, ctrl, alt);
     }
 
     if matches!(state.modal, Some(Modal::Picker(_))) {
@@ -231,6 +237,102 @@ fn handle_rename_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
     }
 }
 
+fn handle_new_workspace_key(
+    state: &mut AppState,
+    key: KeyEvent,
+    ctrl: bool,
+    alt: bool,
+) -> Vec<Action> {
+    let pending = matches!(&state.modal, Some(Modal::NewWorkspace(modal)) if modal.pending);
+    if pending {
+        return Vec::new();
+    }
+    if key.code == KeyCode::Esc {
+        state.modal = None;
+        return Vec::new();
+    }
+    if (ctrl && matches!(key.code, KeyCode::Char('s') | KeyCode::Enter))
+        || (alt && key.code == KeyCode::Enter)
+    {
+        return state.submit_new_workspace_modal();
+    }
+    match key.code {
+        KeyCode::Tab => {
+            if let Some(Modal::NewWorkspace(modal)) = &mut state.modal {
+                modal.cycle_field(false);
+            }
+            return Vec::new();
+        }
+        KeyCode::BackTab => {
+            if let Some(Modal::NewWorkspace(modal)) = &mut state.modal {
+                modal.cycle_field(true);
+            }
+            return Vec::new();
+        }
+        KeyCode::Up => {
+            if let Some(Modal::NewWorkspace(modal)) = &mut state.modal {
+                modal.cycle_field(true);
+            }
+            return Vec::new();
+        }
+        KeyCode::Down => {
+            if let Some(Modal::NewWorkspace(modal)) = &mut state.modal {
+                modal.cycle_field(false);
+            }
+            return Vec::new();
+        }
+        _ => {}
+    }
+    let field = match &state.modal {
+        Some(Modal::NewWorkspace(modal)) => modal.field,
+        _ => return Vec::new(),
+    };
+    match field {
+        WorkspaceField::Kind => match key.code {
+            KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') | KeyCode::Enter => {
+                if let Some(Modal::NewWorkspace(modal)) = &mut state.modal {
+                    modal.toggle_kind();
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        },
+        WorkspaceField::Action => match key.code {
+            KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') | KeyCode::Enter => {
+                if let Some(Modal::NewWorkspace(modal)) = &mut state.modal {
+                    modal.toggle_action();
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        },
+        _ => match key.code {
+            KeyCode::Enter => {
+                let last = matches!(
+                    &state.modal,
+                    Some(Modal::NewWorkspace(modal))
+                        if modal.fields().last() == Some(&modal.field)
+                );
+                if last {
+                    state.submit_new_workspace_modal()
+                } else {
+                    if let Some(Modal::NewWorkspace(modal)) = &mut state.modal {
+                        modal.cycle_field(false);
+                    }
+                    Vec::new()
+                }
+            }
+            _ => {
+                if let Some(Modal::NewWorkspace(modal)) = &mut state.modal {
+                    modal.active_composer_mut().apply_edit_key(&key);
+                    modal.error = None;
+                }
+                Vec::new()
+            }
+        },
+    }
+}
+
 fn handle_online_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) -> Vec<Action> {
     if ctrl && key.code == KeyCode::Char('y') && state.online.browser_url.is_some() {
         return state.copy_online_url();
@@ -301,6 +403,11 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
             }
             modal.error = None;
         }
+    } else if let Some(Modal::NewWorkspace(modal)) = &mut state.modal {
+        for ch in text.chars().filter(|ch| !ch.is_control()) {
+            modal.active_composer_mut().insert_char(ch);
+        }
+        modal.error = None;
     }
     Vec::new()
 }
@@ -335,6 +442,7 @@ fn handle_normal_key(state: &mut AppState, key: KeyEvent, _shift: bool, alt: boo
             Vec::new()
         }
         KeyCode::Char('n') => state.open_new_agent_modal(),
+        KeyCode::Char('N') => state.open_new_workspace_modal(),
         KeyCode::Char('x') => state.cancel_current(),
         KeyCode::Char('y') => state.resolve_current_permission(true),
         KeyCode::Char('d') => state.resolve_current_permission(false),

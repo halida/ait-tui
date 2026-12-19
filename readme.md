@@ -111,6 +111,7 @@ ait-tui --url ws://127.0.0.1:7316/v1/ws --token "$AIT_SERVER_TOKEN"
 | `R` | 重命名当前 Agent Tab |
 | `Ctrl+W` | 归档并关闭当前 Agent Tab |
 | `n` | 新建 Agent |
+| `N` | 新建 Workspace（Directory / Worktree） |
 | `m` / `t` / `M` | 选择当前 Agent 的 Model / Thinking / Mode（也可点击 Composer 底边框） |
 | `y` / `d` / `p` | 允许 / 拒绝当前审批 / 跳到下一个待审批 Agent |
 | `o` | 打开在线服务登录与在线主机列表 |
