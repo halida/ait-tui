@@ -1,4 +1,5 @@
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::{Position, Rect};
 
 use crate::state::{Action, AppState, Focus, InputMode, Modal, ModalFocus};
 
@@ -14,6 +15,9 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
     if ctrl && key.code == KeyCode::Char('b') {
         state.sidebar_visible = !state.sidebar_visible;
         return Vec::new();
+    }
+    if ctrl && key.code == KeyCode::Char('w') && state.modal.is_none() {
+        return state.archive_current();
     }
     if ctrl && key.code == KeyCode::Char('c') {
         if state.current_agent_running() {
@@ -177,6 +181,16 @@ fn handle_normal_key(state: &mut AppState, key: KeyEvent, _shift: bool) -> Vec<A
         KeyCode::Char('d') => state.resolve_current_permission(false),
         KeyCode::Char('p') => state.select_next_pending(),
         KeyCode::Char('r') => state.refresh_actions(),
+        KeyCode::Char('s') => {
+            state.toggle_sidebar_group_mode();
+            Vec::new()
+        }
+        KeyCode::Char('H') => state.move_agent_tab(-1),
+        KeyCode::Char('L') => state.move_agent_tab(1),
+        KeyCode::Char(ch @ '1'..='9') => {
+            let idx = (ch as u8 - b'1') as usize;
+            state.select_agent_tab_index(idx)
+        }
         KeyCode::Tab | KeyCode::BackTab => {
             state.focus = match state.focus {
                 Focus::Sidebar => Focus::Timeline,
@@ -296,11 +310,51 @@ fn toggle_selected_tool(state: &mut AppState) -> Vec<Action> {
     Vec::new()
 }
 
+fn rect_contains(rect: Option<Rect>, pos: Position) -> bool {
+    rect.is_some_and(|r| r.contains(pos))
+}
+
+fn toggle_timeline_entry(state: &mut AppState, index: usize) {
+    let Some(agent_id) = state.selected_agent.clone() else {
+        return;
+    };
+    let Some(key) = state
+        .timelines
+        .get(&agent_id)
+        .and_then(|timeline| timeline.entries.get(index))
+        .map(|entry| entry.entry_key())
+    else {
+        return;
+    };
+    let view = state.view_mut(&agent_id);
+    view.selected_entry = Some(index);
+    if !view.expanded.remove(&key) {
+        view.expanded.insert(key);
+    }
+}
+
 pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
+    let pos = Position::new(mouse.column, mouse.row);
     match mouse.kind {
         MouseEventKind::ScrollUp => {
             if let Some(Modal::NewAgent(modal)) = &mut state.modal {
-                match modal.focus {
+                let target_focus = if let Some(layout) = &state.layout.modal {
+                    if layout
+                        .provider_rows
+                        .iter()
+                        .any(|(y, _)| *y == mouse.row)
+                    {
+                        ModalFocus::Provider
+                    } else if layout.model_rows.iter().any(|(y, _)| *y == mouse.row) {
+                        ModalFocus::Model
+                    } else {
+                        modal.focus
+                    }
+                } else {
+                    modal.focus
+                };
+                modal.focus = target_focus;
+                match target_focus {
                     ModalFocus::Provider => {
                         let provider = modal.move_provider(-1);
                         return provider
@@ -310,6 +364,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                     ModalFocus::Model => modal.move_model(-1),
                     ModalFocus::Prompt => {}
                 }
+            } else if rect_contains(state.layout.tab_bar, pos) {
+                return state.move_agent_tab(-1);
+            } else if rect_contains(state.layout.sidebar, pos) {
+                return state.move_selection(-1);
             } else if let Some(view) = state.current_view_mut() {
                 view.scroll_up(3);
             }
@@ -317,7 +375,23 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
         }
         MouseEventKind::ScrollDown => {
             if let Some(Modal::NewAgent(modal)) = &mut state.modal {
-                match modal.focus {
+                let target_focus = if let Some(layout) = &state.layout.modal {
+                    if layout
+                        .provider_rows
+                        .iter()
+                        .any(|(y, _)| *y == mouse.row)
+                    {
+                        ModalFocus::Provider
+                    } else if layout.model_rows.iter().any(|(y, _)| *y == mouse.row) {
+                        ModalFocus::Model
+                    } else {
+                        modal.focus
+                    }
+                } else {
+                    modal.focus
+                };
+                modal.focus = target_focus;
+                match target_focus {
                     ModalFocus::Provider => {
                         let provider = modal.move_provider(1);
                         return provider
@@ -327,15 +401,170 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                     ModalFocus::Model => modal.move_model(1),
                     ModalFocus::Prompt => {}
                 }
+            } else if rect_contains(state.layout.tab_bar, pos) {
+                return state.move_agent_tab(1);
+            } else if rect_contains(state.layout.sidebar, pos) {
+                return state.move_selection(1);
             } else if let Some(view) = state.current_view_mut() {
                 view.scroll_down(3);
             }
             Vec::new()
         }
-        MouseEventKind::Down(_) if state.modal.is_none() => {
-            state.focus = Focus::Timeline;
+        MouseEventKind::Down(MouseButton::Left) => handle_left_click(state, pos),
+        MouseEventKind::Down(MouseButton::Middle) if state.modal.is_none() => {
+            if let Some((_, agent_id)) = state
+                .layout
+                .tab_items
+                .iter()
+                .find(|(rect, _)| rect.contains(pos))
+                .cloned()
+            {
+                return state.archive_agent(agent_id);
+            }
             Vec::new()
         }
         _ => Vec::new(),
     }
+}
+
+fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
+    if state.modal.is_some() {
+        let Some(modal_layout) = state.layout.modal.clone() else {
+            return Vec::new();
+        };
+        if !modal_layout.rect.contains(pos) {
+            state.modal = None;
+            return Vec::new();
+        }
+        if matches!(state.modal, Some(Modal::Help)) {
+            state.modal = None;
+            return Vec::new();
+        }
+        if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+            if let Some((_, idx)) = modal_layout
+                .provider_rows
+                .iter()
+                .find(|(y, _)| *y == pos.y)
+            {
+                return modal
+                    .select_provider(*idx)
+                    .map(|provider| vec![Action::FetchModels { provider }])
+                    .unwrap_or_default();
+            }
+            if let Some((_, idx)) = modal_layout.model_rows.iter().find(|(y, _)| *y == pos.y) {
+                modal.select_model(*idx);
+                return Vec::new();
+            }
+            if rect_contains(modal_layout.prompt_area, pos) {
+                modal.focus = ModalFocus::Prompt;
+                return Vec::new();
+            }
+        }
+        return Vec::new();
+    }
+
+    if rect_contains(state.layout.pending_badge, pos) && state.total_pending_permissions() > 0 {
+        state.mode = InputMode::Normal;
+        return state.select_next_pending();
+    }
+
+    if rect_contains(state.layout.permission_allow, pos) {
+        state.mode = InputMode::Normal;
+        return state.resolve_current_permission(true);
+    }
+    if rect_contains(state.layout.permission_deny, pos) {
+        state.mode = InputMode::Normal;
+        return state.resolve_current_permission(false);
+    }
+    if rect_contains(state.layout.permission_next, pos) {
+        state.mode = InputMode::Normal;
+        return state.select_next_pending();
+    }
+
+    if rect_contains(state.layout.composer, pos) {
+        if state.selected_agent.is_some() {
+            state.mode = InputMode::Insert;
+        } else {
+            state.status_message = "No agent selected".to_owned();
+        }
+        return Vec::new();
+    }
+
+    if rect_contains(state.layout.tab_new_button, pos) {
+        state.mode = InputMode::Normal;
+        return state.open_new_agent_modal();
+    }
+
+    if let Some((_, agent_id)) = state
+        .layout
+        .tab_close_buttons
+        .iter()
+        .find(|(rect, _)| rect.contains(pos))
+        .cloned()
+    {
+        state.mode = InputMode::Normal;
+        return state.archive_agent(agent_id);
+    }
+
+    if let Some((_, agent_id)) = state
+        .layout
+        .tab_items
+        .iter()
+        .find(|(rect, _)| rect.contains(pos))
+        .cloned()
+    {
+        state.mode = InputMode::Normal;
+        state.focus = Focus::Timeline;
+        return state.select_agent(agent_id);
+    }
+
+    if rect_contains(state.layout.sidebar, pos) {
+        state.mode = InputMode::Normal;
+        state.focus = Focus::Sidebar;
+        if rect_contains(state.layout.sidebar_header, pos) {
+            state.toggle_sidebar_group_mode();
+            return Vec::new();
+        }
+        if let Some((_, group_key)) = state
+            .layout
+            .sidebar_group_rows
+            .iter()
+            .find(|(y, _)| *y == pos.y)
+            .cloned()
+        {
+            state.toggle_sidebar_group(&group_key);
+            return Vec::new();
+        }
+        if let Some((_, workspace_id)) = state
+            .layout
+            .sidebar_rows
+            .iter()
+            .find(|(y, _)| *y == pos.y)
+            .cloned()
+        {
+            return state.select_workspace(workspace_id);
+        }
+        return Vec::new();
+    }
+
+    if rect_contains(state.layout.timeline, pos) {
+        state.mode = InputMode::Normal;
+        state.focus = Focus::Timeline;
+        if let Some((_, entry_idx, is_tool)) = state
+            .layout
+            .timeline_rows
+            .iter()
+            .find(|(y, _, _)| *y == pos.y)
+            .copied()
+        {
+            if is_tool {
+                toggle_timeline_entry(state, entry_idx);
+            } else if let Some(view) = state.current_view_mut() {
+                view.selected_entry = Some(entry_idx);
+            }
+        }
+        return Vec::new();
+    }
+
+    Vec::new()
 }

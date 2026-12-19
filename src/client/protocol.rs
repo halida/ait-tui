@@ -12,6 +12,7 @@ pub const CAPABILITIES: &[&str] = &[
     "agent.create.request",
     "agent.message.send.request",
     "agent.cancel.request",
+    "agent.archive.request",
     "agent.permission.resolve.request",
     "agent.timeline.get.request",
     "agent.timeline.set_subscription.request",
@@ -183,8 +184,12 @@ pub struct Workspace {
     pub name: String,
     pub title: Option<String>,
     pub project_display_name: String,
+    pub project_custom_name: Option<String>,
     pub workspace_directory: String,
     pub status: String,
+    pub pinned_at: Option<String>,
+    pub status_entered_at: Option<String>,
+    pub activity_at: Option<String>,
     pub labels: Vec<String>,
 }
 
@@ -200,10 +205,14 @@ impl Workspace {
             name,
             title: val_str(value, "title"),
             project_display_name: val_str(value, "projectDisplayName").unwrap_or_default(),
+            project_custom_name: val_str(value, "projectCustomName"),
             workspace_directory: val_str(value, "workspaceDirectory")
                 .or_else(|| val_str(value, "cwd"))
                 .unwrap_or_default(),
             status: val_str(value, "status").unwrap_or_else(|| "done".to_owned()),
+            pinned_at: val_str(value, "pinnedAt"),
+            status_entered_at: val_str(value, "statusEnteredAt"),
+            activity_at: val_str(value, "activityAt"),
             labels: string_array(value.get("labels")),
         })
     }
@@ -213,6 +222,44 @@ impl Workspace {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or(&self.name)
+    }
+
+    pub fn project_label(&self) -> &str {
+        self.project_custom_name
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                let s = self.project_display_name.as_str();
+                (!s.trim().is_empty()).then_some(s)
+            })
+            .or_else(|| {
+                let s = self.project_id.as_str();
+                (!s.trim().is_empty()).then_some(s)
+            })
+            .unwrap_or("Other")
+    }
+
+    pub fn project_key(&self) -> String {
+        if !self.project_id.trim().is_empty() {
+            self.project_id.clone()
+        } else {
+            self.project_label().to_owned()
+        }
+    }
+
+    pub fn latest_timestamp(&self) -> &str {
+        match (self.activity_at.as_deref(), self.status_entered_at.as_deref()) {
+            (Some(a), Some(b)) => {
+                if a >= b {
+                    a
+                } else {
+                    b
+                }
+            }
+            (Some(a), None) => a,
+            (None, Some(b)) => b,
+            (None, None) => "",
+        }
     }
 }
 

@@ -4,7 +4,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 
-use crate::state::{AppState, Modal, ModalFocus, NewAgentModal};
+use crate::state::{AppState, Modal, ModalFocus, ModalLayout, NewAgentModal};
 use crate::ui::composer::display_width;
 use crate::ui::sidebar::fit_text;
 
@@ -27,17 +27,15 @@ fn centered_rect(area: Rect, max_width: u16, max_height: u16) -> Rect {
     }
 }
 
-pub fn render_modal(frame: &mut Frame, area: Rect, state: &AppState) {
-    let Some(modal) = &state.modal else {
-        return;
-    };
+pub fn render_modal(frame: &mut Frame, area: Rect, state: &AppState) -> Option<ModalLayout> {
+    let modal = state.modal.as_ref()?;
     match modal {
-        Modal::Help => render_help(frame, area),
-        Modal::NewAgent(modal) => render_new_agent(frame, area, modal, state),
+        Modal::Help => Some(render_help(frame, area)),
+        Modal::NewAgent(modal) => Some(render_new_agent(frame, area, modal, state)),
     }
 }
 
-fn render_help(frame: &mut Frame, area: Rect) {
+fn render_help(frame: &mut Frame, area: Rect) -> ModalLayout {
     let rect = centered_rect(area, 78, 24);
     frame.render_widget(Clear, rect);
     let block = Block::bordered()
@@ -55,10 +53,12 @@ fn render_help(frame: &mut Frame, area: Rect) {
         "  Ctrl+Q / q        退出",
         "  Ctrl+C            取消运行中的 Agent（无运行中 Agent 时退出）",
         "  Ctrl+B            折叠/展开侧边栏",
+        "  Ctrl+W            关闭当前 Agent Tab（归档）",
         "  ?                 打开/关闭帮助",
         "Normal 模式（导航）",
         "  Tab / Shift+Tab   在 Sidebar 与 Timeline 间切焦点",
-        "  j/k ↑/↓           侧边栏切换 Agent / Timeline 滚动",
+        "  j/k ↑/↓           侧边栏切换 Workspace / Timeline 滚动",
+        "  H / L 或 1-9      在当前 Workspace 的 Agent Tabs 间切换",
         "  PgUp/PgDn g/G     Timeline 翻页 / 顶 / 底（自动跟随）",
         "  [ / ]             选择 Timeline 条目",
         "  Enter / Space     折叠/展开选中的工具调用",
@@ -68,6 +68,7 @@ fn render_help(frame: &mut Frame, area: Rect) {
         "  y / d             允许 / 拒绝当前 Agent 的待审批权限",
         "  p                 跳到下一个待审批的 Agent",
         "  r                 刷新列表与当前 Timeline",
+        "  s                 切换侧边栏分组（Status / Project）",
         "  q                 退出",
         "Insert 模式（Composer）",
         "  Enter             发送消息（空消息不发送）",
@@ -94,10 +95,23 @@ fn render_help(frame: &mut Frame, area: Rect) {
         })
         .collect();
     frame.render_widget(Paragraph::new(rendered), inner);
+    ModalLayout {
+        rect,
+        ..Default::default()
+    }
 }
 
-fn render_new_agent(frame: &mut Frame, area: Rect, modal: &NewAgentModal, state: &AppState) {
+fn render_new_agent(
+    frame: &mut Frame,
+    area: Rect,
+    modal: &NewAgentModal,
+    state: &AppState,
+) -> ModalLayout {
     let rect = centered_rect(area, 76, 23);
+    let mut layout = ModalLayout {
+        rect,
+        ..Default::default()
+    };
     frame.render_widget(Clear, rect);
     let block = Block::bordered()
         .title(Span::styled(
@@ -110,7 +124,7 @@ fn render_new_agent(frame: &mut Frame, area: Rect, modal: &NewAgentModal, state:
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
     if inner.width == 0 || inner.height == 0 {
-        return;
+        return layout;
     }
     let width = inner.width as usize;
     let workspace_hint = state
@@ -187,6 +201,10 @@ fn render_new_agent(frame: &mut Frame, area: Rect, modal: &NewAgentModal, state:
             } else {
                 Style::default().fg(Color::DarkGray)
             };
+            let row_y = inner.y + lines.len() as u16;
+            if row_y < inner.y + inner.height {
+                layout.provider_rows.push((row_y, index));
+            }
             lines.push(Line::from(Span::styled(fit_text(&text, width), style)));
         }
     }
@@ -239,11 +257,16 @@ fn render_new_agent(frame: &mut Frame, area: Rect, modal: &NewAgentModal, state:
             } else {
                 Style::default().fg(Color::White)
             };
+            let row_y = inner.y + lines.len() as u16;
+            if row_y < inner.y + inner.height {
+                layout.model_rows.push((row_y, index));
+            }
             lines.push(Line::from(Span::styled(fit_text(&text, width), style)));
         }
     }
 
     // Prompt section
+    let prompt_start_y = inner.y + lines.len() as u16;
     let prompt_label_style = if modal.focus == ModalFocus::Prompt {
         Style::default()
             .fg(Color::Cyan)
@@ -295,6 +318,16 @@ fn render_new_agent(frame: &mut Frame, area: Rect, modal: &NewAgentModal, state:
         }
     }
 
+    let prompt_end_y = (inner.y + lines.len() as u16).min(inner.y + inner.height);
+    if prompt_end_y > prompt_start_y {
+        layout.prompt_area = Some(Rect {
+            x: inner.x,
+            y: prompt_start_y,
+            width: inner.width,
+            height: prompt_end_y - prompt_start_y,
+        });
+    }
+
     if let Some(error) = &modal.error {
         lines.push(Line::from(Span::styled(
             fit_text(&format!("! {error}"), width),
@@ -318,4 +351,5 @@ fn render_new_agent(frame: &mut Frame, area: Rect, modal: &NewAgentModal, state:
         )));
     }
     frame.render_widget(Paragraph::new(lines), inner);
+    layout
 }

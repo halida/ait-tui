@@ -68,7 +68,7 @@ pub fn render_timeline(
     timeline: Option<&Timeline>,
     view: &mut TimelineView,
     focused: bool,
-) {
+) -> Vec<(u16, usize, bool)> {
     let title = match agent {
         Some(agent) => format!(
             " Agent: {} [{} · {}] ",
@@ -96,7 +96,7 @@ pub fn render_timeline(
     if inner.width == 0 || inner.height < 1 {
         view.height = 0;
         view.total_lines = 0;
-        return;
+        return Vec::new();
     }
 
     let width = inner.width as usize;
@@ -115,11 +115,13 @@ pub fn render_timeline(
             Style::default().fg(Color::DarkGray),
         ));
         frame.render_widget(Paragraph::new(vec![line]), inner);
-        return;
+        return Vec::new();
     }
 
     let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut line_meta: Vec<Option<(usize, bool)>> = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
+        let start_line = lines.len();
         let selected = view.selected_entry == Some(index);
         let key = entry.entry_key();
         let expanded = view.expanded.contains(&key);
@@ -212,7 +214,13 @@ pub fn render_timeline(
                 }
             }
         }
+        let is_tool = kind == "tool_call";
+        while line_meta.len() < lines.len() {
+            line_meta.push(Some((index, is_tool)));
+        }
+        let _ = start_line;
         lines.push(Line::from(""));
+        line_meta.push(None);
     }
 
     let total = lines.len();
@@ -227,6 +235,14 @@ pub fn render_timeline(
     let end = (start + height).min(total);
     let visible: Vec<Line> = lines[start..end].to_vec();
     frame.render_widget(Paragraph::new(visible), inner);
+
+    line_meta[start..end]
+        .iter()
+        .enumerate()
+        .filter_map(|(offset, meta)| {
+            meta.map(|(entry_idx, is_tool)| (inner.y + offset as u16, entry_idx, is_tool))
+        })
+        .collect()
 }
 
 #[cfg(test)]

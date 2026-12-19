@@ -10,10 +10,12 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
-use crate::state::{AppState, ConnectionStatus, Focus, InputMode};
-use crate::ui::sidebar::fit_text;
+use crate::state::{AppState, ConnectionStatus, Focus, InputMode, UiLayout};
+use crate::ui::composer::display_width;
+use crate::ui::sidebar::{fit_text, status_symbol};
 
 pub fn draw(frame: &mut Frame, state: &mut AppState) {
+    state.layout = UiLayout::default();
     let area = frame.area();
     if area.width < 20 || area.height < 8 {
         let line = Line::from(Span::styled(
@@ -31,7 +33,7 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
     ])
     .areas(area);
 
-    render_header(frame, header_area, state);
+    state.layout.pending_badge = render_header(frame, header_area, state);
 
     let (sidebar_area, right_area) = if state.sidebar_visible {
         let [left, right] =
@@ -42,7 +44,12 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
     };
 
     if let Some(sidebar_area) = sidebar_area {
-        sidebar::render_sidebar(frame, sidebar_area, state);
+        let sidebar_result =
+            sidebar::render_sidebar(frame, sidebar_area, state, state.focus == Focus::Sidebar);
+        state.layout.sidebar = Some(sidebar_area);
+        state.layout.sidebar_header = Some(sidebar_result.header);
+        state.layout.sidebar_group_rows = sidebar_result.group_rows;
+        state.layout.sidebar_rows = sidebar_result.workspace_rows;
     }
 
     let current_has_permission = state.current_permission().is_some();
@@ -54,20 +61,27 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
     } else {
         0
     };
-    let [timeline_area, permission_area, composer_area] = Layout::vertical([
+    let [tab_bar_area, timeline_area, permission_area, composer_area] = Layout::vertical([
+        Constraint::Length(3),
         Constraint::Min(3),
         Constraint::Length(permission_height),
         Constraint::Length(4),
     ])
     .areas(right_area);
 
-    render_timeline_area(frame, timeline_area, state);
+    state.layout.tab_bar = Some(tab_bar_area);
+    render_agent_tabs(frame, tab_bar_area, state);
+
+    state.layout.timeline = Some(timeline_area);
+    state.layout.timeline_rows = render_timeline_area(frame, timeline_area, state);
     if permission_height > 0 {
+        state.layout.permission_bar = Some(permission_area);
         render_permission(frame, permission_area, state);
     }
+    state.layout.composer = Some(composer_area);
     let composer_title = match state.mode {
         InputMode::Insert => "Composer · Insert (Enter 发送 · Shift+Enter 换行 · Esc 返回)",
-        InputMode::Normal => "Composer · Normal (按 i/a 输入)",
+        InputMode::Normal => "Composer · Normal (按 i/a 或点击输入)",
     };
     composer::render_composer(
         frame,
@@ -77,10 +91,10 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         composer_title,
     );
     render_status(frame, status_area, state);
-    modal::render_modal(frame, area, state);
+    state.layout.modal = modal::render_modal(frame, area, state);
 }
 
-fn render_header(frame: &mut Frame, area: Rect, state: &AppState) {
+fn render_header(frame: &mut Frame, area: Rect, state: &AppState) -> Option<Rect> {
     let (status_text, status_color) = match &state.connection {
         ConnectionStatus::Connected { .. } => (state.connection.short_label(), Color::Green),
         ConnectionStatus::Connecting => (state.connection.short_label(), Color::Yellow),
@@ -106,7 +120,7 @@ fn render_header(frame: &mut Frame, area: Rect, state: &AppState) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height == 0 {
-        return;
+        return None;
     }
 
     let left = Line::from(vec![
@@ -151,6 +165,7 @@ fn render_header(frame: &mut Frame, area: Rect, state: &AppState) {
                 .alignment(ratatui::layout::Alignment::Right),
             right_area,
         );
+        Some(right_area)
     } else {
         let line = Line::from(vec![
             Span::styled(state.url.clone(), Style::default().fg(Color::Gray)),
@@ -165,10 +180,152 @@ fn render_header(frame: &mut Frame, area: Rect, state: &AppState) {
             Span::styled(format!("!{pending}"), badge_style),
         ]);
         frame.render_widget(Paragraph::new(line), inner);
+        None
     }
 }
 
-fn render_timeline_area(frame: &mut Frame, area: Rect, state: &mut AppState) {
+fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
+    let ws_title = state
+        .current_workspace()
+        .map(|w| w.display_name().to_owned())
+        .or_else(|| {
+            (state.selected_workspace.as_deref() == Some(crate::state::OTHER_WORKSPACE_ID))
+                .then(|| "Other Agents".to_owned())
+        })
+        .unwrap_or_else(|| "(no workspace)".to_owned());
+    let agents: Vec<_> = state
+        .current_workspace_agents()
+        .into_iter()
+        .cloned()
+        .collect();
+    let header_title = format!(" {ws_title} · {} Agent(s) [H/L · 1-9] ", agents.len());
+    let block = Block::bordered()
+        .title(Span::styled(
+            fit_text(&header_title, area.width.saturating_sub(2) as usize),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .border_style(Style::default().fg(Color::DarkGray));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    let new_btn_label = " [+] ";
+    let new_btn_w = display_width(new_btn_label);
+    let max_tabs_width = (inner.width as usize).saturating_sub(new_btn_w + 1);
+
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut cursor_x = inner.x;
+
+    if agents.is_empty() {
+        let empty_text = " (no agents — press n or click [+]) ";
+        let fitted = fit_text(empty_text, max_tabs_width);
+        let w = display_width(&fitted) as u16;
+        spans.push(Span::styled(fitted, Style::default().fg(Color::DarkGray)));
+        cursor_x = cursor_x.saturating_add(w);
+    } else {
+        // Build formatted tab entries: (agent_id, label, symbol_color, active)
+        let selected_idx = state
+            .selected_agent
+            .as_deref()
+            .and_then(|id| agents.iter().position(|a| a.id == id))
+            .unwrap_or(0);
+        let max_tab_title = 20usize;
+        let tabs: Vec<(String, String, Color, bool)> = agents
+            .iter()
+            .enumerate()
+            .map(|(idx, agent)| {
+                let (sym, color) = status_symbol(agent);
+                let title = fit_text(&agent.display_title(), max_tab_title);
+                let label = format!(" {sym} {title} × ");
+                (agent.id.clone(), label, color, idx == selected_idx)
+            })
+            .collect();
+
+        // Pick a visible slice that always includes `selected_idx`.
+        let mut start = 0usize;
+        let mut end = tabs.len();
+        let total_w = |s: usize, e: usize| -> usize {
+            tabs[s..e]
+                .iter()
+                .map(|(_, label, _, _)| display_width(label) + 1)
+                .sum()
+        };
+        while start < selected_idx && total_w(start, end) > max_tabs_width {
+            start += 1;
+        }
+        while end > selected_idx + 1 && total_w(start, end) > max_tabs_width {
+            end -= 1;
+        }
+
+        let has_left = start > 0;
+        let has_right = end < tabs.len();
+        if has_left && max_tabs_width >= 2 {
+            spans.push(Span::styled("‹ ", Style::default().fg(Color::DarkGray)));
+            cursor_x = cursor_x.saturating_add(2);
+        }
+
+        let limit_x = inner.x + (max_tabs_width as u16).saturating_sub(if has_right { 2 } else { 0 });
+        for (agent_id, label, color, active) in &tabs[start..end] {
+            let avail = limit_x.saturating_sub(cursor_x) as usize;
+            if avail == 0 {
+                break;
+            }
+            let rendered = fit_text(label, avail);
+            let w = display_width(&rendered) as u16;
+            let style = if *active {
+                Style::default()
+                    .bg(Color::Cyan)
+                    .fg(Color::Black)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().bg(Color::Rgb(36, 40, 59)).fg(*color)
+            };
+            let rect = Rect::new(cursor_x, inner.y, w, 1);
+            state.layout.tab_items.push((rect, agent_id.clone()));
+            if rendered.ends_with("× ") && w >= 2 {
+                let close_rect = Rect::new(cursor_x + w - 2, inner.y, 2, 1);
+                state
+                    .layout
+                    .tab_close_buttons
+                    .push((close_rect, agent_id.clone()));
+            }
+            spans.push(Span::styled(rendered, style));
+            cursor_x = cursor_x.saturating_add(w);
+            if cursor_x < limit_x {
+                spans.push(Span::raw(" "));
+                cursor_x = cursor_x.saturating_add(1);
+            }
+        }
+
+        if has_right && cursor_x + 2 <= inner.x + inner.width {
+            spans.push(Span::styled("› ", Style::default().fg(Color::DarkGray)));
+            cursor_x = cursor_x.saturating_add(2);
+        }
+    }
+
+    if cursor_x + (new_btn_w as u16) <= inner.x + inner.width {
+        let btn_rect = Rect::new(cursor_x, inner.y, new_btn_w as u16, 1);
+        state.layout.tab_new_button = Some(btn_rect);
+        spans.push(Span::styled(
+            new_btn_label,
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+}
+
+fn render_timeline_area(
+    frame: &mut Frame,
+    area: Rect,
+    state: &mut AppState,
+) -> Vec<(u16, usize, bool)> {
     let agent = state.current_agent().cloned();
     let timeline = state.current_timeline().cloned();
     let agent_id = state.selected_agent.clone();
@@ -176,7 +333,7 @@ fn render_timeline_area(frame: &mut Frame, area: Rect, state: &mut AppState) {
         .as_ref()
         .map(|id| state.timeline_views.remove(id).unwrap_or_default())
         .unwrap_or_default();
-    timeline::render_timeline(
+    let rows = timeline::render_timeline(
         frame,
         area,
         agent.as_ref(),
@@ -187,11 +344,15 @@ fn render_timeline_area(frame: &mut Frame, area: Rect, state: &mut AppState) {
     if let Some(id) = agent_id {
         state.timeline_views.insert(id, view);
     }
+    rows
 }
 
-fn render_permission(frame: &mut Frame, area: Rect, state: &AppState) {
+fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
     let total = state.total_pending_permissions();
     if let Some((agent, permission)) = state.current_permission() {
+        let agent_title = agent.display_title();
+        let detail_title = permission.display_title();
+        let detail_desc = permission.description.clone();
         let block = Block::bordered()
             .title(Span::styled(
                 " ! PERMISSION REQUIRED ",
@@ -206,9 +367,8 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &AppState) {
             return;
         }
         let width = inner.width as usize;
-        let mut detail = permission.display_title();
-        if let Some(description) = permission
-            .description
+        let mut detail = detail_title;
+        if let Some(description) = detail_desc
             .as_deref()
             .filter(|d| !d.trim().is_empty() && !detail.contains(*d))
         {
@@ -228,16 +388,33 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &AppState) {
                     .add_modifier(Modifier::BOLD),
             ),
         ]);
+        let allow_label = "[y] Allow";
+        let deny_label = "[d] Deny";
+        let next_label = "[p] Next pending";
         let line2_text = format!(
-            "[y] Allow   [d] Deny   [p] Next pending   Agent: {} ({} pending)",
-            agent.display_title(),
-            total
+            "{allow_label}   {deny_label}   {next_label}   Agent: {agent_title} ({total} pending)"
         );
         let line2 = Line::from(Span::styled(
             fit_text(&line2_text, width),
             Style::default().fg(Color::White),
         ));
         frame.render_widget(Paragraph::new(vec![line1, line2]), inner);
+        if inner.height >= 2 {
+            let btn_y = inner.y + 1;
+            let allow_x = inner.x;
+            let allow_w = (allow_label.len() as u16).min(inner.width);
+            state.layout.permission_allow = Some(Rect::new(allow_x, btn_y, allow_w, 1));
+            let deny_x = allow_x.saturating_add(allow_label.len() as u16 + 3);
+            if deny_x < inner.x + inner.width {
+                let deny_w = (deny_label.len() as u16).min(inner.x + inner.width - deny_x);
+                state.layout.permission_deny = Some(Rect::new(deny_x, btn_y, deny_w, 1));
+            }
+            let next_x = deny_x.saturating_add(deny_label.len() as u16 + 3);
+            if next_x < inner.x + inner.width {
+                let next_w = (next_label.len() as u16).min(inner.x + inner.width - next_x);
+                state.layout.permission_next = Some(Rect::new(next_x, btn_y, next_w, 1));
+            }
+        }
     } else if total > 0 {
         let block = Block::bordered()
             .title(Span::styled(
@@ -250,7 +427,8 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &AppState) {
         let inner = block.inner(area);
         frame.render_widget(block, area);
         if inner.height > 0 && inner.width > 0 {
-            let text = format!("! {total} pending approval(s) on other agents — press p to jump");
+            let text =
+                format!("! {total} pending approval(s) on other agents — press p or click to jump");
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
                     fit_text(&text, inner.width as usize),
@@ -258,12 +436,14 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &AppState) {
                 ))),
                 inner,
             );
+            state.layout.permission_next = Some(inner);
         }
     }
 }
 
 fn render_status(frame: &mut Frame, area: Rect, state: &AppState) {
-    let hints = " [i]输入 [j/k]移动 [Tab]切焦点 [n]新建 [x]取消 [b]侧栏 [r]刷新 [?]帮助 [q]退出 ";
+    let hints =
+        " [i]输入 [j/k]工作区 [H/L]切Tab [s]分组 [n]新建 [x]取消 [b]侧栏 [r]刷新 [?]帮助 [q]退出 ";
     let mode = match state.mode {
         InputMode::Normal => state.focus_label(),
         InputMode::Insert => "INSERT",
@@ -341,6 +521,18 @@ mod tests {
             workspace_directory: "/tmp/ait".to_owned(),
             status: "done".to_owned(),
             labels: vec![],
+            ..Default::default()
+        });
+        state.workspaces.push(Workspace {
+            id: "wks_2".to_owned(),
+            project_id: "prj_1".to_owned(),
+            name: "ait-docs".to_owned(),
+            title: Some("ait-docs".to_owned()),
+            project_display_name: "ait".to_owned(),
+            workspace_directory: "/tmp/ait-docs".to_owned(),
+            status: "done".to_owned(),
+            labels: vec![],
+            ..Default::default()
         });
         state.agents = vec![
             AgentSnapshot {
@@ -365,7 +557,7 @@ mod tests {
                 }],
                 requires_attention: true,
                 attention_reason: Some("permission".to_owned()),
-                updated_at: None,
+                updated_at: Some("2026-12-18T12:00:00Z".to_owned()),
                 last_error: None,
                 active_turn: None,
             },
@@ -380,11 +572,27 @@ mod tests {
                 pending_permissions: vec![],
                 requires_attention: false,
                 attention_reason: None,
-                updated_at: None,
+                updated_at: Some("2026-12-18T11:00:00Z".to_owned()),
+                last_error: None,
+                active_turn: None,
+            },
+            AgentSnapshot {
+                id: "agent-3".to_owned(),
+                provider: "opencode".to_owned(),
+                cwd: "/tmp/ait-docs".to_owned(),
+                workspace_id: Some("wks_2".to_owned()),
+                model: None,
+                status: "idle".to_owned(),
+                title: Some("update-readme".to_owned()),
+                pending_permissions: vec![],
+                requires_attention: false,
+                attention_reason: None,
+                updated_at: Some("2026-12-18T10:00:00Z".to_owned()),
                 last_error: None,
                 active_turn: None,
             },
         ];
+        state.selected_workspace = Some("wks_1".to_owned());
         state.selected_agent = Some("agent-1".to_owned());
         let timeline = Timeline {
             entries: vec![
@@ -494,5 +702,210 @@ mod tests {
 
         // Tiny terminal fallback.
         render(&mut state, 16, 6);
+    }
+
+    #[test]
+    fn mouse_clicks_navigate_sidebar_timeline_composer_permissions_and_modals() {
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        fn left_click(column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }
+        }
+
+        let mut state = sample_state();
+        render(&mut state, 120, 36);
+
+        // 1. Click tool_call row in timeline -> toggles expansion & focuses timeline.
+        let timeline_rect = state.layout.timeline.expect("timeline rect");
+        let (tool_y, _, _) = state
+            .layout
+            .timeline_rows
+            .iter()
+            .copied()
+            .find(|(_, _, is_tool)| *is_tool)
+            .expect("tool call row");
+        input::handle_mouse(&mut state, left_click(timeline_rect.x + 2, tool_y));
+        assert_eq!(state.focus, Focus::Timeline);
+        assert!(
+            state
+                .timeline_views
+                .get("agent-1")
+                .is_some_and(|v| v.expanded.contains("tool:call-1"))
+        );
+
+        // 2. Click composer -> enters Insert mode.
+        let composer_rect = state.layout.composer.expect("composer rect");
+        input::handle_mouse(
+            &mut state,
+            left_click(composer_rect.x + 2, composer_rect.y + 1),
+        );
+        assert_eq!(state.mode, InputMode::Insert);
+
+        // 3. Click agent-2 tab in top tab bar -> exits Insert, focuses Timeline, selects agent-2.
+        let (tab2_rect, _) = state
+            .layout
+            .tab_items
+            .iter()
+            .find(|(_, id)| id == "agent-2")
+            .cloned()
+            .expect("agent-2 tab");
+        let actions = input::handle_mouse(&mut state, left_click(tab2_rect.x + 1, tab2_rect.y));
+        assert_eq!(state.mode, InputMode::Normal);
+        assert_eq!(state.focus, Focus::Timeline);
+        assert_eq!(state.selected_agent.as_deref(), Some("agent-2"));
+        assert!(!actions.is_empty());
+
+        // 4. Click wks_2 in sidebar -> switches workspace & selects agent-3.
+        let sidebar_rect = state.layout.sidebar.expect("sidebar rect");
+        let (wks2_y, _) = state
+            .layout
+            .sidebar_rows
+            .iter()
+            .find(|(_, id)| id == "wks_2")
+            .cloned()
+            .expect("wks_2 row");
+        input::handle_mouse(&mut state, left_click(sidebar_rect.x + 2, wks2_y));
+        assert_eq!(state.focus, Focus::Sidebar);
+        assert_eq!(state.selected_workspace.as_deref(), Some("wks_2"));
+        assert_eq!(state.selected_agent.as_deref(), Some("agent-3"));
+
+        // 5. Re-render on wks_2, then click pending badge -> jumps back to wks_1 / agent-1.
+        render(&mut state, 120, 36);
+        let badge = state.layout.pending_badge.expect("pending badge");
+        input::handle_mouse(&mut state, left_click(badge.x + 1, badge.y));
+        assert_eq!(state.selected_workspace.as_deref(), Some("wks_1"));
+        assert_eq!(state.selected_agent.as_deref(), Some("agent-1"));
+
+        // 6. Click [+] button in tab bar -> opens NewAgent modal.
+        render(&mut state, 120, 36);
+        let new_btn = state.layout.tab_new_button.expect("new tab button");
+        input::handle_mouse(&mut state, left_click(new_btn.x + 1, new_btn.y));
+        assert!(matches!(state.modal, Some(Modal::NewAgent(_))));
+        state.modal = None;
+
+        // 6b. Ctrl+W & click × -> emits ArchiveAgent and reselects neighbor on rpc result.
+        let actions = input::handle_key(
+            &mut state,
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('w'),
+                KeyModifiers::CONTROL,
+            ),
+        );
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            crate::state::Action::ArchiveAgent { agent_id } if agent_id == "agent-1"
+        )));
+        let (close2_rect, _) = state
+            .layout
+            .tab_close_buttons
+            .iter()
+            .find(|(_, id)| id == "agent-2")
+            .cloned()
+            .expect("agent-2 close button");
+        let actions = input::handle_mouse(&mut state, left_click(close2_rect.x, close2_rect.y));
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            crate::state::Action::ArchiveAgent { agent_id } if agent_id == "agent-2"
+        )));
+
+        // 7. Re-render on agent-1, click Allow button -> emits ResolvePermission(allow).
+        render(&mut state, 120, 36);
+        let allow_btn = state.layout.permission_allow.expect("allow button");
+        let actions = input::handle_mouse(&mut state, left_click(allow_btn.x + 1, allow_btn.y));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            crate::state::Action::ResolvePermission { behavior, .. } if behavior == "allow"
+        )));
+
+        // 6. NewAgent modal: click provider, model, prompt, and outside to close.
+        state.modal = Some(Modal::NewAgent(crate::state::NewAgentModal {
+            providers: vec![
+                crate::client::protocol::ProviderInfo {
+                    provider: "codex".to_owned(),
+                    available: true,
+                    error: None,
+                },
+                crate::client::protocol::ProviderInfo {
+                    provider: "opencode".to_owned(),
+                    available: true,
+                    error: None,
+                },
+            ],
+            models: vec![
+                crate::client::protocol::ModelInfo {
+                    id: "m1".to_owned(),
+                    label: "Model 1".to_owned(),
+                },
+                crate::client::protocol::ModelInfo {
+                    id: "m2".to_owned(),
+                    label: "Model 2".to_owned(),
+                },
+            ],
+            ..Default::default()
+        }));
+        render(&mut state, 120, 36);
+        let modal_layout = state.layout.modal.clone().expect("modal layout");
+        let (p1_y, _) = modal_layout.provider_rows[1];
+        let actions = input::handle_mouse(&mut state, left_click(modal_layout.rect.x + 2, p1_y));
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            crate::state::Action::FetchModels { provider } if provider == "opencode"
+        )));
+        let prompt_area = modal_layout.prompt_area.expect("prompt area");
+        input::handle_mouse(&mut state, left_click(prompt_area.x + 2, prompt_area.y));
+        assert!(matches!(
+            state.modal,
+            Some(Modal::NewAgent(ref m)) if m.focus == crate::state::ModalFocus::Prompt
+        ));
+        // Click outside modal -> closes it.
+        input::handle_mouse(&mut state, left_click(0, 0));
+        assert!(state.modal.is_none());
+    }
+
+    #[test]
+    fn sidebar_grouping_matches_ait_status_and_project_modes_with_collapse() {
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        fn left_click(column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }
+        }
+
+        let mut state = sample_state();
+        // Default Status mode groups WORKSPACES: wks_1 (Needs input), wks_2 (Done).
+        let groups = state.sidebar_groups();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].label, "Needs input");
+        assert_eq!(groups[0].items[0].workspace_id, "wks_1");
+        assert_eq!(groups[0].items[0].agent_count, 2);
+        assert_eq!(groups[1].label, "Done");
+        assert_eq!(groups[1].items[0].workspace_id, "wks_2");
+
+        // Render and click group header -> collapses Needs input group.
+        render(&mut state, 120, 36);
+        let (group_y, group_key) = state.layout.sidebar_group_rows[0].clone();
+        let sidebar = state.layout.sidebar.expect("sidebar rect");
+        input::handle_mouse(&mut state, left_click(sidebar.x + 2, group_y));
+        assert!(state.collapsed_groups.contains(&group_key));
+        // Collapsed group workspaces are skipped in ordered_workspace_ids.
+        assert_eq!(state.ordered_workspace_ids(), vec!["wks_2".to_owned()]);
+
+        // Click sidebar header -> switches to Project mode (both workspaces under project "ait").
+        let header = state.layout.sidebar_header.expect("sidebar header");
+        input::handle_mouse(&mut state, left_click(header.x + 2, header.y));
+        assert_eq!(state.sidebar_group_mode, crate::state::SidebarGroupMode::Project);
+        let project_groups = state.sidebar_groups();
+        assert_eq!(project_groups.len(), 1);
+        assert_eq!(project_groups[0].label, "ait");
+        assert_eq!(project_groups[0].items.len(), 2);
     }
 }

@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -8,7 +6,14 @@ use ratatui::widgets::{Block, Paragraph};
 use unicode_width::UnicodeWidthChar;
 
 use crate::client::protocol::AgentSnapshot;
-use crate::state::AppState;
+use crate::state::{AppState, SidebarWorkspaceItem, StatusBucket};
+
+#[derive(Debug, Clone, Default)]
+pub struct SidebarRenderResult {
+    pub header: Rect,
+    pub group_rows: Vec<(u16, String)>,
+    pub workspace_rows: Vec<(u16, String)>,
+}
 
 fn char_width(ch: char) -> usize {
     UnicodeWidthChar::width(ch).unwrap_or(0)
@@ -49,79 +54,93 @@ pub fn status_symbol(agent: &AgentSnapshot) -> (&'static str, Color) {
     }
 }
 
-pub fn render_sidebar(frame: &mut Frame, area: Rect, state: &AppState) {
+fn group_header_color(bucket: Option<StatusBucket>, pinned: bool) -> Color {
+    if pinned {
+        return Color::Yellow;
+    }
+    match bucket {
+        Some(StatusBucket::NeedsInput) => Color::Yellow,
+        Some(StatusBucket::Failed) => Color::Red,
+        Some(StatusBucket::Attention) => Color::Magenta,
+        Some(StatusBucket::Running) => Color::Green,
+        Some(StatusBucket::Done) => Color::DarkGray,
+        None => Color::Cyan,
+    }
+}
+
+fn bucket_symbol(bucket: StatusBucket) -> (&'static str, Color) {
+    match bucket {
+        StatusBucket::NeedsInput => ("!", Color::Yellow),
+        StatusBucket::Failed => ("✕", Color::Red),
+        StatusBucket::Attention => ("◈", Color::Magenta),
+        StatusBucket::Running => ("●", Color::Green),
+        StatusBucket::Done => ("○", Color::Gray),
+    }
+}
+
+enum SidebarRowKind {
+    Group(String),
+    Workspace(String),
+    Empty,
+}
+
+pub fn render_sidebar(
+    frame: &mut Frame,
+    area: Rect,
+    state: &AppState,
+    focused: bool,
+) -> SidebarRenderResult {
+    let header = Rect::new(area.x, area.y, area.width, 1.min(area.height));
+    let border_style = if focused {
+        Style::default().fg(Color::Cyan)
+    } else {
+        Style::default().fg(Color::DarkGray)
+    };
+    let title = format!(" Workspaces [s:{}] ", state.sidebar_group_mode.label());
     let block = Block::bordered()
         .title(Span::styled(
-            " Workspaces / Agents ",
+            title,
             Style::default()
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
         ))
-        .border_style(Style::default().fg(Color::DarkGray));
+        .border_style(border_style);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height == 0 {
-        return;
-    }
-    let width = inner.width as usize;
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let mut selected_line: Option<usize> = None;
-    let mut seen: HashSet<String> = HashSet::new();
-
-    for workspace in &state.workspaces {
-        let title = workspace.display_name();
-        lines.push(Line::from(Span::styled(
-            fit_text(&format!("▼ {title}"), width),
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        )));
-        for agent in &state.agents {
-            if agent.workspace_id.as_deref() != Some(workspace.id.as_str()) {
-                continue;
-            }
-            if !seen.insert(agent.id.clone()) {
-                continue;
-            }
-            let line_index = lines.len();
-            if state.selected_agent.as_deref() == Some(agent.id.as_str()) {
-                selected_line = Some(line_index);
-            }
-            lines.push(agent_line(
-                agent,
-                width,
-                state.selected_agent.as_deref() == Some(agent.id.as_str()),
-            ));
-        }
-    }
-
-    let leftovers: Vec<&AgentSnapshot> = state
-        .agents
-        .iter()
-        .filter(|agent| !seen.contains(&agent.id))
-        .collect();
-    if !leftovers.is_empty() {
-        let title = if state.workspaces.is_empty() {
-            "▼ Agents"
-        } else {
-            "▼ Other"
+        return SidebarRenderResult {
+            header,
+            ..Default::default()
         };
+    }
+
+    let width = inner.width as usize;
+    let groups = state.sidebar_groups();
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut row_kinds: Vec<SidebarRowKind> = Vec::new();
+    let mut selected_line: Option<usize> = None;
+
+    for group in &groups {
+        let arrow = if group.collapsed { "▸" } else { "▼" };
+        let header_text = format!("{arrow} {} ({})", group.label, group.items.len());
+        let color = group_header_color(group.bucket, group.pinned);
         lines.push(Line::from(Span::styled(
-            fit_text(title, width),
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
+            fit_text(&header_text, width),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
         )));
-        for agent in leftovers {
+        row_kinds.push(SidebarRowKind::Group(group.key.clone()));
+
+        if group.collapsed {
+            continue;
+        }
+        for item in &group.items {
             let line_index = lines.len();
-            if state.selected_agent.as_deref() == Some(agent.id.as_str()) {
+            let is_selected = state.selected_workspace.as_deref() == Some(item.workspace_id.as_str());
+            if is_selected && selected_line.is_none() {
                 selected_line = Some(line_index);
             }
-            lines.push(agent_line(
-                agent,
-                width,
-                state.selected_agent.as_deref() == Some(agent.id.as_str()),
-            ));
+            lines.push(workspace_line(item, width, is_selected));
+            row_kinds.push(SidebarRowKind::Workspace(item.workspace_id.clone()));
         }
     }
 
@@ -130,6 +149,7 @@ pub fn render_sidebar(frame: &mut Frame, area: Rect, state: &AppState) {
             "  (no workspaces)",
             Style::default().fg(Color::DarkGray),
         )));
+        row_kinds.push(SidebarRowKind::Empty);
     }
 
     let height = inner.height as usize;
@@ -140,16 +160,43 @@ pub fn render_sidebar(frame: &mut Frame, area: Rect, state: &AppState) {
     let end = (start + height).min(lines.len());
     let visible = lines[start..end].to_vec();
     frame.render_widget(Paragraph::new(visible), inner);
+
+    let mut group_rows = Vec::new();
+    let mut workspace_rows = Vec::new();
+    for (offset, kind) in row_kinds[start..end].iter().enumerate() {
+        let y = inner.y + offset as u16;
+        match kind {
+            SidebarRowKind::Group(key) => group_rows.push((y, key.clone())),
+            SidebarRowKind::Workspace(id) => workspace_rows.push((y, id.clone())),
+            SidebarRowKind::Empty => {}
+        }
+    }
+
+    SidebarRenderResult {
+        header,
+        group_rows,
+        workspace_rows,
+    }
 }
 
-fn agent_line(agent: &AgentSnapshot, width: usize, selected: bool) -> Line<'static> {
-    let (symbol, color) = status_symbol(agent);
-    let pending_mark = if agent.has_pending_permission() && symbol != "!" {
+fn workspace_line(item: &SidebarWorkspaceItem, width: usize, selected: bool) -> Line<'static> {
+    let (symbol, color) = bucket_symbol(item.bucket);
+    let count_suffix = if item.agent_count > 1 {
+        format!(" ({})", item.agent_count)
+    } else {
+        String::new()
+    };
+    let pending_mark = if item.pending_count > 0 && symbol != "!" {
         " !"
     } else {
         ""
     };
-    let text = format!("  {symbol} {}{pending_mark}", agent.display_title());
+    let text = match item.subtitle.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(proj) if proj != item.title => {
+            format!("  {symbol} {} · {proj}{count_suffix}{pending_mark}", item.title)
+        }
+        _ => format!("  {symbol} {}{count_suffix}{pending_mark}", item.title),
+    };
     let fitted = fit_text(&text, width);
     let style = if selected {
         Style::default()

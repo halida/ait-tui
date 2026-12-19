@@ -179,6 +179,15 @@ async fn dispatch_action(action: Action, client: &client::ClientHandle) -> bool 
                 .await;
             false
         }
+        Action::ArchiveAgent { agent_id } => {
+            let _ = client
+                .send(ClientCommand::Request {
+                    method: "agent.archive.request".to_owned(),
+                    params: serde_json::json!({ "agentId": agent_id }),
+                })
+                .await;
+            false
+        }
         Action::ResolvePermission {
             agent_id,
             request_id,

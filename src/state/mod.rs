@@ -2,6 +2,7 @@ pub mod timeline;
 
 use std::collections::{HashMap, HashSet};
 
+use ratatui::layout::Rect;
 use serde_json::{Value, json};
 
 use crate::client::ClientEvent;
@@ -26,6 +27,9 @@ pub enum Action {
         text: String,
     },
     CancelAgent {
+        agent_id: String,
+    },
+    ArchiveAgent {
         agent_id: String,
     },
     ResolvePermission {
@@ -86,6 +90,119 @@ pub enum InputMode {
     Insert,
 }
 
+pub const OTHER_WORKSPACE_ID: &str = "__other__";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SidebarGroupMode {
+    #[default]
+    Status,
+    Project,
+}
+
+impl SidebarGroupMode {
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Status => Self::Project,
+            Self::Project => Self::Status,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Status => "Status",
+            Self::Project => "Project",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StatusBucket {
+    NeedsInput,
+    Failed,
+    Attention,
+    Running,
+    Done,
+}
+
+impl StatusBucket {
+    pub const ORDER: [Self; 5] = [
+        Self::NeedsInput,
+        Self::Failed,
+        Self::Attention,
+        Self::Running,
+        Self::Done,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::NeedsInput => "status:needs_input",
+            Self::Failed => "status:failed",
+            Self::Attention => "status:attention",
+            Self::Running => "status:running",
+            Self::Done => "status:done",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NeedsInput => "Needs input",
+            Self::Failed => "Failed",
+            Self::Attention => "Ready to review",
+            Self::Running => "Working",
+            Self::Done => "Done",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct SidebarWorkspaceItem {
+    pub workspace_id: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub bucket: StatusBucket,
+    pub agent_count: usize,
+    pub pending_count: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct SidebarGroup {
+    pub key: String,
+    pub label: String,
+    pub bucket: Option<StatusBucket>,
+    pub pinned: bool,
+    pub collapsed: bool,
+    pub items: Vec<SidebarWorkspaceItem>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ModalLayout {
+    pub rect: Rect,
+    pub provider_rows: Vec<(u16, usize)>,
+    pub model_rows: Vec<(u16, usize)>,
+    pub prompt_area: Option<Rect>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UiLayout {
+    pub pending_badge: Option<Rect>,
+    pub sidebar: Option<Rect>,
+    pub sidebar_header: Option<Rect>,
+    pub sidebar_group_rows: Vec<(u16, String)>,
+    pub sidebar_rows: Vec<(u16, String)>,
+    pub tab_bar: Option<Rect>,
+    pub tab_items: Vec<(Rect, String)>,
+    pub tab_close_buttons: Vec<(Rect, String)>,
+    pub tab_new_button: Option<Rect>,
+    pub timeline: Option<Rect>,
+    pub timeline_rows: Vec<(u16, usize, bool)>,
+    pub permission_bar: Option<Rect>,
+    pub permission_allow: Option<Rect>,
+    pub permission_deny: Option<Rect>,
+    pub permission_next: Option<Rect>,
+    pub composer: Option<Rect>,
+    pub modal: Option<ModalLayout>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ModalFocus {
     #[default]
@@ -135,12 +252,36 @@ impl NewAgentModal {
             .map(|p| p.provider.clone())
     }
 
+    pub fn select_provider(&mut self, index: usize) -> Option<String> {
+        if index >= self.providers.len() {
+            return None;
+        }
+        self.focus = ModalFocus::Provider;
+        if index == self.provider_idx {
+            return None;
+        }
+        self.provider_idx = index;
+        self.models.clear();
+        self.model_idx = 0;
+        self.models_error = None;
+        self.selected_provider()
+            .filter(|p| p.available)
+            .map(|p| p.provider.clone())
+    }
+
     pub fn move_model(&mut self, delta: isize) {
         if self.models.is_empty() {
             return;
         }
         let len = self.models.len() as isize;
         self.model_idx = (self.model_idx as isize + delta).rem_euclid(len) as usize;
+    }
+
+    pub fn select_model(&mut self, index: usize) {
+        if index < self.models.len() {
+            self.focus = ModalFocus::Model;
+            self.model_idx = index;
+        }
     }
 
     pub fn cycle_focus(&mut self, backward: bool) {
@@ -259,10 +400,14 @@ pub struct AppState {
     pub connection: ConnectionStatus,
     pub workspaces: Vec<Workspace>,
     pub agents: Vec<AgentSnapshot>,
+    pub selected_workspace: Option<String>,
     pub selected_agent: Option<String>,
+    pub workspace_active_agent: HashMap<String, String>,
     pub focus: Focus,
     pub mode: InputMode,
     pub sidebar_visible: bool,
+    pub sidebar_group_mode: SidebarGroupMode,
+    pub collapsed_groups: HashSet<String>,
     pub composer: Composer,
     pub timelines: HashMap<String, Timeline>,
     pub timeline_views: HashMap<String, TimelineView>,
@@ -272,6 +417,7 @@ pub struct AppState {
     pub agent_subscription_id: Option<String>,
     pub timeline_subscription_id: Option<String>,
     pub timeline_subscription_agent: Option<String>,
+    pub layout: UiLayout,
     pub should_quit: bool,
 }
 
@@ -282,10 +428,14 @@ impl AppState {
             connection: ConnectionStatus::Connecting,
             workspaces: Vec::new(),
             agents: Vec::new(),
+            selected_workspace: None,
             selected_agent: None,
+            workspace_active_agent: HashMap::new(),
             focus: Focus::Sidebar,
             mode: InputMode::Normal,
             sidebar_visible: true,
+            sidebar_group_mode: SidebarGroupMode::Status,
+            collapsed_groups: HashSet::new(),
             composer: Composer::default(),
             timelines: HashMap::new(),
             timeline_views: HashMap::new(),
@@ -295,18 +445,327 @@ impl AppState {
             agent_subscription_id: None,
             timeline_subscription_id: None,
             timeline_subscription_agent: None,
+            layout: UiLayout::default(),
             should_quit: false,
         }
+    }
+
+    pub fn toggle_sidebar_group_mode(&mut self) {
+        self.sidebar_group_mode = self.sidebar_group_mode.toggle();
+        self.status_message = format!("Sidebar grouped by {}", self.sidebar_group_mode.label());
+    }
+
+    pub fn toggle_sidebar_group(&mut self, key: &str) {
+        if !self.collapsed_groups.remove(key) {
+            self.collapsed_groups.insert(key.to_owned());
+        }
+    }
+
+    fn agent_workspace_id(&self, agent: &AgentSnapshot) -> String {
+        if let Some(workspace_id) = agent.workspace_id.as_deref()
+            && self.workspaces.iter().any(|w| w.id == workspace_id)
+        {
+            return workspace_id.to_owned();
+        }
+        if !agent.cwd.is_empty()
+            && let Some(workspace) = self
+                .workspaces
+                .iter()
+                .find(|w| w.workspace_directory == agent.cwd)
+        {
+            return workspace.id.clone();
+        }
+        OTHER_WORKSPACE_ID.to_owned()
+    }
+
+    pub fn agents_in_workspace(&self, workspace_id: &str) -> Vec<&AgentSnapshot> {
+        let mut list: Vec<&AgentSnapshot> = self
+            .agents
+            .iter()
+            .filter(|agent| self.agent_workspace_id(agent) == workspace_id)
+            .collect();
+        list.sort_by(|a, b| {
+            let a_closed = a.status == "closed";
+            let b_closed = b.status == "closed";
+            a_closed
+                .cmp(&b_closed)
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        list
+    }
+
+    pub fn current_workspace_agents(&self) -> Vec<&AgentSnapshot> {
+        let Some(ws_id) = self.selected_workspace.as_deref() else {
+            return Vec::new();
+        };
+        self.agents_in_workspace(ws_id)
+    }
+
+    fn workspace_bucket(&self, workspace: Option<&Workspace>, agents: &[&AgentSnapshot]) -> StatusBucket {
+        if agents.iter().any(|a| a.has_pending_permission())
+            || workspace.is_some_and(|w| w.status == "needs_input")
+        {
+            return StatusBucket::NeedsInput;
+        }
+        if agents
+            .iter()
+            .any(|a| a.status == "error" || a.status == "failed")
+            || workspace.is_some_and(|w| w.status == "failed" || w.status == "error")
+        {
+            return StatusBucket::Failed;
+        }
+        if agents
+            .iter()
+            .any(|a| a.status == "running" || a.status == "initializing")
+            || workspace.is_some_and(|w| w.status == "running")
+        {
+            return StatusBucket::Running;
+        }
+        if agents.iter().any(|a| a.requires_attention)
+            || workspace.is_some_and(|w| w.status == "attention")
+        {
+            return StatusBucket::Attention;
+        }
+        StatusBucket::Done
+    }
+
+    fn workspace_latest_ts(&self, workspace: Option<&Workspace>, agents: &[&AgentSnapshot]) -> String {
+        let mut best = workspace
+            .map(|w| w.latest_timestamp().to_owned())
+            .unwrap_or_default();
+        for agent in agents {
+            if let Some(ts) = agent.updated_at.as_deref()
+                && ts > best.as_str()
+            {
+                best = ts.to_owned();
+            }
+        }
+        best
+    }
+
+    pub fn sidebar_groups(&self) -> Vec<SidebarGroup> {
+        struct WsEntry<'a> {
+            id: String,
+            workspace: Option<&'a Workspace>,
+            title: String,
+            project_key: String,
+            project_label: String,
+            bucket: StatusBucket,
+            pinned_at: Option<String>,
+            latest_ts: String,
+            agent_count: usize,
+            pending_count: usize,
+        }
+
+        let mut all_entries: Vec<WsEntry<'_>> = Vec::new();
+        for ws in &self.workspaces {
+            let agents = self.agents_in_workspace(&ws.id);
+            let pending_count: usize = agents.iter().map(|a| a.pending_count()).sum();
+            let bucket = self.workspace_bucket(Some(ws), &agents);
+            let latest_ts = self.workspace_latest_ts(Some(ws), &agents);
+            all_entries.push(WsEntry {
+                id: ws.id.clone(),
+                workspace: Some(ws),
+                title: ws.display_name().to_owned(),
+                project_key: ws.project_key(),
+                project_label: ws.project_label().to_owned(),
+                bucket,
+                pinned_at: ws.pinned_at.clone(),
+                latest_ts,
+                agent_count: agents.len(),
+                pending_count,
+            });
+        }
+
+        let orphans = self.agents_in_workspace(OTHER_WORKSPACE_ID);
+        if !orphans.is_empty() {
+            let pending_count: usize = orphans.iter().map(|a| a.pending_count()).sum();
+            let bucket = self.workspace_bucket(None, &orphans);
+            let latest_ts = self.workspace_latest_ts(None, &orphans);
+            all_entries.push(WsEntry {
+                id: OTHER_WORKSPACE_ID.to_owned(),
+                workspace: None,
+                title: "Other Agents".to_owned(),
+                project_key: "__other__".to_owned(),
+                project_label: "Other".to_owned(),
+                bucket,
+                pinned_at: None,
+                latest_ts,
+                agent_count: orphans.len(),
+                pending_count,
+            });
+        }
+
+        let to_item = |entry: &WsEntry<'_>, show_project: bool| SidebarWorkspaceItem {
+            workspace_id: entry.id.clone(),
+            title: entry.title.clone(),
+            subtitle: if show_project && entry.workspace.is_some() {
+                Some(entry.project_label.clone())
+            } else {
+                None
+            },
+            bucket: entry.bucket,
+            agent_count: entry.agent_count,
+            pending_count: entry.pending_count,
+        };
+
+        let mut groups = Vec::new();
+        let mut pinned_indices: Vec<usize> = all_entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.pinned_at.is_some())
+            .map(|(i, _)| i)
+            .collect();
+        pinned_indices.sort_by(|&a, &b| {
+            all_entries[b]
+                .pinned_at
+                .cmp(&all_entries[a].pinned_at)
+                .then_with(|| all_entries[b].latest_ts.cmp(&all_entries[a].latest_ts))
+        });
+
+        if !pinned_indices.is_empty() {
+            let key = "pinned".to_owned();
+            groups.push(SidebarGroup {
+                collapsed: self.collapsed_groups.contains(&key),
+                key,
+                label: "Pinned".to_owned(),
+                bucket: None,
+                pinned: true,
+                items: pinned_indices
+                    .iter()
+                    .map(|&i| to_item(&all_entries[i], true))
+                    .collect(),
+            });
+        }
+
+        match self.sidebar_group_mode {
+            SidebarGroupMode::Status => {
+                let mut buckets: HashMap<StatusBucket, Vec<usize>> = HashMap::new();
+                for (i, entry) in all_entries.iter().enumerate() {
+                    if entry.pinned_at.is_some() {
+                        continue;
+                    }
+                    buckets.entry(entry.bucket).or_default().push(i);
+                }
+                for bucket in StatusBucket::ORDER {
+                    let Some(mut indices) = buckets.remove(&bucket) else {
+                        continue;
+                    };
+                    indices.sort_by(|&a, &b| {
+                        all_entries[b]
+                            .latest_ts
+                            .cmp(&all_entries[a].latest_ts)
+                            .then_with(|| {
+                                all_entries[a]
+                                    .title
+                                    .to_lowercase()
+                                    .cmp(&all_entries[b].title.to_lowercase())
+                            })
+                    });
+                    let key = bucket.key().to_owned();
+                    groups.push(SidebarGroup {
+                        collapsed: self.collapsed_groups.contains(&key),
+                        key,
+                        label: bucket.label().to_owned(),
+                        bucket: Some(bucket),
+                        pinned: false,
+                        items: indices
+                            .into_iter()
+                            .map(|i| to_item(&all_entries[i], true))
+                            .collect(),
+                    });
+                }
+            }
+            SidebarGroupMode::Project => {
+                struct ProjectBucket {
+                    label: String,
+                    latest_ts: String,
+                    indices: Vec<usize>,
+                }
+                let mut by_project: HashMap<String, ProjectBucket> = HashMap::new();
+                for (i, entry) in all_entries.iter().enumerate() {
+                    let proj_key = format!("project:{}", entry.project_key);
+                    let bucket = by_project.entry(proj_key).or_insert_with(|| ProjectBucket {
+                        label: entry.project_label.clone(),
+                        latest_ts: String::new(),
+                        indices: Vec::new(),
+                    });
+                    if entry.latest_ts > bucket.latest_ts {
+                        bucket.latest_ts = entry.latest_ts.clone();
+                    }
+                    bucket.indices.push(i);
+                }
+                let mut project_list: Vec<_> = by_project.into_iter().collect();
+                project_list.sort_by(|(ka, ba), (kb, bb)| {
+                    let a_other = ka == "project:__other__";
+                    let b_other = kb == "project:__other__";
+                    a_other
+                        .cmp(&b_other)
+                        .then_with(|| bb.latest_ts.cmp(&ba.latest_ts))
+                        .then_with(|| ba.label.to_lowercase().cmp(&bb.label.to_lowercase()))
+                });
+                for (key, mut bucket) in project_list {
+                    bucket.indices.sort_by(|&a, &b| {
+                        let pa = all_entries[a].pinned_at.is_some();
+                        let pb = all_entries[b].pinned_at.is_some();
+                        pb.cmp(&pa)
+                            .then_with(|| all_entries[b].latest_ts.cmp(&all_entries[a].latest_ts))
+                            .then_with(|| {
+                                all_entries[a]
+                                    .title
+                                    .to_lowercase()
+                                    .cmp(&all_entries[b].title.to_lowercase())
+                            })
+                    });
+                    groups.push(SidebarGroup {
+                        collapsed: self.collapsed_groups.contains(&key),
+                        key,
+                        label: bucket.label,
+                        bucket: None,
+                        pinned: false,
+                        items: bucket
+                            .indices
+                            .into_iter()
+                            .map(|i| to_item(&all_entries[i], false))
+                            .collect(),
+                    });
+                }
+            }
+        }
+
+        groups
+    }
+
+    pub fn ordered_workspace_ids(&self) -> Vec<String> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for group in &self.sidebar_groups() {
+            if group.collapsed {
+                continue;
+            }
+            for item in &group.items {
+                if seen.insert(item.workspace_id.clone()) {
+                    out.push(item.workspace_id.clone());
+                }
+            }
+        }
+        if out.is_empty() {
+            for ws in &self.workspaces {
+                if seen.insert(ws.id.clone()) {
+                    out.push(ws.id.clone());
+                }
+            }
+        }
+        out
     }
 
     pub fn ordered_agent_ids(&self) -> Vec<String> {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
-        for workspace in &self.workspaces {
-            for agent in &self.agents {
-                if agent.workspace_id.as_deref() == Some(workspace.id.as_str())
-                    && seen.insert(agent.id.clone())
-                {
+        for ws_id in self.ordered_workspace_ids() {
+            for agent in self.agents_in_workspace(&ws_id) {
+                if seen.insert(agent.id.clone()) {
                     out.push(agent.id.clone());
                 }
             }
@@ -330,6 +789,11 @@ impl AppState {
     }
 
     pub fn current_workspace(&self) -> Option<&Workspace> {
+        if let Some(workspace_id) = self.selected_workspace.as_deref()
+            && let Some(workspace) = self.workspaces.iter().find(|w| w.id == workspace_id)
+        {
+            return Some(workspace);
+        }
         if let Some(agent) = self.current_agent()
             && let Some(workspace_id) = agent.workspace_id.as_deref()
             && let Some(workspace) = self.workspaces.iter().find(|w| w.id == workspace_id)
@@ -485,6 +949,11 @@ impl AppState {
                 if parsed.subscription_id.is_some() {
                     self.workspace_subscription_id = parsed.subscription_id;
                 }
+                if self.selected_workspace.is_none()
+                    && let Some(first) = self.ordered_workspace_ids().first().cloned()
+                {
+                    return self.select_workspace(first);
+                }
                 Vec::new()
             }
             "agent.list.request" => {
@@ -620,6 +1089,14 @@ impl AppState {
             "agent.cancel.request" => {
                 self.status_message = "Cancel requested".to_owned();
                 Vec::new()
+            }
+            "agent.archive.request" => {
+                let mut actions = Vec::new();
+                if let Some(agent_id) = result.get("agentId").and_then(Value::as_str) {
+                    actions.extend(self.remove_agent_and_reselect(agent_id));
+                }
+                self.status_message = "Tab closed".to_owned();
+                actions
             }
             "agent.permission.resolve.request" => {
                 let request_id = result
@@ -803,7 +1280,35 @@ impl AppState {
         }
     }
 
+    pub fn select_workspace(&mut self, workspace_id: String) -> Vec<Action> {
+        self.selected_workspace = Some(workspace_id.clone());
+        self.mode = InputMode::Normal;
+        let ws_agents = self.agents_in_workspace(&workspace_id);
+        let preferred = self
+            .workspace_active_agent
+            .get(&workspace_id)
+            .filter(|id| ws_agents.iter().any(|a| &a.id == *id))
+            .cloned()
+            .or_else(|| ws_agents.first().map(|a| a.id.clone()));
+        if let Some(agent_id) = preferred {
+            self.select_agent(agent_id)
+        } else {
+            self.selected_agent = None;
+            let mut actions = Vec::new();
+            if let Some(old) = self.timeline_subscription_id.take() {
+                actions.push(Action::ReleaseSubscription(old));
+            }
+            self.timeline_subscription_agent = None;
+            actions
+        }
+    }
+
     pub fn select_agent(&mut self, agent_id: String) -> Vec<Action> {
+        if let Some(agent) = self.agent_by_id(&agent_id).cloned() {
+            let ws_id = self.agent_workspace_id(&agent);
+            self.selected_workspace = Some(ws_id.clone());
+            self.workspace_active_agent.insert(ws_id, agent_id.clone());
+        }
         if self.selected_agent.as_deref() == Some(agent_id.as_str()) {
             return Vec::new();
         }
@@ -822,7 +1327,28 @@ impl AppState {
     }
 
     pub fn move_selection(&mut self, delta: isize) -> Vec<Action> {
-        let ids = self.ordered_agent_ids();
+        let ids = self.ordered_workspace_ids();
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let current = self
+            .selected_workspace
+            .as_deref()
+            .and_then(|id| ids.iter().position(|item| item == id))
+            .unwrap_or(0);
+        let next = (current as isize + delta).rem_euclid(ids.len() as isize) as usize;
+        if ids[next] == ids[current] && self.selected_workspace.is_some() {
+            return Vec::new();
+        }
+        self.select_workspace(ids[next].clone())
+    }
+
+    pub fn move_agent_tab(&mut self, delta: isize) -> Vec<Action> {
+        let ids: Vec<String> = self
+            .current_workspace_agents()
+            .into_iter()
+            .map(|a| a.id.clone())
+            .collect();
         if ids.is_empty() {
             return Vec::new();
         }
@@ -836,6 +1362,17 @@ impl AppState {
             return Vec::new();
         }
         self.select_agent(ids[next].clone())
+    }
+
+    pub fn select_agent_tab_index(&mut self, index: usize) -> Vec<Action> {
+        let agent_id = self
+            .current_workspace_agents()
+            .get(index)
+            .map(|a| a.id.clone());
+        match agent_id {
+            Some(id) => self.select_agent(id),
+            None => Vec::new(),
+        }
     }
 
     pub fn refresh_actions(&mut self) -> Vec<Action> {
@@ -901,6 +1438,70 @@ impl AppState {
         let agent_id = agent.id.clone();
         self.status_message = "Cancelling agent…".to_owned();
         vec![Action::CancelAgent { agent_id }]
+    }
+
+    pub fn archive_current(&mut self) -> Vec<Action> {
+        let Some(agent_id) = self.selected_agent.clone() else {
+            self.status_message = "No agent tab to close".to_owned();
+            return Vec::new();
+        };
+        self.archive_agent(agent_id)
+    }
+
+    pub fn archive_agent(&mut self, agent_id: String) -> Vec<Action> {
+        self.status_message = format!("Closing tab {}…", short_id(&agent_id));
+        vec![Action::ArchiveAgent { agent_id }]
+    }
+
+    fn remove_agent_and_reselect(&mut self, agent_id: &str) -> Vec<Action> {
+        let was_selected = self.selected_agent.as_deref() == Some(agent_id);
+        let ws_id = self
+            .agent_by_id(agent_id)
+            .map(|a| self.agent_workspace_id(a))
+            .or_else(|| self.selected_workspace.clone());
+        let prev_neighbors: Vec<String> = ws_id
+            .as_deref()
+            .map(|id| {
+                self.agents_in_workspace(id)
+                    .into_iter()
+                    .map(|a| a.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let closed_idx = prev_neighbors.iter().position(|id| id == agent_id);
+
+        self.agents.retain(|a| a.id != agent_id);
+        self.timelines.remove(agent_id);
+        self.timeline_views.remove(agent_id);
+        self.workspace_active_agent.retain(|_, v| v != agent_id);
+
+        if !was_selected {
+            return Vec::new();
+        }
+
+        let remaining: Vec<String> = prev_neighbors
+            .into_iter()
+            .filter(|id| id != agent_id)
+            .collect();
+        if let Some(next_id) = closed_idx
+            .and_then(|idx| {
+                remaining
+                    .get(idx)
+                    .or_else(|| idx.checked_sub(1).and_then(|p| remaining.get(p)))
+            })
+            .or_else(|| remaining.first())
+            .cloned()
+        {
+            return self.select_agent(next_id);
+        }
+
+        self.selected_agent = None;
+        let mut actions = Vec::new();
+        if let Some(old) = self.timeline_subscription_id.take() {
+            actions.push(Action::ReleaseSubscription(old));
+        }
+        self.timeline_subscription_agent = None;
+        actions
     }
 
     pub fn resolve_current_permission(&mut self, allow: bool) -> Vec<Action> {
