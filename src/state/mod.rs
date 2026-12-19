@@ -241,6 +241,10 @@ pub struct NewAgentModal {
     pub focus: ModalFocus,
     pub prompt: Composer,
     pub error: Option<String>,
+    /// 默认/选中的 provider，列表返回前即可用于提交与展示。
+    pub desired_provider: Option<String>,
+    /// 默认/选中的 model，列表返回前即可用于提交与展示。
+    pub desired_model: Option<String>,
 }
 
 impl NewAgentModal {
@@ -262,6 +266,10 @@ impl NewAgentModal {
             return None;
         }
         self.provider_idx = next;
+        self.desired_provider = self
+            .selected_provider()
+            .map(|provider| provider.provider.clone());
+        self.desired_model = None;
         self.models.clear();
         self.model_idx = 0;
         self.models_error = None;
@@ -279,6 +287,10 @@ impl NewAgentModal {
             return None;
         }
         self.provider_idx = index;
+        self.desired_provider = self
+            .selected_provider()
+            .map(|provider| provider.provider.clone());
+        self.desired_model = None;
         self.models.clear();
         self.model_idx = 0;
         self.models_error = None;
@@ -293,12 +305,14 @@ impl NewAgentModal {
         }
         let len = self.models.len() as isize;
         self.model_idx = (self.model_idx as isize + delta).rem_euclid(len) as usize;
+        self.desired_model = self.models.get(self.model_idx).map(|model| model.id.clone());
     }
 
     pub fn select_model(&mut self, index: usize) {
         if index < self.models.len() {
             self.focus = ModalFocus::Model;
             self.model_idx = index;
+            self.desired_model = self.models.get(index).map(|model| model.id.clone());
         }
     }
 
@@ -316,20 +330,28 @@ impl NewAgentModal {
     pub fn set_providers(&mut self, providers: Vec<ProviderInfo>) -> Option<String> {
         self.providers = providers;
         self.providers_loading = false;
-        self.provider_idx = 0;
-        if !self
+        // 优先保留默认/用户选中的 provider；不可用时回退到第一个可用项。
+        let desired_idx = self.desired_provider.as_deref().and_then(|name| {
+            self.providers
+                .iter()
+                .position(|p| p.provider == name && p.available)
+        });
+        self.provider_idx = desired_idx
+            .or_else(|| self.providers.iter().position(|p| p.available))
+            .unwrap_or(0);
+        let chosen = self
             .selected_provider()
-            .is_some_and(|provider| provider.available)
-            && let Some(index) = self.providers.iter().position(|p| p.available)
-        {
-            self.provider_idx = index;
+            .map(|provider| provider.provider.clone());
+        if chosen != self.desired_provider {
+            self.desired_provider = chosen.clone();
+            self.desired_model = None;
+            self.models.clear();
+            self.model_idx = 0;
+            self.models_error = None;
         }
-        self.models.clear();
-        self.model_idx = 0;
-        self.models_error = None;
         if self.selected_provider().is_some_and(|p| p.available) {
             self.models_loading = true;
-            self.selected_provider().map(|p| p.provider.clone())
+            chosen
         } else {
             self.models_loading = false;
             None
@@ -497,6 +519,8 @@ pub struct AppState {
     pub timelines: HashMap<String, Timeline>,
     pub timeline_views: HashMap<String, TimelineView>,
     pub provider_models_cache: HashMap<String, Vec<ModelInfo>>,
+    /// 上一次新建 Agent 使用的 provider/model，无当前 Agent 时作为新建默认值。
+    pub last_agent_selection: Option<(String, Option<String>)>,
     pub server_features: Vec<String>,
     pub modal: Option<Modal>,
     pub status_message: String,
@@ -527,6 +551,7 @@ impl AppState {
             timelines: HashMap::new(),
             timeline_views: HashMap::new(),
             provider_models_cache: HashMap::new(),
+            last_agent_selection: None,
             server_features: Vec::new(),
             modal: None,
             status_message: "Connecting…".to_owned(),
@@ -1169,9 +1194,20 @@ impl AppState {
                         modal.models_loading = false;
                         if let Some(error) = parsed.error {
                             modal.models_error = Some(error);
+                            if modal.models.is_empty() {
+                                modal.model_idx = 0;
+                            }
+                        } else {
+                            modal.models = parsed.models;
+                            modal.model_idx = modal
+                                .desired_model
+                                .as_deref()
+                                .and_then(|id| modal.models.iter().position(|m| m.id == id))
+                                .unwrap_or(0);
+                            if let Some(model) = modal.models.get(modal.model_idx) {
+                                modal.desired_model = Some(model.id.clone());
+                            }
                         }
-                        modal.models = parsed.models;
-                        modal.model_idx = 0;
                     }
                     Some(Modal::Picker(picker))
                         if picker.provider == parsed.provider
@@ -1861,8 +1897,44 @@ impl AppState {
     }
 
     pub fn open_new_agent_modal(&mut self) -> Vec<Action> {
+        // 默认沿用上次选中的 Agent 的 provider/model；没有当前 Agent 时回退到上次新建选项。
+        let selection = self
+            .current_agent()
+            .map(|agent| (agent.provider.clone(), agent.model.clone()))
+            .filter(|(provider, _)| !provider.trim().is_empty())
+            .or_else(|| self.last_agent_selection.clone());
+        let desired_provider = selection
+            .as_ref()
+            .map(|(provider, _)| provider.clone());
+        let requested_model = selection.and_then(|(_, model)| model);
+        let cached_models = desired_provider
+            .as_deref()
+            .and_then(|provider| self.provider_models_cache.get(provider).cloned())
+            .unwrap_or_default();
+        let model_idx = requested_model
+            .as_deref()
+            .and_then(|id| cached_models.iter().position(|m| m.id == id))
+            .unwrap_or(0);
+        // 有缓存时按缓存里实际选中的模型提交，避免使用过期 id。
+        let desired_model = cached_models
+            .get(model_idx)
+            .map(|model| model.id.clone())
+            .or(requested_model);
+        let focus = if desired_provider.is_some() {
+            // 已经知道默认配置，直接聚焦 Prompt：输入后 Ctrl+S 即可创建，无需等列表加载。
+            ModalFocus::Prompt
+        } else {
+            ModalFocus::Provider
+        };
+        let models_loading = desired_provider.is_some() && cached_models.is_empty();
         self.modal = Some(Modal::NewAgent(NewAgentModal {
             providers_loading: true,
+            focus,
+            desired_provider,
+            desired_model,
+            models: cached_models,
+            model_idx,
+            models_loading,
             ..Default::default()
         }));
         vec![Action::FetchProviders]
@@ -1872,20 +1944,33 @@ impl AppState {
         let Some(Modal::NewAgent(modal)) = &self.modal else {
             return Vec::new();
         };
-        let Some(provider) = modal.selected_provider() else {
-            if let Some(Modal::NewAgent(modal)) = &mut self.modal {
-                modal.error = Some("Select a provider first".to_owned());
+        let selected_provider = modal
+            .selected_provider()
+            .map(|provider| (provider.provider.clone(), provider.available));
+        let desired_provider = modal.desired_provider.clone();
+        let provider_name = match selected_provider {
+            Some((name, true)) => name,
+            Some((name, false)) => {
+                if let Some(Modal::NewAgent(modal)) = &mut self.modal {
+                    modal.error = Some(format!("Provider {name} is unavailable"));
+                }
+                return Vec::new();
             }
-            return Vec::new();
+            // provider 列表还没返回时，直接用默认/上次选择的 provider 提交。
+            None => match desired_provider.filter(|name| !name.trim().is_empty()) {
+                Some(name) => name,
+                None => {
+                    if let Some(Modal::NewAgent(modal)) = &mut self.modal {
+                        modal.error = Some("Select a provider first".to_owned());
+                    }
+                    return Vec::new();
+                }
+            },
         };
-        let provider_name = provider.provider.clone();
-        if !provider.available {
-            if let Some(Modal::NewAgent(modal)) = &mut self.modal {
-                modal.error = Some(format!("Provider {provider_name} is unavailable"));
-            }
-            return Vec::new();
-        }
-        let model = modal.selected_model().map(|model| model.id.clone());
+        let model = modal
+            .selected_model()
+            .map(|model| model.id.clone())
+            .or_else(|| modal.desired_model.clone());
         let prompt = modal.prompt.text().to_owned();
         let workspace = self.current_workspace().cloned();
         let cwd = workspace
@@ -1907,6 +1992,7 @@ impl AppState {
         if let Some(Modal::NewAgent(modal)) = &mut self.modal {
             modal.error = None;
         }
+        self.last_agent_selection = Some((provider_name.clone(), model.clone()));
         self.status_message = format!("Creating agent with {provider_name}…");
         vec![Action::CreateAgent {
             provider: provider_name,
@@ -2050,5 +2136,114 @@ mod tests {
         );
         assert!(actions.is_empty());
         assert_eq!(state.current_timeline().unwrap().entries.len(), 1);
+    }
+
+    #[test]
+    fn new_agent_defaults_to_last_selected_agent_and_keeps_selection_after_lists_load() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [{
+                    "agent": {"id": "a1", "provider": "opencode", "model": "m2",
+                              "cwd": "/tmp/w", "status": "idle",
+                              "title": "current", "pendingPermissions": []}
+                }]
+            }),
+        );
+        assert_eq!(state.selected_agent.as_deref(), Some("a1"));
+        state.provider_models_cache.insert(
+            "opencode".to_owned(),
+            vec![
+                ModelInfo {
+                    id: "m1".to_owned(),
+                    label: "M1".to_owned(),
+                    thinking_options: vec![],
+                },
+                ModelInfo {
+                    id: "m2".to_owned(),
+                    label: "M2".to_owned(),
+                    thinking_options: vec![],
+                },
+            ],
+        );
+
+        let actions = state.open_new_agent_modal();
+        assert!(matches!(actions.as_slice(), [Action::FetchProviders]));
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal");
+        };
+        assert_eq!(modal.focus, ModalFocus::Prompt);
+        assert_eq!(modal.desired_provider.as_deref(), Some("opencode"));
+        assert_eq!(modal.desired_model.as_deref(), Some("m2"));
+        assert_eq!(modal.model_idx, 1);
+        assert_eq!(modal.models.len(), 2);
+
+        // providers 到达后仍定位到上次的 provider，并请求其模型列表。
+        let actions = state.on_rpc_result(
+            "provider.available.list.request",
+            json!({"providers": [
+                {"provider": "codex", "available": true},
+                {"provider": "opencode", "available": true}
+            ]}),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::FetchModels { provider }] if provider == "opencode"
+        ));
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal");
+        };
+        assert_eq!(modal.provider_idx, 1);
+        assert_eq!(modal.desired_model.as_deref(), Some("m2"));
+        assert_eq!(modal.focus, ModalFocus::Prompt);
+
+        // 最新模型列表返回后按 id 保持上次模型选中。
+        state.on_rpc_result(
+            "provider.models.list.request",
+            json!({
+                "provider": "opencode",
+                "models": [
+                    {"id": "m0", "label": "M0"},
+                    {"id": "m1", "label": "M1"},
+                    {"id": "m2", "label": "M2"}
+                ]
+            }),
+        );
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal");
+        };
+        assert_eq!(modal.model_idx, 2);
+        assert_eq!(modal.desired_model.as_deref(), Some("m2"));
+    }
+
+    #[test]
+    fn new_agent_can_submit_with_last_agent_before_provider_lists_load() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [{
+                    "agent": {"id": "a1", "provider": "codex", "model": "gpt-5",
+                              "cwd": "/tmp/w", "status": "idle",
+                              "title": "current", "pendingPermissions": []}
+                }]
+            }),
+        );
+        state.open_new_agent_modal();
+        if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+            modal.prompt.set_text("fix login");
+        }
+        // providers/models 列表都还没返回，直接提交也应使用上次 Agent 的配置。
+        let actions = state.submit_new_agent_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::CreateAgent { provider, model, prompt, .. }]
+                if provider == "codex" && model.as_deref() == Some("gpt-5") && prompt == "fix login"
+        ));
+        assert_eq!(
+            state.last_agent_selection,
+            Some(("codex".to_owned(), Some("gpt-5".to_owned())))
+        );
     }
 }

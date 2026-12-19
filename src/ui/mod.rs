@@ -699,6 +699,37 @@ mod tests {
     }
 
     #[test]
+    fn new_agent_modal_defaults_to_last_agent_and_focuses_prompt() {
+        let mut state = sample_state();
+        state.selected_agent = Some("agent-1".to_owned());
+        state.selected_workspace = Some("wks_1".to_owned());
+        let actions = state.open_new_agent_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::FetchProviders]
+        ));
+        assert!(matches!(
+            state.modal,
+            Some(Modal::NewAgent(ref modal)) if modal.focus == crate::state::ModalFocus::Prompt
+        ));
+        render(&mut state, 120, 36);
+
+        // 默认聚焦 Prompt：直接键入文字，再 Ctrl+S 即用上次 Agent 的 provider/model 创建。
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE));
+        input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+        let actions =
+            input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::CreateAgent { provider, model, prompt, .. }]
+                if provider == "codex"
+                    && model.as_deref() == Some("gpt-5")
+                    && prompt == "hi"
+        ));
+    }
+
+    #[test]
     fn renders_permission_bar_composer_and_modals() {
         let mut state = sample_state();
         render(&mut state, 120, 36);

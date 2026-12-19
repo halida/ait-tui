@@ -365,10 +365,19 @@ fn render_new_agent(
         provider_label_style,
     )));
     if modal.providers.is_empty() {
-        lines.push(Line::from(Span::styled(
-            "  (no providers loaded)",
-            Style::default().fg(Color::DarkGray),
-        )));
+        if let Some(provider) = modal.desired_provider.as_deref() {
+            lines.push(Line::from(Span::styled(
+                fit_text(&format!("  ❯ {provider} (默认，加载中…)"), width),
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
+            )));
+        } else {
+            lines.push(Line::from(Span::styled(
+                "  (no providers loaded)",
+                Style::default().fg(Color::DarkGray),
+            )));
+        }
     } else {
         let window = 4usize;
         let start = modal
@@ -440,10 +449,19 @@ fn render_new_agent(
             Style::default().fg(Color::Red),
         )));
     } else if modal.models.is_empty() {
-        lines.push(Line::from(Span::styled(
-            "  (no models)",
-            Style::default().fg(Color::DarkGray),
-        )));
+        if let Some(model) = modal.desired_model.as_deref() {
+            lines.push(Line::from(Span::styled(
+                fit_text(&format!("  ❯ {model} (默认)"), width),
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
+            )));
+        } else {
+            lines.push(Line::from(Span::styled(
+                "  (no models)",
+                Style::default().fg(Color::DarkGray),
+            )));
+        }
     } else {
         let window = 4usize;
         let start = modal

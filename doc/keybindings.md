@@ -120,6 +120,8 @@
 
 ### 3.6 Modal — NewAgent（新建 Agent）
 
+打开时默认沿用上次选中的 Agent 的 provider/model（有模型缓存时立即带出），并直接聚焦 Prompt；provider/model 列表仍在后台加载，加载完成前也可直接提交。
+
 | 按键 | 动作 |
 |---|---|
 | `Esc` | 关闭弹窗 |
