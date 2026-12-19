@@ -69,6 +69,7 @@
 | `i` / `a` | 进入 Insert（需已选中 Agent，否则状态栏提示 `No agent selected`） |
 | `n` | 打开新建 Agent 弹窗 |
 | `N` | 打开新建 Workspace 弹窗（Directory / Worktree） |
+| `A` | 打开归档当前 Workspace 的确认弹窗（需已选中真实 Workspace） |
 | `x` | 取消当前运行中的 Agent |
 | `y` / `d` | 允许 / 拒绝当前待审批权限 |
 | `p` | 跳到下一个有待审批的 Agent |
@@ -201,11 +202,23 @@ Normal 下按 `u` 打开。打开时分别调用 `provider.usage.list.request`�
 | `1` / `2` / `3` | 历史周期切到 24h / 7d / 30d |
 | `Tab` / `]`、`Shift+Tab` / `[` | 历史周期向前/向后循环切换 |
 
+### 3.11 Modal — Archive Workspace（归档 Workspace）
+
+Normal 下按 `A` 打开（任意焦点）；没有选中的真实 Workspace（或选在合成的 `Other Agents` 上）时仅在状态栏提示 `No workspace selected to archive`，不打开弹窗。弹窗显示 Workspace 标题、警告（与桌面版一致：其 Agent 与终端会停止，Ait 可能删除拥有的 worktree 与未提交变更）以及该 Workspace 内的 Agent 数。
+
+确认后调用 `workspace.archive.request`（`{ workspaceId }`，该能力在 `CAPABILITIES` 中协商）。成功后关闭弹窗，从本地列表移除该 Workspace 及其全部 Agent，并自动选中邻位的 Workspace；失败（含 RPC 错误）保留弹窗、清除 pending 并显示错误。订阅推送的 `workspace.update`（`kind: "remove"`）同样走本地移除与重选逻辑。
+
+| 按键 | 动作 |
+|---|---|
+| `Enter` / `y` | 确认归档并提交请求 |
+| `Esc` | 取消并关闭弹窗 |
+| 其他 | 忽略（pending 期间忽略全部按键） |
+
 ## 4. 新增/修改按键的规范
 
 1. **先定层级**：全局动作放进 `handle_key` 顶部 `Ctrl+<key>` 分支；模式内动作放进对应 `handle_*_key`；不要跨层重复绑定同一组合键。
 2. **Ctrl 留给全局与文本编辑**：新全局键统一用 `Ctrl+<小写字母>`，在 Modal 打开时也生效；若像 `Ctrl+W` 这样会破坏/归档上下文的动作，必须加 `state.modal.is_none()` 保护。
-3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u n N x y d p r s m t g k j h l R H L M G` 以及 `? [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode），新键优先复用这组语义。
+3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u n N A x y d p r s m t g k j h l R H L M G` 以及 `? [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode；`n`/`N`：新建 Agent/Workspace），新键优先复用这组语义。
 4. **破坏性操作需显式键且不复用 Enter**：取消、归档、拒绝用专门字母（`x`、`d`、`Ctrl+W`），并且未选中对象时走 `status_message` 提示而不是 panic。
 5. **列表交互统一**：上下选择 `j/k` 或 `↑/↓`，确认 `Enter`，多焦点切换 `Tab/Shift+Tab`；主界面 `Tab` 固定用于 Sidebar↔Timeline 焦点切换，Modal 内才用于字段切换。
 6. **文本输入只走 Composer**：所有输入框统一调用 `Composer::apply_edit_key`，不要另写编辑逻辑；输入态 `Esc` 必须能退回 Normal。

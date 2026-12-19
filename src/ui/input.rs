@@ -93,6 +93,10 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
         return handle_new_workspace_key(state, key, ctrl, alt);
     }
 
+    if matches!(state.modal, Some(Modal::ArchiveWorkspace(_))) {
+        return handle_archive_workspace_key(state, key);
+    }
+
     if matches!(state.modal, Some(Modal::Picker(_))) {
         match key.code {
             KeyCode::Esc => {
@@ -359,6 +363,21 @@ fn handle_new_workspace_key(
     }
 }
 
+fn handle_archive_workspace_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
+    let pending = matches!(&state.modal, Some(Modal::ArchiveWorkspace(modal)) if modal.pending);
+    if pending {
+        return Vec::new();
+    }
+    match key.code {
+        KeyCode::Esc => {
+            state.modal = None;
+            Vec::new()
+        }
+        KeyCode::Enter | KeyCode::Char('y') => state.submit_archive_workspace_modal(),
+        _ => Vec::new(),
+    }
+}
+
 fn handle_online_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) -> Vec<Action> {
     if ctrl && key.code == KeyCode::Char('y') && state.online.browser_url.is_some() {
         return state.copy_online_url();
@@ -470,6 +489,7 @@ fn handle_normal_key(state: &mut AppState, key: KeyEvent, _shift: bool, alt: boo
         }
         KeyCode::Char('n') => state.open_new_agent_modal(),
         KeyCode::Char('N') => state.open_new_workspace_modal(),
+        KeyCode::Char('A') if !alt => state.open_archive_workspace_modal(),
         KeyCode::Char('x') => state.cancel_current(),
         KeyCode::Char('y') => state.resolve_current_permission(true),
         KeyCode::Char('d') => state.resolve_current_permission(false),

@@ -761,6 +761,91 @@ mod tests {
     }
 
     #[test]
+    fn archive_workspace_opens_confirm_and_removes_workspace_on_success() {
+        use crate::state::OTHER_WORKSPACE_ID;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut state = sample_state();
+        state.selected_workspace = Some("wks_1".to_owned());
+        state.selected_agent = Some("agent-1".to_owned());
+
+        // A 打开确认弹窗，预填当前 Workspace 与其 Agent 数。
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT),
+        );
+        assert!(actions.is_empty());
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::ArchiveWorkspace(modal))
+                if modal.workspace_id == "wks_1"
+                    && modal.title == "ait"
+                    && modal.agent_count == 2
+                    && !modal.pending
+        ));
+        render(&mut state, 120, 36);
+        render(&mut state, 80, 24);
+
+        // Esc 取消，不产生 Action。
+        let actions = input::handle_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(actions.is_empty());
+        assert!(state.modal.is_none());
+
+        // 重新打开后 Enter 确认：发出 ArchiveWorkspace 且进入 pending。
+        let _ = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT),
+        );
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::ArchiveWorkspace { workspace_id }]
+                if workspace_id == "wks_1"
+        ));
+        assert!(matches!(
+            state.modal,
+            Some(Modal::ArchiveWorkspace(ref modal)) if modal.pending
+        ));
+
+        // 失败结果：弹窗保留、清除 pending 并显示错误。
+        state.on_rpc_result(
+            "workspace.archive.request",
+            json!({"workspaceId": "wks_1", "archivedAt": null, "error": "Workspace not found: wks_1"}),
+        );
+        assert!(matches!(
+            state.modal,
+            Some(Modal::ArchiveWorkspace(ref modal))
+                if !modal.pending
+                    && modal.error.as_deref() == Some("Workspace not found: wks_1")
+        ));
+        assert!(state.workspaces.iter().any(|ws| ws.id == "wks_1"));
+
+        // 成功结果：Workspace 与其 Agents 一并移除、弹窗关闭、自动选中邻位 Workspace。
+        let actions = state.on_rpc_result(
+            "workspace.archive.request",
+            json!({"workspaceId": "wks_1", "archivedAt": "2026-12-19T12:00:00Z", "error": null}),
+        );
+        let _ = actions;
+        assert!(state.modal.is_none());
+        assert!(!state.workspaces.iter().any(|ws| ws.id == "wks_1"));
+        assert!(!state.agents.iter().any(|agent| agent.id == "agent-1" || agent.id == "agent-2"));
+        assert_eq!(state.selected_workspace.as_deref(), Some("wks_2"));
+        assert_eq!(state.status_message, "Workspace archived");
+
+        // 选中 __other__ 时不打开弹窗，只提示。
+        let mut other = sample_state();
+        other.selected_workspace = Some(OTHER_WORKSPACE_ID.to_owned());
+        other.selected_agent = Some("agent-3".to_owned());
+        let actions = other.open_archive_workspace_modal();
+        assert!(actions.is_empty());
+        assert!(other.modal.is_none());
+        assert_eq!(other.status_message, "No workspace selected to archive");
+    }
+
+    #[test]
     fn new_workspace_modal_creates_directory_and_worktree_requests() {
         use crate::state::{Modal as StateModal, WorkspaceField, WorkspaceKind, WorktreeAction};
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -1157,6 +1242,7 @@ mod tests {
             "Ctrl+Enter",
             "暂存消息到下一轮",
             "新建 Workspace",
+            "归档当前 Workspace",
             "Ctrl+S",
             "Tab / Shift+Tab",
             "y / d",

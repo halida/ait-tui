@@ -8,6 +8,7 @@ pub const CAPABILITIES: &[&str] = &[
     "subscription.release.request",
     "workspace.list.request",
     "workspace.create.request",
+    "workspace.archive.request",
     "agent.list.request",
     "agent.get.request",
     "agent.create.request",
@@ -851,6 +852,7 @@ mod tests {
         let caps = value["capabilities"].as_array().unwrap();
         assert_eq!(caps.len(), CAPABILITIES.len());
         assert!(caps.iter().any(|c| c == "workspace.create.request"));
+        assert!(caps.iter().any(|c| c == "workspace.archive.request"));
         assert!(caps.iter().any(|c| c == "agent.permission.resolve.request"));
         assert_eq!(value["required_capabilities"], json!([]));
         let roundtrip: ClientMessage = serde_json::from_value(value).unwrap();

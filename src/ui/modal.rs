@@ -6,9 +6,9 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 
 use crate::online::Phase as OnlinePhase;
 use crate::state::{
-    AppState, Modal, ModalFocus, ModalLayout, NewAgentModal, NewWorkspaceModal,
-    ONLINE_ENTRY_LABELS, OnlineModal, PickerModal, RenameAgentModal, WorkspaceField, WorkspaceKind,
-    WorktreeAction,
+    AppState, ArchiveWorkspaceModal, Modal, ModalFocus, ModalLayout, NewAgentModal,
+    NewWorkspaceModal, ONLINE_ENTRY_LABELS, OnlineModal, PickerModal, RenameAgentModal,
+    WorkspaceField, WorkspaceKind, WorktreeAction,
 };
 use crate::ui::composer::display_width;
 use crate::ui::sidebar::{AGENT_STATUS_LEGEND, fit_text};
@@ -41,11 +41,85 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> Opti
         Modal::Help => Some(render_help(frame, area)),
         Modal::NewAgent(modal) => Some(render_new_agent(frame, area, modal, state)),
         Modal::NewWorkspace(modal) => Some(render_new_workspace(frame, area, modal)),
+        Modal::ArchiveWorkspace(modal) => Some(render_archive_workspace(frame, area, modal)),
         Modal::Picker(modal) => Some(render_picker(frame, area, modal)),
         Modal::Online(modal) => Some(render_online(frame, area, modal, state)),
         Modal::Usage(_) => None,
         Modal::RenameAgent(modal) => Some(render_rename(frame, area, modal)),
     }
+}
+
+fn render_archive_workspace(
+    frame: &mut Frame,
+    area: Rect,
+    modal: &ArchiveWorkspaceModal,
+) -> ModalLayout {
+    let rect = centered_rect(area, 64, 11);
+    let layout = ModalLayout {
+        rect,
+        ..Default::default()
+    };
+    frame.render_widget(Clear, rect);
+    let block = Block::bordered()
+        .title(Span::styled(
+            " Archive Workspace ",
+            Style::default()
+                .fg(Color::Red)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .border_style(Style::default().fg(Color::Red));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    if inner.width == 0 || inner.height == 0 {
+        return layout;
+    }
+    let width = inner.width as usize;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    lines.push(Line::from(Span::styled(
+        fit_text(&format!("Archive “{}”?", modal.title), width),
+        Style::default()
+            .fg(Color::White)
+            .add_modifier(Modifier::BOLD),
+    )));
+    lines.push(Line::from(Span::styled(
+        fit_text("Agents and terminals will stop.", width),
+        Style::default().fg(Color::Gray),
+    )));
+    lines.push(Line::from(Span::styled(
+        fit_text(
+            "Ait may remove the owned worktree and uncommitted changes.",
+            width,
+        ),
+        Style::default().fg(Color::Gray),
+    )));
+    lines.push(Line::from(Span::styled(
+        fit_text(
+            &format!("{} agent(s) in this workspace will stop.", modal.agent_count),
+            width,
+        ),
+        Style::default().fg(Color::Yellow),
+    )));
+    if let Some(error) = &modal.error {
+        lines.push(Line::from(Span::styled(
+            fit_text(&format!("! {error}"), width),
+            Style::default().fg(Color::Red),
+        )));
+    }
+    let hint = if modal.pending {
+        "Archiving workspace…"
+    } else {
+        "Enter / y 确认归档  Esc 取消"
+    };
+    lines.push(Line::from(Span::styled(
+        fit_text(hint, width),
+        Style::default().fg(Color::DarkGray),
+    )));
+    let max_lines = inner.height as usize;
+    if lines.len() > max_lines {
+        lines.truncate(max_lines);
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+    layout
 }
 
 fn render_rename(frame: &mut Frame, area: Rect, modal: &RenameAgentModal) -> ModalLayout {
@@ -779,8 +853,8 @@ fn help_right_rows() -> Vec<HelpRow> {
         HelpRow::Section("全局（任意位置）"),
         HelpRow::Entry("o / u", "在线服务 / 用量额度"),
         HelpRow::Entry("N", "新建 Workspace"),
-        HelpRow::Entry("Ctrl+Q / Ctrl+C", "退出 / 取消运行"),
-        HelpRow::Entry("?", "打开/关闭帮助"),
+        HelpRow::Entry("A", "归档当前 Workspace"),
+        HelpRow::Entry("Ctrl+Q / Ctrl+C", "退出 / 取消运行 / ? 帮助"),
         HelpRow::Entry("Tab / Shift+Tab", "焦点 侧栏/主区"),
         HelpRow::Section("弹窗：Picker（m/t/M，打字过滤）"),
         HelpRow::Entry("↑/↓ Enter Esc", "选择 / 确认 / 关闭"),

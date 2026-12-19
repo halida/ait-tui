@@ -41,6 +41,9 @@ pub enum Action {
     ArchiveAgent {
         agent_id: String,
     },
+    ArchiveWorkspace {
+        workspace_id: String,
+    },
     SetAgentModel {
         agent_id: String,
         model_id: String,
@@ -614,11 +617,21 @@ impl NewWorkspaceModal {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct ArchiveWorkspaceModal {
+    pub workspace_id: String,
+    pub title: String,
+    pub agent_count: usize,
+    pub error: Option<String>,
+    pub pending: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum Modal {
     Help,
     NewAgent(NewAgentModal),
     NewWorkspace(NewWorkspaceModal),
+    ArchiveWorkspace(ArchiveWorkspaceModal),
     Picker(PickerModal),
     Online(OnlineModal),
     Usage(UsageModal),
@@ -1704,6 +1717,12 @@ impl AppState {
                     modal.error = Some(text.clone());
                     modal.idempotency_key = uuid::Uuid::new_v4().to_string();
                 }
+                if method == "workspace.archive.request"
+                    && let Some(Modal::ArchiveWorkspace(modal)) = &mut self.modal
+                {
+                    modal.pending = false;
+                    modal.error = Some(text.clone());
+                }
                 let mut actions = Vec::new();
                 if method == usage::USAGE_LIST_METHOD
                     && let Some(Modal::Usage(modal)) = &mut self.modal
@@ -1988,6 +2007,52 @@ impl AppState {
                 actions.extend(self.select_workspace(workspace_id));
                 actions
             }
+            "workspace.archive.request" => {
+                let mut actions = Vec::new();
+                let workspace_id = result
+                    .get("workspaceId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let archived = result
+                    .get("archivedAt")
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| !value.is_empty());
+                let error = result
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+                    .map(str::to_owned);
+                if let Some(error) = error {
+                    if let Some(Modal::ArchiveWorkspace(modal)) = &mut self.modal {
+                        modal.pending = false;
+                        modal.error = Some(error.clone());
+                    }
+                    self.status_message = format!("Archive workspace failed: {error}");
+                    return actions;
+                }
+                if !archived {
+                    if let Some(Modal::ArchiveWorkspace(modal)) = &mut self.modal {
+                        modal.pending = false;
+                        modal.error = Some("Workspace was not archived".to_owned());
+                    }
+                    self.status_message = "Archive workspace failed: not archived".to_owned();
+                    return actions;
+                }
+                let Some(workspace_id) = workspace_id else {
+                    if let Some(Modal::ArchiveWorkspace(modal)) = &mut self.modal {
+                        modal.pending = false;
+                        modal.error = Some("Workspace was not returned".to_owned());
+                    }
+                    self.status_message = "Archive workspace failed: empty response".to_owned();
+                    return actions;
+                };
+                if matches!(self.modal, Some(Modal::ArchiveWorkspace(_))) {
+                    self.modal = None;
+                }
+                actions.extend(self.remove_workspace_and_reselect(&workspace_id));
+                self.status_message = "Workspace archived".to_owned();
+                actions
+            }
             "agent.create.request" => {
                 let mut actions = Vec::new();
                 if let Some(agent) = result.get("agent").and_then(AgentSnapshot::from_value) {
@@ -2110,7 +2175,7 @@ impl AppState {
                     .unwrap_or("upsert");
                 if kind == "remove" {
                     if let Some(id) = params.get("id").and_then(Value::as_str) {
-                        self.workspaces.retain(|workspace| workspace.id != id);
+                        return self.remove_workspace_and_reselect(id);
                     }
                 } else if let Some(workspace) =
                     params.get("workspace").and_then(Workspace::from_value)
@@ -2469,6 +2534,91 @@ impl AppState {
     pub fn archive_agent(&mut self, agent_id: String) -> Vec<Action> {
         self.status_message = format!("Closing tab {}…", short_id(&agent_id));
         vec![Action::ArchiveAgent { agent_id }]
+    }
+
+    pub fn open_archive_workspace_modal(&mut self) -> Vec<Action> {
+        let Some(workspace) = self
+            .selected_workspace
+            .as_deref()
+            .filter(|id| *id != OTHER_WORKSPACE_ID)
+            .and_then(|id| self.workspaces.iter().find(|ws| ws.id == id).cloned())
+        else {
+            self.status_message = "No workspace selected to archive".to_owned();
+            return Vec::new();
+        };
+        let agent_count = self.agents_in_workspace(&workspace.id).len();
+        self.modal = Some(Modal::ArchiveWorkspace(ArchiveWorkspaceModal {
+            workspace_id: workspace.id.clone(),
+            title: workspace.display_name().to_owned(),
+            agent_count,
+            ..Default::default()
+        }));
+        Vec::new()
+    }
+
+    pub fn submit_archive_workspace_modal(&mut self) -> Vec<Action> {
+        let Some(Modal::ArchiveWorkspace(modal)) = &self.modal else {
+            return Vec::new();
+        };
+        if modal.pending {
+            return Vec::new();
+        }
+        let workspace_id = modal.workspace_id.clone();
+        if let Some(Modal::ArchiveWorkspace(modal)) = &mut self.modal {
+            modal.pending = true;
+            modal.error = None;
+        }
+        self.status_message = "Archiving workspace…".to_owned();
+        vec![Action::ArchiveWorkspace { workspace_id }]
+    }
+
+    fn remove_workspace_and_reselect(&mut self, workspace_id: &str) -> Vec<Action> {
+        if workspace_id == OTHER_WORKSPACE_ID {
+            return Vec::new();
+        }
+        let was_selected = self.selected_workspace.as_deref() == Some(workspace_id);
+        let ordered_before = self.ordered_workspace_ids();
+        let closed_idx = ordered_before.iter().position(|id| id == workspace_id);
+        let removed_agents: Vec<String> = self
+            .agents_in_workspace(workspace_id)
+            .iter()
+            .map(|agent| agent.id.clone())
+            .collect();
+        self.workspaces.retain(|ws| ws.id != workspace_id);
+        for agent_id in &removed_agents {
+            self.agents.retain(|agent| &agent.id != agent_id);
+            self.timelines.remove(agent_id);
+            self.timeline_views.remove(agent_id);
+        }
+        self.workspace_active_agent.remove(workspace_id);
+        self.workspace_tab_order.remove(workspace_id);
+        if !was_selected {
+            return Vec::new();
+        }
+        let remaining: Vec<String> = ordered_before
+            .into_iter()
+            .filter(|id| id != workspace_id)
+            .collect();
+        if let Some(next_id) = closed_idx
+            .and_then(|idx| {
+                remaining
+                    .get(idx)
+                    .or_else(|| idx.checked_sub(1).and_then(|p| remaining.get(p)))
+            })
+            .or_else(|| remaining.first())
+            .cloned()
+            .or_else(|| self.workspaces.first().map(|ws| ws.id.clone()))
+        {
+            return self.select_workspace(next_id);
+        }
+        self.selected_workspace = None;
+        self.selected_agent = None;
+        let mut actions = Vec::new();
+        if let Some(old) = self.timeline_subscription_id.take() {
+            actions.push(Action::ReleaseSubscription(old));
+        }
+        self.timeline_subscription_agent = None;
+        actions
     }
 
     pub fn open_model_picker(&mut self) -> Vec<Action> {

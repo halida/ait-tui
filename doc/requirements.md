@@ -38,6 +38,7 @@
 | 2026-12-19 | 安全/文档 | 「检查一下ait-tui是否有什么安全隐患。」「安全问题记录到文档中。」 | 已完成，工作区未提交；审查结论与 2 高 / 1 中 / 3 低风险清单记录在 [`security.md`](security.md)，问题均待修复；`doc/README.md` 已加索引 |
 | 2026-12-19 | 功能 | 「如何创建新的workspace？」「帮助里面没写？」「需要实现。」 | 已实现，工作区未提交；Normal 下 `N` 打开 `New Workspace` 弹窗，支持 Directory 与 Worktree（Branch off / Checkout），提交 `workspace.create.request`（已加入握手 capabilities），成功后加入侧边栏并选中新 Workspace；帮助面板、`doc/keybindings.md`、README 同步更新 |
 | 2026-12-19 | 功能 | 「ait-tui如何看使用情况？复刻 ait-app 里面的功能。」 | 已实现，工作区未提交；Normal 下 `u` 打开 `Usage` 弹窗，复刻 ait-app：`provider.usage.list.request` 展示每个 provider 的额度窗口/进度条/重置时间/余额/明细（`unavailable` 隐藏、`error` 保留 `lastSuccessful`），`provider.usage.ledger.request` 按 `provider/model/day` 展示 24h/7d/30d Token 历史合计与三张占比表；`t` 切换已用/剩余、`r` 强制刷新、`1/2/3`/`Tab` 切周期、`j/k`/滚轮/`g/G` 滚动；帮助面板、`doc/keybindings.md`、README 同步更新 |
+| 2026-12-19 | 功能 | 「工作区也可以归档，类似ait-app的功能。」 | 已实现，工作区未提交；Normal 下 `A` 打开 `Archive Workspace` 确认弹窗（标题/Agent 数/警告与桌面版一致），`Enter`/`y` 确认后调用 `workspace.archive.request`（已加入握手 capabilities），成功后移除该 Workspace 及其 Agents 并选中邻位 Workspace，失败保留弹窗显示错误；订阅 `workspace.update` remove 同步本地清理；帮助面板、`doc/keybindings.md`、README 同步更新 |
 
 ## 维护约定
 

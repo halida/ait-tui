@@ -290,6 +290,15 @@ async fn dispatch_action(
                 .await;
             false
         }
+        Action::ArchiveWorkspace { workspace_id } => {
+            let _ = client
+                .send(ClientCommand::Request {
+                    method: "workspace.archive.request".to_owned(),
+                    params: serde_json::json!({ "workspaceId": workspace_id }),
+                })
+                .await;
+            false
+        }
         Action::SetAgentModel { agent_id, model_id } => {
             let _ = client
                 .send(ClientCommand::Request {
