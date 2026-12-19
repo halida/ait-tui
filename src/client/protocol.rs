@@ -252,7 +252,10 @@ impl Workspace {
     }
 
     pub fn latest_timestamp(&self) -> &str {
-        match (self.activity_at.as_deref(), self.status_entered_at.as_deref()) {
+        match (
+            self.activity_at.as_deref(),
+            self.status_entered_at.as_deref(),
+        ) {
             (Some(a), Some(b)) => {
                 if a >= b {
                     a

@@ -205,7 +205,10 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
         .into_iter()
         .cloned()
         .collect();
-    let header_title = format!(" {ws_title} · {} Agent(s) [h/l · 1-9 · Alt+h/l] ", agents.len());
+    let header_title = format!(
+        " {ws_title} · {} Agent(s) [h/l · 1-9 · Alt+h/l] ",
+        agents.len()
+    );
     let block = Block::bordered()
         .title(Span::styled(
             fit_text(&header_title, area.width.saturating_sub(2) as usize),
@@ -275,7 +278,8 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
             cursor_x = cursor_x.saturating_add(2);
         }
 
-        let limit_x = inner.x + (max_tabs_width as u16).saturating_sub(if has_right { 2 } else { 0 });
+        let limit_x =
+            inner.x + (max_tabs_width as u16).saturating_sub(if has_right { 2 } else { 0 });
         for (agent_id, label, color, active) in &tabs[start..end] {
             let avail = limit_x.saturating_sub(cursor_x) as usize;
             if avail == 0 {
@@ -730,10 +734,18 @@ mod tests {
 
         // 默认聚焦 Prompt：直接键入文字，再 Ctrl+S 即用上次 Agent 的 provider/model 创建。
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-        input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE));
-        input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
-        let actions =
-            input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE),
+        );
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE),
+        );
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+        );
         assert!(matches!(
             actions.as_slice(),
             [crate::state::Action::CreateAgent { provider, model, prompt, .. }]
@@ -1243,7 +1255,10 @@ mod tests {
         // Click sidebar header -> switches to Project mode (both workspaces under project "ait").
         let header = state.layout.sidebar_header.expect("sidebar header");
         input::handle_mouse(&mut state, left_click(header.x + 2, header.y));
-        assert_eq!(state.sidebar_group_mode, crate::state::SidebarGroupMode::Project);
+        assert_eq!(
+            state.sidebar_group_mode,
+            crate::state::SidebarGroupMode::Project
+        );
         let project_groups = state.sidebar_groups();
         assert_eq!(project_groups.len(), 1);
         assert_eq!(project_groups[0].label, "ait");

@@ -497,11 +497,7 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                 picker.move_selection(-1);
             } else if let Some(Modal::NewAgent(modal)) = &mut state.modal {
                 let target_focus = if let Some(layout) = &state.layout.modal {
-                    if layout
-                        .provider_rows
-                        .iter()
-                        .any(|(y, _)| *y == mouse.row)
-                    {
+                    if layout.provider_rows.iter().any(|(y, _)| *y == mouse.row) {
                         ModalFocus::Provider
                     } else if layout.model_rows.iter().any(|(y, _)| *y == mouse.row) {
                         ModalFocus::Model
@@ -536,11 +532,7 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                 picker.move_selection(1);
             } else if let Some(Modal::NewAgent(modal)) = &mut state.modal {
                 let target_focus = if let Some(layout) = &state.layout.modal {
-                    if layout
-                        .provider_rows
-                        .iter()
-                        .any(|(y, _)| *y == mouse.row)
-                    {
+                    if layout.provider_rows.iter().any(|(y, _)| *y == mouse.row) {
                         ModalFocus::Provider
                     } else if layout.model_rows.iter().any(|(y, _)| *y == mouse.row) {
                         ModalFocus::Model
@@ -625,11 +617,7 @@ fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
             return Vec::new();
         }
         if let Some(Modal::NewAgent(modal)) = &mut state.modal {
-            if let Some((_, idx)) = modal_layout
-                .provider_rows
-                .iter()
-                .find(|(y, _)| *y == pos.y)
-            {
+            if let Some((_, idx)) = modal_layout.provider_rows.iter().find(|(y, _)| *y == pos.y) {
                 return modal
                     .select_provider(*idx)
                     .map(|provider| vec![Action::FetchModels { provider }])

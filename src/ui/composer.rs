@@ -220,12 +220,7 @@ pub fn render_composer(
     };
 
     let mut rendered = Vec::new();
-    for (line_index, line) in lines
-        .iter()
-        .enumerate()
-        .skip(start_line)
-        .take(input_height)
-    {
+    for (line_index, line) in lines.iter().enumerate().skip(start_line).take(input_height) {
         let is_cursor_line = line_index == cursor_line;
         let line_prefix = Span::styled(
             if line_index == 0 { "› " } else { "  " },

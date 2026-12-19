@@ -145,7 +145,8 @@ pub fn render_sidebar(
         }
         for item in &group.items {
             let line_index = lines.len();
-            let is_selected = state.selected_workspace.as_deref() == Some(item.workspace_id.as_str());
+            let is_selected =
+                state.selected_workspace.as_deref() == Some(item.workspace_id.as_str());
             if is_selected && selected_line.is_none() {
                 selected_line = Some(line_index);
             }
@@ -203,7 +204,10 @@ fn workspace_line(item: &SidebarWorkspaceItem, width: usize, selected: bool) -> 
     };
     let text = match item.subtitle.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(proj) if proj != item.title => {
-            format!("  {symbol} {} · {proj}{count_suffix}{pending_mark}", item.title)
+            format!(
+                "  {symbol} {} · {proj}{count_suffix}{pending_mark}",
+                item.title
+            )
         }
         _ => format!("  {symbol} {}{count_suffix}{pending_mark}", item.title),
     };

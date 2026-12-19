@@ -445,20 +445,18 @@ fn render_picker(frame: &mut Frame, area: Rect, modal: &PickerModal) -> ModalLay
     } else {
         modal.filter.as_str()
     };
-    lines.push(Line::from(vec![
-        Span::styled(
-            if modal.filter.is_empty() {
-                fit_text(filter_line, width)
-            } else {
-                fit_text(&format!("Filter: {}█", modal.filter), width)
-            },
-            if modal.filter.is_empty() {
-                Style::default().fg(Color::DarkGray)
-            } else {
-                Style::default().fg(Color::Yellow)
-            },
-        ),
-    ]));
+    lines.push(Line::from(vec![Span::styled(
+        if modal.filter.is_empty() {
+            fit_text(filter_line, width)
+        } else {
+            fit_text(&format!("Filter: {}█", modal.filter), width)
+        },
+        if modal.filter.is_empty() {
+            Style::default().fg(Color::DarkGray)
+        } else {
+            Style::default().fg(Color::Yellow)
+        },
+    )]));
 
     if modal.loading {
         lines.push(Line::from(Span::styled(

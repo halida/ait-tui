@@ -320,7 +320,10 @@ impl NewAgentModal {
         }
         let len = self.models.len() as isize;
         self.model_idx = (self.model_idx as isize + delta).rem_euclid(len) as usize;
-        self.desired_model = self.models.get(self.model_idx).map(|model| model.id.clone());
+        self.desired_model = self
+            .models
+            .get(self.model_idx)
+            .map(|model| model.id.clone());
     }
 
     pub fn select_model(&mut self, index: usize) {
@@ -913,7 +916,11 @@ impl AppState {
         self.agents_in_workspace(ws_id)
     }
 
-    fn workspace_bucket(&self, workspace: Option<&Workspace>, agents: &[&AgentSnapshot]) -> StatusBucket {
+    fn workspace_bucket(
+        &self,
+        workspace: Option<&Workspace>,
+        agents: &[&AgentSnapshot],
+    ) -> StatusBucket {
         if agents.iter().any(|a| a.has_pending_permission())
             || workspace.is_some_and(|w| w.status == "needs_input")
         {
@@ -941,7 +948,11 @@ impl AppState {
         StatusBucket::Done
     }
 
-    fn workspace_latest_ts(&self, workspace: Option<&Workspace>, agents: &[&AgentSnapshot]) -> String {
+    fn workspace_latest_ts(
+        &self,
+        workspace: Option<&Workspace>,
+        agents: &[&AgentSnapshot],
+    ) -> String {
         let mut best = workspace
             .map(|w| w.latest_timestamp().to_owned())
             .unwrap_or_default();
@@ -1564,9 +1575,7 @@ impl AppState {
                 }
                 Vec::new()
             }
-            "agent.model.set.request"
-            | "agent.thinking.set.request"
-            | "agent.mode.set.request" => {
+            "agent.model.set.request" | "agent.thinking.set.request" | "agent.mode.set.request" => {
                 if let Some(agent) = result.get("agent").and_then(AgentSnapshot::from_value) {
                     self.upsert_agent(agent);
                 }
@@ -2318,9 +2327,7 @@ impl AppState {
             .map(|agent| (agent.provider.clone(), agent.model.clone()))
             .filter(|(provider, _)| !provider.trim().is_empty())
             .or_else(|| self.last_agent_selection.clone());
-        let desired_provider = selection
-            .as_ref()
-            .map(|(provider, _)| provider.clone());
+        let desired_provider = selection.as_ref().map(|(provider, _)| provider.clone());
         let requested_model = selection.and_then(|(_, model)| model);
         let cached_models = desired_provider
             .as_deref()
@@ -2554,6 +2561,63 @@ mod tests {
     }
 
     #[test]
+    fn online_modal_selects_entry_and_handles_custom_url() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.open_online_modal();
+        assert!(matches!(state.modal, Some(Modal::Online(_))));
+        state.move_online_choice(2);
+        let actions = state.confirm_online_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::OnlineLogin {
+                entry: OnlineEntry::Global,
+                manual: false
+            }]
+        ));
+        assert!(state.online_active);
+        assert_eq!(state.online.phase, OnlinePhase::SigningIn);
+        let actions = state.online_logout();
+        assert!(matches!(actions.as_slice(), [Action::OnlineLogout]));
+        assert!(!state.online_active);
+
+        state.open_online_modal();
+        if let Some(Modal::Online(modal)) = &mut state.modal {
+            modal.choice = 3;
+            modal.editing_custom = false;
+            modal.custom_url = Composer::default();
+            modal.error = None;
+        }
+        assert!(state.confirm_online_modal().is_empty());
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Online(modal)) if modal.editing_custom
+        ));
+        for ch in "https://example.org/api".chars() {
+            if let Some(Modal::Online(modal)) = &mut state.modal {
+                modal.custom_url.insert_char(ch);
+            }
+        }
+        let actions = state.confirm_online_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::OnlineLogin { entry: OnlineEntry::Custom(center), manual: false }]
+                if center == "https://example.org/api"
+        ));
+
+        state.online_logout();
+        state.apply_online_snapshot(OnlineSnapshot {
+            center: "https://aitapp.cn/api".to_owned(),
+            name: "User".to_owned(),
+            phase: OnlinePhase::Online,
+            ..Default::default()
+        });
+        assert!(state.online_active);
+        assert_eq!(state.online.name, "User");
+        state.apply_online_snapshot(OnlineSnapshot::default());
+        assert!(!state.online_active);
+    }
+
+    #[test]
     fn new_agent_defaults_to_last_selected_agent_and_keeps_selection_after_lists_load() {
         let mut state = AppState::new("ws://test/v1/ws".to_owned());
         state.on_rpc_result(
@@ -2662,63 +2726,6 @@ mod tests {
         );
     }
 
-
-    #[test]
-    fn online_modal_selects_entry_and_handles_custom_url() {
-        let mut state = AppState::new("ws://test/v1/ws".to_owned());
-        state.open_online_modal();
-        assert!(matches!(state.modal, Some(Modal::Online(_))));
-        state.move_online_choice(2);
-        let actions = state.confirm_online_modal();
-        assert!(matches!(
-            actions.as_slice(),
-            [Action::OnlineLogin {
-                entry: OnlineEntry::Global,
-                manual: false
-            }]
-        ));
-        assert!(state.online_active);
-        assert_eq!(state.online.phase, OnlinePhase::SigningIn);
-        let actions = state.online_logout();
-        assert!(matches!(actions.as_slice(), [Action::OnlineLogout]));
-        assert!(!state.online_active);
-
-        state.open_online_modal();
-        if let Some(Modal::Online(modal)) = &mut state.modal {
-            modal.choice = 3;
-            modal.editing_custom = false;
-            modal.custom_url = Composer::default();
-            modal.error = None;
-        }
-        assert!(state.confirm_online_modal().is_empty());
-        assert!(matches!(
-            &state.modal,
-            Some(Modal::Online(modal)) if modal.editing_custom
-        ));
-        for ch in "https://example.org/api".chars() {
-            if let Some(Modal::Online(modal)) = &mut state.modal {
-                modal.custom_url.insert_char(ch);
-            }
-        }
-        let actions = state.confirm_online_modal();
-        assert!(matches!(
-            actions.as_slice(),
-            [Action::OnlineLogin { entry: OnlineEntry::Custom(center), manual: false }]
-                if center == "https://example.org/api"
-        ));
-
-        state.online_logout();
-        state.apply_online_snapshot(OnlineSnapshot {
-            center: "https://aitapp.cn/api".to_owned(),
-            name: "User".to_owned(),
-            phase: OnlinePhase::Online,
-            ..Default::default()
-        });
-        assert!(state.online_active);
-        assert_eq!(state.online.name, "User");
-        state.apply_online_snapshot(OnlineSnapshot::default());
-        assert!(!state.online_active);
-    }
     #[test]
     fn move_current_tab_reorders_tabs_and_keeps_explicit_order() {
         let mut state = AppState::new("ws://test/v1/ws".to_owned());
@@ -2912,6 +2919,7 @@ mod tests {
             Some(Modal::Online(modal)) if modal.editing_custom && modal.choice == 3
         ));
     }
+
     #[test]
     fn online_manual_mode_pastes_callback_and_copies_url() {
         let mut state = AppState::new("ws://test/v1/ws".to_owned());
