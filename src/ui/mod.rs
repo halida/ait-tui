@@ -28,21 +28,15 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         return;
     }
 
-    // Logged-in online service gets its own row at the very top; signed-out
-    // states (including mid sign-in) show no row and keep the compressed header.
-    let online_height = if online_header_visible(state) { 1 } else { 0 };
-    let [online_area, header_area, body_area, status_area] = Layout::vertical([
-        Constraint::Length(online_height),
+    // One compact top row: title, connection, optional online-service hint,
+    // counts and pending badge. The daemon WebSocket URL is no longer shown.
+    let [header_area, body_area, status_area] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(4),
         Constraint::Length(1),
     ])
     .areas(area);
 
-    if online_height > 0 {
-        state.layout.online_header = Some(online_area);
-        render_online_header(frame, online_area, state);
-    }
     state.layout.pending_badge = render_header(frame, header_area, state);
 
     let (sidebar_area, right_area) = if state.sidebar_visible {
@@ -121,82 +115,132 @@ fn online_header_visible(state: &AppState) -> bool {
         )
 }
 
-fn render_online_header(frame: &mut Frame, area: Rect, state: &AppState) {
+/// Compact online-service hint for the single header row:
+/// `● 在线 <name> · 主机 N`; the status word is omitted while online (the
+/// colored dot carries it) and only shown while connecting/retrying.
+fn online_service_spans(state: &AppState) -> Option<(Vec<Span<'static>>, usize)> {
+    if !online_header_visible(state) {
+        return None;
+    }
     let snapshot = &state.online;
-    let (status_text, status_color) = match &snapshot.phase {
-        OnlinePhase::Online => ("Connected", Color::Green),
-        OnlinePhase::Connecting => ("Connecting", Color::Blue),
-        OnlinePhase::Retrying(_) => ("Retrying", Color::Yellow),
-        _ => return,
+    let (status_text, status_color): (Option<&str>, Color) = match &snapshot.phase {
+        OnlinePhase::Online => (None, Color::Green),
+        OnlinePhase::Connecting => (Some("Connecting"), Color::Blue),
+        OnlinePhase::Retrying(_) => (Some("Retrying"), Color::Yellow),
+        _ => return None,
     };
     let name = if snapshot.name.trim().is_empty() {
         "Ait account".to_owned()
     } else {
-        fit_text(&snapshot.name, 30)
+        fit_text(snapshot.name.trim(), 16)
     };
-    let sep = Span::styled(" │ ", Style::default().fg(Color::DarkGray));
+    let dot = || Span::styled(" · ", Style::default().fg(Color::DarkGray));
     let mut spans = vec![
         Span::styled(
-            " ● ",
+            "● ",
             Style::default()
                 .fg(status_color)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!("在线服务 {name}"),
+            format!("在线 {name}"),
             Style::default()
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
         ),
-        sep.clone(),
-        Span::styled(
-            status_text,
+    ];
+    if let Some(status_text) = status_text {
+        spans.push(dot());
+        spans.push(Span::styled(
+            status_text.to_owned(),
             Style::default()
                 .fg(status_color)
                 .add_modifier(Modifier::BOLD),
-        ),
-        sep.clone(),
-        Span::styled(
-            format!("主机 {}", snapshot.hosts.len()),
-            Style::default().fg(Color::Gray),
-        ),
-    ];
-    if !snapshot.center.trim().is_empty() {
-        spans.push(sep);
-        spans.push(Span::styled(
-            snapshot.center.clone(),
-            Style::default().fg(Color::Gray),
         ));
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    spans.push(dot());
+    spans.push(Span::styled(
+        format!("主机 {}", snapshot.hosts.len()),
+        Style::default().fg(Color::Gray),
+    ));
+    let width = spans
+        .iter()
+        .map(|span| display_width(&span.content))
+        .sum::<usize>();
+    Some((spans, width))
 }
 
-fn render_header(frame: &mut Frame, area: Rect, state: &mut AppState) -> Option<Rect> {
-    let (status_text, status_color) = match &state.connection {
-        ConnectionStatus::Connected { .. } => (state.connection.short_label(), Color::Green),
-        ConnectionStatus::Connecting => (state.connection.short_label(), Color::Yellow),
-        ConnectionStatus::Disconnected { .. } => (state.connection.short_label(), Color::Red),
-    };
-    let version = match &state.connection {
-        ConnectionStatus::Connected { version } => format!(" v{version}"),
-        _ => String::new(),
-    };
-    if area.width == 0 || area.height == 0 {
-        return None;
-    }
-
+/// Build the shared left part of the top row starting at `start_x`: title,
+/// connection status, and the optional compressed online-service hint.
+/// Returns the spans plus clickable rects for the status and online segments.
+fn header_left_spans(
+    state: &AppState,
+    status_formatted: &str,
+    status_color: Color,
+    start_x: u16,
+    y: u16,
+    max_x: u16,
+) -> (Vec<Span<'static>>, Option<Rect>, Option<Rect>) {
+    let sep = || Span::styled(" │ ", Style::default().fg(Color::DarkGray));
     let title_color = if state.connection.is_connected() {
         Color::Cyan
     } else {
         Color::DarkGray
     };
-    let title = Span::styled(
-        " Ait TUI ",
+    let mut spans = vec![
+        Span::styled(
+            " Ait TUI ",
+            Style::default()
+                .fg(title_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+        sep(),
+    ];
+    let mut x = start_x as usize + display_width(" Ait TUI ") + display_width(" │ ");
+    let max_x = max_x as usize;
+
+    let status_width = display_width(status_formatted);
+    let header_status = (x < max_x).then(|| {
+        Rect::new(
+            x as u16,
+            y,
+            status_width.min(max_x - x) as u16,
+            1,
+        )
+    });
+    spans.push(Span::styled(
+        status_formatted.to_owned(),
         Style::default()
-            .fg(title_color)
+            .fg(status_color)
             .add_modifier(Modifier::BOLD),
-    );
-    let sep = Span::styled(" │ ", Style::default().fg(Color::DarkGray));
+    ));
+    x += status_width;
+
+    let mut online_header = None;
+    if let Some((online_spans, online_width)) = online_service_spans(state) {
+        spans.push(sep());
+        x += display_width(" │ ");
+        let visible = online_width.min(max_x.saturating_sub(x));
+        if visible > 0 {
+            online_header = Some(Rect::new(x as u16, y, visible as u16, 1));
+        }
+        spans.extend(online_spans);
+    }
+    (spans, header_status, online_header)
+}
+
+fn render_header(frame: &mut Frame, area: Rect, state: &mut AppState) -> Option<Rect> {
+    // Connected is the normal state, so it shows only the daemon version;
+    // the transitional/error states keep their words.
+    let (status_label, status_color) = match &state.connection {
+        ConnectionStatus::Connected { version } => (format!("v{version}"), Color::Green),
+        ConnectionStatus::Connecting => (state.connection.short_label(), Color::Yellow),
+        ConnectionStatus::Disconnected { .. } => (state.connection.short_label(), Color::Red),
+    };
+    if area.width == 0 || area.height == 0 {
+        return None;
+    }
+
     let pending = state.total_pending_permissions();
     let badge_style = if pending > 0 {
         Style::default()
@@ -215,45 +259,26 @@ fn render_header(frame: &mut Frame, area: Rect, state: &mut AppState) -> Option<
         let right_width = (badge_text.chars().count() as u16 + 1).min(area.width / 2);
         let [left_area, right_area] =
             Layout::horizontal([Constraint::Min(20), Constraint::Length(right_width)]).areas(area);
-        let status_formatted = format!("[{status_text}{version}]");
-        // Record the status segment rect so clicking `[Connected …]` can open
-        // the online service modal. Prefix = title + sep + url + sep.
-        let status_x = left_area.x
-            + (display_width(" Ait TUI ")
-                + display_width(" │ ")
-                + display_width(&state.url)
-                + display_width(" │ ")) as u16;
-        if status_x < left_area.x + left_area.width {
-            state.layout.header_status = Some(Rect::new(
-                status_x,
-                left_area.y,
-                (display_width(&status_formatted) as u16)
-                    .min(left_area.x + left_area.width - status_x),
-                1,
-            ));
-        }
-        let left = Line::from(vec![
-            title,
-            sep.clone(),
-            Span::styled(state.url.clone(), Style::default().fg(Color::Gray)),
-            sep,
-            Span::styled(
-                status_formatted,
-                Style::default()
-                    .fg(status_color)
-                    .add_modifier(Modifier::BOLD),
+        let status_formatted = format!("[{status_label}]");
+        let (mut spans, header_status, online_header) = header_left_spans(
+            state,
+            &status_formatted,
+            status_color,
+            left_area.x,
+            left_area.y,
+            left_area.x + left_area.width,
+        );
+        state.layout.header_status = header_status;
+        state.layout.online_header = online_header;
+        spans.push(Span::styled(
+            format!(
+                " │ Agents: {}  Workspaces: {}",
+                state.agents.len(),
+                state.workspaces.len()
             ),
-            Span::raw(" │ "),
-            Span::styled(
-                format!(
-                    "Agents: {}  Workspaces: {}",
-                    state.agents.len(),
-                    state.workspaces.len()
-                ),
-                Style::default().fg(Color::White),
-            ),
-        ]);
-        frame.render_widget(Paragraph::new(left), left_area);
+            Style::default().fg(Color::White),
+        ));
+        frame.render_widget(Paragraph::new(Line::from(spans)), left_area);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(badge_text, badge_style)))
                 .alignment(ratatui::layout::Alignment::Right),
@@ -261,35 +286,25 @@ fn render_header(frame: &mut Frame, area: Rect, state: &mut AppState) -> Option<
         );
         Some(right_area)
     } else {
-        let status_formatted = format!("[{status_text}]");
-        let status_x = area.x
-            + (display_width(" Ait TUI ")
-                + display_width(" ")
-                + display_width(&state.url)
-                + display_width(" ")) as u16;
-        if status_x < area.x + area.width {
-            state.layout.header_status = Some(Rect::new(
-                status_x,
-                area.y,
-                (display_width(&status_formatted) as u16).min(area.x + area.width - status_x),
-                1,
-            ));
-        }
-        let line = Line::from(vec![
-            title,
-            Span::raw(" "),
-            Span::styled(state.url.clone(), Style::default().fg(Color::Gray)),
-            Span::raw(" "),
-            Span::styled(
-                status_formatted,
-                Style::default().fg(status_color),
-            ),
-            Span::raw(" "),
-            Span::styled(format!("Agents:{}", state.agents.len()), Style::default()),
-            Span::raw(" "),
-            Span::styled(format!("!{pending}"), badge_style),
-        ]);
-        frame.render_widget(Paragraph::new(line), area);
+        let status_formatted = format!("[{status_label}]");
+        let (mut spans, header_status, online_header) = header_left_spans(
+            state,
+            &status_formatted,
+            status_color,
+            area.x,
+            area.y,
+            area.x + area.width,
+        );
+        state.layout.header_status = header_status;
+        state.layout.online_header = online_header;
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(
+            format!("Agents:{}", state.agents.len()),
+            Style::default(),
+        ));
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(format!("!{pending}"), badge_style));
+        frame.render_widget(Paragraph::new(Line::from(spans)), area);
         None
     }
 }
@@ -846,19 +861,34 @@ mod tests {
         fn squash(text: &str) -> String {
             text.chars().filter(|ch| !ch.is_whitespace()).collect()
         }
-        let squashed = |lines: &[String]| squash(&lines.join("\n"));
-
-        // Signed out: no online row, the compressed header is the first line.
+        // Signed out: single header row, no online hint, no daemon WS URL,
+        // and the normal Connected state shows only the version.
         let mut state = sample_state();
         let lines = first_lines(&mut state);
         assert!(lines[0].contains("Ait TUI"), "first line: {}", lines[0]);
         assert!(
-            !squashed(&lines[..1]).contains("在线服务"),
+            lines[0].contains("v0.3.21"),
+            "version should be shown: {}",
+            lines[0]
+        );
+        let top_squashed = squash(&lines[0]);
+        assert!(
+            !top_squashed.contains("Connected"),
+            "local Connected word should be omitted: {}",
+            lines[0]
+        );
+        assert!(
+            !top_squashed.contains("在线"),
             "first line: {}",
             lines[0]
         );
+        assert!(
+            !top_squashed.contains("ws://127.0.0.1:7316/v1/ws"),
+            "ws url must not be shown: {}",
+            lines[0]
+        );
 
-        // Mid sign-in (browser callback still pending): still no row.
+        // Mid sign-in (browser callback still pending): still no online hint.
         state.online_active = true;
         state.online = OnlineSnapshot {
             phase: crate::online::Phase::SigningIn,
@@ -867,7 +897,8 @@ mod tests {
         let lines = first_lines(&mut state);
         assert!(lines[0].contains("Ait TUI"), "first line: {}", lines[0]);
 
-        // Signed in and connected: online row on top, header below it.
+        // Signed in and connected: the online hint is compressed into the
+        // same single top row (no extra row, no service URL).
         state.online = OnlineSnapshot {
             phase: crate::online::Phase::Online,
             name: "Li Hua".to_owned(),
@@ -877,15 +908,29 @@ mod tests {
         };
         let lines = first_lines(&mut state);
         let top = squash(&lines[0]);
+        assert!(top.contains("AitTUI"), "top line: {}", lines[0]);
         assert!(
-            top.contains("在线服务"),
-            "top line should show online service: {}",
+            top.contains("在线LiHua"),
+            "online hint should be compressed to 在线 <name>: {}",
             lines[0]
         );
-        assert!(top.contains("LiHua"), "top line: {}", lines[0]);
-        assert!(top.contains("Connected"), "top line: {}", lines[0]);
+        assert!(
+            !top.contains("在线服务"),
+            "在线服务 should be shortened to 在线: {}",
+            lines[0]
+        );
+        assert!(
+            !top.contains("Connected"),
+            "Connected word should be omitted: {}",
+            lines[0]
+        );
         assert!(top.contains("主机2"), "top line: {}", lines[0]);
-        assert!(lines[1].contains("Ait TUI"), "second line: {}", lines[1]);
+        assert!(
+            !top.contains("https://aitapp.cn"),
+            "service url must not be shown: {}",
+            lines[0]
+        );
+        assert!(lines[1].contains("┌"), "second line is body: {}", lines[1]);
     }
 
     #[test]
@@ -966,7 +1011,7 @@ mod tests {
 
         use crate::online::{Host, Snapshot as OnlineSnapshot};
 
-        // Signed out: clicking `[Connected v…]` still opens the modal
+        // Signed out: clicking `[v…]`/connection status still opens the modal
         // (which then shows the sign-in entry choices).
         let mut state = sample_state();
         render(&mut state, 120, 36);
