@@ -6,6 +6,8 @@ Ait 的终端客户端（Rust TUI）。通过 WebSocket JSON-RPC 连接本机或
 
 > 点击截图可进入[在线交互演示](https://blog.linjunhalida.com/ait-tui/)；截图与演示均使用虚构数据，不代表任何真实账号或会话内容。可使用 `python3 scripts/record_demo.py` 一键重录演示。
 
+**在线示例**：https://blog.linjunhalida.com/ait-tui/ ｜ **Ait 项目**：https://github.com/ait-app/ait
+
 ## 快速开始
 
 前置条件：Rust 工具链（edition 2024，需要 `rustc` 1.85 及以上），以及一个正在运行的 Ait daemon（`aitd`）。
