@@ -35,6 +35,7 @@
 | 2026-12-19 | 交互 | 「ctl 加 return 可以暂存命令（类似ait的功能），实现它。」 | 已实现，工作区未提交；Insert 模式 `Ctrl+Enter` 在 Agent 运行中发送 `activeTurnBehavior: "queue"` 排队到下一轮并提示 `Message queued`，空闲时等同发送；帮助面板、`doc/keybindings.md` 与 README 同步更新 |
 | 2026-12-19 | 文档 | 「readme里面快速开始放到前面，没人愿意看那么多东西。clone 然后 cargo run. 再写安装到系统的方法。」 | 已完成，工作区未提交；README 顺序调整为「简介/截图 → 快速开始（clone + cargo run）→ 安装到系统 → 功能 → 连接与配置 → 使用」 |
 | 2026-12-19 | 交互/提示 | 「ctrl- enter need hint」 | 已实现，工作区未提交；Insert 模式 Composer 标题与底部状态栏均显示 `Ctrl+Enter 暂存` 提示，帮助面板同步展示 |
+| 2026-12-19 | 安全/文档 | 「检查一下ait-tui是否有什么安全隐患。」「安全问题记录到文档中。」 | 已完成，工作区未提交；审查结论与 2 高 / 1 中 / 3 低风险清单记录在 [`security.md`](security.md)，问题均待修复；`doc/README.md` 已加索引 |
 
 ## 维护约定
 
