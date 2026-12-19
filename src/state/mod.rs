@@ -224,6 +224,9 @@ pub struct SidebarWorkspaceItem {
     pub workspace_id: String,
     pub title: String,
     pub subtitle: Option<String>,
+    /// Host name shown dim at the end of the row (empty in Host grouping,
+    /// where the group header already names the host).
+    pub host_label: String,
     pub bucket: StatusBucket,
     pub agent_count: usize,
     pub pending_count: usize,
@@ -1477,6 +1480,7 @@ impl AppState {
             project_key: String,
             project_label: String,
             host_id: String,
+            host_label: String,
             bucket: StatusBucket,
             pinned_at: Option<String>,
             latest_ts: String,
@@ -1497,6 +1501,7 @@ impl AppState {
                 project_key: ws.project_key(),
                 project_label: ws.project_label().to_owned(),
                 host_id: effective_host_id(&ws.host_id).to_owned(),
+                host_label: self.host_label(&ws.host_id),
                 bucket,
                 pinned_at: ws.pinned_at.clone(),
                 latest_ts,
@@ -1517,6 +1522,7 @@ impl AppState {
                 project_key: "__other__".to_owned(),
                 project_label: "Other".to_owned(),
                 host_id: LOCAL_HOST_ID.to_owned(),
+                host_label: self.host_label(LOCAL_HOST_ID),
                 bucket,
                 pinned_at: None,
                 latest_ts,
@@ -1525,17 +1531,24 @@ impl AppState {
             });
         }
 
-        let to_item = |entry: &WsEntry<'_>, show_project: bool| SidebarWorkspaceItem {
-            workspace_id: entry.id.clone(),
-            title: entry.title.clone(),
-            subtitle: if show_project && entry.workspace.is_some() {
-                Some(entry.project_label.clone())
-            } else {
-                None
-            },
-            bucket: entry.bucket,
-            agent_count: entry.agent_count,
-            pending_count: entry.pending_count,
+        let to_item = |entry: &WsEntry<'_>, show_project: bool, show_host: bool| {
+            SidebarWorkspaceItem {
+                workspace_id: entry.id.clone(),
+                title: entry.title.clone(),
+                subtitle: if show_project && entry.workspace.is_some() {
+                    Some(entry.project_label.clone())
+                } else {
+                    None
+                },
+                host_label: if show_host {
+                    entry.host_label.clone()
+                } else {
+                    String::new()
+                },
+                bucket: entry.bucket,
+                agent_count: entry.agent_count,
+                pending_count: entry.pending_count,
+            }
         };
 
         let mut groups = Vec::new();
@@ -1562,7 +1575,7 @@ impl AppState {
                 pinned: true,
                 items: pinned_indices
                     .iter()
-                    .map(|&i| to_item(&all_entries[i], true))
+                    .map(|&i| to_item(&all_entries[i], true, true))
                     .collect(),
             });
         }
@@ -1600,7 +1613,7 @@ impl AppState {
                         pinned: false,
                         items: indices
                             .into_iter()
-                            .map(|i| to_item(&all_entries[i], true))
+                            .map(|i| to_item(&all_entries[i], true, true))
                             .collect(),
                     });
                 }
@@ -1655,7 +1668,7 @@ impl AppState {
                         items: bucket
                             .indices
                             .into_iter()
-                            .map(|i| to_item(&all_entries[i], false))
+                            .map(|i| to_item(&all_entries[i], false, true))
                             .collect(),
                     });
                 }
@@ -1710,7 +1723,7 @@ impl AppState {
                         pinned: false,
                         items: indices
                             .into_iter()
-                            .map(|i| to_item(&all_entries[i], true))
+                            .map(|i| to_item(&all_entries[i], true, false))
                             .collect(),
                     });
                 }
@@ -4272,12 +4285,25 @@ mod tests {
             .expect("remote workspace");
         assert_eq!(remote.host_id, "node-1");
 
+        // Status grouping tags each row with its host name for the sidebar.
+        state.sidebar_group_mode = SidebarGroupMode::Status;
+        let status_groups = state.sidebar_groups();
+        let status_rows: Vec<(String, String)> = status_groups
+            .iter()
+            .flat_map(|group| group.items.iter())
+            .map(|item| (item.workspace_id.clone(), item.host_label.clone()))
+            .collect();
+        assert!(status_rows.contains(&("wks-local".to_owned(), "Local".to_owned())));
+        assert!(status_rows.contains(&("wks-remote".to_owned(), "t14".to_owned())));
+
         state.sidebar_group_mode = SidebarGroupMode::Host;
         let groups = state.sidebar_groups();
         let labels: Vec<&str> = groups.iter().map(|group| group.label.as_str()).collect();
         assert_eq!(labels, ["Local", "t14"]);
         assert_eq!(groups[0].items[0].workspace_id, "wks-local");
         assert_eq!(groups[1].items[0].workspace_id, "wks-remote");
+        // Host grouping's header already names the host; rows stay clean.
+        assert!(groups[1].items[0].host_label.is_empty());
         assert_eq!(SidebarGroupMode::Project.toggle(), SidebarGroupMode::Host);
         assert_eq!(SidebarGroupMode::Host.toggle(), SidebarGroupMode::Status);
     }

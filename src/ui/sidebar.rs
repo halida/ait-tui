@@ -220,7 +220,22 @@ fn workspace_line(item: &SidebarWorkspaceItem, width: usize, selected: bool) -> 
     } else {
         Style::default().fg(color)
     };
-    Line::from(Span::styled(fitted, style))
+    let mut spans = vec![Span::styled(fitted.clone(), style)];
+    if !item.host_label.trim().is_empty() {
+        let used: usize = fitted.chars().map(char_width).sum();
+        let remaining = width.saturating_sub(used);
+        if remaining > 0 {
+            let suffix = fit_text(&format!(" · {}", item.host_label.trim()), remaining);
+            if suffix != "…" {
+                // Host name is secondary context: dim on unselected rows,
+                // light gray on the selected row so it stays legible on the
+                // highlight background.
+                let host_color = if selected { Color::Gray } else { Color::DarkGray };
+                spans.push(Span::styled(suffix, Style::default().fg(host_color)));
+            }
+        }
+    }
+    Line::from(spans)
 }
 
 #[cfg(test)]
@@ -233,6 +248,36 @@ mod tests {
         let width: usize = fitted.chars().map(char_width).sum();
         assert!(width <= 7);
         assert!(fitted.ends_with('…'));
+    }
+
+    #[test]
+    fn workspace_line_appends_dim_host_label() {
+        let item = SidebarWorkspaceItem {
+            workspace_id: "wks_1".to_owned(),
+            title: "ait".to_owned(),
+            subtitle: Some("repo".to_owned()),
+            host_label: "t14".to_owned(),
+            bucket: StatusBucket::Done,
+            agent_count: 1,
+            pending_count: 0,
+        };
+        let line = workspace_line(&item, 40, false);
+        let text: String = line.spans.iter().map(|span| span.content.as_ref()).collect();
+        assert!(text.ends_with(" · t14"), "text: {text}");
+        let host_span = line.spans.last().expect("host span");
+        assert_eq!(host_span.style.fg, Some(Color::DarkGray));
+        // Selected row keeps the host readable on the highlight background.
+        let selected = workspace_line(&item, 40, true);
+        assert_eq!(
+            selected.spans.last().unwrap().style.fg,
+            Some(Color::Gray)
+        );
+        // Narrow width drops the host suffix instead of overflowing.
+        let narrow = workspace_line(&item, 10, false);
+        let narrow_text: String = narrow.spans.iter().map(|s| s.content.as_ref()).collect();
+        let width: usize = narrow_text.chars().map(char_width).sum();
+        assert!(width <= 10, "width {width}: {narrow_text}");
+        assert!(!narrow_text.contains("t14"), "host dropped: {narrow_text}");
     }
 
     #[test]
