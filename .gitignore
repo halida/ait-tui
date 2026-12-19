@@ -1,4 +1,5 @@
 /target
+TASK.md
 **/*.rs.bk
 *.log
 .DS_Store
