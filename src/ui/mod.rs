@@ -971,6 +971,46 @@ mod tests {
     }
 
     #[test]
+    fn role_headers_are_prominent_and_completed_agent_shows_last_prompt() {
+        fn render_frame(state: &mut AppState) -> (String, ratatui::buffer::Buffer) {
+            let backend = TestBackend::new(120, 36);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, state)).unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            let mut out = String::new();
+            for y in 0..36 {
+                for x in 0..120 {
+                    out.push_str(buffer[(x, y)].symbol());
+                }
+            }
+            let squashed = out.chars().filter(|ch| !ch.is_whitespace()).collect();
+            (squashed, buffer)
+        }
+
+        let mut state = sample_state();
+        state.selected_agent = Some("agent-1".to_owned());
+        let (text, buffer) = render_frame(&mut state);
+        assert!(buffer.content().iter().any(|cell| {
+            cell.symbol() == "Y"
+                && cell.bg == Color::Cyan
+                && cell.fg == Color::Black
+                && cell.modifier.contains(Modifier::BOLD)
+        }));
+        assert!(buffer.content().iter().any(|cell| {
+            cell.symbol() == "A"
+                && cell.bg == Color::Green
+                && cell.fg == Color::Black
+                && cell.modifier.contains(Modifier::BOLD)
+        }));
+        assert!(!text.contains("You:请帮我检查登录超时问题"));
+
+        // 当前 Agent 完成（不再 running）后，底部边框保留最近一次用户输入。
+        state.agents[0].status = "idle".to_owned();
+        let (text, _) = render_frame(&mut state);
+        assert!(text.contains("You:请帮我检查登录超时问题"));
+    }
+
+    #[test]
     fn mouse_clicks_navigate_sidebar_timeline_composer_permissions_and_modals() {
         use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 

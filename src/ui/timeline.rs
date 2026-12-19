@@ -7,6 +7,7 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::client::protocol::{AgentSnapshot, TimelineEntry};
 use crate::state::TimelineView;
+use crate::ui::sidebar::fit_text;
 use crate::state::timeline::{
     Timeline, item_role_label, item_text, item_type, tool_detail_lines, tool_summary,
     truncate_chars,
@@ -61,6 +62,46 @@ fn wrap_limited(text: &str, width: usize, max_lines: usize) -> Vec<String> {
     lines
 }
 
+fn role_header_line(
+    selection_marker: &str,
+    role: &str,
+    color: Color,
+    width: usize,
+) -> Line<'static> {
+    let mut spans = Vec::new();
+    spans.push(Span::styled(
+        selection_marker.to_owned(),
+        Style::default().fg(color).add_modifier(Modifier::BOLD),
+    ));
+    let label = format!(" {role} ");
+    let label_width: usize = label.chars().map(char_width).sum();
+    spans.push(Span::styled(
+        label,
+        Style::default()
+            .bg(color)
+            .fg(Color::Black)
+            .add_modifier(Modifier::BOLD),
+    ));
+    let rule = width.saturating_sub(1 + label_width);
+    if rule > 0 {
+        spans.push(Span::styled(
+            "─".repeat(rule),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ));
+    }
+    Line::from(spans)
+}
+
+fn latest_user_prompt(entries: &[TimelineEntry]) -> Option<String> {
+    entries
+        .iter()
+        .rev()
+        .find(|entry| item_type(&entry.item) == "user_message")
+        .map(|entry| item_text(&entry.item))
+        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|text| !text.is_empty())
+}
+
 pub fn render_timeline(
     frame: &mut Frame,
     area: Rect,
@@ -78,6 +119,7 @@ pub fn render_timeline(
         ),
         None => " Agent: (none) ".to_owned(),
     };
+    let entries: &[TimelineEntry] = timeline.map(|t| t.entries.as_slice()).unwrap_or(&[]);
     let border_style = if focused {
         Style::default().fg(Color::Cyan)
     } else {
@@ -98,6 +140,19 @@ pub fn render_timeline(
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
         )));
+    } else if agent.is_some_and(|agent| !matches!(agent.status.as_str(), "initializing"))
+        && let Some(prompt) = latest_user_prompt(entries)
+    {
+        let text = fit_text(
+            &format!(" You: {prompt} "),
+            area.width.saturating_sub(2) as usize,
+        );
+        block = block.title_bottom(Line::from(Span::styled(
+            text,
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )));
     }
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -109,7 +164,6 @@ pub fn render_timeline(
 
     let width = inner.width as usize;
     let height = inner.height as usize;
-    let entries: &[TimelineEntry] = timeline.map(|t| t.entries.as_slice()).unwrap_or(&[]);
     if entries.is_empty() {
         view.height = height;
         view.total_lines = 1;
@@ -147,6 +201,22 @@ pub fn render_timeline(
         };
 
         match kind {
+            "user_message" | "assistant_message" => {
+                lines.push(role_header_line(marker, role, role_color, width));
+                let text = item_text(&entry.item);
+                if !text.trim().is_empty() {
+                    let bar = if kind == "user_message" { "┃" } else { "│" };
+                    let bar_style =
+                        Style::default().fg(role_color).add_modifier(Modifier::BOLD);
+                    let wrapped = wrap_limited(&text, width.saturating_sub(2).max(1), 300);
+                    for line in wrapped {
+                        lines.push(Line::from(vec![
+                            Span::styled(format!("{bar} "), bar_style),
+                            Span::styled(line, Style::default().fg(Color::White)),
+                        ]));
+                    }
+                }
+            }
             "tool_call" => {
                 let marker = if expanded { "▾" } else { "▸" };
                 let summary = tool_summary(&entry.item);
