@@ -731,6 +731,71 @@ mod tests {
         render(&mut state, 16, 6);
     }
 
+    fn render_help_text(width: u16, height: u16) -> String {
+        let mut state = sample_state();
+        state.modal = Some(Modal::Help);
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let mut out = String::new();
+        for y in 0..height {
+            for x in 0..width {
+                out.push_str(buffer[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    fn help_modal_groups_by_ui_region_and_fits_80x24() {
+        // Buffer 中宽字符占两个 cell，提取文本时按非空白字符比对。
+        fn squash(text: &str) -> String {
+            text.chars().filter(|ch| !ch.is_whitespace()).collect()
+        }
+        let text = render_help_text(80, 24);
+        let flat = squash(&text);
+        for heading in [
+            "顶部 Tab 栏",
+            "左侧 Sidebar",
+            "主区 Timeline",
+            "权限审批条",
+            "底部 Composer",
+            "全局",
+            "Picker",
+            "新建 Agent",
+        ] {
+            assert!(
+                flat.contains(&squash(heading)),
+                "help missing heading {heading}:\n{text}"
+            );
+        }
+        for entry in [
+            "H / L",
+            "1-9",
+            "Ctrl+W",
+            "PgUp / PgDn",
+            "Shift+Enter",
+            "Ctrl+S",
+            "Tab / Shift+Tab",
+            "y / d",
+        ] {
+            assert!(
+                flat.contains(&squash(entry)),
+                "help missing entry {entry}:\n{text}"
+            );
+        }
+        assert!(
+            flat.contains(&squash("Esc / ? / q / Enter 关闭")),
+            "missing close hint:\n{text}"
+        );
+        // Narrow and wide terminals render without panic.
+        render_help_text(40, 12);
+        render_help_text(120, 36);
+        render_help_text(16, 6);
+    }
+
     #[test]
     fn mouse_clicks_navigate_sidebar_timeline_composer_permissions_and_modals() {
         use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};

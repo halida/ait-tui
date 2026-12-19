@@ -9,7 +9,7 @@
 3. **模式显式互斥**：Normal 导航、Insert 输入、Modal 弹窗三层不混用。Modal 是 `Option<Modal>` 叠加在 `InputMode` 之上，不修改 `mode`，关闭后回到原模式。
 4. **全局键先行**：`Ctrl+Q/B/C/W` 在任何模式最前面判断，不受焦点与弹窗遮挡（`Ctrl+W` 例外，见下）。
 5. **Esc 永远可退**：Insert → Normal，Modal → 关闭弹窗。
-6. **帮助与实现同源**：`?` 帮助面板（`src/ui/modal.rs` 的 `render_help`）与本文第 3 节按键表必须同步更新。
+6. **帮助与实现同源**：`?` 帮助面板（`src/ui/modal.rs` 的 `render_help`）与本文第 3 节按键表必须同步更新。帮助面板按界面区域分组、顺序对应界面从上到下（顶部 Tab 栏 → 左侧 Sidebar → 主区 Timeline → 权限审批条 → 底部 Composer → 全局 → 弹窗），宽屏双栏、窄屏退化为单栏。
 
 ## 2. 状态与优先级链
 
@@ -142,7 +142,7 @@
 6. **文本输入只走 Composer**：所有输入框统一调用 `Composer::apply_edit_key`，不要另写编辑逻辑；输入态 `Esc` 必须能退回 Normal。
 7. **Modal 必须能被 Esc 关闭**，Help 额外接受 `?`/`q`/`Enter`；点击弹窗外也关闭。
 8. **状态提示要可读**：条件不满足（未选中 Agent、无可用模型、无模式、无待审批、无工具调用可折叠）时设置 `status_message`，不要静默吞掉或 panic。
-9. **一次改齐四处**：按键分派（`src/ui/input.rs`）、帮助面板（`src/ui/modal.rs` 的 `render_help`）、本文第 3 节、相关单元测试（`src/ui/mod.rs`、`src/state/mod.rs` 的测试模块）。
+9. **一次改齐四处**：按键分派（`src/ui/input.rs`）、帮助面板（`src/ui/modal.rs` 的 `render_help`，归入对应界面区域分组而非模式分组）、本文第 3 节、相关单元测试（`src/ui/mod.rs`、`src/state/mod.rs` 的测试模块）。
 10. **Action 走通道**：任何需要 daemon 的按键只返回 `Action`（如 `Action::Request`、`Action::CancelAgent`、`Action::ArchiveAgent`），不直接调用客户端。
 
 ## 5. 源码对照

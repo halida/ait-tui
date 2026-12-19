@@ -142,70 +142,170 @@ fn render_picker(frame: &mut Frame, area: Rect, modal: &PickerModal) -> ModalLay
     layout
 }
 
+enum HelpRow {
+    /// 界面区域分组标题，按布局位置命名。
+    Section(&'static str),
+    /// 按键与其作用。
+    Entry(&'static str, &'static str),
+}
+
+const HELP_KEY_WIDTH: usize = 15;
+
+/// 左栏：界面主体从上到下（顶部 Tab 栏 → 左侧 Sidebar → 主区 Timeline → 权限审批条）。
+fn help_left_rows() -> Vec<HelpRow> {
+    vec![
+        HelpRow::Section("顶部 Tab 栏"),
+        HelpRow::Entry("H / L", "左右切换 Agent Tab"),
+        HelpRow::Entry("1-9", "直达第 N 个 Tab"),
+        HelpRow::Entry("n / Ctrl+W", "新建 / 关闭 Tab"),
+        HelpRow::Section("左侧 Sidebar"),
+        HelpRow::Entry("j / k", "移动选中（↑/↓）"),
+        HelpRow::Entry("Enter", "聚焦 Timeline"),
+        HelpRow::Entry("s / Ctrl+B", "切换分组 / 显隐侧栏"),
+        HelpRow::Section("主区 Timeline"),
+        HelpRow::Entry("j / k", "上下滚动（↑/↓）"),
+        HelpRow::Entry("PgUp / PgDn", "翻页"),
+        HelpRow::Entry("g / G", "顶部 / 底部"),
+        HelpRow::Entry("[ / ]", "选择上/下一条"),
+        HelpRow::Entry("Enter / Space", "折叠/展开工具调用"),
+        HelpRow::Entry("r / x", "刷新 / 取消运行中"),
+        HelpRow::Section("权限审批条（Timeline 下方）"),
+        HelpRow::Entry("y / d", "允许 / 拒绝"),
+        HelpRow::Entry("p", "跳到下一个待审批"),
+    ]
+}
+
+/// 右栏：底部 Composer、全局键与弹窗（对应界面底部/覆盖层）。
+fn help_right_rows() -> Vec<HelpRow> {
+    vec![
+        HelpRow::Section("底部 Composer（输入区）"),
+        HelpRow::Entry("i / a", "进入输入"),
+        HelpRow::Entry("m / t / M", "模型 / 思考 / 模式"),
+        HelpRow::Entry("Enter", "发送消息"),
+        HelpRow::Entry("Shift+Enter", "换行"),
+        HelpRow::Entry("Esc", "回到导航"),
+        HelpRow::Entry("Ctrl+A/E/U", "行首 / 行尾 / 清空"),
+        HelpRow::Section("全局（任意位置）"),
+        HelpRow::Entry("o", "打开在线服务（登录/账号）"),
+        HelpRow::Entry("Ctrl+Q / q", "退出"),
+        HelpRow::Entry("Ctrl+C", "取消运行中 / 退出"),
+        HelpRow::Entry("?", "打开/关闭帮助"),
+        HelpRow::Entry("Tab / Shift+Tab", "焦点 侧栏/主区"),
+        HelpRow::Section("弹窗：Picker（m/t/M，打字过滤）"),
+        HelpRow::Entry("↑/↓ Enter Esc", "选择 / 确认 / 关闭"),
+        HelpRow::Entry("Backspace", "删除过滤字符"),
+        HelpRow::Section("弹窗：新建 Agent（n）"),
+        HelpRow::Entry("↑/↓ Tab", "选择 / 切焦点"),
+        HelpRow::Entry("Enter", "下一步 / 换行"),
+        HelpRow::Entry("Ctrl+S", "创建（Ctrl+Enter）"),
+        HelpRow::Entry("Esc", "取消"),
+    ]
+}
+
+fn render_help_rows(rows: &[HelpRow]) -> Vec<Line<'static>> {
+    rows.iter()
+        .map(|row| match row {
+            HelpRow::Section(title) => Line::from(Span::styled(
+                format!("▍{title}"),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )),
+            HelpRow::Entry(key, desc) => {
+                let pad = HELP_KEY_WIDTH.saturating_sub(display_width(key)) + 1;
+                Line::from(vec![
+                    Span::styled(
+                        format!(" {key}{}", " ".repeat(pad)),
+                        Style::default()
+                            .fg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled((*desc).to_owned(), Style::default().fg(Color::White)),
+                ])
+            }
+        })
+        .collect()
+}
+
 fn render_help(frame: &mut Frame, area: Rect) -> ModalLayout {
-    let rect = centered_rect(area, 78, 24);
+    let left_rows = help_left_rows();
+    let right_rows = help_right_rows();
+    let content_rows = left_rows.len().max(right_rows.len());
+    let rect = help_rect(area, content_rows);
     frame.render_widget(Clear, rect);
     let block = Block::bordered()
         .title(Span::styled(
-            " Help — 快捷键 ",
+            " Help — 快捷键（按界面位置分组） ",
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         ))
+        .title_bottom(
+            Line::from(Span::styled(
+                " Esc / ? / q / Enter 关闭 ",
+                Style::default().fg(Color::DarkGray),
+            ))
+            .right_aligned(),
+        )
         .border_style(Style::default().fg(Color::Cyan));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
-    let lines = vec![
-        "全局",
-        "  Ctrl+Q / q        退出",
-        "  Ctrl+C            取消运行中的 Agent（无运行中 Agent 时退出）",
-        "  Ctrl+B            折叠/展开侧边栏",
-        "  Ctrl+W            关闭当前 Agent Tab（归档）",
-        "  ?                 打开/关闭帮助",
-        "Normal 模式（导航）",
-        "  Tab / Shift+Tab   在 Sidebar 与 Timeline 间切焦点",
-        "  j/k ↑/↓           侧边栏切换 Workspace / Timeline 滚动",
-        "  H / L 或 1-9      在当前 Workspace 的 Agent Tabs 间切换",
-        "  PgUp/PgDn g/G     Timeline 翻页 / 顶 / 底（自动跟随）",
-        "  [ / ]             选择 Timeline 条目",
-        "  Enter / Space     折叠/展开选中的工具调用",
-        "  i / a             进入 Composer 输入模式",
-        "  n                 新建 Agent（选择 provider/model/prompt）",
-        "  x                 取消当前运行中的 Agent",
-        "  y / d             允许 / 拒绝当前 Agent 的待审批权限",
-        "  p                 跳到下一个待审批的 Agent",
-        "  r                 刷新列表与当前 Timeline",
-        "  s                 切换侧边栏分组（Status / Project）",
-        "  m / t / M         切换当前 Agent 的 Model / Thinking / Mode",
-        "  q                 退出",
-        "Insert 模式（Composer）",
-        "  Enter             发送消息（空消息不发送）",
-        "  Shift+Enter       换行",
-        "  Esc               返回 Normal 模式",
-        "  ←/→ Home/End      移动光标，Backspace 删除宽字符",
-        "",
-        "按 Esc / ? / q 关闭此面板",
-    ];
-    let rendered: Vec<Line> = lines
-        .into_iter()
-        .map(|line| {
-            let style = if line.starts_with("Global")
-                || line.starts_with("Normal")
-                || line.starts_with("Insert")
-            {
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(Color::White)
-            };
-            Line::from(Span::styled(fit_text(line, inner.width as usize), style))
-        })
-        .collect();
-    frame.render_widget(Paragraph::new(rendered), inner);
+    if inner.width == 0 || inner.height == 0 {
+        return ModalLayout {
+            rect,
+            ..Default::default()
+        };
+    }
+
+    let rendered_left = render_help_rows(&left_rows);
+    let rendered_right = render_help_rows(&right_rows);
+    if inner.width < 44 {
+        // 窄终端退化为单栏，优先展示界面主体。
+        frame.render_widget(Paragraph::new(rendered_left), inner);
+        return ModalLayout {
+            rect,
+            ..Default::default()
+        };
+    }
+
+    let col_width = (inner.width as usize).saturating_sub(3) / 2;
+    let left_area = Rect {
+        x: inner.x,
+        y: inner.y,
+        width: col_width as u16,
+        height: inner.height,
+    };
+    let right_area = Rect {
+        x: inner.x + col_width as u16 + 3,
+        y: inner.y,
+        width: inner.width.saturating_sub(col_width as u16 + 3),
+        height: inner.height,
+    };
+    frame.render_widget(Paragraph::new(rendered_left), left_area);
+    frame.render_widget(Paragraph::new(rendered_right), right_area);
     ModalLayout {
         rect,
         ..Default::default()
+    }
+}
+
+fn help_rect(area: Rect, content_rows: usize) -> Rect {
+    let width = area
+        .width
+        .saturating_sub(2)
+        .min(80)
+        .max(10.min(area.width))
+        .min(area.width);
+    let want_height = (content_rows as u16).saturating_add(2);
+    let height = want_height
+        .min(area.height.saturating_sub(2))
+        .max(6.min(area.height))
+        .min(area.height);
+    Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
     }
 }
 
