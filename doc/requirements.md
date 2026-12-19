@@ -32,6 +32,9 @@
 | 2026-12-19 | 视觉 | 「如果当前的agent正在工作，需要提示正在工作，比如一个动的提示。」 | 已完成；当前 Agent `status == running` 时 Timeline 标题显示绿色 `⠋ 正在工作…` 盲文旋转动画（120ms 帧，随本地 tick 更新），非运行状态不显示 |
 | 2026-12-19 | 视觉 | 「正在工作的提示，放在框的左下方」 | 已完成；运行中提示从 Timeline 顶栏移到 Timeline 边框左下角（`Block::title_bottom`），顶栏恢复显示普通状态 `running` |
 | 2026-12-19 | 视觉 | 「[You] and [Assistant] line 需要更醒目。当前agent会话完成的时候，我还需要滚动回去看自己输入了什么，看看怎么显示比较合适？」 | 已完成，`d2e81d5`；You/Assistant 头部改为彩色底黑字粗体徽标 + 角色色横线，正文左侧加角色色竖条（You 为 `┃`、Assistant 为 `│`）；Agent 非运行且非初始化时，Timeline 底部边框显示 `You: <最近一次用户输入>` 摘要 |
+| 2026-12-19 | 交互 | 「ctl 加 return 可以暂存命令（类似ait的功能），实现它。」 | 已实现，工作区未提交；Insert 模式 `Ctrl+Enter` 在 Agent 运行中发送 `activeTurnBehavior: "queue"` 排队到下一轮并提示 `Message queued`，空闲时等同发送；帮助面板、`doc/keybindings.md` 与 README 同步更新 |
+| 2026-12-19 | 文档 | 「readme里面快速开始放到前面，没人愿意看那么多东西。clone 然后 cargo run. 再写安装到系统的方法。」 | 已完成，工作区未提交；README 顺序调整为「简介/截图 → 快速开始（clone + cargo run）→ 安装到系统 → 功能 → 连接与配置 → 使用」 |
+| 2026-12-19 | 交互/提示 | 「ctrl- enter need hint」 | 已实现，工作区未提交；Insert 模式 Composer 标题与底部状态栏均显示 `Ctrl+Enter 暂存` 提示，帮助面板同步展示 |
 
 ## 维护约定
 

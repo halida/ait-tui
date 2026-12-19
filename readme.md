@@ -6,35 +6,35 @@ Ait 的终端客户端（Rust TUI）。通过 WebSocket JSON-RPC 连接本机或
 
 > 截图使用虚构的演示数据，不代表任何真实账号或会话内容。
 
-## 功能
+## 快速开始
 
-- **Workspace 侧边栏**：按 Status（Needs input / Failed / Ready to review / Working / Done）或 Project 分组，支持折叠、置顶与待审批角标。
-- **Agent Tab 栏**：顶部多 Tab 切换，状态符号带颜色；支持移动顺序、重命名、归档关闭（`Ctrl+W` 或点击 `×`）。
-- **实时对话 Timeline**：用户/助手消息、Thinking 摘要、工具调用折叠与展开、中文宽字符折行、流式更新与滚动；运行中的 Agent 在 Timeline 框左下角显示旋转的 `正在工作…` 提示。
-- **权限审批**：底部审批条展示待审批命令，`y` 允许、`d` 拒绝、`p` 跳到下一个待审批 Agent。
-- **Composer**：多行输入与发送；底边框显示当前 `provider · model`、`Thinking`、`Mode`，可点击或用快捷键打开选择器切换。
-- **新建 Agent**（`n`）：选择 provider / model 并填写初始 Prompt，默认沿用上次选择。
-- **在线服务登录**（`o`）：浏览器 PKCE 登录或 SSH/远程回调，登录后展示在线主机列表；支持退出登录与自动重连（远程会话中继尚未接入）。
-- **鼠标操作与 `?` 帮助面板**：点击侧边栏/Tab/Timeline/Composer/按钮，滚轮滚动；帮助面板按界面区域分组并附带状态与 Tab 颜色图例。
-
-## 安装
-
-### 从源码安装
-
-前置条件：
-
-- Rust 工具链（edition 2024，需要 `rustc` 1.85 及以上）
-- 可连接的 Ait daemon（`aitd`，本机或远端）
-- 建议使用支持真彩色和盲文字符的终端；复制登录 URL 需要终端支持 OSC 52
+前置条件：Rust 工具链（edition 2024，需要 `rustc` 1.85 及以上），以及一个正在运行的 Ait daemon（`aitd`）。
 
 ```bash
-git clone https://github.com/halida/ait-tui.git ait-tui
+git clone https://github.com/halida/ait-tui.git
 cd ait-tui
+cargo run --release
+```
+
+启动后会自动寻找本机 daemon 并连接；需要连接远端或覆盖地址时见[连接与配置](#连接与配置)。
+
+## 安装到系统
+
+构建发布版并安装到用户目录（确保 `~/.local/bin` 在 `PATH` 中）：
+
+```bash
 cargo build --release
 install -Dm755 target/release/ait-tui ~/.local/bin/ait-tui
 ```
 
-也可以直接用 Cargo 安装到 Cargo 的 bin 目录：
+安装到系统目录（需要 sudo）：
+
+```bash
+cargo build --release
+sudo install -Dm755 target/release/ait-tui /usr/local/bin/ait-tui
+```
+
+也可以用 Cargo 直接安装到 Cargo 的 bin 目录：
 
 ```bash
 cargo install --path .
@@ -47,19 +47,20 @@ ait-tui --version
 ait-tui --probe
 ```
 
-不安装也可以直接运行：
+建议使用支持真彩色和盲文字符的终端；复制登录 URL 需要终端支持 OSC 52。
 
-```bash
-cargo run --release --
-```
+## 功能
 
-## 快速开始
+- **Workspace 侧边栏**：按 Status（Needs input / Failed / Ready to review / Working / Done）或 Project 分组，支持折叠、置顶与待审批角标。
+- **Agent Tab 栏**：顶部多 Tab 切换，状态符号带颜色；支持移动顺序、重命名、归档关闭（`Ctrl+W` 或点击 `×`）。
+- **实时对话 Timeline**：用户/助手消息、Thinking 摘要、工具调用折叠与展开、中文宽字符折行、流式更新与滚动；运行中的 Agent 在 Timeline 框左下角显示旋转的 `正在工作…` 提示。
+- **权限审批**：底部审批条展示待审批命令，`y` 允许、`d` 拒绝、`p` 跳到下一个待审批 Agent。
+- **Composer**：多行输入与发送；底边框显示当前 `provider · model`、`Thinking`、`Mode`，可点击或用快捷键打开选择器切换。
+- **新建 Agent**（`n`）：选择 provider / model 并填写初始 Prompt，默认沿用上次选择。
+- **在线服务登录**（`o`）：浏览器 PKCE 登录或 SSH/远程回调，登录后展示在线主机列表；支持退出登录与自动重连（远程会话中继尚未接入）。
+- **鼠标操作与 `?` 帮助面板**：点击侧边栏/Tab/Timeline/Composer/按钮，滚轮滚动；帮助面板按界面区域分组并附带状态与 Tab 颜色图例。
 
-确保 `aitd` 正在运行，直接启动：
-
-```bash
-ait-tui
-```
+## 连接与配置
 
 默认会按以下顺序寻找数据目录并读取 `local-api.token` 与 `config.toml` 的监听地址（默认 `127.0.0.1:7316`，WebSocket 路径 `/v1/ws`）：
 
@@ -101,6 +102,7 @@ ait-tui --url ws://127.0.0.1:7316/v1/ws --token "$AIT_SERVER_TOKEN"
 |---|---|
 | `i` / `a` | 进入 Composer 输入模式 |
 | `Enter` / `Shift+Enter` | 发送消息 / 输入换行 |
+| `Ctrl+Enter` | Agent 运行中时暂存消息到下一轮（排队，不打断当前轮） |
 | `Esc` | 退出输入或关闭弹窗 |
 | `Tab` / `Shift+Tab` | 在 Sidebar 与 Timeline 之间切换焦点 |
 | `j` / `k`、`PgUp` / `PgDn`、`g` / `G` | 移动选择或滚动 Timeline |
