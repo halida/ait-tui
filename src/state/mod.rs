@@ -222,6 +222,10 @@ pub struct ModalLayout {
 #[derive(Debug, Clone, Default)]
 pub struct UiLayout {
     pub pending_badge: Option<Rect>,
+    /// `[Connected vX]` header segment; clicking it opens the online service modal.
+    pub header_status: Option<Rect>,
+    /// Top online-service row (only present while signed in); clicking opens the same modal.
+    pub online_header: Option<Rect>,
     pub sidebar: Option<Rect>,
     pub sidebar_header: Option<Rect>,
     pub sidebar_group_rows: Vec<(u16, String)>,

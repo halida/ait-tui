@@ -59,6 +59,15 @@ fn secret() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// OAuth `state`: 128 bits of randomness is plenty for a single-use,
+/// 10-minute CSRF token, and base64url keeps it to 22 chars instead of the
+/// 64-char hex form — that alone shortens the sign-in URL by 42 chars.
+pub(super) fn state_secret() -> Result<String, String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| "Random generator unavailable".to_owned())?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
+}
+
 pub(super) enum Callback {
     Code(String),
     Denied(String),
@@ -382,7 +391,8 @@ impl Access {
                 ),
             ));
         }
-        let state_secret = secret().map_err(|message| AccountError::new(0, "random", message))?;
+        let state_secret =
+            state_secret().map_err(|message| AccountError::new(0, "random", message))?;
         let verifier = secret().map_err(|message| AccountError::new(0, "random", message))?;
         let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
         let (redirect, listener) = if mode.is_manual() {
@@ -415,6 +425,7 @@ impl Access {
             snapshot.awaiting_callback = mode.is_manual();
             snapshot.callback_error = None;
         });
+        super::save_login_url(&url);
         super::open_browser(&url);
         let code = if let Some(listener) = listener {
             timeout(
@@ -504,6 +515,74 @@ impl Access {
             token: token.to_owned(),
             client,
             registration: uuid::Uuid::new_v4().to_string(),
+            node_session: String::new(),
+            node: String::new(),
+            grant: None,
+        })
+    }
+
+    /// Snapshot this access as a persistable session (30-day user JWT; the
+    /// account service issues no refresh token for client exchange).
+    pub(super) fn stored_session(&self) -> super::StoredSession {
+        let remaining = self
+            .expires
+            .checked_duration_since(Instant::now())
+            .unwrap_or_default();
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0);
+        super::StoredSession {
+            center: self.center.clone(),
+            token: self.token.clone(),
+            expires_at_unix: now_unix + remaining.as_secs(),
+            display_name: self.display_name.clone(),
+            account_expires_at: self.account_expires_at.clone(),
+            installation: self.installation.clone(),
+            registration: self.registration.clone(),
+        }
+    }
+
+    /// Rebuild an access from a persisted session without a browser round-trip.
+    pub(super) fn from_stored(session: &super::StoredSession) -> Result<Self, AccountError> {
+        let now_unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0);
+        let expired = || {
+            AccountError::new(
+                401,
+                "unauthorized",
+                "Your account session has expired. Sign in again.",
+            )
+        };
+        if session.expires_at_unix <= now_unix
+            || session.token.is_empty()
+            || session.token.len() > 16384
+            || !session.token.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return Err(expired());
+        }
+        let center = normalize(&session.center)
+            .map_err(|message| AccountError::new(400, "invalid_center", message))?;
+        Ok(Self {
+            center,
+            display_name: session.display_name.clone(),
+            expires: Instant::now()
+                + Duration::from_secs(session.expires_at_unix - now_unix),
+            account_expires_at: session.account_expires_at.clone(),
+            client: client()?,
+            token: session.token.clone(),
+            installation: if session.installation.trim().is_empty() {
+                uuid::Uuid::new_v4().to_string()
+            } else {
+                session.installation.clone()
+            },
+            registration: if uuid::Uuid::parse_str(&session.registration).is_ok() {
+                session.registration.clone()
+            } else {
+                uuid::Uuid::new_v4().to_string()
+            },
             node_session: String::new(),
             node: String::new(),
             grant: None,

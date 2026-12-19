@@ -11,6 +11,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
+use crate::online::Phase as OnlinePhase;
 use crate::state::{AppState, ConnectionStatus, Focus, InputMode, UiLayout};
 use crate::ui::composer::display_width;
 use crate::ui::sidebar::{fit_text, status_symbol};
@@ -27,13 +28,21 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         return;
     }
 
-    let [header_area, body_area, status_area] = Layout::vertical([
+    // Logged-in online service gets its own row at the very top; signed-out
+    // states (including mid sign-in) show no row and keep the compressed header.
+    let online_height = if online_header_visible(state) { 1 } else { 0 };
+    let [online_area, header_area, body_area, status_area] = Layout::vertical([
+        Constraint::Length(online_height),
         Constraint::Length(1),
         Constraint::Min(4),
         Constraint::Length(1),
     ])
     .areas(area);
 
+    if online_height > 0 {
+        state.layout.online_header = Some(online_area);
+        render_online_header(frame, online_area, state);
+    }
     state.layout.pending_badge = render_header(frame, header_area, state);
 
     let (sidebar_area, right_area) = if state.sidebar_visible {
@@ -102,7 +111,67 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
     state.layout.modal = modal::render_modal(frame, area, state);
 }
 
-fn render_header(frame: &mut Frame, area: Rect, state: &AppState) -> Option<Rect> {
+/// True once browser sign-in has completed (account name known) and the Hub
+/// link is connecting, connected, or retrying — i.e. actually signed in.
+fn online_header_visible(state: &AppState) -> bool {
+    state.online_active
+        && matches!(
+            state.online.phase,
+            OnlinePhase::Connecting | OnlinePhase::Online | OnlinePhase::Retrying(_)
+        )
+}
+
+fn render_online_header(frame: &mut Frame, area: Rect, state: &AppState) {
+    let snapshot = &state.online;
+    let (status_text, status_color) = match &snapshot.phase {
+        OnlinePhase::Online => ("Connected", Color::Green),
+        OnlinePhase::Connecting => ("Connecting", Color::Blue),
+        OnlinePhase::Retrying(_) => ("Retrying", Color::Yellow),
+        _ => return,
+    };
+    let name = if snapshot.name.trim().is_empty() {
+        "Ait account".to_owned()
+    } else {
+        fit_text(&snapshot.name, 30)
+    };
+    let sep = Span::styled(" │ ", Style::default().fg(Color::DarkGray));
+    let mut spans = vec![
+        Span::styled(
+            " ● ",
+            Style::default()
+                .fg(status_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("在线服务 {name}"),
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
+        sep.clone(),
+        Span::styled(
+            status_text,
+            Style::default()
+                .fg(status_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+        sep.clone(),
+        Span::styled(
+            format!("主机 {}", snapshot.hosts.len()),
+            Style::default().fg(Color::Gray),
+        ),
+    ];
+    if !snapshot.center.trim().is_empty() {
+        spans.push(sep);
+        spans.push(Span::styled(
+            snapshot.center.clone(),
+            Style::default().fg(Color::Gray),
+        ));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn render_header(frame: &mut Frame, area: Rect, state: &mut AppState) -> Option<Rect> {
     let (status_text, status_color) = match &state.connection {
         ConnectionStatus::Connected { .. } => (state.connection.short_label(), Color::Green),
         ConnectionStatus::Connecting => (state.connection.short_label(), Color::Yellow),
@@ -146,13 +215,30 @@ fn render_header(frame: &mut Frame, area: Rect, state: &AppState) -> Option<Rect
         let right_width = (badge_text.chars().count() as u16 + 1).min(area.width / 2);
         let [left_area, right_area] =
             Layout::horizontal([Constraint::Min(20), Constraint::Length(right_width)]).areas(area);
+        let status_formatted = format!("[{status_text}{version}]");
+        // Record the status segment rect so clicking `[Connected …]` can open
+        // the online service modal. Prefix = title + sep + url + sep.
+        let status_x = left_area.x
+            + (display_width(" Ait TUI ")
+                + display_width(" │ ")
+                + display_width(&state.url)
+                + display_width(" │ ")) as u16;
+        if status_x < left_area.x + left_area.width {
+            state.layout.header_status = Some(Rect::new(
+                status_x,
+                left_area.y,
+                (display_width(&status_formatted) as u16)
+                    .min(left_area.x + left_area.width - status_x),
+                1,
+            ));
+        }
         let left = Line::from(vec![
             title,
             sep.clone(),
             Span::styled(state.url.clone(), Style::default().fg(Color::Gray)),
             sep,
             Span::styled(
-                format!("[{status_text}{version}]"),
+                status_formatted,
                 Style::default()
                     .fg(status_color)
                     .add_modifier(Modifier::BOLD),
@@ -175,13 +261,27 @@ fn render_header(frame: &mut Frame, area: Rect, state: &AppState) -> Option<Rect
         );
         Some(right_area)
     } else {
+        let status_formatted = format!("[{status_text}]");
+        let status_x = area.x
+            + (display_width(" Ait TUI ")
+                + display_width(" ")
+                + display_width(&state.url)
+                + display_width(" ")) as u16;
+        if status_x < area.x + area.width {
+            state.layout.header_status = Some(Rect::new(
+                status_x,
+                area.y,
+                (display_width(&status_formatted) as u16).min(area.x + area.width - status_x),
+                1,
+            ));
+        }
         let line = Line::from(vec![
             title,
             Span::raw(" "),
             Span::styled(state.url.clone(), Style::default().fg(Color::Gray)),
             Span::raw(" "),
             Span::styled(
-                format!("[{status_text}]"),
+                status_formatted,
                 Style::default().fg(status_color),
             ),
             Span::raw(" "),
@@ -718,6 +818,195 @@ mod tests {
             // Sidebar collapsed.
             state.sidebar_visible = false;
             render(&mut state, width, height);
+        }
+    }
+
+    #[test]
+    fn online_service_row_at_top_only_when_signed_in() {
+        fn first_lines(state: &mut AppState) -> Vec<String> {
+            let backend = TestBackend::new(120, 36);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, state)).unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..3)
+                .map(|y| {
+                    (0..120)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect()
+        }
+
+        use crate::online::{Host, Snapshot as OnlineSnapshot};
+
+        // Wide chars occupy two cells; squash whitespace like the help test.
+        fn squash(text: &str) -> String {
+            text.chars().filter(|ch| !ch.is_whitespace()).collect()
+        }
+        let squashed = |lines: &[String]| squash(&lines.join("\n"));
+
+        // Signed out: no online row, the compressed header is the first line.
+        let mut state = sample_state();
+        let lines = first_lines(&mut state);
+        assert!(lines[0].contains("Ait TUI"), "first line: {}", lines[0]);
+        assert!(
+            !squashed(&lines[..1]).contains("在线服务"),
+            "first line: {}",
+            lines[0]
+        );
+
+        // Mid sign-in (browser callback still pending): still no row.
+        state.online_active = true;
+        state.online = OnlineSnapshot {
+            phase: crate::online::Phase::SigningIn,
+            ..Default::default()
+        };
+        let lines = first_lines(&mut state);
+        assert!(lines[0].contains("Ait TUI"), "first line: {}", lines[0]);
+
+        // Signed in and connected: online row on top, header below it.
+        state.online = OnlineSnapshot {
+            phase: crate::online::Phase::Online,
+            name: "Li Hua".to_owned(),
+            center: "https://aitapp.cn".to_owned(),
+            hosts: vec![Host::default(), Host::default()],
+            ..Default::default()
+        };
+        let lines = first_lines(&mut state);
+        let top = squash(&lines[0]);
+        assert!(
+            top.contains("在线服务"),
+            "top line should show online service: {}",
+            lines[0]
+        );
+        assert!(top.contains("LiHua"), "top line: {}", lines[0]);
+        assert!(top.contains("Connected"), "top line: {}", lines[0]);
+        assert!(top.contains("主机2"), "top line: {}", lines[0]);
+        assert!(lines[1].contains("Ait TUI"), "second line: {}", lines[1]);
+    }
+
+    #[test]
+    fn online_login_modal_shows_full_url_and_file_fallback() {
+        use crate::online::Snapshot as OnlineSnapshot;
+        use crate::state::OnlineModal;
+
+        let url = "https://ait.llj.click/api/v1/auth/authorize?redirect_uri=https%3A%2F%2Fait.llj.click%2Fdash&state=Ab3dEf7hIjKlMnOpQrStUv&code_challenge=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ";
+        let mut state = sample_state();
+        state.apply_online_snapshot(OnlineSnapshot {
+            phase: crate::online::Phase::SigningIn,
+            browser_url: Some(url.to_owned()),
+            manual_callback: true,
+            awaiting_callback: true,
+            ..Default::default()
+        });
+        state.modal = Some(Modal::Online(OnlineModal::default()));
+        let backend = TestBackend::new(120, 36);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let mut out = String::new();
+        for y in 0..36 {
+            for x in 0..120 {
+                out.push_str(buffer[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        // Drop whitespace and the modal's side borders so wrapped URL chunks
+        // on consecutive lines reassemble into one contiguous string.
+        let squashed: String = out
+            .chars()
+            .filter(|ch| !ch.is_whitespace() && *ch != '│')
+            .collect();
+        // Wrapped display chunks reassemble into the complete URL.
+        assert!(squashed.contains(url), "modal missing full URL:\n{out}");
+        assert!(
+            squashed.contains("~/.config/ait-tui/login-url.txt"),
+            "modal missing login-url file path:\n{out}"
+        );
+        assert!(
+            squashed.contains("ssh<host>'cat~/.config/ait-tui/login-url.txt'|pbcopy"),
+            "modal missing ssh retrieve command:\n{out}"
+        );
+    }
+
+    #[test]
+    fn clicking_header_status_or_online_row_opens_online_service_modal() {
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        fn left_click(column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }
+        }
+
+        fn squash(text: &str) -> String {
+            text.chars().filter(|ch| !ch.is_whitespace()).collect()
+        }
+
+        fn frame_text(state: &mut AppState) -> String {
+            let backend = TestBackend::new(120, 36);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, state)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut out = String::new();
+            for y in 0..36 {
+                for x in 0..120 {
+                    out.push_str(buffer[(x, y)].symbol());
+                }
+                out.push('\n');
+            }
+            squash(&out)
+        }
+
+        use crate::online::{Host, Snapshot as OnlineSnapshot};
+
+        // Signed out: clicking `[Connected v…]` still opens the modal
+        // (which then shows the sign-in entry choices).
+        let mut state = sample_state();
+        render(&mut state, 120, 36);
+        let status_rect = state.layout.header_status.expect("header status rect");
+        input::handle_mouse(&mut state, left_click(status_rect.x + 1, status_rect.y));
+        assert!(matches!(state.modal, Some(Modal::Online(_))));
+
+        // Signed in: the top online row is clickable too, and the modal
+        // carries the ait-app online service fields.
+        state.modal = None;
+        state.online_active = true;
+        state.online = OnlineSnapshot {
+            phase: crate::online::Phase::Online,
+            name: "Li Hua".to_owned(),
+            center: "https://aitapp.cn".to_owned(),
+            hosts: vec![
+                Host {
+                    name: "t14".to_owned(),
+                    state: "online".to_owned(),
+                    node_id: Some("node-1".to_owned()),
+                    server_id: Some("srv-1".to_owned()),
+                    instance_id: Some("inst-1".to_owned()),
+                    ..Default::default()
+                },
+                Host::default(),
+            ],
+            ..Default::default()
+        };
+        render(&mut state, 120, 36);
+        let row = state.layout.online_header.expect("online header row");
+        assert_eq!(row.y, 0);
+        input::handle_mouse(&mut state, left_click(row.x + 2, row.y));
+        assert!(matches!(state.modal, Some(Modal::Online(_))));
+        let text = frame_text(&mut state);
+        for expected in [
+            "登录名:LiHua",
+            "服务入口:",
+            "当前连接地址:https://aitapp.cn",
+            "账号到期时间:永不过期",
+            "已登录在线服务",
+            "1台在线·共2台",
+        ] {
+            assert!(text.contains(expected), "modal missing {expected}:\n{text}");
         }
     }
 

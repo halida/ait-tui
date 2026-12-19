@@ -382,6 +382,106 @@ fn hub_codec_enforces_bounds() {
 }
 
 #[test]
+fn stored_session_roundtrip_permissions_and_expiry() {
+    let dir = std::env::temp_dir().join(format!("ait-tui-session-test-{}", uuid::Uuid::new_v4()));
+    let path = dir.join("online-session.json");
+    let session = StoredSession {
+        center: "https://aitapp.cn/api".to_owned(),
+        token: "test-token".to_owned(),
+        expires_at_unix: 2_000_000_000,
+        display_name: "Test User".to_owned(),
+        account_expires_at: None,
+        installation: "installation".to_owned(),
+        registration: uuid::Uuid::new_v4().to_string(),
+    };
+    save_stored_session_at(&path, &session).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "session file must be owner-only");
+    }
+    assert_eq!(
+        load_stored_session_at(&path, 1_700_000_000),
+        Some(session.clone())
+    );
+    // At/after expiry the stored session is dead.
+    assert_eq!(load_stored_session_at(&path, 2_000_000_000), None);
+    assert!(auth::Access::from_stored(&StoredSession {
+        expires_at_unix: 1,
+        ..session.clone()
+    })
+    .is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn stored_session_resumes_without_browser() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(gateway(listener));
+    let account = Account::resume(StoredSession {
+        center: format!("http://{address}/api"),
+        token: "test-token".to_owned(),
+        expires_at_unix: now_unix() + 3600,
+        display_name: "Test User".to_owned(),
+        account_expires_at: None,
+        installation: "installation".to_owned(),
+        registration: uuid::Uuid::new_v4().to_string(),
+    });
+    let snapshot = timeout(Duration::from_secs(5), async {
+        loop {
+            let snapshot = account.snapshot();
+            assert!(
+                snapshot.browser_url.is_none(),
+                "resume must not start a browser sign-in"
+            );
+            match &snapshot.phase {
+                Phase::Online => break snapshot,
+                Phase::Failed(error) => panic!("resume failed: {error}"),
+                _ => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(snapshot.name, "Test User");
+    assert_eq!(snapshot.hosts.len(), 1);
+    assert!(snapshot.hosts[0].online());
+    account.logout();
+    server.abort();
+}
+
+#[test]
+fn state_secret_is_short_urlsafe_and_login_url_file_roundtrips() {
+    let state = auth::state_secret().unwrap();
+    assert_eq!(state.len(), 22, "128-bit base64url state must stay short");
+    assert!(
+        state
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+        "state must be URL-safe: {state}"
+    );
+
+    let dir =
+        std::env::temp_dir().join(format!("ait-tui-login-url-test-{}", uuid::Uuid::new_v4()));
+    let path = dir.join("login-url.txt");
+    let url = "https://ait.llj.click/api/v1/auth/authorize?redirect_uri=x&state=Ab3&code_challenge=Zz9";
+    save_login_url_at(&path, url).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "login URL file must be owner-only");
+    }
+    // No trailing newline: piping the file into a clipboard tool must yield
+    // exactly the URL.
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), url);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn host_online_requires_all_identity_fields() {
     let mut host = Host {
         host_id: "host".into(),

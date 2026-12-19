@@ -852,6 +852,16 @@ fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
         return Vec::new();
     }
 
+    // Header `[Connected …]` segment and the signed-in online row both open
+    // the online service modal (same surface as the `o` key in Normal mode).
+    if rect_contains(state.layout.online_header, pos)
+        || rect_contains(state.layout.header_status, pos)
+    {
+        state.mode = InputMode::Normal;
+        state.open_online_modal();
+        return Vec::new();
+    }
+
     if rect_contains(state.layout.pending_badge, pos) && state.total_pending_permissions() > 0 {
         state.mode = InputMode::Normal;
         return state.select_next_pending();

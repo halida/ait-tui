@@ -544,10 +544,22 @@ fn render_online(
             snapshot.name.clone()
         };
         lines.push(Line::from(Span::styled(
-            fit_text(&format!("Account: {name}"), width),
+            fit_text(&format!("登录名: {name}"), width),
             Style::default()
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
+        )));
+        // Mirror the ait-app online service page: entry choice, resolved
+        // center address, and account expiry (never-expires when unset).
+        let entry_label = match state.online_saved.mode.as_str() {
+            "cn" => ONLINE_ENTRY_LABELS[1],
+            "global" => ONLINE_ENTRY_LABELS[2],
+            "custom" => ONLINE_ENTRY_LABELS[3],
+            _ => ONLINE_ENTRY_LABELS[0],
+        };
+        lines.push(Line::from(Span::styled(
+            fit_text(&format!("服务入口: {entry_label}"), width),
+            Style::default().fg(Color::Gray),
         )));
         let center = if snapshot.center.trim().is_empty() {
             "auto"
@@ -555,12 +567,17 @@ fn render_online(
             snapshot.center.as_str()
         };
         lines.push(Line::from(Span::styled(
-            fit_text(&format!("Service: {center}"), width),
+            fit_text(&format!("当前连接地址: {center}"), width),
             Style::default().fg(Color::Gray),
         )));
-        if let Some(expires) = snapshot.account_expires_at.as_deref() {
+        let signed_in = matches!(
+            snapshot.phase,
+            OnlinePhase::Connecting | OnlinePhase::Online | OnlinePhase::Retrying(_)
+        );
+        if signed_in {
+            let expires = snapshot.account_expires_at.as_deref().unwrap_or("永不过期");
             lines.push(Line::from(Span::styled(
-                fit_text(&format!("Account expires: {expires}"), width),
+                fit_text(&format!("账号到期时间: {expires}"), width),
                 Style::default().fg(Color::Gray),
             )));
         }
@@ -568,14 +585,16 @@ fn render_online(
             OnlinePhase::SigningIn => {
                 ("Finish signing in in your browser.".to_owned(), Color::Blue)
             }
-            OnlinePhase::Connecting => ("Connecting to Ait Hub…".to_owned(), Color::Blue),
-            OnlinePhase::Online => ("Connected".to_owned(), Color::Green),
-            OnlinePhase::Retrying(error) => (format!("{error} Retrying…"), Color::Yellow),
+            OnlinePhase::Connecting => ("正在连接在线服务…".to_owned(), Color::Blue),
+            OnlinePhase::Online => ("已登录在线服务".to_owned(), Color::Green),
+            OnlinePhase::Retrying(error) => {
+                (format!("{error}，正在恢复连接…"), Color::Yellow)
+            }
             OnlinePhase::Failed(error) => (error.clone(), Color::Red),
             OnlinePhase::SignedOut => ("Signed out".to_owned(), Color::Gray),
         };
         lines.push(Line::from(Span::styled(
-            fit_text(&format!("Status: {status}"), width),
+            fit_text(&format!("状态: {status}"), width),
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         )));
         if matches!(snapshot.phase, OnlinePhase::SigningIn)
@@ -589,7 +608,7 @@ fn render_online(
                 )));
             } else {
                 lines.push(Line::from(Span::styled(
-                    "Login URL copied to clipboard (Ctrl+Y copies again). If the browser did not open:",
+                    "Login URL ready (Ctrl+Y copies again). If the browser did not open:",
                     Style::default().fg(Color::Gray),
                 )));
             }
@@ -599,6 +618,33 @@ fn render_online(
                     Style::default().fg(Color::Yellow),
                 )));
             }
+            // The OSC 52 clipboard path can truncate long URLs (tmux/SSH/
+            // terminal limits); the file copy below is always intact.
+            lines.push(Line::from(Span::styled(
+                fit_text("完整 URL 已保存到: ~/.config/ait-tui/login-url.txt", width),
+                Style::default().fg(Color::Gray),
+            )));
+            lines.push(Line::from(Span::styled(
+                fit_text(
+                    "复制被截断时，在本地终端执行 (<host> 换成本机名):",
+                    width,
+                ),
+                Style::default().fg(Color::Gray),
+            )));
+            lines.push(Line::from(Span::styled(
+                fit_text(
+                    "  ssh <host> 'cat ~/.config/ait-tui/login-url.txt' | pbcopy",
+                    width,
+                ),
+                Style::default().fg(Color::Yellow),
+            )));
+            lines.push(Line::from(Span::styled(
+                fit_text(
+                    "  Linux 把 pbcopy 换成 wl-copy 或 xclip -selection clipboard",
+                    width,
+                ),
+                Style::default().fg(Color::Gray),
+            )));
         }
         if matches!(snapshot.phase, OnlinePhase::SigningIn) && snapshot.awaiting_callback {
             lines.push(Line::from(""));
@@ -634,8 +680,13 @@ fn render_online(
         }
         if !snapshot.hosts.is_empty() {
             lines.push(Line::from(""));
+            let online_count = snapshot.hosts.iter().filter(|host| host.online()).count();
             lines.push(Line::from(Span::styled(
-                format!("Your hosts ({})", snapshot.hosts.len()),
+                format!(
+                    "在线主机（{} 台在线 · 共 {} 台）",
+                    online_count,
+                    snapshot.hosts.len()
+                ),
                 Style::default()
                     .fg(Color::Cyan)
                     .add_modifier(Modifier::BOLD),

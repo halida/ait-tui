@@ -200,7 +200,7 @@ impl Account {
                 snapshot.awaiting_callback = false;
                 snapshot.callback_error = None;
             });
-            let mut access = tokio::select! {
+            let access = tokio::select! {
                 _ = cancelled(&mut cancel_rx) => {
                     state_tx.send_modify(|snapshot| snapshot.phase = Phase::SignedOut);
                     return;
@@ -218,36 +218,40 @@ impl Account {
                     }
                 },
             };
-            state_tx.send_modify(|snapshot| {
-                snapshot.name = access.display_name.clone();
-                snapshot.center = access.center.clone();
-                snapshot.account_expires_at = access.account_expires_at.clone();
-                snapshot.phase = Phase::Connecting;
-                snapshot.browser_url = None;
-                snapshot.awaiting_callback = false;
-                snapshot.callback_error = None;
-            });
-            tokio::select! {
-                _ = cancelled(&mut cancel_rx) => {
+            save_stored_session(&access.stored_session());
+            drive_connected(access, state_tx, cancel_rx).await;
+        });
+        Self {
+            state: state_rx,
+            cancel: cancel_tx,
+            callback: callback_tx,
+        }
+    }
+
+    /// Resume a previously persisted session (see `StoredSession`) without
+    /// going through the browser again — this is what keeps the user signed
+    /// in after the TUI exits and re-enters.
+    pub fn resume(session: StoredSession) -> Self {
+        let (state_tx, state_rx) = watch::channel(Snapshot {
+            phase: Phase::Connecting,
+            center: session.center.clone(),
+            name: session.display_name.clone(),
+            account_expires_at: session.account_expires_at.clone(),
+            ..Default::default()
+        });
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let (callback_tx, _callback_rx) = mpsc::channel(8);
+        tokio::spawn(async move {
+            match auth::Access::from_stored(&session) {
+                Ok(access) => drive_connected(access, state_tx, cancel_rx).await,
+                Err(error) => {
+                    clear_stored_session();
                     state_tx.send_modify(|snapshot| {
-                        snapshot.phase = Phase::SignedOut;
-                        snapshot.hosts.clear();
+                        snapshot.phase = Phase::Failed(error.message);
                         snapshot.browser_url = None;
                     });
                 }
-                _ = tokio::time::sleep(access.expires.saturating_duration_since(Instant::now())) => {
-                    state_tx.send_modify(|snapshot| {
-                        snapshot.phase = Phase::Failed(
-                            "Your account session expired. Sign in again.".to_owned(),
-                        );
-                        snapshot.hosts.clear();
-                        snapshot.browser_url = None;
-                    });
-                    return;
-                }
-                _ = hub::run(&mut access, &state_tx) => {}
             }
-            let _ = timeout(Duration::from_secs(4), access.logout()).await;
         });
         Self {
             state: state_rx,
@@ -261,12 +265,58 @@ impl Account {
     }
 
     pub fn logout(&self) {
+        // Explicit sign-out forgets the persisted session synchronously, so a
+        // replaced login that is still in flight cannot race the old task's
+        // cancellation path into deleting the new session later.
+        clear_stored_session();
+        clear_login_url();
         self.cancel.send_replace(true);
     }
 
     pub fn submit_callback(&self, input: &str) {
         let _ = self.callback.try_send(input.to_owned());
     }
+}
+
+/// Shared tail of browser login and session resume: publish the connected
+/// snapshot, run the Hub link until cancellation, token expiry, or Hub
+/// shutdown, then drop the node session.
+async fn drive_connected(
+    mut access: auth::Access,
+    state_tx: watch::Sender<Snapshot>,
+    mut cancel_rx: watch::Receiver<bool>,
+) {
+    state_tx.send_modify(|snapshot| {
+        snapshot.name = access.display_name.clone();
+        snapshot.center = access.center.clone();
+        snapshot.account_expires_at = access.account_expires_at.clone();
+        snapshot.phase = Phase::Connecting;
+        snapshot.browser_url = None;
+        snapshot.awaiting_callback = false;
+        snapshot.callback_error = None;
+    });
+    tokio::select! {
+        _ = cancelled(&mut cancel_rx) => {
+            state_tx.send_modify(|snapshot| {
+                snapshot.phase = Phase::SignedOut;
+                snapshot.hosts.clear();
+                snapshot.browser_url = None;
+            });
+        }
+        _ = tokio::time::sleep(access.expires.saturating_duration_since(Instant::now())) => {
+            clear_stored_session();
+            state_tx.send_modify(|snapshot| {
+                snapshot.phase = Phase::Failed(
+                    "Your account session expired. Sign in again.".to_owned(),
+                );
+                snapshot.hosts.clear();
+                snapshot.browser_url = None;
+            });
+            return;
+        }
+        _ = hub::run(&mut access, &state_tx) => {}
+    }
+    let _ = timeout(Duration::from_secs(4), access.logout()).await;
 }
 
 async fn cancelled(rx: &mut watch::Receiver<bool>) {
@@ -400,6 +450,181 @@ pub fn save_saved_entry(mode: &str, center: Option<&str>) {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
         }
+    }
+}
+
+/// A signed-in account session persisted across restarts. The account
+/// service's client exchange returns a single long-lived user JWT (30 days,
+/// no refresh token), so remembering it is what keeps the user signed in
+/// after the TUI exits and re-enters.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StoredSession {
+    pub center: String,
+    pub token: String,
+    pub expires_at_unix: u64,
+    pub display_name: String,
+    #[serde(default)]
+    pub account_expires_at: Option<String>,
+    #[serde(default)]
+    pub installation: String,
+    #[serde(default)]
+    pub registration: String,
+}
+
+impl StoredSession {
+    fn is_valid_at(&self, now_unix: u64) -> bool {
+        self.expires_at_unix > now_unix
+            && !self.token.is_empty()
+            && self.token.len() <= 16384
+            && self.token.bytes().all(|byte| byte.is_ascii_graphic())
+            && !self.display_name.trim().is_empty()
+            && normalize(&self.center).is_ok()
+    }
+}
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn online_session_path() -> Option<std::path::PathBuf> {
+    if let Some(path) = std::env::var_os("AIT_TUI_ONLINE_SESSION_PATH")
+        && !path.is_empty()
+    {
+        return Some(path.into());
+    }
+    dirs::config_dir().map(|dir| dir.join("ait-tui").join("online-session.json"))
+}
+
+fn save_stored_session_at(path: &std::path::Path, session: &StoredSession) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let text = serde_json::to_string_pretty(session)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(text.as_bytes())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+fn load_stored_session_at(path: &std::path::Path, now_unix: u64) -> Option<StoredSession> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let session: StoredSession = serde_json::from_str(&text).ok()?;
+    session.is_valid_at(now_unix).then_some(session)
+}
+
+/// Load the persisted session for auto-resume at startup. Expired or invalid
+/// files are discarded. No-op under `cfg(test)` so tests never touch the
+/// developer's real session file (or get resumed by a stale one).
+pub fn load_stored_session() -> Option<StoredSession> {
+    #[cfg(test)]
+    {
+        return None;
+    }
+    #[allow(unreachable_code)]
+    {
+        let path = online_session_path()?;
+        let session = load_stored_session_at(&path, now_unix());
+        if session.is_none() {
+            let _ = std::fs::remove_file(&path);
+        }
+        session
+    }
+}
+
+pub fn save_stored_session(session: &StoredSession) {
+    #[cfg(test)]
+    {
+        let _ = session;
+        return;
+    }
+    #[allow(unreachable_code)]
+    if let Some(path) = online_session_path() {
+        let _ = save_stored_session_at(&path, session);
+    }
+}
+
+pub fn clear_stored_session() {
+    #[cfg(test)]
+    {
+        return;
+    }
+    #[allow(unreachable_code)]
+    if let Some(path) = online_session_path() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn online_login_url_path() -> Option<std::path::PathBuf> {
+    if let Some(path) = std::env::var_os("AIT_TUI_LOGIN_URL_PATH")
+        && !path.is_empty()
+    {
+        return Some(path.into());
+    }
+    dirs::config_dir().map(|dir| dir.join("ait-tui").join("login-url.txt"))
+}
+
+fn save_login_url_at(path: &std::path::Path, url: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(url.as_bytes())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+/// Persist the current sign-in URL so it can be retrieved intact even when
+/// the terminal/tmux/SSH clipboard path (OSC 52) truncates the long URL:
+/// from a local terminal, `ssh <host> 'cat ~/.config/ait-tui/login-url.txt' | pbcopy`.
+/// No-op under `cfg(test)`, mirroring `save_stored_session`.
+pub fn save_login_url(url: &str) {
+    #[cfg(test)]
+    {
+        let _ = url;
+        return;
+    }
+    #[allow(unreachable_code)]
+    if let Some(path) = online_login_url_path() {
+        let _ = save_login_url_at(&path, url);
+    }
+}
+
+pub fn clear_login_url() {
+    #[cfg(test)]
+    {
+        return;
+    }
+    #[allow(unreachable_code)]
+    if let Some(path) = online_login_url_path() {
+        let _ = std::fs::remove_file(path);
     }
 }
 

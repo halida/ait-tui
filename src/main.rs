@@ -109,23 +109,36 @@ async fn tui_loop(
     let mut events = EventStream::new();
     let mut tick = interval(Duration::from_millis(120));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut online_account: Option<online::Account> = None;
-    let mut copied_login_url: Option<String> = None;
+    // Auto-resume a persisted online session so re-entering the TUI stays
+    // signed in; absent/expired sessions simply start signed out.
+    let mut online_account: Option<online::Account> =
+        online::load_stored_session().map(online::Account::resume);
+    // A login URL file left by a previous process is stale (its sign-in is
+    // dead); drop it so it can never be pasted by mistake.
+    online::clear_login_url();
+    let mut synced_login_url: Option<String> = None;
 
     loop {
         if let Some(account) = &online_account {
             let snapshot = account.snapshot();
-            if snapshot.browser_url != copied_login_url {
-                copied_login_url = snapshot.browser_url.clone();
+            if snapshot.browser_url != synced_login_url {
+                synced_login_url = snapshot.browser_url.clone();
                 if let Some(url) = snapshot.browser_url.as_deref() {
+                    // OSC 52 copy is best-effort (tmux/terminal may truncate
+                    // the long URL); the on-disk copy stays retrievable via
+                    // `ssh <host> 'cat ~/.config/ait-tui/login-url.txt'`.
+                    online::save_login_url(url);
                     copy_to_clipboard_osc52(url);
                     state.status_message =
-                        "Login URL copied to clipboard (Ctrl+Y to copy again)".to_owned();
+                        "Login URL ready (Ctrl+Y copies; full copy in ~/.config/ait-tui/login-url.txt)"
+                            .to_owned();
+                } else {
+                    online::clear_login_url();
                 }
             }
             state.apply_online_snapshot(snapshot);
         } else {
-            copied_login_url = None;
+            synced_login_url = None;
         }
         terminal.draw(|frame| ui::draw(frame, state))?;
         if state.should_quit {
