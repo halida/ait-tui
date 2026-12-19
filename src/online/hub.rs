@@ -498,6 +498,18 @@ impl Link {
     }
 }
 
+/// A 401 with `node_session_expired` / `registration_expired` only means the
+/// transient node session was discarded (e.g. center restart or long offline);
+/// `Access::ticket` already cleared `node_session` so the next retry can
+/// re-register with the still-valid user JWT.
+pub(super) fn is_fatal_auth_error(error: &AccountError) -> bool {
+    let session_expired = matches!(
+        error.code.as_str(),
+        "node_session_expired" | "registration_expired"
+    );
+    !session_expired && (error.status == 401 || error.code == "unauthorized")
+}
+
 pub(super) async fn run(
     access: &mut auth::Access,
     state: &tokio::sync::watch::Sender<Snapshot>,
@@ -522,7 +534,7 @@ pub(super) async fn run(
             )),
         };
         if let Err(error) = result {
-            if error.status == 401 || error.code == "unauthorized" {
+            if is_fatal_auth_error(&error) {
                 state.send_modify(|snapshot| {
                     snapshot.phase = Phase::Failed(error.message);
                     snapshot.hosts.clear();

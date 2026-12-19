@@ -595,3 +595,32 @@ fn host_online_requires_all_identity_fields() {
     host.state = "reconnecting".into();
     assert!(!host.online());
 }
+
+#[test]
+fn expired_node_session_401_is_retryable_not_fatal() {
+    assert!(!hub::is_fatal_auth_error(&AccountError::new(
+        401,
+        "node_session_expired",
+        "node session not found or expired",
+    )));
+    assert!(!hub::is_fatal_auth_error(&AccountError::new(
+        401,
+        "registration_expired",
+        "registration expired",
+    )));
+    assert!(hub::is_fatal_auth_error(&AccountError::new(
+        401,
+        "unauthorized",
+        "invalid or expired token",
+    )));
+    assert!(hub::is_fatal_auth_error(&AccountError::new(
+        401,
+        "request_failed",
+        "unauthorized",
+    )));
+    assert!(!hub::is_fatal_auth_error(&AccountError::new(
+        502,
+        "hub",
+        "Hub link ended.",
+    )));
+}
