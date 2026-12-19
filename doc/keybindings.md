@@ -72,6 +72,7 @@
 | `y` / `d` | 允许 / 拒绝当前待审批权限 |
 | `p` | 跳到下一个有待审批的 Agent |
 | `r` | 刷新列表与当前 Timeline |
+| `o` | 打开在线服务弹窗（浏览器登录 / 账号与在线主机 / 退出登录） |
 | `s` | 切换侧边栏分组（Status / Project） |
 | `m` / `t` / `M` | 打开当前 Agent 的 Model / Thinking / Mode 选择器 |
 | `H` / `L` | 在当前 Workspace 的 Agent Tabs 间左/右切换 |
@@ -118,7 +119,21 @@
 | `Backspace` | 删除过滤字符 |
 | 非 Ctrl/Alt 可见字符 | 追加到过滤串并重置选中到第 0 项 |
 
-### 3.6 Modal — NewAgent（新建 Agent）
+### 3.6 Modal — Online Service（在线服务）
+
+| 按键 | 动作 |
+|---|---|
+| `Esc` | 关闭弹窗（自定义地址输入中返回选项；已登录状态退出弹窗） |
+| 未登录：`↑` / `↓`、`j` / `k` | 切换入口（自动 / 中国大陆 / 海外 / 自定义地址） |
+| 未登录：`Tab` / `Shift+Tab` | 切换本地浏览器回调 / 远程粘贴回调地址登录模式（SSH、tmux 默认自动选远程） |
+| 未登录：`e` | 编辑自定义服务地址（已保存的自定义地址可直接 Enter 登录） |
+| 未登录：`Enter` | 登录当前入口；未保存地址的自定义项进入 URL 输入；服务入口会保存到 `~/.config/ait-tui/online.json` |
+| 自定义地址：`Enter` / `Esc` | 提交服务地址 / 返回入口选择 |
+| 登录中：`Ctrl+Y` | 通过 OSC 52 复制登录 URL 到剪贴板（URL 生成时也会自动复制） |
+| 远程登录：粘贴/输入回调 URL 后 `Enter` | 提交浏览器地址栏中带 `code`、`state` 的重定向 URL |
+| 已登录/等待回调：`x` / `Ctrl+X` | 取消登录或退出登录（清除本地登录状态） |
+
+### 3.7 Modal — NewAgent（新建 Agent）
 
 打开时默认沿用上次选中的 Agent 的 provider/model（有模型缓存时立即带出），并直接聚焦 Prompt；provider/model 列表仍在后台加载，加载完成前也可直接提交。
 

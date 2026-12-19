@@ -1,13 +1,19 @@
 mod client;
 mod config;
+mod online;
 mod state;
 mod ui;
 
+use std::io::Write;
 use std::time::Duration;
 
 use anyhow::Result;
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use clap::Parser;
-use crossterm::event::{DisableMouseCapture, EnableMouseCapture, Event, EventStream, KeyEventKind};
+use crossterm::event::{
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
+    EventStream, KeyEventKind,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -23,6 +29,7 @@ use state::{Action, AppState};
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let cli = Cli::parse();
     let cfg = resolve_config(&cli)?;
     let logger = Logger::new(cli.log_file.clone());
@@ -40,6 +47,7 @@ async fn run_tui(cfg: config::ResolvedConfig, logger: Logger) -> Result<()> {
     let (client, mut rx, task) = client::spawn(cfg.url.clone(), cfg.token.clone(), logger.clone());
 
     let mut state = AppState::new(cfg.url.clone());
+    state.online_saved = online::load_saved_entry();
     let terminal = init_terminal()?;
     let mut terminal = terminal;
     let mut guard = TerminalGuard { active: true };
@@ -67,7 +75,12 @@ impl Drop for TerminalGuard {
 fn init_terminal() -> Result<Terminal<CrosstermBackend<std::io::Stdout>>> {
     enable_raw_mode()?;
     let mut stdout = std::io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableMouseCapture)?;
+    execute!(
+        stdout,
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        EnableBracketedPaste
+    )?;
     let backend = CrosstermBackend::new(stdout);
     let terminal = Terminal::new(backend)?;
     Ok(terminal)
@@ -78,6 +91,7 @@ fn restore_terminal() {
     let mut stdout = std::io::stdout();
     let _ = execute!(
         stdout,
+        DisableBracketedPaste,
         DisableMouseCapture,
         LeaveAlternateScreen,
         crossterm::cursor::Show
@@ -94,8 +108,24 @@ async fn tui_loop(
     let mut events = EventStream::new();
     let mut tick = interval(Duration::from_millis(120));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut online_account: Option<online::Account> = None;
+    let mut copied_login_url: Option<String> = None;
 
     loop {
+        if let Some(account) = &online_account {
+            let snapshot = account.snapshot();
+            if snapshot.browser_url != copied_login_url {
+                copied_login_url = snapshot.browser_url.clone();
+                if let Some(url) = snapshot.browser_url.as_deref() {
+                    copy_to_clipboard_osc52(url);
+                    state.status_message =
+                        "Login URL copied to clipboard (Ctrl+Y to copy again)".to_owned();
+                }
+            }
+            state.apply_online_snapshot(snapshot);
+        } else {
+            copied_login_url = None;
+        }
         terminal.draw(|frame| ui::draw(frame, state))?;
         if state.should_quit {
             break;
@@ -108,7 +138,7 @@ async fn tui_loop(
                     Event::Key(key) if key.kind == KeyEventKind::Press => {
                         let actions = ui::input::handle_key(state, key);
                         for action in actions {
-                            if dispatch_action(action, client).await {
+                            if dispatch_action(action, client, &mut online_account).await {
                                 state.should_quit = true;
                             }
                         }
@@ -116,7 +146,13 @@ async fn tui_loop(
                     Event::Mouse(mouse) => {
                         let actions = ui::input::handle_mouse(state, mouse);
                         for action in actions {
-                            dispatch_action(action, client).await;
+                            dispatch_action(action, client, &mut online_account).await;
+                        }
+                    }
+                    Event::Paste(text) => {
+                        let actions = ui::input::handle_paste(state, &text);
+                        for action in actions {
+                            dispatch_action(action, client, &mut online_account).await;
                         }
                     }
                     Event::Resize(_, _) => {}
@@ -128,7 +164,7 @@ async fn tui_loop(
                 logger.log(&format!("client event: {event:?}"));
                 let actions = state.on_client_event(event);
                 for action in actions {
-                    if dispatch_action(action, client).await {
+                    if dispatch_action(action, client, &mut online_account).await {
                         state.should_quit = true;
                     }
                 }
@@ -139,10 +175,65 @@ async fn tui_loop(
     Ok(())
 }
 
+/// Copy through the terminal's OSC 52 clipboard channel, including through tmux when enabled.
+fn copy_to_clipboard_osc52(text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let encoded = BASE64.encode(text);
+    let mut stdout = std::io::stdout();
+    let _ = write!(stdout, "\x1b]52;c;{encoded}\x07");
+    let _ = stdout.flush();
+}
+
 /// Execute one UI action against the daemon client. Returns true when the UI should quit.
-async fn dispatch_action(action: Action, client: &client::ClientHandle) -> bool {
+async fn dispatch_action(
+    action: Action,
+    client: &client::ClientHandle,
+    online_account: &mut Option<online::Account>,
+) -> bool {
     match action {
         Action::Quit => true,
+        Action::OnlineLogin { entry, manual } => {
+            if let Some(previous) = online_account.take() {
+                previous.logout();
+            }
+            match &entry {
+                online::Entry::Auto => online::save_saved_entry("auto", None),
+                online::Entry::Cn => online::save_saved_entry("cn", None),
+                online::Entry::Global => online::save_saved_entry("global", None),
+                online::Entry::Custom(center) => {
+                    online::save_saved_entry("custom", Some(center));
+                }
+            }
+            let mode = if manual {
+                online::LoginMode::Manual
+            } else {
+                online::LoginMode::Local
+            };
+            *online_account = Some(online::Account::login(
+                entry,
+                online::installation_id(),
+                mode,
+            ));
+            false
+        }
+        Action::OnlineCallback { url } => {
+            if let Some(account) = online_account.as_ref() {
+                account.submit_callback(&url);
+            }
+            false
+        }
+        Action::OnlineLogout => {
+            if let Some(account) = online_account.take() {
+                account.logout();
+            }
+            false
+        }
+        Action::CopyText { text } => {
+            copy_to_clipboard_osc52(&text);
+            false
+        }
         Action::Request { method, params } => {
             let _ = client.send(ClientCommand::Request { method, params }).await;
             false

@@ -11,6 +11,10 @@ use crate::client::protocol::{
     ProviderInfo, ProvidersResult, SelectOption, TimelinePage, Workspace, WorkspaceListResult,
     parse_live_event,
 };
+use crate::online::{
+    Entry as OnlineEntry, Phase as OnlinePhase, Snapshot as OnlineSnapshot,
+    normalize as normalize_center,
+};
 use crate::ui::composer::Composer;
 
 use self::timeline::Timeline;
@@ -68,6 +72,17 @@ pub enum Action {
         prompt: String,
         workspace_id: Option<String>,
         cwd: String,
+    },
+    OnlineLogin {
+        entry: OnlineEntry,
+        manual: bool,
+    },
+    OnlineCallback {
+        url: String,
+    },
+    OnlineLogout,
+    CopyText {
+        text: String,
     },
 }
 
@@ -425,11 +440,24 @@ impl PickerModal {
     }
 }
 
+pub const ONLINE_ENTRY_LABELS: [&str; 4] = ["自动", "中国大陆", "海外", "自定义地址…"];
+
+#[derive(Debug, Clone, Default)]
+pub struct OnlineModal {
+    pub choice: usize,
+    pub manual: bool,
+    pub editing_custom: bool,
+    pub custom_url: Composer,
+    pub callback_url: Composer,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Modal {
     Help,
     NewAgent(NewAgentModal),
     Picker(PickerModal),
+    Online(OnlineModal),
 }
 
 #[derive(Debug, Clone)]
@@ -522,6 +550,9 @@ pub struct AppState {
     /// 上一次新建 Agent 使用的 provider/model，无当前 Agent 时作为新建默认值。
     pub last_agent_selection: Option<(String, Option<String>)>,
     pub server_features: Vec<String>,
+    pub online: OnlineSnapshot,
+    pub online_active: bool,
+    pub online_saved: crate::online::SavedEntry,
     pub modal: Option<Modal>,
     pub status_message: String,
     pub workspace_subscription_id: Option<String>,
@@ -553,6 +584,9 @@ impl AppState {
             provider_models_cache: HashMap::new(),
             last_agent_selection: None,
             server_features: Vec::new(),
+            online: OnlineSnapshot::default(),
+            online_active: false,
+            online_saved: crate::online::SavedEntry::default(),
             modal: None,
             status_message: "Connecting…".to_owned(),
             workspace_subscription_id: None,
@@ -574,6 +608,232 @@ impl AppState {
         Action::FetchTimeline {
             agent_id,
             allow_cached: self.supports_cached_timeline(),
+        }
+    }
+
+    pub fn open_online_modal(&mut self) {
+        if let Some(Modal::Online(modal)) = &mut self.modal {
+            modal.error = None;
+            return;
+        }
+        self.modal = Some(Modal::Online(self.online_modal_from_saved()));
+    }
+
+    fn online_modal_from_saved(&self) -> OnlineModal {
+        let saved = &self.online_saved;
+        let mut modal = OnlineModal {
+            manual: crate::online::prefer_manual_login(),
+            ..Default::default()
+        };
+        match saved.mode.as_str() {
+            "cn" => modal.choice = 1,
+            "global" => modal.choice = 2,
+            "custom" => {
+                if let Some(center) = saved
+                    .center
+                    .as_deref()
+                    .filter(|center| !center.trim().is_empty())
+                {
+                    modal.choice = 3;
+                    modal.custom_url.set_text(center);
+                }
+            }
+            _ => {}
+        }
+        modal
+    }
+
+    pub fn apply_online_snapshot(&mut self, snapshot: OnlineSnapshot) {
+        if matches!(snapshot.phase, OnlinePhase::SignedOut) {
+            self.online_active = false;
+            self.online = OnlineSnapshot::default();
+        } else {
+            self.online_active = true;
+            self.online = snapshot;
+        }
+    }
+
+    fn begin_online_login(&mut self, entry: OnlineEntry, manual: bool) -> Vec<Action> {
+        let center = match &entry {
+            OnlineEntry::Cn => crate::online::DEFAULT_CENTER.to_owned(),
+            OnlineEntry::Global => crate::online::GLOBAL_CENTER.to_owned(),
+            OnlineEntry::Custom(url) => url.clone(),
+            OnlineEntry::Auto => String::new(),
+        };
+        self.online_active = true;
+        self.online = OnlineSnapshot {
+            center,
+            phase: OnlinePhase::SigningIn,
+            manual_callback: manual,
+            ..Default::default()
+        };
+        if let Some(Modal::Online(modal)) = &mut self.modal {
+            modal.error = None;
+            modal.editing_custom = false;
+            modal.callback_url = Composer::default();
+        }
+        self.status_message = "Opening browser for online service sign-in…".to_owned();
+        vec![Action::OnlineLogin { entry, manual }]
+    }
+
+    pub fn online_toggle_manual(&mut self) {
+        if self.online_active {
+            return;
+        }
+        if let Some(Modal::Online(modal)) = &mut self.modal
+            && !modal.editing_custom
+        {
+            modal.manual = !modal.manual;
+        }
+    }
+
+    pub fn submit_online_callback(&mut self) -> Vec<Action> {
+        let Some(Modal::Online(modal)) = self.modal.clone() else {
+            return Vec::new();
+        };
+        if !self.online_active || !self.online.awaiting_callback {
+            return Vec::new();
+        }
+        let url = modal.callback_url.text().trim().to_owned();
+        if url.is_empty() {
+            if let Some(Modal::Online(modal)) = &mut self.modal {
+                modal.error = Some("Paste the redirected browser URL.".to_owned());
+            }
+            return Vec::new();
+        }
+        if let Some(Modal::Online(modal)) = &mut self.modal {
+            modal.callback_url = Composer::default();
+            modal.error = None;
+        }
+        self.online.callback_error = None;
+        self.status_message = "Submitting sign-in callback…".to_owned();
+        vec![Action::OnlineCallback { url }]
+    }
+
+    pub fn copy_online_url(&mut self) -> Vec<Action> {
+        let Some(url) = self.online.browser_url.clone() else {
+            return Vec::new();
+        };
+        self.status_message = "Login URL copied to clipboard".to_owned();
+        vec![Action::CopyText { text: url }]
+    }
+
+    pub fn confirm_online_modal(&mut self) -> Vec<Action> {
+        let Some(Modal::Online(modal)) = self.modal.clone() else {
+            return Vec::new();
+        };
+        if self.online_active {
+            return Vec::new();
+        }
+        if modal.editing_custom {
+            let raw = modal.custom_url.text().trim().to_owned();
+            if raw.is_empty() {
+                if let Some(Modal::Online(modal)) = &mut self.modal {
+                    modal.error = Some("Enter your service URL.".to_owned());
+                }
+                return Vec::new();
+            }
+            let center = match normalize_center(&raw) {
+                Ok(center) => center,
+                Err(message) => {
+                    if let Some(Modal::Online(modal)) = &mut self.modal {
+                        modal.error = Some(message);
+                    }
+                    return Vec::new();
+                }
+            };
+            self.online_saved = crate::online::SavedEntry {
+                mode: "custom".to_owned(),
+                center: Some(center.clone()),
+            };
+            return self.begin_online_login(OnlineEntry::Custom(center), modal.manual);
+        }
+        let entry = match modal.choice {
+            0 => OnlineEntry::Auto,
+            1 => OnlineEntry::Cn,
+            2 => OnlineEntry::Global,
+            _ => {
+                let raw = modal.custom_url.text().trim().to_owned();
+                if raw.is_empty() {
+                    if let Some(Modal::Online(modal)) = &mut self.modal {
+                        modal.editing_custom = true;
+                        modal.error = None;
+                    }
+                    return Vec::new();
+                }
+                let center = match normalize_center(&raw) {
+                    Ok(center) => center,
+                    Err(message) => {
+                        if let Some(Modal::Online(modal)) = &mut self.modal {
+                            modal.error = Some(message);
+                        }
+                        return Vec::new();
+                    }
+                };
+                self.online_saved = crate::online::SavedEntry {
+                    mode: "custom".to_owned(),
+                    center: Some(center.clone()),
+                };
+                return self.begin_online_login(OnlineEntry::Custom(center), modal.manual);
+            }
+        };
+        let (mode, center) = match &entry {
+            OnlineEntry::Auto => ("auto", None),
+            OnlineEntry::Cn => ("cn", None),
+            OnlineEntry::Global => ("global", None),
+            OnlineEntry::Custom(center) => ("custom", Some(center.clone())),
+        };
+        self.online_saved = crate::online::SavedEntry {
+            mode: mode.to_owned(),
+            center,
+        };
+        self.begin_online_login(entry, modal.manual)
+    }
+
+    pub fn edit_online_custom(&mut self) {
+        if self.online_active {
+            return;
+        }
+        if let Some(Modal::Online(modal)) = &mut self.modal {
+            modal.choice = 3;
+            modal.editing_custom = true;
+            modal.error = None;
+        }
+    }
+
+    pub fn online_back_or_close(&mut self) {
+        if let Some(Modal::Online(modal)) = &mut self.modal
+            && modal.editing_custom
+        {
+            modal.editing_custom = false;
+            modal.error = None;
+            return;
+        }
+        self.modal = None;
+    }
+
+    pub fn online_logout(&mut self) -> Vec<Action> {
+        if !self.online_active {
+            return Vec::new();
+        }
+        self.online_active = false;
+        self.online = OnlineSnapshot::default();
+        if matches!(self.modal, Some(Modal::Online(_))) {
+            self.modal = Some(Modal::Online(self.online_modal_from_saved()));
+        }
+        self.status_message = "Signing out of online service…".to_owned();
+        vec![Action::OnlineLogout]
+    }
+
+    pub fn move_online_choice(&mut self, delta: isize) {
+        if self.online_active {
+            return;
+        }
+        if let Some(Modal::Online(modal)) = &mut self.modal
+            && !modal.editing_custom
+        {
+            modal.choice = (modal.choice as isize + delta).rem_euclid(4) as usize;
+            modal.error = None;
         }
     }
 
@@ -2245,5 +2505,135 @@ mod tests {
             state.last_agent_selection,
             Some(("codex".to_owned(), Some("gpt-5".to_owned())))
         );
+    }
+
+
+    #[test]
+    fn online_modal_selects_entry_and_handles_custom_url() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.open_online_modal();
+        assert!(matches!(state.modal, Some(Modal::Online(_))));
+        state.move_online_choice(2);
+        let actions = state.confirm_online_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::OnlineLogin {
+                entry: OnlineEntry::Global,
+                manual: false
+            }]
+        ));
+        assert!(state.online_active);
+        assert_eq!(state.online.phase, OnlinePhase::SigningIn);
+        let actions = state.online_logout();
+        assert!(matches!(actions.as_slice(), [Action::OnlineLogout]));
+        assert!(!state.online_active);
+
+        state.open_online_modal();
+        if let Some(Modal::Online(modal)) = &mut state.modal {
+            modal.choice = 3;
+            modal.editing_custom = false;
+            modal.custom_url = Composer::default();
+            modal.error = None;
+        }
+        assert!(state.confirm_online_modal().is_empty());
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Online(modal)) if modal.editing_custom
+        ));
+        for ch in "https://example.org/api".chars() {
+            if let Some(Modal::Online(modal)) = &mut state.modal {
+                modal.custom_url.insert_char(ch);
+            }
+        }
+        let actions = state.confirm_online_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::OnlineLogin { entry: OnlineEntry::Custom(center), manual: false }]
+                if center == "https://example.org/api"
+        ));
+
+        state.online_logout();
+        state.apply_online_snapshot(OnlineSnapshot {
+            center: "https://aitapp.cn/api".to_owned(),
+            name: "User".to_owned(),
+            phase: OnlinePhase::Online,
+            ..Default::default()
+        });
+        assert!(state.online_active);
+        assert_eq!(state.online.name, "User");
+        state.apply_online_snapshot(OnlineSnapshot::default());
+        assert!(!state.online_active);
+    }
+    #[test]
+    fn online_modal_restores_saved_custom_service_entry() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.online_saved = crate::online::SavedEntry {
+            mode: "custom".to_owned(),
+            center: Some("https://ait.example.com/api".to_owned()),
+        };
+        state.open_online_modal();
+        let Some(Modal::Online(modal)) = &state.modal else {
+            panic!("online modal");
+        };
+        assert_eq!(modal.choice, 3);
+        assert_eq!(modal.custom_url.text(), "https://ait.example.com/api");
+        let actions = state.confirm_online_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::OnlineLogin { entry: OnlineEntry::Custom(center), .. }]
+                if center == "https://ait.example.com/api"
+        ));
+        state.online_logout();
+        state.online_saved = crate::online::SavedEntry::default();
+        state.open_online_modal();
+        state.edit_online_custom();
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Online(modal)) if modal.editing_custom && modal.choice == 3
+        ));
+    }
+    #[test]
+    fn online_manual_mode_pastes_callback_and_copies_url() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.open_online_modal();
+        if let Some(Modal::Online(modal)) = &mut state.modal {
+            modal.manual = false;
+        }
+        state.online_toggle_manual();
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Online(modal)) if modal.manual
+        ));
+        let actions = state.confirm_online_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::OnlineLogin {
+                entry: OnlineEntry::Auto,
+                manual: true
+            }]
+        ));
+        state.apply_online_snapshot(OnlineSnapshot {
+            center: "https://aitapp.cn/api".to_owned(),
+            phase: OnlinePhase::SigningIn,
+            browser_url: Some("https://aitapp.cn/api/v1/auth/authorize?x=1".to_owned()),
+            manual_callback: true,
+            awaiting_callback: true,
+            ..Default::default()
+        });
+        let actions = state.copy_online_url();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::CopyText { text }] if text.contains("/v1/auth/authorize")
+        ));
+        for ch in "https://aitapp.cn/dash?code=abc&state=s".chars() {
+            if let Some(Modal::Online(modal)) = &mut state.modal {
+                modal.callback_url.insert_char(ch);
+            }
+        }
+        let actions = state.submit_online_callback();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::OnlineCallback { url }] if url.contains("code=abc")
+        ));
     }
 }

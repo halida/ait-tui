@@ -1130,4 +1130,69 @@ mod tests {
             crate::state::Action::SetAgentMode { mode_id, .. } if mode_id == "plan"
         )));
     }
+
+    #[test]
+    fn online_modal_renders_login_choices_and_connected_hosts() {
+        let mut state = sample_state();
+        let key =
+            |code| crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE);
+        let actions = input::handle_key(&mut state, key(crossterm::event::KeyCode::Char('o')));
+        assert!(actions.is_empty());
+        render(&mut state, 100, 32);
+        assert!(matches!(state.modal, Some(Modal::Online(_))));
+        let layout = state.layout.modal.clone().expect("online modal layout");
+        assert_eq!(layout.provider_rows.len(), 4);
+        let actions = input::handle_key(&mut state, key(crossterm::event::KeyCode::Enter));
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::OnlineLogin {
+                entry: crate::online::Entry::Auto,
+                ..
+            }]
+        ));
+
+        state.apply_online_snapshot(crate::online::Snapshot {
+            center: "https://aitapp.cn/api".to_owned(),
+            name: "User".to_owned(),
+            phase: crate::online::Phase::Online,
+            hosts: vec![crate::online::Host {
+                host_id: "host".to_owned(),
+                name: "Workstation".to_owned(),
+                platform: Some("linux".to_owned()),
+                node_id: Some("node".to_owned()),
+                server_id: Some("server".to_owned()),
+                instance_id: Some("instance".to_owned()),
+                app_version: Some("0.3.21".to_owned()),
+                state: "online".to_owned(),
+                features: Vec::new(),
+            }],
+            ..Default::default()
+        });
+        render(&mut state, 100, 32);
+        let actions = input::handle_key(&mut state, key(crossterm::event::KeyCode::Char('x')));
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::OnlineLogout]
+        ));
+        assert!(!state.online_active);
+
+        state.apply_online_snapshot(crate::online::Snapshot {
+            center: "https://aitapp.cn/api".to_owned(),
+            phase: crate::online::Phase::SigningIn,
+            browser_url: Some("https://aitapp.cn/api/v1/auth/authorize?x=1".to_owned()),
+            manual_callback: true,
+            awaiting_callback: true,
+            ..Default::default()
+        });
+        render(&mut state, 100, 32);
+        let layout = state.layout.modal.clone().expect("online modal layout");
+        assert_eq!(layout.rect.width, 100);
+        let actions = input::handle_paste(&mut state, "https://aitapp.cn/dash?code=a&state=s");
+        assert!(actions.is_empty());
+        let actions = input::handle_key(&mut state, key(crossterm::event::KeyCode::Enter));
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::OnlineCallback { url }] if url.contains("code=a")
+        ));
+    }
 }

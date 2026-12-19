@@ -67,6 +67,10 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
         return Vec::new();
     }
 
+    if matches!(state.modal, Some(Modal::Online(_))) {
+        return handle_online_key(state, key, ctrl, alt);
+    }
+
     if matches!(state.modal, Some(Modal::Picker(_))) {
         match key.code {
             KeyCode::Esc => {
@@ -194,10 +198,88 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
     }
 }
 
+fn handle_online_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) -> Vec<Action> {
+    if ctrl && key.code == KeyCode::Char('y') && state.online.browser_url.is_some() {
+        return state.copy_online_url();
+    }
+    let editing_custom = matches!(
+        &state.modal,
+        Some(Modal::Online(modal)) if modal.editing_custom
+    );
+    if !state.online_active {
+        if editing_custom {
+            match key.code {
+                KeyCode::Esc => state.online_back_or_close(),
+                KeyCode::Enter => return state.confirm_online_modal(),
+                _ => {
+                    if let Some(Modal::Online(modal)) = &mut state.modal {
+                        modal.custom_url.apply_edit_key(&key);
+                        modal.error = None;
+                    }
+                }
+            }
+        } else {
+            match key.code {
+                KeyCode::Esc => state.modal = None,
+                KeyCode::Up | KeyCode::Char('k') => state.move_online_choice(-1),
+                KeyCode::Down | KeyCode::Char('j') => state.move_online_choice(1),
+                KeyCode::Tab | KeyCode::BackTab => state.online_toggle_manual(),
+                KeyCode::Char('e') => state.edit_online_custom(),
+                KeyCode::Enter => return state.confirm_online_modal(),
+                _ => {}
+            }
+        }
+        return Vec::new();
+    }
+    if state.online.awaiting_callback {
+        match key.code {
+            KeyCode::Esc => state.modal = None,
+            KeyCode::Enter => return state.submit_online_callback(),
+            KeyCode::Char('x') if ctrl && !alt => return state.online_logout(),
+            _ => {
+                if let Some(Modal::Online(modal)) = &mut state.modal {
+                    modal.callback_url.apply_edit_key(&key);
+                    modal.error = None;
+                }
+            }
+        }
+        return Vec::new();
+    }
+    match key.code {
+        KeyCode::Esc => state.modal = None,
+        KeyCode::Char('x') if !ctrl && !alt => return state.online_logout(),
+        _ => {}
+    }
+    Vec::new()
+}
+
+pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
+    let awaiting = state.online_active && state.online.awaiting_callback;
+    let logged_out = !state.online_active;
+    if let Some(Modal::Online(modal)) = &mut state.modal {
+        if awaiting {
+            for ch in text.chars().filter(|ch| !ch.is_control()) {
+                modal.callback_url.insert_char(ch);
+            }
+            modal.error = None;
+        } else if logged_out && modal.editing_custom {
+            for ch in text.chars().filter(|ch| !ch.is_control()) {
+                modal.custom_url.insert_char(ch);
+            }
+            modal.error = None;
+        }
+    }
+    Vec::new()
+}
+
 fn handle_normal_key(state: &mut AppState, key: KeyEvent, _shift: bool) -> Vec<Action> {
     match key.code {
         KeyCode::Char('?') => {
             state.modal = Some(Modal::Help);
+            Vec::new()
+        }
+        KeyCode::Char('o') => {
+            state.open_online_modal();
             Vec::new()
         }
         KeyCode::Char('q') => {
@@ -482,6 +564,18 @@ fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
         }
         if matches!(state.modal, Some(Modal::Help)) {
             state.modal = None;
+            return Vec::new();
+        }
+        if matches!(state.modal, Some(Modal::Online(_))) {
+            if !state.online_active
+                && let Some((_, idx)) = modal_layout.provider_rows.iter().find(|(y, _)| *y == pos.y)
+            {
+                let idx = *idx;
+                if let Some(Modal::Online(modal)) = &mut state.modal {
+                    modal.choice = idx;
+                }
+                return state.confirm_online_modal();
+            }
             return Vec::new();
         }
         if let Some(Modal::Picker(picker)) = &mut state.modal {
