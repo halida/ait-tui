@@ -147,17 +147,19 @@ fn sync_remote_clients(
         }
     });
     for (node_id, label) in desired {
-        if !remotes.contains_key(&node_id) {
-            let (handle, task) = client::spawn_remote(
-                account.clone(),
-                node_id.clone(),
-                node_id.clone(),
-                label,
-                logger.clone(),
-                ev_tx.clone(),
-            );
-            remotes.insert(node_id, (handle, task));
-        }
+        let std::collections::hash_map::Entry::Vacant(vacant) = remotes.entry(node_id.clone())
+        else {
+            continue;
+        };
+        let (handle, task) = client::spawn_remote(
+            account.clone(),
+            node_id.clone(),
+            node_id,
+            label,
+            logger.clone(),
+            ev_tx.clone(),
+        );
+        vacant.insert((handle, task));
     }
 }
 
