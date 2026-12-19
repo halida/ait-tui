@@ -152,6 +152,13 @@ pub fn display_width(text: &str) -> usize {
 
 use crate::client::protocol::AgentSnapshot;
 
+#[derive(Debug, Clone, Default)]
+pub struct ComposerControlsLayout {
+    pub model: Option<Rect>,
+    pub thinking: Option<Rect>,
+    pub mode: Option<Rect>,
+}
+
 pub fn render_composer(
     frame: &mut Frame,
     area: Rect,
@@ -159,7 +166,7 @@ pub fn render_composer(
     active: bool,
     title: &str,
     agent: Option<&AgentSnapshot>,
-) {
+) -> ComposerControlsLayout {
     let border_style = if active {
         Style::default().fg(Color::Cyan)
     } else {
@@ -177,16 +184,22 @@ pub fn render_composer(
             },
         ))
         .border_style(border_style);
-    if area.width > 4 {
-        block = block.title_bottom(composer_toolbar_line(
+    let controls_layout = if area.width > 4 && area.height >= 2 {
+        let (line, layout) = composer_toolbar_line(
             agent,
+            area.x + 1,
+            area.y + area.height - 1,
             area.width.saturating_sub(2) as usize,
-        ));
-    }
+        );
+        block = block.title_bottom(line);
+        layout
+    } else {
+        ComposerControlsLayout::default()
+    };
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height == 0 {
-        return;
+        return controls_layout;
     }
 
     let prefix_width = 2usize;
@@ -282,23 +295,41 @@ pub fn render_composer(
         rendered.push(Line::from(""));
     }
     frame.render_widget(Paragraph::new(rendered), inner);
+    controls_layout
 }
 
-fn composer_toolbar_line(agent: Option<&AgentSnapshot>, max_width: usize) -> Line<'static> {
+#[derive(Clone, Copy)]
+enum ControlSlot {
+    Model,
+    Thinking,
+    Mode,
+}
+
+fn composer_toolbar_line(
+    agent: Option<&AgentSnapshot>,
+    start_x: u16,
+    bottom_y: u16,
+    max_width: usize,
+) -> (Line<'static>, ComposerControlsLayout) {
+    let mut layout = ComposerControlsLayout::default();
     let Some(agent) = agent else {
-        return Line::from(Span::styled(
-            " No agent ",
-            Style::default().fg(Color::DarkGray),
-        ));
+        return (
+            Line::from(Span::styled(
+                " No agent ",
+                Style::default().fg(Color::DarkGray),
+            )),
+            layout,
+        );
     };
 
-    let mut parts: Vec<(String, Style)> = Vec::new();
+    let mut parts: Vec<(ControlSlot, String, Style)> = Vec::new();
 
     let model_label = match agent.model.as_deref() {
-        Some(model) => format!(" {} · {} ", agent.provider, model),
-        None => format!(" {} ", agent.provider),
+        Some(model) => format!(" {} · {} ▾ ", agent.provider, model),
+        None => format!(" {} ▾ ", agent.provider),
     };
     parts.push((
+        ControlSlot::Model,
         model_label,
         Style::default()
             .fg(Color::Cyan)
@@ -307,21 +338,29 @@ fn composer_toolbar_line(agent: Option<&AgentSnapshot>, max_width: usize) -> Lin
 
     if let Some(thinking) = agent.thinking.as_deref() {
         parts.push((
-            format!(" Thinking: {thinking} "),
+            ControlSlot::Thinking,
+            format!(" Thinking: {thinking} ▾ "),
             Style::default().fg(Color::Yellow),
         ));
     }
 
     if let Some(mode) = agent.mode.as_deref() {
         parts.push((
-            format!(" Mode: {mode} "),
+            ControlSlot::Mode,
+            format!(" Mode: {mode} ▾ "),
+            Style::default().fg(Color::Green),
+        ));
+    } else if !agent.available_modes.is_empty() {
+        parts.push((
+            ControlSlot::Mode,
+            " Mode ▾ ".to_owned(),
             Style::default().fg(Color::Green),
         ));
     }
 
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut used = 0usize;
-    for (idx, (text, style)) in parts.into_iter().enumerate() {
+    for (idx, (slot, text, style)) in parts.into_iter().enumerate() {
         let sep = if idx == 0 { 0 } else { 1 };
         let budget = max_width.saturating_sub(used + sep);
         if budget == 0 {
@@ -336,11 +375,18 @@ fn composer_toolbar_line(agent: Option<&AgentSnapshot>, max_width: usize) -> Lin
         } else {
             text
         };
-        used += display_width(&clipped);
+        let w = display_width(&clipped);
+        let rect = Rect::new(start_x + used as u16, bottom_y, w as u16, 1);
+        match slot {
+            ControlSlot::Model => layout.model = Some(rect),
+            ControlSlot::Thinking => layout.thinking = Some(rect),
+            ControlSlot::Mode => layout.mode = Some(rect),
+        }
+        used += w;
         spans.push(Span::styled(clipped, style));
     }
 
-    Line::from(spans)
+    (Line::from(spans), layout)
 }
 
 fn line_byte_offset(text: &str, line_index: usize) -> usize {

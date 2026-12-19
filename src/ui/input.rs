@@ -67,6 +67,43 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
         return Vec::new();
     }
 
+    if matches!(state.modal, Some(Modal::Picker(_))) {
+        match key.code {
+            KeyCode::Esc => {
+                state.modal = None;
+                return Vec::new();
+            }
+            KeyCode::Enter => return state.confirm_picker_selection(),
+            KeyCode::Up => {
+                if let Some(Modal::Picker(picker)) = &mut state.modal {
+                    picker.move_selection(-1);
+                }
+                return Vec::new();
+            }
+            KeyCode::Down => {
+                if let Some(Modal::Picker(picker)) = &mut state.modal {
+                    picker.move_selection(1);
+                }
+                return Vec::new();
+            }
+            KeyCode::Backspace => {
+                if let Some(Modal::Picker(picker)) = &mut state.modal {
+                    picker.filter.pop();
+                    picker.selected_idx = 0;
+                }
+                return Vec::new();
+            }
+            KeyCode::Char(ch) if !ctrl && !alt => {
+                if let Some(Modal::Picker(picker)) = &mut state.modal {
+                    picker.filter.push(ch);
+                    picker.selected_idx = 0;
+                }
+                return Vec::new();
+            }
+            _ => return Vec::new(),
+        }
+    }
+
     if key.code == KeyCode::Esc {
         state.modal = None;
         return Vec::new();
@@ -185,6 +222,9 @@ fn handle_normal_key(state: &mut AppState, key: KeyEvent, _shift: bool) -> Vec<A
             state.toggle_sidebar_group_mode();
             Vec::new()
         }
+        KeyCode::Char('m') => state.open_model_picker(),
+        KeyCode::Char('t') => state.open_thinking_picker(),
+        KeyCode::Char('M') => state.open_mode_picker(),
         KeyCode::Char('H') => state.move_agent_tab(-1),
         KeyCode::Char('L') => state.move_agent_tab(1),
         KeyCode::Char(ch @ '1'..='9') => {
@@ -337,7 +377,9 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
     let pos = Position::new(mouse.column, mouse.row);
     match mouse.kind {
         MouseEventKind::ScrollUp => {
-            if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+            if let Some(Modal::Picker(picker)) = &mut state.modal {
+                picker.move_selection(-1);
+            } else if let Some(Modal::NewAgent(modal)) = &mut state.modal {
                 let target_focus = if let Some(layout) = &state.layout.modal {
                     if layout
                         .provider_rows
@@ -374,7 +416,9 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             Vec::new()
         }
         MouseEventKind::ScrollDown => {
-            if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+            if let Some(Modal::Picker(picker)) = &mut state.modal {
+                picker.move_selection(1);
+            } else if let Some(Modal::NewAgent(modal)) = &mut state.modal {
                 let target_focus = if let Some(layout) = &state.layout.modal {
                     if layout
                         .provider_rows
@@ -440,6 +484,18 @@ fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
             state.modal = None;
             return Vec::new();
         }
+        if let Some(Modal::Picker(picker)) = &mut state.modal {
+            if let Some((_, filtered_pos)) = modal_layout
+                .picker_rows
+                .iter()
+                .find(|(y, _)| *y == pos.y)
+                .copied()
+            {
+                picker.selected_idx = filtered_pos;
+                return state.confirm_picker_selection();
+            }
+            return Vec::new();
+        }
         if let Some(Modal::NewAgent(modal)) = &mut state.modal {
             if let Some((_, idx)) = modal_layout
                 .provider_rows
@@ -479,6 +535,19 @@ fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
     if rect_contains(state.layout.permission_next, pos) {
         state.mode = InputMode::Normal;
         return state.select_next_pending();
+    }
+
+    if rect_contains(state.layout.composer_model, pos) {
+        state.mode = InputMode::Normal;
+        return state.open_model_picker();
+    }
+    if rect_contains(state.layout.composer_thinking, pos) {
+        state.mode = InputMode::Normal;
+        return state.open_thinking_picker();
+    }
+    if rect_contains(state.layout.composer_mode, pos) {
+        state.mode = InputMode::Normal;
+        return state.open_mode_picker();
     }
 
     if rect_contains(state.layout.composer, pos) {

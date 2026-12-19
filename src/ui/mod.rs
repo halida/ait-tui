@@ -84,7 +84,7 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         InputMode::Normal => "Composer · Normal (按 i/a 或点击输入)",
     };
     let current_agent = state.current_agent().cloned();
-    composer::render_composer(
+    let controls_layout = composer::render_composer(
         frame,
         composer_area,
         &state.composer,
@@ -92,6 +92,9 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         composer_title,
         current_agent.as_ref(),
     );
+    state.layout.composer_model = controls_layout.model;
+    state.layout.composer_thinking = controls_layout.thinking;
+    state.layout.composer_mode = controls_layout.mode;
     render_status(frame, status_area, state);
     state.layout.modal = modal::render_modal(frame, area, state);
 }
@@ -545,6 +548,17 @@ mod tests {
                 model: Some("gpt-5".to_owned()),
                 thinking: Some("high".to_owned()),
                 mode: Some("Auto".to_owned()),
+                mode_id: Some("auto".to_owned()),
+                available_modes: vec![
+                    crate::client::protocol::SelectOption {
+                        id: "auto".to_owned(),
+                        label: "Auto".to_owned(),
+                    },
+                    crate::client::protocol::SelectOption {
+                        id: "plan".to_owned(),
+                        label: "Plan".to_owned(),
+                    },
+                ],
                 status: "running".to_owned(),
                 title: Some("fix-login-bug".to_owned()),
                 pending_permissions: vec![PendingPermission {
@@ -573,6 +587,8 @@ mod tests {
                 model: None,
                 thinking: None,
                 mode: None,
+                mode_id: None,
+                available_modes: vec![],
                 status: "idle".to_owned(),
                 title: Some("summarize-doc".to_owned()),
                 pending_permissions: vec![],
@@ -590,6 +606,8 @@ mod tests {
                 model: None,
                 thinking: None,
                 mode: None,
+                mode_id: None,
+                available_modes: vec![],
                 status: "idle".to_owned(),
                 title: Some("update-readme".to_owned()),
                 pending_permissions: vec![],
@@ -694,6 +712,7 @@ mod tests {
             models: vec![crate::client::protocol::ModelInfo {
                 id: "gpt-5".to_owned(),
                 label: "GPT-5".to_owned(),
+                thinking_options: vec![],
             }],
             ..Default::default()
         }));
@@ -848,10 +867,12 @@ mod tests {
                 crate::client::protocol::ModelInfo {
                     id: "m1".to_owned(),
                     label: "Model 1".to_owned(),
+                    thinking_options: vec![],
                 },
                 crate::client::protocol::ModelInfo {
                     id: "m2".to_owned(),
                     label: "Model 2".to_owned(),
+                    thinking_options: vec![],
                 },
             ],
             ..Default::default()
@@ -915,5 +936,92 @@ mod tests {
         assert_eq!(project_groups.len(), 1);
         assert_eq!(project_groups[0].label, "ait");
         assert_eq!(project_groups[0].items.len(), 2);
+    }
+
+    #[test]
+    fn composer_bottom_controls_click_opens_picker_and_switches_agent_config() {
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        fn left_click(column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }
+        }
+
+        let mut state = sample_state();
+        state.provider_models_cache.insert(
+            "codex".to_owned(),
+            vec![
+                crate::client::protocol::ModelInfo {
+                    id: "gpt-5".to_owned(),
+                    label: "GPT-5".to_owned(),
+                    thinking_options: vec![
+                        crate::client::protocol::SelectOption {
+                            id: "low".to_owned(),
+                            label: "Low".to_owned(),
+                        },
+                        crate::client::protocol::SelectOption {
+                            id: "high".to_owned(),
+                            label: "High".to_owned(),
+                        },
+                    ],
+                },
+                crate::client::protocol::ModelInfo {
+                    id: "gpt-5-mini".to_owned(),
+                    label: "GPT-5 Mini".to_owned(),
+                    thinking_options: vec![],
+                },
+            ],
+        );
+
+        render(&mut state, 120, 36);
+        // 1. Click Model on bottom border -> opens model picker -> click second model.
+        let model_rect = state.layout.composer_model.expect("model control rect");
+        input::handle_mouse(&mut state, left_click(model_rect.x + 1, model_rect.y));
+        assert!(matches!(state.modal, Some(Modal::Picker(_))));
+        render(&mut state, 120, 36);
+        let modal_layout = state.layout.modal.clone().expect("picker layout");
+        let (row1_y, _) = modal_layout.picker_rows[1];
+        let actions = input::handle_mouse(&mut state, left_click(modal_layout.rect.x + 2, row1_y));
+        assert!(state.modal.is_none());
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            crate::state::Action::SetAgentModel { model_id, .. } if model_id == "gpt-5-mini"
+        )));
+
+        // 2. Click Thinking on bottom border -> opens thinking picker -> click first option ("low").
+        render(&mut state, 120, 36);
+        let thinking_rect = state
+            .layout
+            .composer_thinking
+            .expect("thinking control rect");
+        input::handle_mouse(&mut state, left_click(thinking_rect.x + 1, thinking_rect.y));
+        assert!(matches!(state.modal, Some(Modal::Picker(_))));
+        render(&mut state, 120, 36);
+        let modal_layout = state.layout.modal.clone().expect("picker layout");
+        let (row0_y, _) = modal_layout.picker_rows[0];
+        let actions = input::handle_mouse(&mut state, left_click(modal_layout.rect.x + 2, row0_y));
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            crate::state::Action::SetAgentThinking { thinking_option_id, .. }
+                if thinking_option_id.as_deref() == Some("low")
+        )));
+
+        // 3. Click Mode on bottom border -> opens mode picker -> click second option ("plan").
+        render(&mut state, 120, 36);
+        let mode_rect = state.layout.composer_mode.expect("mode control rect");
+        input::handle_mouse(&mut state, left_click(mode_rect.x + 1, mode_rect.y));
+        assert!(matches!(state.modal, Some(Modal::Picker(_))));
+        render(&mut state, 120, 36);
+        let modal_layout = state.layout.modal.clone().expect("picker layout");
+        let (row1_y, _) = modal_layout.picker_rows[1];
+        let actions = input::handle_mouse(&mut state, left_click(modal_layout.rect.x + 2, row1_y));
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            crate::state::Action::SetAgentMode { mode_id, .. } if mode_id == "plan"
+        )));
     }
 }

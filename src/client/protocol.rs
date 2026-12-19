@@ -13,6 +13,9 @@ pub const CAPABILITIES: &[&str] = &[
     "agent.message.send.request",
     "agent.cancel.request",
     "agent.archive.request",
+    "agent.model.set.request",
+    "agent.thinking.set.request",
+    "agent.mode.set.request",
     "agent.permission.resolve.request",
     "agent.timeline.get.request",
     "agent.timeline.set_subscription.request",
@@ -352,6 +355,31 @@ impl PendingPermission {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SelectOption {
+    pub id: String,
+    pub label: String,
+}
+
+impl SelectOption {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let id = val_str(value, "id")?;
+        let label = val_str(value, "label")
+            .or_else(|| val_str(value, "name"))
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| id.clone());
+        Some(Self { id, label })
+    }
+
+    pub fn display(&self) -> String {
+        if self.label.trim().is_empty() || self.label == self.id {
+            self.id.clone()
+        } else {
+            format!("{} ({})", self.label, self.id)
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 #[allow(dead_code)]
 pub struct AgentSnapshot {
@@ -362,6 +390,8 @@ pub struct AgentSnapshot {
     pub model: Option<String>,
     pub thinking: Option<String>,
     pub mode: Option<String>,
+    pub mode_id: Option<String>,
+    pub available_modes: Vec<SelectOption>,
     pub status: String,
     pub title: Option<String>,
     pub pending_permissions: Vec<PendingPermission>,
@@ -388,24 +418,18 @@ impl AgentSnapshot {
         let thinking = val_str(value, "effectiveThinkingOptionId")
             .or_else(|| val_str(value, "thinkingOptionId"))
             .filter(|s| !s.trim().is_empty());
+        let available_modes: Vec<SelectOption> = value
+            .get("availableModes")
+            .and_then(Value::as_array)
+            .map(|modes| modes.iter().filter_map(SelectOption::from_value).collect())
+            .unwrap_or_default();
         let mode_id = val_str(value, "currentModeId").filter(|s| !s.trim().is_empty());
-        let mode = mode_id.map(|id| {
-            value
-                .get("availableModes")
-                .and_then(Value::as_array)
-                .and_then(|modes| {
-                    modes.iter().find_map(|item| {
-                        let item_id = val_str(item, "id")?;
-                        if item_id == id {
-                            val_str(item, "label")
-                                .or_else(|| val_str(item, "name"))
-                                .filter(|s| !s.trim().is_empty())
-                        } else {
-                            None
-                        }
-                    })
-                })
-                .unwrap_or(id)
+        let mode = mode_id.as_ref().map(|id| {
+            available_modes
+                .iter()
+                .find(|m| &m.id == id)
+                .map(|m| m.label.clone())
+                .unwrap_or_else(|| id.clone())
         });
         Some(Self {
             id,
@@ -415,6 +439,8 @@ impl AgentSnapshot {
             model: val_str(value, "model").filter(|s| !s.trim().is_empty()),
             thinking,
             mode,
+            mode_id,
+            available_modes,
             status: val_str(value, "status").unwrap_or_else(|| "idle".to_owned()),
             title: val_str(value, "title"),
             pending_permissions,
@@ -631,13 +657,23 @@ impl ProvidersResult {
 pub struct ModelInfo {
     pub id: String,
     pub label: String,
+    pub thinking_options: Vec<SelectOption>,
 }
 
 impl ModelInfo {
     pub fn from_value(value: &Value) -> Option<Self> {
         let id = val_str(value, "id")?;
         let label = val_str(value, "label").unwrap_or_else(|| id.clone());
-        Some(Self { id, label })
+        let thinking_options = value
+            .get("thinkingOptions")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(SelectOption::from_value).collect())
+            .unwrap_or_default();
+        Some(Self {
+            id,
+            label,
+            thinking_options,
+        })
     }
 
     pub fn display(&self) -> String {

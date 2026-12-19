@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 use crate::client::ClientEvent;
 use crate::client::protocol::{
     AgentListResult, AgentSnapshot, LiveEvent, ModelInfo, ModelsResult, PendingPermission,
-    ProviderInfo, ProvidersResult, TimelinePage, Workspace, WorkspaceListResult, parse_live_event,
+    ProviderInfo, ProvidersResult, SelectOption, TimelinePage, Workspace, WorkspaceListResult,
+    parse_live_event,
 };
 use crate::ui::composer::Composer;
 
@@ -31,6 +32,18 @@ pub enum Action {
     },
     ArchiveAgent {
         agent_id: String,
+    },
+    SetAgentModel {
+        agent_id: String,
+        model_id: String,
+    },
+    SetAgentThinking {
+        agent_id: String,
+        thinking_option_id: Option<String>,
+    },
+    SetAgentMode {
+        agent_id: String,
+        mode_id: String,
     },
     ResolvePermission {
         agent_id: String,
@@ -179,6 +192,7 @@ pub struct ModalLayout {
     pub rect: Rect,
     pub provider_rows: Vec<(u16, usize)>,
     pub model_rows: Vec<(u16, usize)>,
+    pub picker_rows: Vec<(u16, usize)>,
     pub prompt_area: Option<Rect>,
 }
 
@@ -200,6 +214,9 @@ pub struct UiLayout {
     pub permission_deny: Option<Rect>,
     pub permission_next: Option<Rect>,
     pub composer: Option<Rect>,
+    pub composer_model: Option<Rect>,
+    pub composer_thinking: Option<Rect>,
+    pub composer_mode: Option<Rect>,
     pub modal: Option<ModalLayout>,
 }
 
@@ -319,10 +336,77 @@ impl NewAgentModal {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickerKind {
+    Model,
+    Thinking,
+    Mode,
+}
+
+#[derive(Debug, Clone)]
+pub struct PickerModal {
+    pub kind: PickerKind,
+    pub agent_id: String,
+    pub provider: String,
+    pub current_id: Option<String>,
+    pub title: String,
+    pub options: Vec<SelectOption>,
+    pub selected_idx: usize,
+    pub loading: bool,
+    pub filter: String,
+    pub error: Option<String>,
+}
+
+impl PickerModal {
+    pub fn filtered_indices(&self) -> Vec<usize> {
+        let needle = self.filter.trim().to_lowercase();
+        if needle.is_empty() {
+            return (0..self.options.len()).collect();
+        }
+        self.options
+            .iter()
+            .enumerate()
+            .filter(|(_, opt)| {
+                opt.id.to_lowercase().contains(&needle)
+                    || opt.label.to_lowercase().contains(&needle)
+            })
+            .map(|(idx, _)| idx)
+            .collect()
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        let filtered = self.filtered_indices();
+        if filtered.is_empty() {
+            self.selected_idx = 0;
+            return;
+        }
+        let len = filtered.len() as isize;
+        let current = self.selected_idx.min(filtered.len() - 1) as isize;
+        self.selected_idx = (current + delta).rem_euclid(len) as usize;
+    }
+
+    pub fn selected_option(&self) -> Option<&SelectOption> {
+        let filtered = self.filtered_indices();
+        let &orig_idx = filtered.get(self.selected_idx)?;
+        self.options.get(orig_idx)
+    }
+
+    pub fn select_current_if_present(&mut self) {
+        if let Some(current) = self.current_id.as_deref()
+            && let Some(pos) = self.options.iter().position(|o| o.id == current)
+        {
+            self.selected_idx = pos;
+        } else {
+            self.selected_idx = 0;
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Modal {
     Help,
     NewAgent(NewAgentModal),
+    Picker(PickerModal),
 }
 
 #[derive(Debug, Clone)]
@@ -411,6 +495,7 @@ pub struct AppState {
     pub composer: Composer,
     pub timelines: HashMap<String, Timeline>,
     pub timeline_views: HashMap<String, TimelineView>,
+    pub provider_models_cache: HashMap<String, Vec<ModelInfo>>,
     pub modal: Option<Modal>,
     pub status_message: String,
     pub workspace_subscription_id: Option<String>,
@@ -439,6 +524,7 @@ impl AppState {
             composer: Composer::default(),
             timelines: HashMap::new(),
             timeline_views: HashMap::new(),
+            provider_models_cache: HashMap::new(),
             modal: None,
             status_message: "Connecting…".to_owned(),
             workspace_subscription_id: None,
@@ -1035,14 +1121,66 @@ impl AppState {
             }
             "provider.models.list.request" => {
                 let parsed = ModelsResult::from_value(&result);
-                if let Some(Modal::NewAgent(modal)) = &mut self.modal {
-                    modal.models_loading = false;
-                    if let Some(error) = parsed.error {
-                        modal.models_error = Some(error);
-                    }
-                    modal.models = parsed.models;
-                    modal.model_idx = 0;
+                if !parsed.provider.is_empty() && !parsed.models.is_empty() {
+                    self.provider_models_cache
+                        .insert(parsed.provider.clone(), parsed.models.clone());
                 }
+                let picker_agent_model = match &self.modal {
+                    Some(Modal::Picker(picker)) => self
+                        .agent_by_id(&picker.agent_id)
+                        .and_then(|a| a.model.clone()),
+                    _ => None,
+                };
+                match &mut self.modal {
+                    Some(Modal::NewAgent(modal)) => {
+                        modal.models_loading = false;
+                        if let Some(error) = parsed.error {
+                            modal.models_error = Some(error);
+                        }
+                        modal.models = parsed.models;
+                        modal.model_idx = 0;
+                    }
+                    Some(Modal::Picker(picker))
+                        if picker.provider == parsed.provider
+                            && matches!(picker.kind, PickerKind::Model | PickerKind::Thinking) =>
+                    {
+                        picker.loading = false;
+                        if let Some(error) = parsed.error {
+                            picker.error = Some(error);
+                        } else {
+                            picker.options = match picker.kind {
+                                PickerKind::Model => parsed
+                                    .models
+                                    .iter()
+                                    .map(|m| SelectOption {
+                                        id: m.id.clone(),
+                                        label: m.label.clone(),
+                                    })
+                                    .collect(),
+                                PickerKind::Thinking => thinking_options_for_model(
+                                    &parsed.models,
+                                    picker_agent_model.as_deref(),
+                                ),
+                                PickerKind::Mode => picker.options.clone(),
+                            };
+                            picker.select_current_if_present();
+                        }
+                    }
+                    _ => {}
+                }
+                Vec::new()
+            }
+            "agent.model.set.request"
+            | "agent.thinking.set.request"
+            | "agent.mode.set.request" => {
+                if let Some(agent) = result.get("agent").and_then(AgentSnapshot::from_value) {
+                    self.upsert_agent(agent);
+                }
+                self.status_message = match method {
+                    "agent.model.set.request" => "Model updated".to_owned(),
+                    "agent.thinking.set.request" => "Thinking updated".to_owned(),
+                    _ => "Mode updated".to_owned(),
+                };
                 Vec::new()
             }
             "agent.create.request" => {
@@ -1453,6 +1591,159 @@ impl AppState {
         vec![Action::ArchiveAgent { agent_id }]
     }
 
+    pub fn open_model_picker(&mut self) -> Vec<Action> {
+        let Some(agent) = self.current_agent().cloned() else {
+            self.status_message = "No agent selected".to_owned();
+            return Vec::new();
+        };
+        let cached = self.provider_models_cache.get(&agent.provider).cloned();
+        let (options, loading) = match cached {
+            Some(models) if !models.is_empty() => (
+                models
+                    .into_iter()
+                    .map(|m| SelectOption {
+                        id: m.id,
+                        label: m.label,
+                    })
+                    .collect(),
+                false,
+            ),
+            _ => (Vec::new(), true),
+        };
+        let mut modal = PickerModal {
+            kind: PickerKind::Model,
+            agent_id: agent.id.clone(),
+            provider: agent.provider.clone(),
+            current_id: agent.model.clone(),
+            title: format!("Select Model ({})", agent.provider),
+            options,
+            selected_idx: 0,
+            loading,
+            filter: String::new(),
+            error: None,
+        };
+        modal.select_current_if_present();
+        self.modal = Some(Modal::Picker(modal));
+        if loading {
+            vec![Action::FetchModels {
+                provider: agent.provider,
+            }]
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn open_thinking_picker(&mut self) -> Vec<Action> {
+        let Some(agent) = self.current_agent().cloned() else {
+            self.status_message = "No agent selected".to_owned();
+            return Vec::new();
+        };
+        let cached = self.provider_models_cache.get(&agent.provider).cloned();
+        let (options, loading) = match cached {
+            Some(models) if !models.is_empty() => (
+                thinking_options_for_model(&models, agent.model.as_deref()),
+                false,
+            ),
+            _ => (Vec::new(), true),
+        };
+        let mut modal = PickerModal {
+            kind: PickerKind::Thinking,
+            agent_id: agent.id.clone(),
+            provider: agent.provider.clone(),
+            current_id: agent.thinking.clone(),
+            title: format!("Select Thinking ({})", agent.provider),
+            options,
+            selected_idx: 0,
+            loading,
+            filter: String::new(),
+            error: None,
+        };
+        modal.select_current_if_present();
+        self.modal = Some(Modal::Picker(modal));
+        if loading {
+            vec![Action::FetchModels {
+                provider: agent.provider,
+            }]
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn open_mode_picker(&mut self) -> Vec<Action> {
+        let Some(agent) = self.current_agent().cloned() else {
+            self.status_message = "No agent selected".to_owned();
+            return Vec::new();
+        };
+        if agent.available_modes.is_empty() {
+            self.status_message = "No modes available for this agent".to_owned();
+            return Vec::new();
+        }
+        let mut modal = PickerModal {
+            kind: PickerKind::Mode,
+            agent_id: agent.id.clone(),
+            provider: agent.provider.clone(),
+            current_id: agent.mode_id.clone(),
+            title: format!("Select Mode ({})", agent.provider),
+            options: agent.available_modes,
+            selected_idx: 0,
+            loading: false,
+            filter: String::new(),
+            error: None,
+        };
+        modal.select_current_if_present();
+        self.modal = Some(Modal::Picker(modal));
+        Vec::new()
+    }
+
+    pub fn confirm_picker_selection(&mut self) -> Vec<Action> {
+        let Some(Modal::Picker(picker)) = self.modal.clone() else {
+            return Vec::new();
+        };
+        let Some(option) = picker.selected_option().cloned() else {
+            self.modal = None;
+            return Vec::new();
+        };
+        self.modal = None;
+        match picker.kind {
+            PickerKind::Model => {
+                if let Some(agent) = self.agents.iter_mut().find(|a| a.id == picker.agent_id) {
+                    agent.model = Some(option.id.clone());
+                }
+                self.status_message = format!("Switching model to {}…", option.label);
+                vec![Action::SetAgentModel {
+                    agent_id: picker.agent_id,
+                    model_id: option.id,
+                }]
+            }
+            PickerKind::Thinking => {
+                let value = if option.id == "__default__" {
+                    None
+                } else {
+                    Some(option.id.clone())
+                };
+                if let Some(agent) = self.agents.iter_mut().find(|a| a.id == picker.agent_id) {
+                    agent.thinking = value.clone();
+                }
+                self.status_message = format!("Switching thinking to {}…", option.label);
+                vec![Action::SetAgentThinking {
+                    agent_id: picker.agent_id,
+                    thinking_option_id: value,
+                }]
+            }
+            PickerKind::Mode => {
+                if let Some(agent) = self.agents.iter_mut().find(|a| a.id == picker.agent_id) {
+                    agent.mode_id = Some(option.id.clone());
+                    agent.mode = Some(option.label.clone());
+                }
+                self.status_message = format!("Switching mode to {}…", option.label);
+                vec![Action::SetAgentMode {
+                    agent_id: picker.agent_id,
+                    mode_id: option.id,
+                }]
+            }
+        }
+    }
+
     fn remove_agent_and_reselect(&mut self, agent_id: &str) -> Vec<Action> {
         let was_selected = self.selected_agent.as_deref() == Some(agent_id);
         let ws_id = self
@@ -1596,6 +1887,25 @@ impl AppState {
             cwd,
         }]
     }
+}
+
+fn thinking_options_for_model(
+    models: &[ModelInfo],
+    current_model: Option<&str>,
+) -> Vec<SelectOption> {
+    if let Some(model_id) = current_model
+        && let Some(model) = models.iter().find(|m| m.id == model_id)
+        && !model.thinking_options.is_empty()
+    {
+        return model.thinking_options.clone();
+    }
+    if let Some(model) = models.iter().find(|m| !m.thinking_options.is_empty()) {
+        return model.thinking_options.clone();
+    }
+    vec![SelectOption {
+        id: "__default__".to_owned(),
+        label: "Default".to_owned(),
+    }]
 }
 
 pub fn short_id(id: &str) -> String {

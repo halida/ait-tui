@@ -4,7 +4,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 
-use crate::state::{AppState, Modal, ModalFocus, ModalLayout, NewAgentModal};
+use crate::state::{AppState, Modal, ModalFocus, ModalLayout, NewAgentModal, PickerModal};
 use crate::ui::composer::display_width;
 use crate::ui::sidebar::fit_text;
 
@@ -32,7 +32,114 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &AppState) -> Option<M
     match modal {
         Modal::Help => Some(render_help(frame, area)),
         Modal::NewAgent(modal) => Some(render_new_agent(frame, area, modal, state)),
+        Modal::Picker(modal) => Some(render_picker(frame, area, modal)),
     }
+}
+
+fn render_picker(frame: &mut Frame, area: Rect, modal: &PickerModal) -> ModalLayout {
+    let rect = centered_rect(area, 72, 20);
+    let mut layout = ModalLayout {
+        rect,
+        ..Default::default()
+    };
+    frame.render_widget(Clear, rect);
+    let block = Block::bordered()
+        .title(Span::styled(
+            format!(" {} ", modal.title),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .border_style(Style::default().fg(Color::Cyan));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    if inner.width == 0 || inner.height == 0 {
+        return layout;
+    }
+
+    let width = inner.width as usize;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let filter_line = if modal.filter.is_empty() {
+        "Filter: (type to filter…)"
+    } else {
+        modal.filter.as_str()
+    };
+    lines.push(Line::from(vec![
+        Span::styled(
+            if modal.filter.is_empty() {
+                fit_text(filter_line, width)
+            } else {
+                fit_text(&format!("Filter: {}█", modal.filter), width)
+            },
+            if modal.filter.is_empty() {
+                Style::default().fg(Color::DarkGray)
+            } else {
+                Style::default().fg(Color::Yellow)
+            },
+        ),
+    ]));
+
+    if modal.loading {
+        lines.push(Line::from(Span::styled(
+            "  Loading options…",
+            Style::default().fg(Color::Yellow),
+        )));
+    } else if let Some(error) = &modal.error {
+        lines.push(Line::from(Span::styled(
+            fit_text(&format!("  Error: {error}"), width),
+            Style::default().fg(Color::Red),
+        )));
+    } else {
+        let filtered = modal.filtered_indices();
+        if filtered.is_empty() {
+            lines.push(Line::from(Span::styled(
+                "  (no matching options)",
+                Style::default().fg(Color::DarkGray),
+            )));
+        } else {
+            let window = (inner.height as usize).saturating_sub(2).max(1);
+            let selected = modal.selected_idx.min(filtered.len() - 1);
+            let start = selected
+                .saturating_sub(window.saturating_sub(1))
+                .min(filtered.len().saturating_sub(window));
+            for (filtered_pos, &orig_idx) in filtered.iter().enumerate().skip(start).take(window) {
+                let opt = &modal.options[orig_idx];
+                let is_selected = filtered_pos == selected;
+                let is_current = modal.current_id.as_deref() == Some(opt.id.as_str());
+                let mark = if is_selected { "❯" } else { " " };
+                let check = if is_current { " ✓" } else { "" };
+                let text = format!("{mark} {}{check}", opt.display());
+                let style = if is_selected {
+                    Style::default()
+                        .bg(Color::DarkGray)
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD)
+                } else if is_current {
+                    Style::default()
+                        .fg(Color::Green)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(Color::White)
+                };
+                let row_y = inner.y + lines.len() as u16;
+                if row_y < inner.y + inner.height {
+                    layout.picker_rows.push((row_y, filtered_pos));
+                }
+                lines.push(Line::from(Span::styled(fit_text(&text, width), style)));
+            }
+        }
+    }
+
+    let max_lines = inner.height as usize;
+    if lines.len() >= max_lines {
+        lines.truncate(max_lines.saturating_sub(1));
+    }
+    lines.push(Line::from(Span::styled(
+        fit_text("↑/↓ 选择  点击或 Enter 确认  输入文字过滤  Esc 取消", width),
+        Style::default().fg(Color::DarkGray),
+    )));
+    frame.render_widget(Paragraph::new(lines), inner);
+    layout
 }
 
 fn render_help(frame: &mut Frame, area: Rect) -> ModalLayout {
@@ -69,6 +176,7 @@ fn render_help(frame: &mut Frame, area: Rect) -> ModalLayout {
         "  p                 跳到下一个待审批的 Agent",
         "  r                 刷新列表与当前 Timeline",
         "  s                 切换侧边栏分组（Status / Project）",
+        "  m / t / M         切换当前 Agent 的 Model / Thinking / Mode",
         "  q                 退出",
         "Insert 模式（Composer）",
         "  Enter             发送消息（空消息不发送）",

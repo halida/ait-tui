@@ -188,6 +188,45 @@ async fn dispatch_action(action: Action, client: &client::ClientHandle) -> bool 
                 .await;
             false
         }
+        Action::SetAgentModel { agent_id, model_id } => {
+            let _ = client
+                .send(ClientCommand::Request {
+                    method: "agent.model.set.request".to_owned(),
+                    params: serde_json::json!({
+                        "agentId": agent_id,
+                        "modelId": model_id,
+                    }),
+                })
+                .await;
+            false
+        }
+        Action::SetAgentThinking {
+            agent_id,
+            thinking_option_id,
+        } => {
+            let _ = client
+                .send(ClientCommand::Request {
+                    method: "agent.thinking.set.request".to_owned(),
+                    params: serde_json::json!({
+                        "agentId": agent_id,
+                        "thinkingOptionId": thinking_option_id,
+                    }),
+                })
+                .await;
+            false
+        }
+        Action::SetAgentMode { agent_id, mode_id } => {
+            let _ = client
+                .send(ClientCommand::Request {
+                    method: "agent.mode.set.request".to_owned(),
+                    params: serde_json::json!({
+                        "agentId": agent_id,
+                        "modeId": mode_id,
+                    }),
+                })
+                .await;
+            false
+        }
         Action::ResolvePermission {
             agent_id,
             request_id,
