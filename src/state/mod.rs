@@ -318,6 +318,15 @@ pub enum ClickKind {
     ShareFileConfirm,
 }
 
+impl ClickKind {
+    /// Whether hovering this target paints hover feedback. Plain timeline
+    /// entries stay clickable (to select the message) but do not repaint on
+    /// hover, so moving the mouse over the conversation is cheap.
+    pub fn shows_hover_highlight(&self) -> bool {
+        !matches!(self, ClickKind::TimelineEntry { is_tool: false, .. })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ClickTarget {
     pub kind: ClickKind,
@@ -1148,6 +1157,8 @@ pub struct TimelineView {
     /// Entry index to restore to the top on the next render after a mode switch.
     pub pending_scroll_entry: Option<usize>,
     pub projection: ProjectionCache,
+    /// Cached wrapped timeline lines; reused across hover/scroll/animation frames.
+    pub lines_cache: Option<crate::state::timeline::TimelineLinesCache>,
     pub height: usize,
     pub total_lines: usize,
 }
@@ -1163,6 +1174,7 @@ impl Default for TimelineView {
             top_entry: None,
             pending_scroll_entry: None,
             projection: ProjectionCache::default(),
+            lines_cache: None,
             height: 10,
             total_lines: 0,
         }
@@ -1352,13 +1364,14 @@ impl AppState {
         }
     }
 
-    /// Re-hit-test the last mouse position against the recorded click targets.
+    /// Re-hit-test the last mouse position against the recorded click targets,
+    /// ignoring targets that have no hover feedback.
     pub fn refresh_hover_target(&mut self) {
         self.hover_target = self.hover_pos.and_then(|pos| {
             self.layout
                 .click_targets
                 .iter()
-                .find(|target| target.rect.contains(pos))
+                .find(|target| target.kind.shows_hover_highlight() && target.rect.contains(pos))
                 .map(|target| target.kind.clone())
         });
     }

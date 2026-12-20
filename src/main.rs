@@ -16,13 +16,13 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use clap::Parser;
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
-    EventStream, KeyEventKind,
+    EventStream, KeyEventKind, MouseEvent, MouseEventKind,
 };
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::time::interval;
@@ -165,6 +165,55 @@ fn sync_remote_clients(
     }
 }
 
+/// Snapshot the online account, sync the login URL file and spawn/abort remote
+/// host clients. Called on startup, timer ticks and online-related actions —
+/// never on pure mouse-move events.
+fn sync_online_state(
+    online_account: &Option<online::Account>,
+    state: &mut AppState,
+    remotes: &mut HashMap<String, (client::ClientHandle, tokio::task::JoinHandle<()>)>,
+    synced_login_url: &mut Option<String>,
+    ev_tx: &tokio::sync::mpsc::Sender<ClientEvent>,
+    logger: &Logger,
+) {
+    if let Some(account) = online_account {
+        let snapshot = account.snapshot();
+        if snapshot.browser_url != *synced_login_url {
+            *synced_login_url = snapshot.browser_url.clone();
+            if let Some(url) = snapshot.browser_url.as_deref() {
+                // OSC 52 copy is best-effort (tmux/terminal may truncate
+                // the long URL); the on-disk copy stays retrievable via
+                // `ssh <host> 'cat ~/.config/ait-tui/login-url.txt'`.
+                online::save_login_url(url);
+                copy_to_clipboard_osc52(url);
+                state.status_message =
+                    "Login URL ready (Ctrl+Y copies; full copy in ~/.config/ait-tui/login-url.txt)"
+                        .to_owned();
+            } else {
+                online::clear_login_url();
+            }
+        }
+        state.apply_online_snapshot(snapshot);
+        sync_remote_clients(account, state, remotes, ev_tx, logger);
+    } else {
+        *synced_login_url = None;
+        for (_, (_, task)) in remotes.drain() {
+            task.abort();
+        }
+    }
+}
+
+/// Apply a mouse event and decide whether it requires a repaint. Passive
+/// move/up/drag events only repaint when the hovered target actually changed.
+fn apply_mouse(state: &mut AppState, mouse: MouseEvent) -> (Vec<Action>, bool) {
+    let kind = mouse.kind;
+    let previous_hover = state.hover_target.clone();
+    let actions = ui::input::handle_mouse(state, mouse);
+    let hover_changed = state.hover_target != previous_hover;
+    let redraw = ui::input::mouse_event_needs_redraw(kind, &actions, hover_changed);
+    (actions, redraw)
+}
+
 async fn tui_loop(
     terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
     state: &mut AppState,
@@ -188,91 +237,233 @@ async fn tui_loop(
     // sibling host and aborted when it leaves the online snapshot.
     let mut remotes: HashMap<String, (client::ClientHandle, tokio::task::JoinHandle<()>)> =
         HashMap::new();
+    let mut needs_redraw = true;
+    let mut pending_event: Option<Event> = None;
+
+    sync_online_state(
+        &online_account,
+        state,
+        &mut remotes,
+        &mut synced_login_url,
+        ev_tx,
+        logger,
+    );
 
     loop {
-        if let Some(account) = &online_account {
-            let snapshot = account.snapshot();
-            if snapshot.browser_url != synced_login_url {
-                synced_login_url = snapshot.browser_url.clone();
-                if let Some(url) = snapshot.browser_url.as_deref() {
-                    // OSC 52 copy is best-effort (tmux/terminal may truncate
-                    // the long URL); the on-disk copy stays retrievable via
-                    // `ssh <host> 'cat ~/.config/ait-tui/login-url.txt'`.
-                    online::save_login_url(url);
-                    copy_to_clipboard_osc52(url);
-                    state.status_message =
-                        "Login URL ready (Ctrl+Y copies; full copy in ~/.config/ait-tui/login-url.txt)"
-                            .to_owned();
-                } else {
-                    online::clear_login_url();
-                }
-            }
-            state.apply_online_snapshot(snapshot);
-            sync_remote_clients(account, state, &mut remotes, ev_tx, logger);
-        } else {
-            synced_login_url = None;
-            for (_, (_, task)) in remotes.drain() {
-                task.abort();
-            }
+        if needs_redraw {
+            let hover_before = state.hover_target.clone();
+            terminal.draw(|frame| ui::draw(frame, state))?;
+            // `draw` refreshes hover against the freshly built layout; if that
+            // changed the target, repaint once more with the new highlight.
+            needs_redraw = state.hover_target != hover_before;
         }
-        terminal.draw(|frame| ui::draw(frame, state))?;
         if state.should_quit {
             break;
         }
 
-        tokio::select! {
-            maybe_event = events.next() => {
-                let Some(Ok(event)) = maybe_event else { break; };
-                match event {
-                    Event::Key(key) if key.kind == KeyEventKind::Press => {
-                        let actions = ui::input::handle_key(state, key);
-                        for action in actions {
-                            if dispatch_action(action, state, client, &remotes, &mut online_account).await {
-                                state.should_quit = true;
+        let event = if let Some(event) = pending_event.take() {
+            event
+        } else {
+            tokio::select! {
+                maybe_event = events.next() => {
+                    let Some(Ok(event)) = maybe_event else { break; };
+                    event
+                }
+                maybe_client = rx.recv() => {
+                    let Some(event) = maybe_client else { break; };
+                    logger.log(&format!("client event: {event:?}"));
+                    let actions = state.on_client_event(event);
+                    let mut online_changed = false;
+                    let quit = run_actions(
+                        actions,
+                        state,
+                        client,
+                        &remotes,
+                        &mut online_account,
+                        &mut online_changed,
+                    ).await;
+                    if online_changed {
+                        sync_online_state(
+                            &online_account,
+                            state,
+                            &mut remotes,
+                            &mut synced_login_url,
+                            ev_tx,
+                            logger,
+                        );
+                    }
+                    needs_redraw = true;
+                    if quit {
+                        state.should_quit = true;
+                    }
+                    continue;
+                }
+                _ = tick.tick() => {
+                    state.animation_tick = state.animation_tick.wrapping_add(1);
+                    state.poll_share_file();
+                    sync_online_state(
+                        &online_account,
+                        state,
+                        &mut remotes,
+                        &mut synced_login_url,
+                        ev_tx,
+                        logger,
+                    );
+                    let actions = state.poll_bot();
+                    let mut online_changed = false;
+                    let quit = run_actions(
+                        actions,
+                        state,
+                        client,
+                        &remotes,
+                        &mut online_account,
+                        &mut online_changed,
+                    ).await;
+                    if online_changed {
+                        sync_online_state(
+                            &online_account,
+                            state,
+                            &mut remotes,
+                            &mut synced_login_url,
+                            ev_tx,
+                            logger,
+                        );
+                    }
+                    needs_redraw = true;
+                    if quit {
+                        state.should_quit = true;
+                    }
+                    continue;
+                }
+            }
+        };
+
+        match event {
+            Event::Key(key) if key.kind == KeyEventKind::Press => {
+                let actions = ui::input::handle_key(state, key);
+                let mut online_changed = false;
+                let quit = run_actions(
+                    actions,
+                    state,
+                    client,
+                    &remotes,
+                    &mut online_account,
+                    &mut online_changed,
+                ).await;
+                if online_changed {
+                    sync_online_state(
+                        &online_account,
+                        state,
+                        &mut remotes,
+                        &mut synced_login_url,
+                        ev_tx,
+                        logger,
+                    );
+                }
+                needs_redraw = true;
+                if quit {
+                    state.should_quit = true;
+                }
+            }
+            Event::Mouse(mut mouse) => {
+                if mouse.kind == MouseEventKind::Moved {
+                    // Coalesce consecutive queued moves into the last position;
+                    // keep the first non-move event for the next loop pass.
+                    loop {
+                        match events.next().now_or_never() {
+                            Some(Some(Ok(Event::Mouse(next))))
+                                if next.kind == MouseEventKind::Moved =>
+                            {
+                                mouse = next;
                             }
+                            Some(Some(Ok(other))) => {
+                                pending_event = Some(other);
+                                break;
+                            }
+                            Some(Some(Err(_))) | Some(None) => break,
+                            None => break,
                         }
                     }
-                    Event::Mouse(mouse) => {
-                        let actions = ui::input::handle_mouse(state, mouse);
-                        for action in actions {
-                            dispatch_action(action, state, client, &remotes, &mut online_account).await;
-                        }
-                    }
-                    Event::Paste(text) => {
-                        let actions = ui::input::handle_paste(state, &text);
-                        for action in actions {
-                            dispatch_action(action, state, client, &remotes, &mut online_account).await;
-                        }
-                    }
-                    Event::Resize(_, _) => {}
-                    _ => {}
+                }
+                let (actions, redraw) = apply_mouse(state, mouse);
+                let mut online_changed = false;
+                let quit = run_actions(
+                    actions,
+                    state,
+                    client,
+                    &remotes,
+                    &mut online_account,
+                    &mut online_changed,
+                ).await;
+                if online_changed {
+                    sync_online_state(
+                        &online_account,
+                        state,
+                        &mut remotes,
+                        &mut synced_login_url,
+                        ev_tx,
+                        logger,
+                    );
+                }
+                if redraw || online_changed {
+                    needs_redraw = true;
+                }
+                if quit {
+                    state.should_quit = true;
                 }
             }
-            maybe_client = rx.recv() => {
-                let Some(event) = maybe_client else { break; };
-                logger.log(&format!("client event: {event:?}"));
-                let actions = state.on_client_event(event);
-                for action in actions {
-                    if dispatch_action(action, state, client, &remotes, &mut online_account).await {
-                        state.should_quit = true;
-                    }
+            Event::Paste(text) => {
+                let actions = ui::input::handle_paste(state, &text);
+                let mut online_changed = false;
+                let quit = run_actions(
+                    actions,
+                    state,
+                    client,
+                    &remotes,
+                    &mut online_account,
+                    &mut online_changed,
+                ).await;
+                if online_changed {
+                    sync_online_state(
+                        &online_account,
+                        state,
+                        &mut remotes,
+                        &mut synced_login_url,
+                        ev_tx,
+                        logger,
+                    );
+                }
+                needs_redraw = true;
+                if quit {
+                    state.should_quit = true;
                 }
             }
-            _ = tick.tick() => {
-                state.animation_tick = state.animation_tick.wrapping_add(1);
-                state.poll_share_file();
-                for action in state.poll_bot() {
-                    if dispatch_action(action, state, client, &remotes, &mut online_account).await {
-                        state.should_quit = true;
-                    }
-                }
+            Event::Resize(_, _) => {
+                needs_redraw = true;
             }
+            _ => {}
         }
     }
     for (_, (_, task)) in remotes.drain() {
         task.abort();
     }
     Ok(())
+}
+
+async fn run_actions(
+    actions: Vec<Action>,
+    state: &mut AppState,
+    client: &client::ClientHandle,
+    remotes: &Remotes,
+    online_account: &mut Option<online::Account>,
+    online_changed: &mut bool,
+) -> bool {
+    for action in actions {
+        if dispatch_action(action, state, client, remotes, online_account, online_changed).await {
+            return true;
+        }
+    }
+    false
 }
 
 /// Copy through the terminal's OSC 52 clipboard channel, including through tmux when enabled.
@@ -329,10 +520,12 @@ async fn dispatch_action(
     client: &client::ClientHandle,
     remotes: &Remotes,
     online_account: &mut Option<online::Account>,
+    online_changed: &mut bool,
 ) -> bool {
     match action {
         Action::Quit => true,
         Action::OnlineLogin { entry, manual } => {
+            *online_changed = true;
             if let Some(previous) = online_account.take() {
                 previous.logout();
             }
@@ -357,12 +550,14 @@ async fn dispatch_action(
             false
         }
         Action::OnlineCallback { url } => {
+            *online_changed = true;
             if let Some(account) = online_account.as_ref() {
                 account.submit_callback(&url);
             }
             false
         }
         Action::OnlineLogout => {
+            *online_changed = true;
             if let Some(account) = online_account.take() {
                 account.logout();
             }
@@ -643,5 +838,64 @@ async fn dispatch_action(
                 .await;
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyModifiers, MouseButton};
+    use ratatui::layout::Rect;
+
+    fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+        MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn mouse_move_inside_same_target_does_not_request_redraw() {
+        let mut state = AppState::new("ws://example.invalid".to_owned());
+        state.layout.click_targets = vec![state::ClickTarget {
+            kind: state::ClickKind::Composer,
+            rect: Rect::new(1, 1, 10, 3),
+        }];
+
+        let (_, redraw) = apply_mouse(&mut state, mouse(MouseEventKind::Moved, 2, 2));
+        assert!(redraw, "entering a hover target must redraw");
+        assert_eq!(state.hover_target, Some(state::ClickKind::Composer));
+
+        let (_, redraw) = apply_mouse(&mut state, mouse(MouseEventKind::Moved, 5, 2));
+        assert!(!redraw, "moving within the same target must not redraw");
+        assert_eq!(state.hover_target, Some(state::ClickKind::Composer));
+
+        let (_, redraw) = apply_mouse(&mut state, mouse(MouseEventKind::Moved, 50, 20));
+        assert!(redraw, "leaving a hover target must redraw");
+        assert_eq!(state.hover_target, None);
+
+        let (_, redraw) = apply_mouse(&mut state, mouse(MouseEventKind::Moved, 60, 20));
+        assert!(!redraw, "moving with no hover target must not redraw");
+
+        // Plain timeline entries stay clickable but never become hover targets.
+        state.layout.click_targets = vec![state::ClickTarget {
+            kind: state::ClickKind::TimelineEntry {
+                index: 0,
+                is_tool: false,
+            },
+            rect: Rect::new(1, 1, 10, 3),
+        }];
+        let (_, redraw) = apply_mouse(&mut state, mouse(MouseEventKind::Moved, 2, 2));
+        assert!(!redraw);
+        assert_eq!(state.hover_target, None);
+
+        // Active clicks always redraw even without actions.
+        let (_, redraw) = apply_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), 2, 2),
+        );
+        assert!(redraw);
     }
 }

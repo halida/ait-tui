@@ -1,5 +1,7 @@
+use std::collections::HashSet;
 use std::ops::Range;
 
+use ratatui::text::Line;
 use serde_json::Value;
 
 use crate::client::protocol::{TimelineEntry, TimelinePage};
@@ -11,6 +13,9 @@ pub struct Timeline {
     pub entries: Vec<TimelineEntry>,
     pub has_older: bool,
     pub has_newer: bool,
+    /// Bumped on every timeline mutation so the render layout cache knows
+    /// when entry content (not just length) has changed.
+    pub revision: u64,
 }
 
 impl Timeline {
@@ -22,6 +27,7 @@ impl Timeline {
 
     /// Merge a fetched tail/older page. A different epoch or `reset` replaces the generation.
     pub fn apply_page(&mut self, page: TimelinePage) {
+        self.revision = self.revision.wrapping_add(1);
         let epoch_changed = self
             .epoch
             .as_deref()
@@ -43,6 +49,7 @@ impl Timeline {
     /// Apply one live timeline item identified by its sequence number.
     /// Returns true when the epoch changed (caller may want to reload a fresh page).
     pub fn append_live(&mut self, mut entry: TimelineEntry, epoch: Option<&str>) -> bool {
+        self.revision = self.revision.wrapping_add(1);
         let mut reset = false;
         if let Some(epoch) = epoch.filter(|e| !e.is_empty()) {
             match self.epoch.as_deref() {
@@ -121,6 +128,7 @@ impl Timeline {
 
     /// Clear entries on a replacement event; an empty epoch records the new generation.
     pub fn replace_epoch(&mut self, epoch: Option<&str>) {
+        self.revision = self.revision.wrapping_add(1);
         self.entries.clear();
         if let Some(epoch) = epoch.filter(|e| !e.is_empty()) {
             self.epoch = Some(epoch.to_owned());
@@ -241,6 +249,40 @@ pub fn item_category(kind: &str) -> ItemCategory {
         | "turn_cancelled" => ItemCategory::KeyEvent,
         _ => ItemCategory::Process,
     }
+}
+
+/// Which clickable timeline row a rendered line belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimelineLineTarget {
+    Entry { index: usize, is_tool: bool },
+    Collapsed { start: usize, end: usize },
+}
+
+/// Everything besides hover, scroll and animation that affects rendered line
+/// layout. `entries_revision` + `entries_len` catch any timeline content or
+/// length change without hashing all entries on every frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimelineLinesKey {
+    pub entries_revision: u64,
+    pub entries_len: usize,
+    pub width: usize,
+    pub mode: TimelineMode,
+    pub running: bool,
+    pub expanded: HashSet<String>,
+    pub selected_entry: Option<usize>,
+    pub selected_collapsed: Option<usize>,
+}
+
+/// Cached wrapped lines and per-line click metadata for one timeline view.
+/// Stored hover decoration is never applied to these lines; callers style
+/// only a clone of the visible slice.
+#[derive(Debug, Clone)]
+pub struct TimelineLinesCache {
+    pub key: TimelineLinesKey,
+    /// Increases each time the cached lines are rebuilt (cache miss).
+    pub generation: u64,
+    pub lines: Vec<Line<'static>>,
+    pub line_meta: Vec<Option<TimelineLineTarget>>,
 }
 
 /// One projected timeline row. Indices always refer to the original

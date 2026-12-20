@@ -84,6 +84,8 @@
 
 | 2026-12-20 | 功能/体验 | 「new agent页面，agent和模型列表都要缓存起来，不然每次都要等刷新。后台刷新后才替代当前缓存的项目。」 | 已实现，工作区未提交；`AppState` 新增 `provider_list_cache: Option<Vec<ProviderInfo>>`（与已有 `provider_models_cache` 按 provider 缓存模型列表），打开 New Agent 弹窗时立即用缓存填充 Provider / Model 列表与全局模型搜索（不再进入加载态等待），同时发 `provider.available.list.request` 后台刷新；provider 响应到达后替换 provider 缓存与弹窗列表并保留选中 provider/模型，再对全部可用 provider 后台发 `provider.models.list.request`；模型响应成功后才替换对应 provider 缓存及当前模型列表（按模型 id 保持选中），失败时保留已有缓存与列表不显示错误；弹窗内切换 Provider 立即显示该 provider 的缓存模型并后台刷新（`new_agent_move_provider` / `new_agent_select_provider`）；新增缓存秒开与后台刷新替换、切换 provider 缓存等测试 |
 
+| 2026-12-20 | 性能/交互 | 「优化鼠标悬停高亮（hover）导致的卡顿问题」 | 已实现，工作区未提交；`tui_loop` 增加脏检查（`needs_redraw`）与连续 `Moved` 事件非阻塞合并，被动鼠标事件仅 `hover_target` 变化才重绘；普通 `TimelineEntry { is_tool: false }` 保留点击选中但不再作为 hover 目标/highlight，仅工具条目与折叠段高亮；`Timeline` 增加 `revision`，`TimelineView.lines_cache` 缓存排版行（按 revision/len/width/mode/running/expanded/selected 失效），hover 仅作用于可见行拷贝，scroll/tick 复用缓存；`online_account.snapshot()`/`sync_remote_clients()` 改在启动、tick 与 online 动作后执行，不再随鼠标移动执行；新增事件脏检查、Timeline 缓存命中/失效与普通消息点击测试 |
+
 ## 维护约定
 
 - 新增或变更需求时，先在表末追加一行（或更新原行状态），保留用户原话/核心意图与对应提交/文件。

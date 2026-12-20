@@ -708,8 +708,6 @@ fn render_timeline_area(
     area: Rect,
     state: &mut AppState,
 ) -> timeline::TimelineRenderRows {
-    let agent = state.current_agent().cloned();
-    let timeline = state.current_timeline().cloned();
     let agent_id = state.selected_agent.clone();
     let mut view = agent_id
         .as_ref()
@@ -718,8 +716,8 @@ fn render_timeline_area(
     let rows = timeline::render_timeline(
         frame,
         area,
-        agent.as_ref(),
-        timeline.as_ref(),
+        state.current_agent(),
+        state.current_timeline(),
         state.timeline_mode,
         &mut view,
         state.focus == Focus::Timeline,
@@ -3530,5 +3528,170 @@ mod tests {
         let buffer = frame_buffer(&mut state);
         assert!(hover_bg_cells(&buffer).is_empty());
         assert!(underlined_cells(&buffer).is_empty());
+    }
+
+    #[test]
+    fn timeline_plain_message_has_no_hover_highlight_but_click_selects() {
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }
+        }
+
+        let mut state = sample_state();
+        render(&mut state, 120, 36);
+        let timeline_rect = state.layout.timeline.expect("timeline rect");
+        let (plain_y, plain_idx, _) = state
+            .layout
+            .timeline_rows
+            .iter()
+            .copied()
+            .find(|(_, _, is_tool)| !*is_tool)
+            .expect("plain timeline row");
+
+        input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Moved, timeline_rect.x + 2, plain_y),
+        );
+        assert_eq!(
+            state.hover_target, None,
+            "plain message must not become a hover target"
+        );
+        render(&mut state, 120, 36);
+        let backend = TestBackend::new(120, 36);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        assert!(
+            !buffer.content().iter().any(|cell| cell.bg == HOVER_BG),
+            "plain message hover must not paint a hover background"
+        );
+
+        // Clicking the plain message still selects/focuses it.
+        input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), timeline_rect.x + 2, plain_y),
+        );
+        assert_eq!(state.focus, Focus::Timeline);
+        assert_eq!(
+            state
+                .timeline_views
+                .get("agent-1")
+                .and_then(|view| view.selected_entry),
+            Some(plain_idx)
+        );
+
+        // Tool entries remain hover-highlighted.
+        render(&mut state, 120, 36);
+        let timeline_rect = state.layout.timeline.expect("timeline rect");
+        let (tool_y, tool_idx, _) = state
+            .layout
+            .timeline_rows
+            .iter()
+            .copied()
+            .find(|(_, _, is_tool)| *is_tool)
+            .expect("tool timeline row");
+        input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Moved, timeline_rect.x + 2, tool_y),
+        );
+        assert_eq!(
+            state.hover_target,
+            Some(ClickKind::TimelineEntry {
+                index: tool_idx,
+                is_tool: true,
+            })
+        );
+        let backend = TestBackend::new(120, 36);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        assert!(buffer.content().iter().any(|cell| cell.bg == HOVER_BG));
+
+        // Moving away clears hover without leaving stale background on cached lines.
+        input::handle_mouse(&mut state, mouse(MouseEventKind::Moved, 0, 35));
+        let backend = TestBackend::new(120, 36);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        assert!(!buffer.content().iter().any(|cell| cell.bg == HOVER_BG));
+    }
+
+    #[test]
+    fn timeline_line_cache_hits_across_hover_scroll_tick_and_invalidates_on_layout_changes() {
+        let generation = |state: &AppState| {
+            state
+                .timeline_views
+                .get("agent-1")
+                .and_then(|view| view.lines_cache.as_ref().map(|cache| cache.generation))
+        };
+
+        let mut state = sample_state();
+        render(&mut state, 120, 36);
+        assert_eq!(generation(&state), Some(1));
+
+        // Hover, scroll and animation tick reuse cached wrapped lines.
+        state.hover_target = Some(ClickKind::TimelineEntry {
+            index: 3,
+            is_tool: true,
+        });
+        render(&mut state, 120, 36);
+        assert_eq!(generation(&state), Some(1));
+        state
+            .timeline_views
+            .get_mut("agent-1")
+            .unwrap()
+            .scroll_up(1);
+        state.animation_tick += 7;
+        render(&mut state, 120, 36);
+        assert_eq!(generation(&state), Some(1));
+
+        // Expanded, selection, width, mode, running and timeline content changes invalidate.
+        state
+            .timeline_views
+            .get_mut("agent-1")
+            .unwrap()
+            .expanded
+            .insert("tool:call-1".to_owned());
+        render(&mut state, 120, 36);
+        assert_eq!(generation(&state), Some(2));
+
+        state
+            .timeline_views
+            .get_mut("agent-1")
+            .unwrap()
+            .selected_entry = Some(1);
+        render(&mut state, 120, 36);
+        assert_eq!(generation(&state), Some(3));
+
+        render(&mut state, 100, 36);
+        assert_eq!(generation(&state), Some(4));
+
+        state.timeline_mode = crate::state::timeline::TimelineMode::Conversation;
+        render(&mut state, 100, 36);
+        assert_eq!(generation(&state), Some(5));
+
+        state.timelines.get_mut("agent-1").unwrap().append_live(
+            TimelineEntry {
+                provider: "codex".to_owned(),
+                item: json!({"type":"user_message","text":"new message"}),
+                timestamp: "t6".to_owned(),
+                turn_id: None,
+                seq_start: 6,
+                seq_end: 6,
+            },
+            None,
+        );
+        render(&mut state, 100, 36);
+        assert_eq!(generation(&state), Some(6));
+
+        state.agents[0].status = "idle".to_owned();
+        render(&mut state, 100, 36);
+        assert_eq!(generation(&state), Some(7));
     }
 }

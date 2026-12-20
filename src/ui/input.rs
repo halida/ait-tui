@@ -1498,6 +1498,27 @@ fn toggle_collapsed_row(state: &mut AppState, start: usize, _end: usize) {
     }
 }
 
+/// Passive mouse events (move/up/drag) only update hover state, so they need
+/// a repaint only when the hovered click target changed or an action resulted.
+/// Clicks, wheel scrolls and other active events always repaint.
+pub fn mouse_event_needs_redraw(
+    kind: MouseEventKind,
+    actions: &[Action],
+    hover_changed: bool,
+) -> bool {
+    if !actions.is_empty() {
+        return true;
+    }
+    if matches!(
+        kind,
+        MouseEventKind::Moved | MouseEventKind::Up(_) | MouseEventKind::Drag(_)
+    ) {
+        hover_changed
+    } else {
+        true
+    }
+}
+
 pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
     let pos = Position::new(mouse.column, mouse.row);
     state.hover_pos = Some(pos);
@@ -1870,6 +1891,41 @@ mod tests {
         state.selected_agent = Some("agent-1".to_owned());
         state.mode = InputMode::Insert;
         state
+    }
+
+    #[test]
+    fn passive_mouse_redraws_only_on_hover_change() {
+        assert!(!mouse_event_needs_redraw(
+            MouseEventKind::Moved,
+            &[],
+            false
+        ));
+        assert!(mouse_event_needs_redraw(MouseEventKind::Moved, &[], true));
+        assert!(!mouse_event_needs_redraw(
+            MouseEventKind::Drag(MouseButton::Left),
+            &[],
+            false
+        ));
+        assert!(!mouse_event_needs_redraw(
+            MouseEventKind::Up(MouseButton::Left),
+            &[],
+            false
+        ));
+        assert!(mouse_event_needs_redraw(
+            MouseEventKind::ScrollDown,
+            &[],
+            false
+        ));
+        assert!(mouse_event_needs_redraw(
+            MouseEventKind::Down(MouseButton::Left),
+            &[],
+            false
+        ));
+        assert!(mouse_event_needs_redraw(
+            MouseEventKind::Moved,
+            &[Action::Quit],
+            false
+        ));
     }
 
     #[test]

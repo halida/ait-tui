@@ -7,8 +7,9 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::client::protocol::{AgentSnapshot, TimelineEntry};
 use crate::state::timeline::{
-    ItemCategory, Row, Timeline, TimelineMode, collapsed_segment_key, item_category,
-    item_role_label, item_text, item_type, tool_detail_lines, tool_summary, truncate_chars,
+    ItemCategory, Row, Timeline, TimelineLineTarget as LineTarget, TimelineLinesCache,
+    TimelineLinesKey, TimelineMode, collapsed_segment_key, item_category, item_role_label,
+    item_text, item_type, tool_detail_lines, tool_summary, truncate_chars,
 };
 use crate::state::{ClickKind, TimelineView};
 use crate::ui::apply_line_hover_bg;
@@ -109,22 +110,32 @@ fn latest_user_prompt(entries: &[TimelineEntry]) -> Option<String> {
         .filter(|text| !text.is_empty())
 }
 
-#[derive(Debug, Clone, Copy)]
-enum LineTarget {
-    Entry { index: usize, is_tool: bool },
-    Collapsed { start: usize, end: usize },
-}
-
 #[derive(Debug, Default)]
 pub struct TimelineRenderRows {
     pub items: Vec<(u16, usize, bool)>,
     pub collapsed: Vec<(u16, usize, usize)>,
 }
 
-fn entry_anchor(target: LineTarget) -> usize {
-    match target {
-        LineTarget::Entry { index, .. } => index,
-        LineTarget::Collapsed { start, .. } => start,
+fn line_is_hovered(meta: &Option<LineTarget>, hover_target: &ClickKind) -> bool {
+    match (meta, hover_target) {
+        (
+            Some(LineTarget::Entry {
+                index,
+                is_tool: true,
+            }),
+            ClickKind::TimelineEntry {
+                index: hover_index,
+                is_tool: true,
+            },
+        ) => index == hover_index,
+        (
+            Some(LineTarget::Collapsed { start, end }),
+            ClickKind::TimelineCollapsed {
+                start: hover_start,
+                end: hover_end,
+            },
+        ) => start == hover_start && end == hover_end,
+        _ => false,
     }
 }
 
@@ -364,133 +375,162 @@ pub fn render_timeline(
     }
 
     let pending_anchor = view.pending_scroll_entry.take();
-    let rows = view.projection.rows(entries, mode, running);
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let mut line_meta: Vec<Option<LineTarget>> = Vec::new();
-    for row in rows {
-        match row {
-            Row::Item(index) => {
-                let index = *index;
-                let entry = &entries[index];
-                let selected =
-                    view.selected_entry == Some(index) && view.selected_collapsed.is_none();
-                let expanded = view.expanded.contains(&entry.entry_key());
-                let compact = mode == TimelineMode::Conversation
-                    && item_category(item_type(&entry.item)) == ItemCategory::KeyEvent;
-                push_entry_lines(
-                    &mut lines,
-                    &mut line_meta,
-                    index,
-                    entry,
-                    selected,
-                    expanded,
-                    width,
-                    compact,
-                );
-            }
-            Row::Collapsed { range, summary } => {
-                let range = range.clone();
-                let key = collapsed_segment_key(entries, range.start);
-                let expanded = view.expanded.contains(&key);
-                let selected = if expanded {
-                    view.selected_collapsed == Some(range.start)
-                } else {
-                    view.selected_collapsed == Some(range.start)
-                        || view.selected_entry.is_some_and(|i| range.contains(&i))
-                };
-                let marker = if selected { "▌" } else { " " };
-                let arrow = if expanded { "▾" } else { "▸" };
-                let action = if expanded { "收起" } else { "展开" };
-                let header = format!("{marker}{arrow} {summary}  <Enter {action}>");
-                let style = Style::default().fg(Color::Gray).add_modifier(if selected {
-                    Modifier::BOLD
-                } else {
-                    Modifier::empty()
-                });
-                lines.push(Line::from(Span::styled(
-                    fit_text(&header, width.max(1)),
-                    style,
-                )));
-                line_meta.push(Some(LineTarget::Collapsed {
-                    start: range.start,
-                    end: range.end,
-                }));
-                if expanded {
-                    for index in range {
+    let cache_key = TimelineLinesKey {
+        entries_revision: timeline.map(|timeline| timeline.revision).unwrap_or(0),
+        entries_len: entries.len(),
+        width,
+        mode,
+        running,
+        expanded: view.expanded.clone(),
+        selected_entry: view.selected_entry,
+        selected_collapsed: view.selected_collapsed,
+    };
+    let cache_hit = view
+        .lines_cache
+        .as_ref()
+        .is_some_and(|cache| cache.key == cache_key);
+    if !cache_hit {
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        let mut line_meta: Vec<Option<LineTarget>> = Vec::new();
+        {
+            let rows = view.projection.rows(entries, mode, running);
+            for row in rows {
+                match row {
+                    Row::Item(index) => {
+                        let index = *index;
                         let entry = &entries[index];
-                        let child_selected =
-                            view.selected_entry == Some(index) && view.selected_collapsed.is_none();
-                        let child_expanded = view.expanded.contains(&entry.entry_key());
+                        let selected = view.selected_entry == Some(index)
+                            && view.selected_collapsed.is_none();
+                        let expanded = view.expanded.contains(&entry.entry_key());
+                        let compact = mode == TimelineMode::Conversation
+                            && item_category(item_type(&entry.item)) == ItemCategory::KeyEvent;
                         push_entry_lines(
                             &mut lines,
                             &mut line_meta,
                             index,
                             entry,
-                            child_selected,
-                            child_expanded,
+                            selected,
+                            expanded,
                             width,
-                            false,
+                            compact,
                         );
                     }
-                } else {
-                    lines.push(Line::from(""));
-                    line_meta.push(None);
+                    Row::Collapsed { range, summary } => {
+                        let range = range.clone();
+                        let key = collapsed_segment_key(entries, range.start);
+                        let expanded = view.expanded.contains(&key);
+                        let selected = if expanded {
+                            view.selected_collapsed == Some(range.start)
+                        } else {
+                            view.selected_collapsed == Some(range.start)
+                                || view.selected_entry.is_some_and(|i| range.contains(&i))
+                        };
+                        let marker = if selected { "▌" } else { " " };
+                        let arrow = if expanded { "▾" } else { "▸" };
+                        let action = if expanded { "收起" } else { "展开" };
+                        let header = format!("{marker}{arrow} {summary}  <Enter {action}>");
+                        let style = Style::default().fg(Color::Gray).add_modifier(if selected {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        });
+                        lines.push(Line::from(Span::styled(
+                            fit_text(&header, width.max(1)),
+                            style,
+                        )));
+                        line_meta.push(Some(LineTarget::Collapsed {
+                            start: range.start,
+                            end: range.end,
+                        }));
+                        if expanded {
+                            for index in range {
+                                let entry = &entries[index];
+                                let child_selected = view.selected_entry == Some(index)
+                                    && view.selected_collapsed.is_none();
+                                let child_expanded = view.expanded.contains(&entry.entry_key());
+                                push_entry_lines(
+                                    &mut lines,
+                                    &mut line_meta,
+                                    index,
+                                    entry,
+                                    child_selected,
+                                    child_expanded,
+                                    width,
+                                    false,
+                                );
+                            }
+                        } else {
+                            lines.push(Line::from(""));
+                            line_meta.push(None);
+                        }
+                    }
                 }
             }
         }
+        let generation = view
+            .lines_cache
+            .as_ref()
+            .map(|cache| cache.generation + 1)
+            .unwrap_or(1);
+        view.lines_cache = Some(TimelineLinesCache {
+            key: cache_key,
+            generation,
+            lines,
+            line_meta,
+        });
     }
 
-    for (line, meta) in lines.iter_mut().zip(line_meta.iter()) {
-        let hovered = match (meta, hover_target) {
-            (
-                Some(LineTarget::Entry { index, is_tool }),
-                Some(ClickKind::TimelineEntry {
-                    index: hover_index,
-                    is_tool: hover_is_tool,
-                }),
-            ) => index == hover_index && is_tool == hover_is_tool,
-            (
-                Some(LineTarget::Collapsed { start, end }),
-                Some(ClickKind::TimelineCollapsed {
-                    start: hover_start,
-                    end: hover_end,
-                }),
-            ) => start == hover_start && end == hover_end,
-            _ => false,
+    let (total, scroll, top_entry) = {
+        let cache = view.lines_cache.as_ref().expect("lines cache populated");
+        let total = cache.lines.len();
+        let scroll = if view.follow {
+            total.saturating_sub(height)
+        } else {
+            let mut scroll = view.scroll;
+            if let Some(anchor) = pending_anchor
+                && let Some(line_index) = cache.line_meta.iter().position(|meta| match meta {
+                    Some(LineTarget::Entry { index, .. }) => *index == anchor,
+                    Some(LineTarget::Collapsed { start, end }) => {
+                        *start <= anchor && anchor < *end
+                    }
+                    None => false,
+                })
+            {
+                scroll = line_index;
+            }
+            scroll.min(total.saturating_sub(height))
         };
-        if hovered {
-            apply_line_hover_bg(line, width, true);
-        }
-    }
-
-    let total = lines.len();
+        let top_entry = cache
+            .line_meta
+            .get(scroll..total)
+            .and_then(|rest| rest.iter().flatten().next().copied())
+            .map(|target| match target {
+                LineTarget::Entry { index, .. } => index,
+                LineTarget::Collapsed { start, .. } => start,
+            });
+        (total, scroll, top_entry)
+    };
     view.height = height;
     view.total_lines = total;
-    if view.follow {
-        view.scroll = total.saturating_sub(height);
-    } else {
-        if let Some(anchor) = pending_anchor
-            && let Some(line_index) = line_meta.iter().position(|meta| match meta {
-                Some(LineTarget::Entry { index, .. }) => *index == anchor,
-                Some(LineTarget::Collapsed { start, end }) => *start <= anchor && anchor < *end,
-                None => false,
-            })
-        {
-            view.scroll = line_index;
-        }
-        view.scroll = view.scroll.min(total.saturating_sub(height));
-    }
-    let start = view.scroll.min(total);
+    view.scroll = scroll;
+    view.top_entry = top_entry;
+
+    let cache = view.lines_cache.as_ref().expect("lines cache populated");
+    let start = scroll.min(total);
     let end = (start + height).min(total);
-    view.top_entry = line_meta
-        .get(start..total)
-        .and_then(|rest| rest.iter().flatten().next().copied())
-        .map(entry_anchor);
-    let visible: Vec<Line> = lines[start..end].to_vec();
+    let meta_slice = &cache.line_meta[start..end];
+    let mut visible: Vec<Line<'static>> = cache.lines[start..end].to_vec();
+    if let Some(hover_target) = hover_target {
+        for (line, meta) in visible.iter_mut().zip(meta_slice.iter()) {
+            if line_is_hovered(meta, hover_target) {
+                apply_line_hover_bg(line, width, true);
+            }
+        }
+    }
     frame.render_widget(Paragraph::new(visible), inner);
 
     let mut rendered = TimelineRenderRows::default();
-    for (offset, meta) in line_meta[start..end].iter().enumerate() {
+    for (offset, meta) in meta_slice.iter().enumerate() {
         match meta {
             Some(LineTarget::Entry { index, is_tool }) => {
                 rendered
