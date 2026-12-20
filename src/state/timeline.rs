@@ -62,11 +62,7 @@ impl Timeline {
                 _ => {}
             }
         }
-        if self
-            .entries
-            .iter()
-            .any(|e| e.seq_start <= entry.seq_start && entry.seq_start <= e.seq_end)
-        {
+        if self.entries.iter().any(|e| covers_entry(e, &entry)) {
             // Already covered by a merged entry from the loaded page.
             return reset;
         }
@@ -160,11 +156,7 @@ impl Timeline {
             *existing = entry;
             return;
         }
-        if self
-            .entries
-            .iter()
-            .any(|e| e.seq_start <= entry.seq_start && entry.seq_end <= e.seq_end)
-        {
+        if self.entries.iter().any(|e| covers_entry(e, &entry)) {
             // Fully covered duplicate.
             return;
         }
@@ -194,6 +186,36 @@ fn text_of(item: &Value) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned()
+}
+
+fn message_id_of(item: &Value) -> Option<&str> {
+    item.get("messageId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+}
+
+/// Whether `existing` already covers `incoming` as a duplicate or merged sub-range.
+///
+/// Lifecycle items such as `tool_call` can span across unrelated messages (for example a
+/// background command starting at seq 377 and completing at seq 384 while an
+/// `assistant_message` occupies 378..=383), so range containment alone must never drop
+/// a different item.
+fn covers_entry(existing: &TimelineEntry, incoming: &TimelineEntry) -> bool {
+    if existing.seq_start > incoming.seq_start || incoming.seq_end > existing.seq_end {
+        return false;
+    }
+    if existing.item_type() != incoming.item_type() {
+        return false;
+    }
+    if existing.item_type() == "tool_call" {
+        return existing.call_id().is_some() && existing.call_id() == incoming.call_id();
+    }
+    let existing_msg_id = message_id_of(&existing.item);
+    let incoming_msg_id = message_id_of(&incoming.item);
+    if existing_msg_id.is_some() || incoming_msg_id.is_some() {
+        return existing_msg_id == incoming_msg_id;
+    }
+    existing.turn_id == incoming.turn_id
 }
 
 fn set_text(item: &mut Value, text: String) {
@@ -923,6 +945,74 @@ mod tests {
         assert!(reset);
         assert_eq!(timeline.entries.len(), 1);
         assert_eq!(item_text(&timeline.entries[0].item), "fresh");
+    }
+
+    #[test]
+    fn spanning_tool_call_does_not_drop_nested_messages_or_parallel_tools() {
+        let spanning_tool = TimelineEntry {
+            provider: "antigravity".to_owned(),
+            item: json!({"type":"tool_call","callId":"call_bg","name":"run_command","status":"completed"}),
+            timestamp: "2026-12-20T02:51:08Z".to_owned(),
+            turn_id: Some("t1".to_owned()),
+            seq_start: 377,
+            seq_end: 384,
+        };
+        let nested_assistant = TimelineEntry {
+            provider: "antigravity".to_owned(),
+            item: json!({"type":"assistant_message","text":"正在运行测试","messageId":"m1"}),
+            timestamp: "2026-12-20T02:50:12Z".to_owned(),
+            turn_id: Some("t1".to_owned()),
+            seq_start: 378,
+            seq_end: 383,
+        };
+        let parallel_tool = TimelineEntry {
+            provider: "antigravity".to_owned(),
+            item: json!({"type":"tool_call","callId":"call_other","name":"read_file","status":"completed"}),
+            timestamp: "2026-12-20T02:50:15Z".to_owned(),
+            turn_id: Some("t1".to_owned()),
+            seq_start: 379,
+            seq_end: 380,
+        };
+
+        // Loading a projected page where tool_call spans 377..=384 must keep 378..=383 and 379..=380.
+        let mut timeline = Timeline::from_page(TimelinePage {
+            agent_id: "a1".to_owned(),
+            epoch: "e1".to_owned(),
+            entries: vec![
+                spanning_tool.clone(),
+                nested_assistant.clone(),
+                parallel_tool.clone(),
+            ],
+            ..Default::default()
+        });
+        assert_eq!(timeline.entries.len(), 3);
+        assert_eq!(item_text(&timeline.entries[1].item), "正在运行测试");
+        assert_eq!(timeline.entries[2].call_id(), Some("call_other"));
+
+        // A duplicate sub-range delta for the same assistant message is still ignored.
+        timeline.append_live(
+            TimelineEntry {
+                provider: "antigravity".to_owned(),
+                item: json!({"type":"assistant_message","text":"正在运行","messageId":"m1"}),
+                timestamp: "2026-12-20T02:50:12Z".to_owned(),
+                turn_id: Some("t1".to_owned()),
+                seq_start: 380,
+                seq_end: 380,
+            },
+            Some("e1"),
+        );
+        assert_eq!(timeline.entries.len(), 3);
+
+        // Live append of a distinct assistant message whose seq falls inside a spanning tool_call is kept.
+        let mut live_timeline = Timeline::from_page(TimelinePage {
+            agent_id: "a1".to_owned(),
+            epoch: "e1".to_owned(),
+            entries: vec![spanning_tool],
+            ..Default::default()
+        });
+        live_timeline.append_live(nested_assistant, Some("e1"));
+        assert_eq!(live_timeline.entries.len(), 2);
+        assert_eq!(item_text(&live_timeline.entries[1].item), "正在运行测试");
     }
 
     #[test]
