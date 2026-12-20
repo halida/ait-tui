@@ -2027,17 +2027,20 @@ impl AppState {
         self.agents_in_workspace(ws_id)
     }
 
-    /// Whether `agent` occupies a workspace tab by default. Root agents and
-    /// cross-workspace/orphan subagents are roots; same-workspace subagents stay
-    /// hidden until explicitly opened.
+    /// Whether `agent` is a workspace root. Only agents without a parent are
+    /// roots; every subagent (same workspace, cross-workspace, orphaned, or
+    /// spawned by a hidden Bot session) stays out of the tab bar until the user
+    /// explicitly opens it.
     pub fn is_workspace_root_agent(&self, agent: &AgentSnapshot) -> bool {
-        let Some(parent_id) = agent.parent_agent_id.as_deref() else {
-            return true;
-        };
-        let Some(parent) = self.agent_by_id(parent_id) else {
-            return true;
-        };
-        self.agent_workspace_id(agent) != self.agent_workspace_id(parent)
+        agent.parent_agent_id.is_none()
+    }
+
+    /// Whether `agent` occupies a workspace tab: root agents, explicitly
+    /// opened subagents, and the synthetic Workspace Bot tab.
+    pub fn is_visible_tab_agent(&self, agent: &AgentSnapshot) -> bool {
+        is_bot_tab_id(&agent.id)
+            || self.is_workspace_root_agent(agent)
+            || self.open_subagent_tabs.contains(&agent.id)
     }
 
     /// Agent id whose children the active view presents as subagents.
@@ -2222,18 +2225,14 @@ impl AppState {
         let mut list: Vec<AgentSnapshot> = self
             .agents_in_workspace(workspace_id)
             .into_iter()
-            .filter(|agent| {
-                self.is_workspace_root_agent(agent)
-                    || self.open_subagent_tabs.contains(&agent.id)
-            })
+            .filter(|agent| self.is_visible_tab_agent(agent))
             .cloned()
             .collect();
         for snapshot in self.synthetic_agents.values() {
             if snapshot.workspace_id.as_deref() != Some(workspace_id) {
                 continue;
             }
-            let is_bot_tab = is_bot_tab_id(&snapshot.id);
-            if !is_bot_tab && !self.open_subagent_tabs.contains(&snapshot.id) {
+            if !self.is_visible_tab_agent(snapshot) {
                 continue;
             }
             if !self.agents.iter().any(|agent| agent.id == snapshot.id) {
@@ -2651,7 +2650,10 @@ impl AppState {
                 return Some(agent.id);
             }
         }
-        self.ordered_agent_ids().into_iter().next()
+        self.ordered_agent_ids().into_iter().find(|id| {
+            self.agent_by_id(id)
+                .is_some_and(|agent| self.is_visible_tab_agent(agent))
+        })
     }
 
     pub fn agent_by_id(&self, id: &str) -> Option<&AgentSnapshot> {
@@ -3133,8 +3135,8 @@ impl AppState {
                 }
                 let mut actions = Vec::new();
                 let still_selected = self.selected_agent.as_deref().is_some_and(|id| {
-                    self.agents.iter().any(|agent| agent.id == id)
-                        || self.synthetic_agents.contains_key(id)
+                    self.agent_by_id(id)
+                        .is_some_and(|agent| self.is_visible_tab_agent(agent))
                 });
                 if !still_selected {
                     if let Some(first) = self.first_tab_agent_id() {
@@ -3794,12 +3796,11 @@ impl AppState {
         let agent_value = params.get("agent");
         if let Some(mut agent) = agent_value.and_then(AgentSnapshot::from_value) {
             agent.host_id = host_id.to_owned();
-            let was_selected = self.selected_agent.as_deref() == Some(agent.id.as_str());
-            self.upsert_agent(agent.clone());
-            if self.selected_agent.is_none() {
-                actions.extend(self.select_agent(agent.id));
-            } else if !was_selected && self.selected_agent.as_deref() == Some(agent.id.as_str()) {
-                // Selection changed elsewhere; nothing extra needed.
+            let opens_tab_by_default = self.is_workspace_root_agent(&agent);
+            let agent_id = agent.id.clone();
+            self.upsert_agent(agent);
+            if self.selected_agent.is_none() && opens_tab_by_default {
+                actions.extend(self.select_agent(agent_id));
             }
         }
         actions
@@ -3849,12 +3850,7 @@ impl AppState {
             .get(&workspace_id)
             .filter(|id| ws_tabs.iter().any(|tab| tab == *id))
             .cloned()
-            .or_else(|| ws_tabs.first().cloned())
-            .or_else(|| {
-                self.agents_in_workspace(&workspace_id)
-                    .first()
-                    .map(|a| a.id.clone())
-            });
+            .or_else(|| ws_tabs.first().cloned());
         if let Some(agent_id) = preferred {
             self.select_agent(agent_id)
         } else {
@@ -7656,7 +7652,8 @@ mod tests {
         assert_eq!(item.pending_count, 1);
         assert_eq!(tab_ids(&state), ["parent"]);
 
-        // Cross-workspace child and orphan child are treated as roots.
+        // Cross-workspace, orphan, and workspace-unresolved children are all
+        // still subagents: none auto-opens a tab in any workspace.
         state.agents.push(AgentSnapshot {
             id: "cross".to_owned(),
             provider: "codex".to_owned(),
@@ -7675,12 +7672,86 @@ mod tests {
             title: Some("orphan".to_owned()),
             ..Default::default()
         });
+        state.agents.push(AgentSnapshot {
+            id: "worktree-child".to_owned(),
+            provider: "codex".to_owned(),
+            cwd: "/tmp/child-worktree".to_owned(),
+            parent_agent_id: Some("parent".to_owned()),
+            status: "idle".to_owned(),
+            title: Some("worktree-child".to_owned()),
+            ..Default::default()
+        });
+        assert!(
+            state
+                .tab_agents_in_workspace(OTHER_WORKSPACE_ID)
+                .is_empty(),
+            "unresolved child workspace must not create an orphan tab"
+        );
         state.select_workspace("w1".to_owned());
-        assert_eq!(tab_ids(&state), ["parent", "orphan"]);
+        assert_eq!(tab_ids(&state), ["parent"]);
         state.select_workspace("w2".to_owned());
-        assert_eq!(tab_ids(&state), ["cross"]);
-        assert!(state.is_workspace_root_agent(&state.agent_by_id("orphan").unwrap().clone()));
-        assert!(state.is_workspace_root_agent(&state.agent_by_id("cross").unwrap().clone()));
+        assert!(tab_ids(&state).is_empty());
+        assert!(!state.is_workspace_root_agent(&state.agent_by_id("orphan").unwrap().clone()));
+        assert!(!state.is_workspace_root_agent(&state.agent_by_id("cross").unwrap().clone()));
+        assert!(
+            !state.is_workspace_root_agent(&state.agent_by_id("worktree-child").unwrap().clone())
+        );
+    }
+
+    #[test]
+    fn new_subagent_update_does_not_auto_select_or_open_tab() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces = vec![Workspace {
+            id: "w1".to_owned(),
+            workspace_directory: "/tmp/w1".to_owned(),
+            ..Default::default()
+        }];
+        state.selected_workspace = Some("w1".to_owned());
+        state.on_event(
+            "agent.update",
+            &json!({
+                "kind": "upsert",
+                "agent": {
+                    "id": "parent", "provider": "codex", "workspaceId": "w1",
+                    "status": "idle", "title": "parent"
+                }
+            }),
+        );
+        assert_eq!(state.selected_agent.as_deref(), Some("parent"));
+
+        // A root agent arriving while nothing is selected still gets selected.
+        let mut fresh = AppState::new("ws://test/v1/ws".to_owned());
+        fresh.workspaces = state.workspaces.clone();
+        fresh.selected_workspace = Some("w1".to_owned());
+        fresh.on_event(
+            "agent.update",
+            &json!({
+                "kind": "upsert",
+                "agent": {
+                    "id": "sub", "provider": "codex", "workspaceId": "w1",
+                    "parentAgentId": "parent", "status": "running", "title": "sub"
+                }
+            }),
+        );
+        assert_eq!(fresh.selected_agent, None);
+        assert!(fresh.current_workspace_tabs().is_empty());
+        fresh.on_event(
+            "agent.update",
+            &json!({
+                "kind": "upsert",
+                "agent": {
+                    "id": "root", "provider": "codex", "workspaceId": "w1",
+                    "status": "idle", "title": "root"
+                }
+            }),
+        );
+        assert_eq!(fresh.selected_agent.as_deref(), Some("root"));
+        let tabs: Vec<String> = fresh
+            .current_workspace_tabs()
+            .into_iter()
+            .map(|agent| agent.id)
+            .collect();
+        assert_eq!(tabs, ["root"]);
     }
 
     #[test]
@@ -7796,7 +7867,7 @@ mod tests {
     }
 
     #[test]
-    fn cross_workspace_subagent_is_root_and_archives_on_close() {
+    fn cross_workspace_subagent_stays_hidden_until_opened_and_closes_layout_only() {
         let mut state = subagent_test_state();
         state.workspaces.push(Workspace {
             id: "w3".to_owned(),
@@ -7823,14 +7894,36 @@ mod tests {
             .into_iter()
             .map(|agent| agent.id.clone())
             .collect();
-        assert!(ids.contains(&"w3-root".to_owned()));
-        assert!(ids.contains(&"w3-child".to_owned()));
-        // Cross-workspace child is a root, so archive semantics apply.
+        assert_eq!(ids, ["w3-root"]);
+
+        // The parent's picker opens the cross-workspace child on demand only.
+        state.open_subagents_picker();
+        let cross_idx = match &state.modal {
+            Some(Modal::Picker(picker)) => picker
+                .options
+                .iter()
+                .position(|option| option.id == "w3-child")
+                .unwrap(),
+            other => panic!("expected subagent picker, got {other:?}"),
+        };
+        if let Some(Modal::Picker(picker)) = &mut state.modal {
+            picker.selected_idx = cross_idx;
+        }
+        state.confirm_picker_selection();
+        assert_eq!(state.selected_workspace.as_deref(), Some("w3"));
+        assert_eq!(state.selected_agent.as_deref(), Some("w3-child"));
+        assert!(state.open_subagent_tabs.contains("w3-child"));
+
+        // Closing a subagent tab is layout-only; it returns to a sibling tab.
         let actions = state.close_agent_tab("w3-child".to_owned());
-        assert!(matches!(
-            actions.as_slice(),
-            [Action::ArchiveAgent { agent_id }] if agent_id == "w3-child"
-        ));
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, Action::ArchiveAgent { .. })),
+            "closing a subagent tab must not archive: {actions:?}"
+        );
+        assert!(!state.open_subagent_tabs.contains("w3-child"));
+        assert_eq!(state.selected_agent.as_deref(), Some("w3-root"));
     }
 
     #[test]
@@ -9431,6 +9524,103 @@ mod tests {
             }
             other => panic!("expected new session subagent picker, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn bot_created_subagent_stays_hidden_until_picked_but_opens_on_demand() {
+        let mut state = bot_test_state();
+        state.agents.push(AgentSnapshot {
+            id: "root".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            status: "idle".to_owned(),
+            title: Some("root".to_owned()),
+            ..Default::default()
+        });
+        state.agents.push(AgentSnapshot {
+            id: "bot-child".to_owned(),
+            provider: "codex".to_owned(),
+            cwd: "/tmp/bot-child-worktree".to_owned(),
+            parent_agent_id: Some("bot-session".to_owned()),
+            status: "running".to_owned(),
+            title: Some("bot-child-task".to_owned()),
+            ..Default::default()
+        });
+        state.agents.push(AgentSnapshot {
+            id: "bot-same-child".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            parent_agent_id: Some("bot-session".to_owned()),
+            status: "idle".to_owned(),
+            title: Some("bot-same-child".to_owned()),
+            ..Default::default()
+        });
+        state.select_agent("root".to_owned());
+        state.open_bot_tab();
+        state.on_rpc_result(
+            BOT_GET_METHOD,
+            json!({"bot": bot_view_json("active"), "workspaceId": "w1"}),
+        );
+        state.on_rpc_result(
+            BOT_CONVERSATION_OPEN_METHOD,
+            json!({"conversation": {
+                "id": "conv-1", "channelId": "chan-1", "generation": 0,
+                "sessionAgentId": "bot-session"
+            }}),
+        );
+        state.on_rpc_result(
+            BOT_HISTORY_GET_METHOD,
+            json!({"turns": [bot_turn_json(0, "running")]}),
+        );
+        let bot_tab = bot_tab_id("w1");
+        let tab_ids = |state: &AppState| -> Vec<String> {
+            state
+                .current_workspace_tabs()
+                .into_iter()
+                .map(|agent| agent.id.clone())
+                .collect()
+        };
+        assert_eq!(tab_ids(&state), ["root", bot_tab.as_str()]);
+        assert!(
+            state
+                .tab_agents_in_workspace(OTHER_WORKSPACE_ID)
+                .is_empty(),
+            "Bot-created subagent in an unresolved workspace must not create a tab"
+        );
+
+        // Picking the hidden Bot session opens its tab on demand.
+        state.open_subagents_picker();
+        state.confirm_picker_selection();
+        assert!(state.open_subagent_tabs.contains("bot-session"));
+        assert_eq!(state.selected_agent.as_deref(), Some("bot-session"));
+        assert_eq!(state.subagent_parent_id().as_deref(), Some("bot-session"));
+
+        // Its native Bot-created children are listed and open only on demand.
+        state.open_subagents_picker();
+        let bot_child_idx = match &state.modal {
+            Some(Modal::Picker(picker)) => {
+                assert_eq!(picker.title, "Subagents (2)");
+                picker
+                    .options
+                    .iter()
+                    .position(|option| option.id == "bot-child")
+                    .expect("bot-child in picker")
+            }
+            other => panic!("expected Bot session subagent picker, got {other:?}"),
+        };
+        if let Some(Modal::Picker(picker)) = &mut state.modal {
+            picker.selected_idx = bot_child_idx;
+        }
+        state.confirm_picker_selection();
+        assert!(state.open_subagent_tabs.contains("bot-child"));
+        assert_eq!(state.selected_agent.as_deref(), Some("bot-child"));
+        let child_workspace = state.selected_workspace.clone().unwrap();
+        let child_tabs: Vec<String> = state
+            .tab_agents_in_workspace(&child_workspace)
+            .into_iter()
+            .map(|agent| agent.id.clone())
+            .collect();
+        assert_eq!(child_tabs, ["bot-child"]);
     }
 
     #[test]

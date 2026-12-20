@@ -95,11 +95,10 @@
 | `Tab` / `Shift+Tab` | 在 Sidebar 与 Timeline 之间切焦点 |
 | `[` / `]` | 选择上一条/下一条 Timeline 条目 |
 
-子 Agent Tab 策略（与 `ait` 的 `workspace-root-policy` / `close-tab-policy` 一致）：
-- 同 Workspace 的子 Agent 默认不在 Tab 栏占位，但侧边栏状态与 Agent 计数仍包含它们（隐藏子 Agent running / pending permission 会反映到 Workspace 状态分组）。
-- 入口：当前 Tab（Agent 或 Bot Chat）有子 Agent 时，共用 Composer 底部边框出现可点击/hover 下划线的 `Subagents: N (X running) ▾` 控件（有 pending 权限黄色、有 running 绿色、否则青色），点击或按 `c` 打开 `Subagents (N)` 列表；列表项显示状态符号、标题、`[status · provider]`，已打开为 Tab 标 `[open]`，有 pending 权限标 `[!]`。Bot Tab 与 Agent Tab 共用同一套 Tab/AgentSnapshot 模型、Composer、控件、列表与选中逻辑；Bot Tab 唯一的数据适配层是 `AppState::synthetic_agents`：为每个打开的 Bot 合成一个 `bot-tab:<workspace>` Tab 的 AgentSnapshot，并把 `bot.conversation.*` 返回的隐藏会话 `sessionAgentId` 合成为该 Tab 的子 Agent（标题 `Bot session`），只有当前 generation 出现非 `queued` 回合后才显示（与 `ait` 的 BotSessionTrack 一致）；running/idle 取当前是否有待处理回合。该隐藏会话默认不在 Tab 栏占位，打开后沿用普通子 Agent Tab 的 `↳ ` 前缀与关闭逻辑。
-- 从列表选中后该子 Agent 加入 `open_subagent_tabs`（跨 Workspace 自动切过去）并显示为带 `↳ ` 前缀的 Tab；通过待审批跳转（`p` / PendingBadge）落到子 Agent 时也会自动加入。
-- 跨 Workspace 的子 Agent 或父 Agent 已不在列表的孤儿子 Agent 按根 Agent 处理，正常出现在 Tab 栏。
+子 Agent Tab 策略：
+- 只要 Agent 带 `parent_agent_id`（普通 Agent 的子 Agent 或 Bot 会话创建的子 Agent，无论同 Workspace、跨 Workspace、父 Agent 不在列表还是 Working directory 未匹配到 Workspace），默认都不在 Tab 栏占位，也不会被自动选中；只有没有父 Agent 的根 Agent 默认占 Tab。侧边栏状态与 Agent 计数仍包含隐藏子 Agent（running / pending permission 会反映到 Workspace 状态分组）。
+- 入口：当前 Tab（Agent 或 Bot Chat）有子 Agent 时，共用 Composer 底部边框出现可点击/hover 下划线的 `Subagents: N (X running) ▾` 控件（有 pending 权限黄色、有 running 绿色、否则青色），点击或按 `c` 打开 `Subagents (N)` 列表；列表项显示状态符号、标题、`[status · provider]`，已打开为 Tab 标 `[open]`，有 pending 权限标 `[!]`。Bot Tab 与 Agent Tab 共用同一套 Tab/AgentSnapshot 模型、Composer、控件、列表与选中逻辑；Bot Tab 唯一的数据适配层是 `AppState::synthetic_agents`：为每个打开的 Bot 合成一个 `bot-tab:<workspace>` Tab 的 AgentSnapshot，并把 `bot.conversation.*` 返回的隐藏会话 `sessionAgentId` 合成为该 Tab 的子 Agent（标题 `Bot session`），只有当前 generation 出现非 `queued` 回合后才显示（与 `ait` 的 BotSessionTrack 一致）；running/idle 取当前是否有待处理回合。该隐藏会话与 Bot 会话创建的子 Agent 默认不在 Tab 栏占位，打开后沿用普通子 Agent Tab 的 `↳ ` 前缀与关闭逻辑。
+- 从列表选中后该子 Agent 加入 `open_subagent_tabs`（跨 Workspace 自动切过去）并显示为带 `↳ ` 前缀的 Tab；通过待审批跳转（`p` / PendingBadge）落到子 Agent 时也会自动加入。除此之外没有自动新建/展示子 Agent Tab 的路径。
 - 关闭子 Agent Tab（`Ctrl+W`、Tab `×` 或中键）只从 `open_subagent_tabs` 移除并切回父 Agent（父 Agent 不在则切到同 Workspace 其他 Tab 或置空；关闭从 Bot Tab 打开的隐藏会话 Tab 时切回 Bot Tab），不发 `agent.archive.request`；关闭根 Agent Tab 仍走归档。Bot 对话重置轮换 `sessionAgentId` 或移除 Bot 时，退役会话（含隐藏会话本身）的子 Agent Tab 仅关闭视图。
 
 按焦点分派：
