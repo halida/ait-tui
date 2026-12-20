@@ -830,6 +830,26 @@ impl DraftAttachment {
     }
 }
 
+/// Unsent composer text and attachments owned by one agent. Switching tabs
+/// stashes the active draft under the old agent and restores the new one.
+#[derive(Debug, Clone, Default)]
+pub struct AgentDraft {
+    pub composer: Composer,
+    pub attachments: Vec<DraftAttachment>,
+}
+
+impl AgentDraft {
+    fn is_empty(&self) -> bool {
+        self.composer.is_empty() && self.attachments.is_empty()
+    }
+}
+
+fn remove_attachment_files(attachments: &[DraftAttachment]) {
+    for attachment in attachments {
+        let _ = std::fs::remove_file(&attachment.path);
+    }
+}
+
 /// MIME type by file extension; unknown types upload as octet-stream.
 pub fn mime_for_path(path: &std::path::Path) -> String {
     let ext = path
@@ -1134,6 +1154,8 @@ pub struct AppState {
     pub collapsed_groups: HashSet<String>,
     pub timeline_mode: TimelineMode,
     pub composer: Composer,
+    /// Unsent drafts saved for non-active agents, keyed by agent id.
+    pub agent_drafts: HashMap<String, AgentDraft>,
     pub timelines: HashMap<String, Timeline>,
     pub timeline_views: HashMap<String, TimelineView>,
     pub provider_models_cache: HashMap<String, Vec<ModelInfo>>,
@@ -1188,6 +1210,7 @@ impl AppState {
             collapsed_groups: HashSet::new(),
             timeline_mode: TimelineMode::All,
             composer: Composer::default(),
+            agent_drafts: HashMap::new(),
             timelines: HashMap::new(),
             timeline_views: HashMap::new(),
             provider_models_cache: HashMap::new(),
@@ -1519,10 +1542,19 @@ impl AppState {
     /// Drop every workspace/agent record belonging to `host_id`, clearing
     /// dangling selections. Used on remote disconnect and task teardown.
     pub fn remove_host_records(&mut self, host_id: &str) {
+        let removed_agents: Vec<String> = self
+            .agents
+            .iter()
+            .filter(|agent| effective_host_id(&agent.host_id) == host_id)
+            .map(|agent| agent.id.clone())
+            .collect();
         self.workspaces
             .retain(|workspace| effective_host_id(&workspace.host_id) != host_id);
         self.agents
             .retain(|agent| effective_host_id(&agent.host_id) != host_id);
+        for agent_id in &removed_agents {
+            self.discard_agent_draft(agent_id);
+        }
         self.clear_schedule_host_state(host_id);
         if self
             .selected_agent
@@ -2555,9 +2587,21 @@ impl AppState {
                 for agent in &mut parsed.entries {
                     agent.host_id = host_id.to_owned();
                 }
+                let removed_agents: Vec<String> = self
+                    .agents
+                    .iter()
+                    .filter(|agent| {
+                        effective_host_id(&agent.host_id) == host_id
+                            && !parsed.entries.iter().any(|entry| entry.id == agent.id)
+                    })
+                    .map(|agent| agent.id.clone())
+                    .collect();
                 self.agents
                     .retain(|a| effective_host_id(&a.host_id) != host_id);
                 self.agents.extend(parsed.entries);
+                for agent_id in &removed_agents {
+                    self.discard_agent_draft(agent_id);
+                }
                 self.mark_schedule_agents_loaded(host_id);
                 if host_id == LOCAL_HOST_ID && parsed.subscription_id.is_some() {
                     self.agent_subscription_id = parsed.subscription_id;
@@ -2571,6 +2615,9 @@ impl AppState {
                     if let Some(first) = self.ordered_agent_ids().first().cloned() {
                         actions.extend(self.select_agent(first));
                     } else {
+                        if let Some(old) = self.selected_agent.clone() {
+                            self.discard_agent_draft(&old);
+                        }
                         self.selected_agent = None;
                     }
                 }
@@ -3195,6 +3242,7 @@ impl AppState {
                 .map(str::to_owned);
             if let Some(id) = removed {
                 self.agents.retain(|agent| agent.id != id);
+                self.discard_agent_draft(&id);
                 if self.selected_agent.as_deref() == Some(id.as_str()) {
                     self.selected_agent = None;
                     if let Some(next) = self.ordered_agent_ids().first().cloned() {
@@ -3262,6 +3310,7 @@ impl AppState {
         if let Some(agent_id) = preferred {
             self.select_agent(agent_id)
         } else {
+            self.stash_active_draft();
             self.selected_agent = None;
             let mut actions = Vec::new();
             if let Some(old) = self.timeline_subscription_id.take() {
@@ -3281,7 +3330,9 @@ impl AppState {
         if self.selected_agent.as_deref() == Some(agent_id.as_str()) {
             return Vec::new();
         }
+        self.stash_active_draft();
         self.selected_agent = Some(agent_id.clone());
+        self.restore_agent_draft(&agent_id);
         self.mode = InputMode::Normal;
         let mut actions = Vec::new();
         if let Some(old) = self.timeline_subscription_id.take() {
@@ -3291,6 +3342,81 @@ impl AppState {
         actions.push(self.fetch_timeline_action(agent_id.clone()));
         actions.push(Action::SubscribeTimeline { agent_id });
         actions
+    }
+
+    /// Moves the live composer/attachments into `agent_drafts` under the
+    /// currently selected agent, dropping empty drafts.
+    fn stash_active_draft(&mut self) {
+        let Some(agent_id) = self.selected_agent.clone() else {
+            self.reset_active_draft();
+            return;
+        };
+        let draft = AgentDraft {
+            composer: std::mem::take(&mut self.composer),
+            attachments: std::mem::take(&mut self.draft_attachments),
+        };
+        if draft.is_empty() {
+            if let Some(old) = self.agent_drafts.remove(&agent_id) {
+                remove_attachment_files(&old.attachments);
+            }
+        } else if let Some(old) = self.agent_drafts.insert(agent_id, draft) {
+            remove_attachment_files(&old.attachments);
+        }
+    }
+
+    /// Loads the saved draft for `agent_id` into the live composer fields.
+    fn restore_agent_draft(&mut self, agent_id: &str) {
+        if let Some(draft) = self.agent_drafts.remove(agent_id) {
+            self.composer = draft.composer;
+            self.draft_attachments = draft.attachments;
+        } else {
+            self.reset_active_draft();
+        }
+    }
+
+    /// Clears the live draft and removes its staged attachment files.
+    fn reset_active_draft(&mut self) {
+        self.composer = Composer::default();
+        remove_attachment_files(&std::mem::take(&mut self.draft_attachments));
+    }
+
+    /// Drops an agent's draft, live or saved, including attachment files.
+    fn discard_agent_draft(&mut self, agent_id: &str) {
+        if self.selected_agent.as_deref() == Some(agent_id) {
+            self.reset_active_draft();
+        }
+        if let Some(draft) = self.agent_drafts.remove(agent_id) {
+            remove_attachment_files(&draft.attachments);
+        }
+    }
+
+    /// Restores a failed upload to the draft of the agent that started it,
+    /// even when another tab is currently active.
+    fn restore_pending_draft(
+        &mut self,
+        agent_id: &str,
+        text: String,
+        attachments: Vec<DraftAttachment>,
+    ) {
+        if self.selected_agent.as_deref() == Some(agent_id) {
+            self.composer.set_text(text);
+            remove_attachment_files(&std::mem::replace(
+                &mut self.draft_attachments,
+                attachments,
+            ));
+        } else {
+            let mut composer = Composer::default();
+            composer.set_text(text);
+            if let Some(old) = self.agent_drafts.insert(
+                agent_id.to_owned(),
+                AgentDraft {
+                    composer,
+                    attachments,
+                },
+            ) {
+                remove_attachment_files(&old.attachments);
+            }
+        }
     }
 
     pub fn move_selection(&mut self, delta: isize) -> Vec<Action> {
@@ -3621,9 +3747,7 @@ impl AppState {
     }
 
     pub fn clear_draft_attachments(&mut self) {
-        for attachment in self.draft_attachments.drain(..) {
-            let _ = std::fs::remove_file(&attachment.path);
-        }
+        remove_attachment_files(&std::mem::take(&mut self.draft_attachments));
     }
 
     pub fn open_archive_workspace_modal(&mut self) -> Vec<Action> {
@@ -3679,6 +3803,7 @@ impl AppState {
             self.agents.retain(|agent| &agent.id != agent_id);
             self.timelines.remove(agent_id);
             self.timeline_views.remove(agent_id);
+            self.discard_agent_draft(agent_id);
         }
         self.workspace_active_agent.remove(workspace_id);
         self.workspace_tab_order.remove(workspace_id);
@@ -3885,6 +4010,7 @@ impl AppState {
         self.timelines.remove(agent_id);
         self.timeline_views.remove(agent_id);
         self.workspace_active_agent.retain(|_, v| v != agent_id);
+        self.discard_agent_draft(agent_id);
 
         if !was_selected {
             return Vec::new();
@@ -4068,8 +4194,7 @@ impl AppState {
         let Some(pending) = self.pending_send.take() else {
             return;
         };
-        self.composer.set_text(pending.text);
-        self.draft_attachments = pending.original;
+        self.restore_pending_draft(&pending.agent_id, pending.text, pending.original);
         self.status_message = message;
     }
 
@@ -7228,4 +7353,155 @@ mod tests {
                 if host_id == "node-1" && method == BOT_GET_METHOD && params["workspaceId"] == "w2"
         )));
     }
+    fn draft_test_state() -> AppState {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces = vec![
+            Workspace {
+                id: "w1".to_owned(),
+                workspace_directory: "/tmp/w1".to_owned(),
+                ..Default::default()
+            },
+            Workspace {
+                id: "w2".to_owned(),
+                workspace_directory: "/tmp/w2".to_owned(),
+                ..Default::default()
+            },
+        ];
+        state.agents = vec![
+            AgentSnapshot {
+                id: "a1".to_owned(),
+                provider: "codex".to_owned(),
+                workspace_id: Some("w1".to_owned()),
+                status: "idle".to_owned(),
+                ..Default::default()
+            },
+            AgentSnapshot {
+                id: "a2".to_owned(),
+                provider: "codex".to_owned(),
+                workspace_id: Some("w1".to_owned()),
+                status: "idle".to_owned(),
+                ..Default::default()
+            },
+            AgentSnapshot {
+                id: "a3".to_owned(),
+                provider: "codex".to_owned(),
+                workspace_id: Some("w2".to_owned()),
+                status: "idle".to_owned(),
+                ..Default::default()
+            },
+        ];
+        state
+    }
+
+    #[test]
+    fn unsent_drafts_are_kept_per_agent_across_tabs() {
+        let mut state = draft_test_state();
+        state.select_agent("a1".to_owned());
+        state.composer.set_text("draft for a1");
+
+        // 切到另一个 Tab 不应看到 a1 的草稿。
+        state.move_agent_tab(1);
+        assert_eq!(state.selected_agent.as_deref(), Some("a2"));
+        assert!(state.composer.is_empty());
+        state.composer.set_text("draft for a2");
+
+        // 切回来各自恢复，互不串台。
+        state.select_agent("a1".to_owned());
+        assert_eq!(state.composer.text(), "draft for a1");
+        state.select_agent("a2".to_owned());
+        assert_eq!(state.composer.text(), "draft for a2");
+
+        // 跨 Workspace 切换也保持各自的草稿。
+        state.select_workspace("w2".to_owned());
+        assert_eq!(state.selected_agent.as_deref(), Some("a3"));
+        assert!(state.composer.is_empty());
+        state.composer.set_text("draft for a3");
+        state.select_workspace("w1".to_owned());
+        assert_eq!(state.selected_agent.as_deref(), Some("a2"));
+        assert_eq!(state.composer.text(), "draft for a2");
+        state.select_agent("a1".to_owned());
+        assert_eq!(state.composer.text(), "draft for a1");
+        state.select_agent("a3".to_owned());
+        assert_eq!(state.composer.text(), "draft for a3");
+    }
+
+    #[test]
+    fn draft_attachments_follow_agent_and_are_removed_with_agent() {
+        let dir =
+            std::env::temp_dir().join(format!("ait-tui-draft-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("note.txt");
+        std::fs::write(&path, b"note").unwrap();
+
+        let mut state = draft_test_state();
+        state.select_agent("a1".to_owned());
+        state.composer.set_text("with file");
+        state.draft_attachments.push(DraftAttachment {
+            path: path.clone(),
+            file_name: "note.txt".to_owned(),
+            mime_type: "text/plain".to_owned(),
+            size: 4,
+        });
+
+        state.select_agent("a2".to_owned());
+        assert!(state.draft_attachments.is_empty());
+        assert!(path.exists());
+        state.select_agent("a1".to_owned());
+        assert_eq!(state.draft_attachments.len(), 1);
+        assert_eq!(state.composer.text(), "with file");
+
+        // 归档当前 Agent：草稿附件文件也随之清理，不会恢复到别人身上。
+        state.select_agent("a2".to_owned());
+        state.on_event(
+            "agent.update",
+            &json!({"kind": "remove", "agentId": "a1"}),
+        );
+        assert!(!path.exists(), "attachment removed with its agent draft");
+        assert!(!state.agent_drafts.contains_key("a1"));
+        assert!(!state.agents.iter().any(|agent| agent.id == "a1"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_upload_restores_draft_to_original_agent_after_tab_switch() {
+        let dir =
+            std::env::temp_dir().join(format!("ait-tui-draft-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("log.txt");
+        std::fs::write(&path, b"hello log").unwrap();
+
+        let mut state = draft_test_state();
+        state.select_agent("a1".to_owned());
+        state.composer.set_text("看日志");
+        state.draft_attachments.push(DraftAttachment {
+            path: path.clone(),
+            file_name: "log.txt".to_owned(),
+            mime_type: "text/plain".to_owned(),
+            size: 9,
+        });
+
+        let actions = state.send_current_composer();
+        assert!(matches!(actions.as_slice(), [Action::UploadFile { .. }]));
+        assert!(state.pending_send.is_some());
+
+        // 上传期间切到另一个 Tab 并输入新草稿。
+        state.select_agent("a2".to_owned());
+        state.composer.set_text("draft for a2");
+
+        state.on_rpc_result_for_host(
+            FILE_UPLOAD_METHOD,
+            json!({"file": null, "error": "boom"}),
+            LOCAL_HOST_ID,
+        );
+        assert_eq!(state.composer.text(), "draft for a2");
+        assert!(state.draft_attachments.is_empty());
+
+        // 回到 a1：恢复失败的消息和附件。
+        state.select_agent("a1".to_owned());
+        assert_eq!(state.composer.text(), "看日志");
+        assert_eq!(state.draft_attachments.len(), 1);
+        assert!(path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

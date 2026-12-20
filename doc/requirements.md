@@ -78,6 +78,7 @@
 | 2026-12-20 | 交互 | 「改回： B全局，b当前workspace」 | 已实现，工作区未提交（分支 `feat/workspace-bot`）；Normal 下 `B` 打开全局 Bot 列表，`b` 打开当前 Workspace 的 Bot 右栏（侧栏 `Bot` 菜单与全局列表 `Enter` 保留）；帮助、`doc/keybindings.md`、README 与输入测试同步更新 |
 
 | 2026-12-20 | 交互 | 「Bot 按钮 点击 是对应全局bot页面」 | 已实现，工作区未提交（分支 `feat/workspace-bot`）；侧栏顶部 `Bot` 菜单点击改为打开全局 Bot 列表（等同 `B`），`计划` 仍打开 Schedules；文档、测试同步更新 |
+| 2026-12-20 | 交互/草稿 | 「worktree实现：当没有发送消息的时候，消息暂存属于每个单独的agent,而不是切换tab都是同样的暂存。」 | 已实现，工作区未提交（分支 `feat/per-agent-draft`，worktree `.worktree/per-agent-draft`）；`AppState` 新增 `agent_drafts: HashMap<String, AgentDraft>`（暂存文本 + 附件），`select_agent` 切换前把当前草稿暂存到旧 Agent、加载新 Agent 的草稿，Tab 切换（`h`/`l`）与 Workspace 切换都按 Agent 隔离互不串台；Agent 归档/移除、Workspace 归档、Host 断开、列表刷新移除 Agent 时清理对应草稿及附件临时文件；带文件上传失败时把消息与附件恢复到原 Agent 的草稿（即使已切到别的 Tab）；新增按 Agent 隔离、附件清理、失败恢复 3 个测试 |
 
 ## 维护约定
 
