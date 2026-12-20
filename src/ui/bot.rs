@@ -626,6 +626,12 @@ pub fn render_bot_chat(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 .add_modifier(Modifier::BOLD),
         ))
         .border_style(Style::default().fg(Color::Cyan));
+    let block = crate::ui::timeline::with_bottom_titles(
+        block,
+        area.width,
+        &state.status_message,
+        None,
+    );
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height == 0 {
@@ -682,6 +688,12 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
                 .add_modifier(Modifier::BOLD),
         ))
         .border_style(Style::default().fg(border_color));
+    let block = crate::ui::timeline::with_bottom_titles(
+        block,
+        area.width,
+        &state.status_message,
+        None,
+    );
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height == 0 {

@@ -71,6 +71,73 @@ pub fn working_spinner(tick: u64) -> &'static str {
     WORKING_SPINNER[(tick % WORKING_SPINNER.len() as u64) as usize]
 }
 
+/// Attach the timeline/bot bottom-border titles: the transient status message
+/// on the left and an optional trailing hint (working spinner or last prompt)
+/// on the right. The trailing hint has priority on narrow widths; the status
+/// message is truncated or omitted rather than overlapping it.
+pub(crate) fn with_bottom_titles<'a>(
+    mut block: Block<'a>,
+    area_width: u16,
+    status_message: &str,
+    trailing: Option<(String, Style)>,
+) -> Block<'a> {
+    let available = area_width.saturating_sub(2) as usize;
+    if available == 0 {
+        return block;
+    }
+    let status = status_message.trim();
+    let status = if status.is_empty() {
+        None
+    } else {
+        Some(format!(" {status} "))
+    };
+    match (status, trailing) {
+        (None, None) => block,
+        (None, Some((text, style))) => {
+            let fitted = fit_text(&text, available);
+            block.title_bottom(Line::from(Span::styled(fitted, style)).left_aligned())
+        }
+        (Some(status), None) => {
+            let fitted = fit_text(&status, available);
+            block.title_bottom(
+                Line::from(Span::styled(fitted, Style::default().fg(Color::Cyan)))
+                    .left_aligned(),
+            )
+        }
+        (Some(status), Some((text, style))) => {
+            let status_natural = status.chars().map(char_width).sum::<usize>();
+            let trailing_natural = text.chars().map(char_width).sum::<usize>();
+            let gap = 1usize;
+            let (status_text, trailing_text) =
+                if status_natural + gap + trailing_natural <= available {
+                    (status, text)
+                } else if available >= 12 {
+                    // Share the row so a long trailing prompt cannot hide the
+                    // status message completely. The trailing hint keeps the
+                    // larger share; the status gets at most a third.
+                    let status_budget = status_natural.min((available / 3).max(4));
+                    let status_fitted = fit_text(&status, status_budget);
+                    let status_width = status_fitted.chars().map(char_width).sum::<usize>();
+                    let trailing_budget = available.saturating_sub(status_width + gap);
+                    let trailing_fitted = fit_text(&text, trailing_budget);
+                    (status_fitted, trailing_fitted)
+                } else {
+                    // Too narrow to show both: keep only the trailing hint.
+                    (String::new(), fit_text(&text, available))
+                };
+            if !status_text.is_empty() {
+                block = block.title_bottom(
+                    Line::from(Span::styled(status_text, Style::default().fg(Color::Cyan)))
+                        .left_aligned(),
+                );
+            }
+            block.title_bottom(
+                Line::from(Span::styled(trailing_text, style)).right_aligned(),
+            )
+        }
+    }
+}
+
 fn role_header_line(
     selection_marker: &str,
     role: &str,
@@ -297,6 +364,7 @@ pub fn render_timeline(
     focused: bool,
     animation_tick: u64,
     hover_target: Option<&ClickKind>,
+    status_message: &str,
 ) -> TimelineRenderRows {
     let title_style = Style::default()
         .fg(Color::White)
@@ -324,9 +392,8 @@ pub fn render_timeline(
     } else {
         Style::default().fg(Color::DarkGray)
     };
-    let mut block = Block::bordered().title(title).border_style(border_style);
-    if running {
-        block = block.title_bottom(Line::from(Span::styled(
+    let trailing_title = if running {
+        Some((
             format!(
                 " {} 正在工作… · x / Ctrl+C 停止 ",
                 working_spinner(animation_tick)
@@ -334,21 +401,25 @@ pub fn render_timeline(
             Style::default()
                 .fg(Color::Green)
                 .add_modifier(Modifier::BOLD),
-        )));
+        ))
     } else if agent.is_some_and(|agent| !matches!(agent.status.as_str(), "initializing"))
         && let Some(prompt) = latest_user_prompt(entries)
     {
-        let text = fit_text(
-            &format!(" You: {prompt} "),
-            area.width.saturating_sub(2) as usize,
-        );
-        block = block.title_bottom(Line::from(Span::styled(
-            text,
+        Some((
+            format!(" You: {prompt} "),
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
-        )));
-    }
+        ))
+    } else {
+        None
+    };
+    let block = with_bottom_titles(
+        Block::bordered().title(title).border_style(border_style),
+        area.width,
+        status_message,
+        trailing_title,
+    );
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height < 1 {

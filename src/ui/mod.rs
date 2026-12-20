@@ -726,6 +726,7 @@ fn render_timeline_area(
         state.focus == Focus::Timeline,
         state.animation_tick,
         state.hover_target.as_ref(),
+        &state.status_message,
     );
     if let Some(id) = agent_id {
         state.timeline_views.insert(id, view);
@@ -882,40 +883,19 @@ fn render_status(frame: &mut Frame, area: Rect, state: &AppState) {
         InputMode::Normal => state.focus_label(),
         InputMode::Insert => "INSERT",
     };
-    let status = if state.status_message.is_empty() {
-        String::new()
-    } else {
-        format!("{} ", state.status_message)
-    };
     let width = area.width as usize;
-    let left = Line::from(Span::styled(hints, Style::default().fg(Color::Gray)));
-    if width > 70 && !status.is_empty() {
-        let status_width = (width / 3).clamp(12, 48);
-        let hint_width = width.saturating_sub(status_width);
-        let [left_area, right_area] = Layout::horizontal([
-            Constraint::Length(hint_width as u16),
-            Constraint::Length(status_width as u16),
-        ])
-        .areas(area);
-        frame.render_widget(Paragraph::new(left), left_area);
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                fit_text(&status, status_width.saturating_sub(1)),
-                Style::default().fg(Color::Cyan),
-            )))
-            .alignment(ratatui::layout::Alignment::Right),
-            right_area,
-        );
+    let text = if width > 70 {
+        hints.to_owned()
     } else {
-        let text = format!("{hints} [{mode}] {status}", mode = mode);
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                fit_text(&text, width),
-                Style::default().fg(Color::Gray),
-            ))),
-            area,
-        );
-    }
+        format!("{hints} [{mode}]")
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            fit_text(&text, width),
+            Style::default().fg(Color::Gray),
+        ))),
+        area,
+    );
 }
 
 trait FocusLabel {
@@ -2339,6 +2319,260 @@ mod tests {
         state.selected_agent = Some("agent-2".to_owned());
         state.animation_tick = 0;
         assert!(!frame_text(&mut state).contains("正在工作"));
+    }
+
+    #[test]
+    fn status_message_renders_left_of_timeline_bottom_border_above_composer() {
+        fn render_buffer(state: &mut AppState, width: u16, height: u16) -> ratatui::buffer::Buffer {
+            let backend = TestBackend::new(width, height);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, state)).unwrap();
+            terminal.backend().buffer().clone()
+        }
+        fn row_text(buffer: &ratatui::buffer::Buffer, y: u16, width: u16) -> String {
+            (0..width).map(|x| buffer[(x, y)].symbol()).collect()
+        }
+        fn squash(text: &str) -> String {
+            text.chars().filter(|ch| !ch.is_whitespace()).collect()
+        }
+
+        let mut state = sample_state();
+        state.selected_agent = Some("agent-1".to_owned());
+        state.status_message = "消息已发送".to_owned();
+        let buffer = render_buffer(&mut state, 120, 36);
+        let timeline = state.layout.timeline.expect("timeline area");
+        let bottom_border_y = timeline.y + timeline.height - 1;
+        let row = row_text(&buffer, bottom_border_y, 120);
+        let flat = squash(&row);
+        assert!(flat.contains("消息已发送"), "status missing from timeline footer: {row:?}");
+        assert!(flat.contains("正在工作"), "working hint missing: {row:?}");
+        let status_pos = flat.find("消息已发送").unwrap();
+        let working_pos = flat.find("正在工作").unwrap();
+        assert!(status_pos < working_pos, "status should stay left of working hint: {row:?}");
+        let status_x = (timeline.x..timeline.x + timeline.width)
+            .find(|x| buffer[(*x, bottom_border_y)].symbol() == "消")
+            .expect("status start column");
+        assert!(
+            status_x <= timeline.x + 2,
+            "status should be left-aligned on the timeline border, got x={status_x}, timeline x={}",
+            timeline.x
+        );
+
+        // The global bottom status row keeps only the key hints.
+        let footer = squash(&row_text(&buffer, 35, 120));
+        assert!(!footer.contains("消息已发送"), "footer repeats status: {footer}");
+        assert!(footer.contains("[i]输入"), "footer hints missing: {footer}");
+    }
+
+    #[test]
+    fn status_message_truncates_on_narrow_timeline_and_keeps_working_hint() {
+        fn row_text(state: &mut AppState, width: u16, height: u16) -> (String, u16) {
+            let backend = TestBackend::new(width, height);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, state)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let timeline = state.layout.timeline.expect("timeline area");
+            let y = timeline.y + timeline.height - 1;
+            let row: String = (timeline.x..timeline.x + timeline.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect();
+            (row, y)
+        }
+        fn squash(text: &str) -> String {
+            text.chars().filter(|ch| !ch.is_whitespace()).collect()
+        }
+
+        let long_status = "这是一条非常长的状态提示用于验证窄宽度截断";
+        let mut state = sample_state();
+        state.selected_agent = Some("agent-1".to_owned());
+        state.status_message = long_status.to_owned();
+        let (row, _) = row_text(&mut state, 80, 24);
+        let flat = squash(&row);
+        assert!(flat.contains("正在工作"), "working hint missing: {row:?}");
+        assert!(flat.contains("x/Ctrl+C停止"), "working hint should stay intact: {row:?}");
+        assert!(flat.contains("这是一条"), "status should remain visible truncated: {row:?}");
+        assert!(!flat.contains(long_status), "status should be truncated: {row:?}");
+        assert!(flat.contains('…'), "truncated status should end with ellipsis: {row:?}");
+        assert!(
+            flat.find("这是一条").unwrap() < flat.find("正在工作").unwrap(),
+            "status should not overwrite working hint: {row:?}"
+        );
+
+        // Ultra-narrow timeline drops the status instead of covering the spinner.
+        let (row, _) = row_text(&mut state, 40, 24);
+        let flat = squash(&row);
+        assert!(flat.contains("正在工作"), "working hint missing at narrow width: {row:?}");
+    }
+
+    #[test]
+    fn long_idle_prompt_does_not_hide_status_message() {
+        let mut state = sample_state();
+        state.selected_agent = Some("agent-1".to_owned());
+        state.agents[0].status = "idle".to_owned();
+        state.agents[0].pending_permissions.clear();
+        state.agents[0].requires_attention = false;
+        state.agents[0].attention_reason = None;
+        if let Some(timeline) = state.timelines.get_mut("agent-1") {
+            timeline.entries[0].item = json!({
+                "type": "user_message",
+                "text": "请帮我检查登录超时问题并顺便看一下所有认证模块里还有没有其他边界条件和潜在的超时配置问题以及相关测试"
+            });
+        }
+        state.status_message = "消息已发送".to_owned();
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let timeline = state.layout.timeline.expect("timeline area");
+        let y = timeline.y + timeline.height - 1;
+        let row: String = (timeline.x..timeline.x + timeline.width)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect();
+        let flat: String = row.chars().filter(|ch| !ch.is_whitespace()).collect();
+        assert!(flat.contains("消息已发送"), "long prompt hid status: {row:?}");
+        assert!(flat.contains("You:"), "prompt hint should remain: {row:?}");
+        assert!(
+            flat.find("消息已发送").unwrap() < flat.find("You:").unwrap(),
+            "status should stay left of the prompt: {row:?}"
+        );
+    }
+
+    #[test]
+    fn bot_subview_shows_status_on_its_bottom_border() {
+        use crate::bot::{BotExecution, BotStateKind, BotView};
+        use crate::state::{BotModal, BotPane};
+
+        let mut state = sample_state();
+        state.selected_workspace = Some("wks_1".to_owned());
+        state.bot_tabs.insert(
+            "wks_1".to_owned(),
+            BotModal {
+                host_id: "local".to_owned(),
+                workspace_id: "wks_1".to_owned(),
+                workspace_title: "ait".to_owned(),
+                supported: true,
+                loaded: true,
+                view: BotPane::Settings,
+                bot: Some(BotView {
+                    workspace_id: "wks_1".to_owned(),
+                    execution: BotExecution {
+                        provider: "codex".to_owned(),
+                        model: Some("gpt-5".to_owned()),
+                        ..Default::default()
+                    },
+                    builtin_channel_id: "chan-1".to_owned(),
+                    state: BotStateKind::Active,
+                    ..Default::default()
+                }),
+                history_loaded: true,
+                ..Default::default()
+            },
+        );
+        state.select_bot_tab();
+        state.status_message = "Bot 设置已保存".to_owned();
+        let backend = TestBackend::new(120, 36);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let row_text = |y: u16| -> String { (0..120).map(|x| buffer[(x, y)].symbol()).collect() };
+        let squash = |text: &str| -> String {
+            text.chars().filter(|ch| !ch.is_whitespace()).collect()
+        };
+        let border = squash(&row_text(34));
+        assert!(border.contains("Bot设置已保存"), "subview status missing: {border}");
+        let bottom = squash(&row_text(35));
+        assert!(!bottom.contains("Bot设置已保存"), "bottom bar repeats status: {bottom}");
+    }
+
+    #[test]
+    fn status_message_does_not_shift_layout_when_permission_bar_appears() {
+        let mut state = sample_state();
+        state.selected_agent = Some("agent-1".to_owned());
+        state.status_message = "消息已发送".to_owned();
+        let pending = state.agents[0].pending_permissions.clone();
+        let attention = (
+            state.agents[0].requires_attention,
+            state.agents[0].attention_reason.clone(),
+        );
+
+        state.agents[0].pending_permissions.clear();
+        state.agents[0].requires_attention = false;
+        state.agents[0].attention_reason = None;
+        render(&mut state, 120, 36);
+        assert!(state.layout.permission_bar.is_none());
+        let composer_without = state.layout.composer.expect("composer");
+        let timeline_without = state.layout.timeline.expect("timeline");
+
+        state.agents[0].pending_permissions = pending;
+        state.agents[0].requires_attention = attention.0;
+        state.agents[0].attention_reason = attention.1;
+        render(&mut state, 120, 36);
+        let permission = state.layout.permission_bar.expect("permission bar");
+        let composer_with = state.layout.composer.expect("composer");
+        let timeline_with = state.layout.timeline.expect("timeline");
+        assert_eq!(composer_without, composer_with, "composer layout must stay fixed");
+        assert_eq!(
+            timeline_without.y + timeline_without.height - 1 - permission.height,
+            timeline_with.y + timeline_with.height - 1,
+            "only the permission bar should sit between timeline footer and composer"
+        );
+    }
+
+    #[test]
+    fn bot_tab_shows_status_on_chat_bottom_border_above_composer() {
+        use crate::bot::{BotConversation, BotExecution, BotStateKind, BotView};
+        use crate::state::{BotModal, BotPane};
+
+        let mut state = sample_state();
+        state.selected_workspace = Some("wks_1".to_owned());
+        state.bot_tabs.insert(
+            "wks_1".to_owned(),
+            BotModal {
+                host_id: "local".to_owned(),
+                workspace_id: "wks_1".to_owned(),
+                workspace_title: "ait".to_owned(),
+                supported: true,
+                loaded: true,
+                view: BotPane::Chat,
+                follow: true,
+                bot: Some(BotView {
+                    workspace_id: "wks_1".to_owned(),
+                    execution: BotExecution {
+                        provider: "codex".to_owned(),
+                        model: Some("gpt-5".to_owned()),
+                        ..Default::default()
+                    },
+                    builtin_channel_id: "chan-1".to_owned(),
+                    state: BotStateKind::Active,
+                    ..Default::default()
+                }),
+                conversation: Some(BotConversation {
+                    id: "conv-1".to_owned(),
+                    channel_id: "chan-1".to_owned(),
+                    ..Default::default()
+                }),
+                history_loaded: true,
+                ..Default::default()
+            },
+        );
+        state.select_bot_tab();
+        state.status_message = "消息已发送".to_owned();
+        render(&mut state, 120, 36);
+        let timeline = state.layout.timeline.expect("bot chat area");
+        let backend = TestBackend::new(120, 36);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let row_text = |y: u16| -> String {
+            (0..120).map(|x| buffer[(x, y)].symbol()).collect()
+        };
+        let squash = |text: &str| -> String {
+            text.chars().filter(|ch| !ch.is_whitespace()).collect()
+        };
+        let chat_footer = squash(&row_text(timeline.y + timeline.height - 1));
+        assert!(chat_footer.contains("消息已发送"), "bot status missing: {chat_footer}");
+        let bottom = squash(&row_text(35));
+        assert!(!bottom.contains("消息已发送"), "bottom bar repeats status: {bottom}");
     }
 
     #[test]
