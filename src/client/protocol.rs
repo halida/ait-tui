@@ -442,6 +442,8 @@ pub struct AgentSnapshot {
     pub active_turn: Option<Value>,
     /// Host this agent belongs to; empty until tagged on receipt.
     pub host_id: String,
+    /// Parent agent id for subagents (top-level `parentAgentId`, with label fallbacks).
+    pub parent_agent_id: Option<String>,
 }
 
 impl AgentSnapshot {
@@ -473,6 +475,20 @@ impl AgentSnapshot {
                 .map(|m| m.label.clone())
                 .unwrap_or_else(|| id.clone())
         });
+        let parent_agent_id = val_str(value, "parentAgentId")
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                let labels = value.get("labels")?;
+                ["ait.agent.parent-id", "paseo.parent-agent-id"]
+                    .into_iter()
+                    .find_map(|key| {
+                        labels
+                            .get(key)
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                            .map(str::to_owned)
+                    })
+            });
         Some(Self {
             id,
             provider: val_str(value, "provider").unwrap_or_default(),
@@ -492,6 +508,7 @@ impl AgentSnapshot {
             last_error: val_str(value, "lastError"),
             active_turn: value.get("activeTurn").cloned().filter(|v| !v.is_null()),
             host_id: String::new(),
+            parent_agent_id,
         })
     }
 
@@ -980,6 +997,42 @@ mod tests {
         assert!(agent.has_pending_permission());
         assert_eq!(agent.pending_permissions[0].id, "perm-1");
         assert_eq!(agent.pending_permissions[0].detail_summary(), "cargo test");
+    }
+
+    #[test]
+    fn agent_snapshot_parses_parent_agent_id_and_label_fallbacks() {
+        let top = AgentSnapshot::from_value(&json!({
+            "id": "child-top",
+            "parentAgentId": "parent-top",
+            "labels": {"ait.agent.parent-id": "label-ignored"}
+        }))
+        .unwrap();
+        assert_eq!(top.parent_agent_id.as_deref(), Some("parent-top"));
+
+        let ait_label = AgentSnapshot::from_value(&json!({
+            "id": "child-ait",
+            "labels": {
+                "ait.agent.parent-id": "parent-ait",
+                "paseo.parent-agent-id": "parent-legacy"
+            }
+        }))
+        .unwrap();
+        assert_eq!(ait_label.parent_agent_id.as_deref(), Some("parent-ait"));
+
+        let legacy_label = AgentSnapshot::from_value(&json!({
+            "id": "child-legacy",
+            "labels": {"paseo.parent-agent-id": "parent-legacy"}
+        }))
+        .unwrap();
+        assert_eq!(legacy_label.parent_agent_id.as_deref(), Some("parent-legacy"));
+
+        let root = AgentSnapshot::from_value(&json!({
+            "id": "root",
+            "parentAgentId": "  ",
+            "labels": {"ait.agent.parent-id": ""}
+        }))
+        .unwrap();
+        assert_eq!(root.parent_agent_id, None);
     }
 
     #[test]

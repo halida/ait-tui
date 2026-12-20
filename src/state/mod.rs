@@ -299,6 +299,7 @@ pub enum ClickKind {
     ComposerModel,
     ComposerThinking,
     ComposerMode,
+    ComposerSubagents,
     Composer,
     TabNew,
     TabClose(String),
@@ -363,6 +364,7 @@ pub struct UiLayout {
     pub composer_model: Option<Rect>,
     pub composer_thinking: Option<Rect>,
     pub composer_mode: Option<Rect>,
+    pub composer_subagents: Option<Rect>,
     pub modal: Option<ModalLayout>,
     pub click_targets: Vec<ClickTarget>,
 }
@@ -618,11 +620,12 @@ impl NewAgentModal {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PickerKind {
     Model,
     Thinking,
     Mode,
+    Subagent { parent_agent_id: String },
 }
 
 #[derive(Debug, Clone)]
@@ -1255,6 +1258,8 @@ pub struct AppState {
     pub last_agent_selection: Option<(String, Option<String>)>,
     /// 用户手动调整后的 Tab 顺序，按 Workspace 记录 Agent id。
     pub workspace_tab_order: HashMap<String, Vec<String>>,
+    /// 用户显式打开为 Tab 的子 Agent ID（默认不在 Tab 栏占位）。
+    pub open_subagent_tabs: HashSet<String>,
     pub server_features: Vec<String>,
     pub server_capabilities: Vec<String>,
     /// Negotiated/implemented capabilities for remote hosts keyed by Hub node id.
@@ -1313,6 +1318,7 @@ impl AppState {
             provider_models_cache: HashMap::new(),
             last_agent_selection: None,
             workspace_tab_order: HashMap::new(),
+            open_subagent_tabs: HashSet::new(),
             server_features: Vec::new(),
             server_capabilities: Vec::new(),
             host_capabilities: HashMap::new(),
@@ -1686,6 +1692,7 @@ impl AppState {
         self.agents
             .retain(|agent| effective_host_id(&agent.host_id) != host_id);
         for agent_id in &removed_agents {
+            self.open_subagent_tabs.remove(agent_id);
             self.discard_agent_draft(agent_id);
         }
         self.clear_schedule_host_state(host_id);
@@ -1960,11 +1967,72 @@ impl AppState {
         list
     }
 
+    #[allow(dead_code)]
     pub fn current_workspace_agents(&self) -> Vec<&AgentSnapshot> {
         let Some(ws_id) = self.selected_workspace.as_deref() else {
             return Vec::new();
         };
         self.agents_in_workspace(ws_id)
+    }
+
+    /// Whether `agent` occupies a workspace tab by default. Root agents and
+    /// cross-workspace/orphan subagents are roots; same-workspace subagents stay
+    /// hidden until explicitly opened.
+    pub fn is_workspace_root_agent(&self, agent: &AgentSnapshot) -> bool {
+        let Some(parent_id) = agent.parent_agent_id.as_deref() else {
+            return true;
+        };
+        let Some(parent) = self.agent_by_id(parent_id) else {
+            return true;
+        };
+        self.agent_workspace_id(agent) != self.agent_workspace_id(parent)
+    }
+
+    /// Direct children of `parent_agent_id`, active/running/needs-input first,
+    /// closed last, then newest `updated_at` and id ascending.
+    pub fn subagents_of(&self, parent_agent_id: &str) -> Vec<&AgentSnapshot> {
+        let mut list: Vec<&AgentSnapshot> = self
+            .agents
+            .iter()
+            .filter(|agent| agent.parent_agent_id.as_deref() == Some(parent_agent_id))
+            .collect();
+        let rank = |agent: &AgentSnapshot| -> u8 {
+            if agent.status == "closed" {
+                3
+            } else if agent.has_pending_permission() || agent.status == "needs_input" {
+                0
+            } else if matches!(agent.status.as_str(), "running" | "initializing") {
+                1
+            } else {
+                2
+            }
+        };
+        list.sort_by(|a, b| {
+            rank(a)
+                .cmp(&rank(b))
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        list
+    }
+
+    /// Agents shown in the tab bar for `workspace_id`: workspace roots plus
+    /// subagents explicitly opened by the user.
+    pub fn tab_agents_in_workspace(&self, workspace_id: &str) -> Vec<&AgentSnapshot> {
+        self.agents_in_workspace(workspace_id)
+            .into_iter()
+            .filter(|agent| {
+                self.is_workspace_root_agent(agent)
+                    || self.open_subagent_tabs.contains(&agent.id)
+            })
+            .collect()
+    }
+
+    pub fn current_workspace_tabs(&self) -> Vec<&AgentSnapshot> {
+        let Some(ws_id) = self.selected_workspace.as_deref() else {
+            return Vec::new();
+        };
+        self.tab_agents_in_workspace(ws_id)
     }
 
     fn workspace_bucket(
@@ -2317,6 +2385,16 @@ impl AppState {
             }
         }
         out
+    }
+
+    /// First visible tab across ordered workspaces, falling back to any agent.
+    fn first_tab_agent_id(&self) -> Option<String> {
+        for ws_id in self.ordered_workspace_ids() {
+            if let Some(agent) = self.tab_agents_in_workspace(&ws_id).into_iter().next() {
+                return Some(agent.id.clone());
+            }
+        }
+        self.ordered_agent_ids().into_iter().next()
     }
 
     pub fn agent_by_id(&self, id: &str) -> Option<&AgentSnapshot> {
@@ -2737,6 +2815,7 @@ impl AppState {
                     .retain(|a| effective_host_id(&a.host_id) != host_id);
                 self.agents.extend(parsed.entries);
                 for agent_id in &removed_agents {
+                    self.open_subagent_tabs.remove(agent_id);
                     self.discard_agent_draft(agent_id);
                 }
                 self.mark_schedule_agents_loaded(host_id);
@@ -2749,7 +2828,7 @@ impl AppState {
                     .as_deref()
                     .is_some_and(|id| self.agents.iter().any(|agent| agent.id == id));
                 if !still_selected {
-                    if let Some(first) = self.ordered_agent_ids().first().cloned() {
+                    if let Some(first) = self.first_tab_agent_id() {
                         actions.extend(self.select_agent(first));
                     } else {
                         if let Some(old) = self.selected_agent.clone() {
@@ -2892,13 +2971,16 @@ impl AppState {
                     }
                     Some(Modal::Picker(picker))
                         if picker.provider == parsed.provider
-                            && matches!(picker.kind, PickerKind::Model | PickerKind::Thinking) =>
+                            && matches!(
+                                &picker.kind,
+                                PickerKind::Model | PickerKind::Thinking
+                            ) =>
                     {
                         picker.loading = false;
                         if let Some(error) = parsed.error {
                             picker.error = Some(error);
                         } else {
-                            picker.options = match picker.kind {
+                            let options = match &picker.kind {
                                 PickerKind::Model => parsed
                                     .models
                                     .iter()
@@ -2911,8 +2993,9 @@ impl AppState {
                                     &parsed.models,
                                     picker_agent_model.as_deref(),
                                 ),
-                                PickerKind::Mode => picker.options.clone(),
+                                _ => picker.options.clone(),
                             };
+                            picker.options = options;
                             picker.select_current_if_present();
                         }
                     }
@@ -3383,10 +3466,11 @@ impl AppState {
                 .map(str::to_owned);
             if let Some(id) = removed {
                 self.agents.retain(|agent| agent.id != id);
+                self.open_subagent_tabs.remove(&id);
                 self.discard_agent_draft(&id);
                 if self.selected_agent.as_deref() == Some(id.as_str()) {
                     self.selected_agent = None;
-                    if let Some(next) = self.ordered_agent_ids().first().cloned() {
+                    if let Some(next) = self.first_tab_agent_id() {
                         return self.select_agent(next);
                     }
                 }
@@ -3441,25 +3525,34 @@ impl AppState {
     pub fn select_workspace(&mut self, workspace_id: String) -> Vec<Action> {
         self.selected_workspace = Some(workspace_id.clone());
         self.mode = InputMode::Normal;
-        let ws_agents = self.agents_in_workspace(&workspace_id);
+        let ws_tabs = self.tab_agents_in_workspace(&workspace_id);
         let preferred = self
             .workspace_active_agent
             .get(&workspace_id)
-            .filter(|id| ws_agents.iter().any(|a| &a.id == *id))
+            .filter(|id| ws_tabs.iter().any(|a| &a.id == *id))
             .cloned()
-            .or_else(|| ws_agents.first().map(|a| a.id.clone()));
+            .or_else(|| ws_tabs.first().map(|a| a.id.clone()))
+            .or_else(|| {
+                self.agents_in_workspace(&workspace_id)
+                    .first()
+                    .map(|a| a.id.clone())
+            });
         if let Some(agent_id) = preferred {
             self.select_agent(agent_id)
         } else {
-            self.stash_active_draft();
-            self.selected_agent = None;
-            let mut actions = Vec::new();
-            if let Some(old) = self.timeline_subscription_id.take() {
-                actions.push(Action::ReleaseSubscription(old));
-            }
-            self.timeline_subscription_agent = None;
-            actions
+            self.clear_selected_agent()
         }
+    }
+
+    fn clear_selected_agent(&mut self) -> Vec<Action> {
+        self.stash_active_draft();
+        self.selected_agent = None;
+        let mut actions = Vec::new();
+        if let Some(old) = self.timeline_subscription_id.take() {
+            actions.push(Action::ReleaseSubscription(old));
+        }
+        self.timeline_subscription_agent = None;
+        actions
     }
 
     pub fn select_agent(&mut self, agent_id: String) -> Vec<Action> {
@@ -3482,6 +3575,20 @@ impl AppState {
         self.timeline_subscription_agent = None;
         actions.push(self.fetch_timeline_action(agent_id.clone()));
         actions.push(Action::SubscribeTimeline { agent_id });
+        actions
+    }
+
+    /// Open a subagent as a tab (even in another workspace) and focus its timeline.
+    pub fn open_subagent(&mut self, agent_id: String) -> Vec<Action> {
+        self.open_subagent_tabs.insert(agent_id.clone());
+        if let Some(workspace_id) = self
+            .agent_by_id(&agent_id)
+            .map(|agent| self.agent_workspace_id(agent))
+        {
+            self.selected_workspace = Some(workspace_id);
+        }
+        let actions = self.select_agent(agent_id);
+        self.focus = Focus::Timeline;
         actions
     }
 
@@ -3579,7 +3686,7 @@ impl AppState {
 
     pub fn move_agent_tab(&mut self, delta: isize) -> Vec<Action> {
         let ids: Vec<String> = self
-            .current_workspace_agents()
+            .current_workspace_tabs()
             .into_iter()
             .map(|a| a.id.clone())
             .collect();
@@ -3612,7 +3719,7 @@ impl AppState {
             return Vec::new();
         };
         let ids: Vec<String> = self
-            .agents_in_workspace(&workspace_id)
+            .tab_agents_in_workspace(&workspace_id)
             .into_iter()
             .map(|agent| agent.id.clone())
             .collect();
@@ -3638,7 +3745,7 @@ impl AppState {
 
     pub fn select_agent_tab_index(&mut self, index: usize) -> Vec<Action> {
         let agent_id = self
-            .current_workspace_agents()
+            .current_workspace_tabs()
             .get(index)
             .map(|a| a.id.clone());
         match agent_id {
@@ -3693,6 +3800,12 @@ impl AppState {
             self.status_message = format!("Pending approval on current agent ({})", pending.len());
             return Vec::new();
         }
+        if self
+            .agent_by_id(&next)
+            .is_some_and(|agent| agent.parent_agent_id.is_some())
+        {
+            self.open_subagent_tabs.insert(next.clone());
+        }
         self.select_agent(next)
     }
 
@@ -3715,7 +3828,40 @@ impl AppState {
             self.status_message = "No agent tab to close".to_owned();
             return Vec::new();
         };
-        self.archive_agent(agent_id)
+        self.close_agent_tab(agent_id)
+    }
+
+    /// Close an agent tab: subagents only lose their tab view (layout-only),
+    /// root agents are archived through the daemon.
+    pub fn close_agent_tab(&mut self, agent_id: String) -> Vec<Action> {
+        let Some(agent) = self.agent_by_id(&agent_id).cloned() else {
+            return self.archive_agent(agent_id);
+        };
+        if self.is_workspace_root_agent(&agent) {
+            return self.archive_agent(agent_id);
+        }
+        self.open_subagent_tabs.remove(&agent_id);
+        let mut actions = Vec::new();
+        if self.selected_agent.as_deref() == Some(agent_id.as_str()) {
+            let ws_id = self.agent_workspace_id(&agent);
+            let tabs: Vec<String> = self
+                .tab_agents_in_workspace(&ws_id)
+                .into_iter()
+                .map(|a| a.id.clone())
+                .collect();
+            let parent = agent
+                .parent_agent_id
+                .as_deref()
+                .filter(|parent_id| tabs.iter().any(|id| id == parent_id))
+                .map(str::to_owned);
+            let target = parent.or_else(|| tabs.first().cloned());
+            actions = match target {
+                Some(target) => self.select_agent(target),
+                None => self.clear_selected_agent(),
+            };
+        }
+        self.status_message = format!("Closed subagent tab {}", short_id(&agent_id));
+        actions
     }
 
     pub fn archive_agent(&mut self, agent_id: String) -> Vec<Action> {
@@ -3942,6 +4088,7 @@ impl AppState {
         self.workspaces.retain(|ws| ws.id != workspace_id);
         for agent_id in &removed_agents {
             self.agents.retain(|agent| &agent.id != agent_id);
+            self.open_subagent_tabs.remove(agent_id);
             self.timelines.remove(agent_id);
             self.timeline_views.remove(agent_id);
             self.discard_agent_draft(agent_id);
@@ -3975,6 +4122,59 @@ impl AppState {
         }
         self.timeline_subscription_agent = None;
         actions
+    }
+
+    pub fn open_subagents_picker(&mut self) -> Vec<Action> {
+        let Some(agent) = self.current_agent().cloned() else {
+            self.status_message = "No agent selected".to_owned();
+            return Vec::new();
+        };
+        let subagents = self.subagents_of(&agent.id);
+        if subagents.is_empty() {
+            self.status_message = "No subagents for current agent".to_owned();
+            return Vec::new();
+        }
+        let options: Vec<SelectOption> = subagents
+            .iter()
+            .map(|subagent| {
+                let (symbol, _) = crate::ui::sidebar::status_symbol(subagent);
+                let open = if self.open_subagent_tabs.contains(&subagent.id) {
+                    " [open]"
+                } else {
+                    ""
+                };
+                let pending = if subagent.has_pending_permission() {
+                    " [!]"
+                } else {
+                    ""
+                };
+                SelectOption {
+                    id: subagent.id.clone(),
+                    label: format!(
+                        "{symbol} {} [{} · {}]{open}{pending}",
+                        subagent.display_title(),
+                        subagent.status,
+                        subagent.provider
+                    ),
+                }
+            })
+            .collect();
+        let title = format!("Subagents ({})", options.len());
+        self.modal = Some(Modal::Picker(PickerModal {
+            kind: PickerKind::Subagent {
+                parent_agent_id: agent.id.clone(),
+            },
+            agent_id: agent.id,
+            provider: String::new(),
+            current_id: None,
+            title,
+            options,
+            selected_idx: 0,
+            loading: false,
+            filter: String::new(),
+            error: None,
+        }));
+        Vec::new()
     }
 
     pub fn open_model_picker(&mut self) -> Vec<Action> {
@@ -4127,6 +4327,7 @@ impl AppState {
                     mode_id: option.id,
                 }]
             }
+            PickerKind::Subagent { .. } => self.open_subagent(option.id),
         }
     }
 
@@ -4136,18 +4337,16 @@ impl AppState {
             .agent_by_id(agent_id)
             .map(|a| self.agent_workspace_id(a))
             .or_else(|| self.selected_workspace.clone());
-        let prev_neighbors: Vec<String> = ws_id
+        let closed_idx = ws_id
             .as_deref()
-            .map(|id| {
-                self.agents_in_workspace(id)
+            .and_then(|id| {
+                self.tab_agents_in_workspace(id)
                     .into_iter()
-                    .map(|a| a.id.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let closed_idx = prev_neighbors.iter().position(|id| id == agent_id);
+                    .position(|agent| agent.id == agent_id)
+            });
 
         self.agents.retain(|a| a.id != agent_id);
+        self.open_subagent_tabs.remove(agent_id);
         self.timelines.remove(agent_id);
         self.timeline_views.remove(agent_id);
         self.workspace_active_agent.retain(|_, v| v != agent_id);
@@ -4157,10 +4356,15 @@ impl AppState {
             return Vec::new();
         }
 
-        let remaining: Vec<String> = prev_neighbors
-            .into_iter()
-            .filter(|id| id != agent_id)
-            .collect();
+        let remaining: Vec<String> = ws_id
+            .as_deref()
+            .map(|id| {
+                self.tab_agents_in_workspace(id)
+                    .into_iter()
+                    .map(|agent| agent.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
         if let Some(next_id) = closed_idx
             .and_then(|idx| {
                 remaining
@@ -6390,6 +6594,259 @@ mod tests {
             state.last_agent_selection,
             Some(("codex".to_owned(), Some("gpt-5".to_owned())))
         );
+    }
+
+    fn subagent_test_state() -> AppState {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces = vec![
+            Workspace {
+                id: "w1".to_owned(),
+                workspace_directory: "/tmp/w1".to_owned(),
+                ..Default::default()
+            },
+            Workspace {
+                id: "w2".to_owned(),
+                workspace_directory: "/tmp/w2".to_owned(),
+                ..Default::default()
+            },
+        ];
+        state.agents = vec![
+            AgentSnapshot {
+                id: "parent".to_owned(),
+                provider: "codex".to_owned(),
+                workspace_id: Some("w1".to_owned()),
+                status: "idle".to_owned(),
+                title: Some("parent".to_owned()),
+                updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
+                ..Default::default()
+            },
+            AgentSnapshot {
+                id: "child".to_owned(),
+                provider: "codex".to_owned(),
+                workspace_id: Some("w1".to_owned()),
+                parent_agent_id: Some("parent".to_owned()),
+                status: "running".to_owned(),
+                title: Some("child-task".to_owned()),
+                updated_at: Some("2026-12-20T10:01:00Z".to_owned()),
+                ..Default::default()
+            },
+        ];
+        state.selected_workspace = Some("w1".to_owned());
+        state.selected_agent = Some("parent".to_owned());
+        state
+    }
+
+    #[test]
+    fn subagent_parsing_fallbacks_and_tab_visibility() {
+        // Same-workspace subagent stays out of tabs but still drives sidebar status.
+        let mut state = subagent_test_state();
+        let tab_ids = |state: &AppState| -> Vec<String> {
+            state
+                .current_workspace_tabs()
+                .into_iter()
+                .map(|agent| agent.id.clone())
+                .collect()
+        };
+        assert_eq!(tab_ids(&state), ["parent"]);
+        let item = state
+            .sidebar_groups()
+            .into_iter()
+            .flat_map(|group| group.items)
+            .find(|item| item.workspace_id == "w1")
+            .expect("w1 sidebar item");
+        assert_eq!(item.bucket, StatusBucket::Running);
+        assert_eq!(item.agent_count, 2);
+
+        // Pending permission on the hidden child still surfaces needs-input.
+        if let Some(child) = state.agents.iter_mut().find(|agent| agent.id == "child") {
+            child.requires_attention = true;
+            child.attention_reason = Some("permission".to_owned());
+        }
+        let item = state
+            .sidebar_groups()
+            .into_iter()
+            .flat_map(|group| group.items)
+            .find(|item| item.workspace_id == "w1")
+            .expect("w1 sidebar item");
+        assert_eq!(item.bucket, StatusBucket::NeedsInput);
+        assert_eq!(item.pending_count, 1);
+        assert_eq!(tab_ids(&state), ["parent"]);
+
+        // Cross-workspace child and orphan child are treated as roots.
+        state.agents.push(AgentSnapshot {
+            id: "cross".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w2".to_owned()),
+            parent_agent_id: Some("parent".to_owned()),
+            status: "idle".to_owned(),
+            title: Some("cross-ws".to_owned()),
+            ..Default::default()
+        });
+        state.agents.push(AgentSnapshot {
+            id: "orphan".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            parent_agent_id: Some("missing-parent".to_owned()),
+            status: "idle".to_owned(),
+            title: Some("orphan".to_owned()),
+            ..Default::default()
+        });
+        state.select_workspace("w1".to_owned());
+        assert_eq!(tab_ids(&state), ["parent", "orphan"]);
+        state.select_workspace("w2".to_owned());
+        assert_eq!(tab_ids(&state), ["cross"]);
+        assert!(state.is_workspace_root_agent(&state.agent_by_id("orphan").unwrap().clone()));
+        assert!(state.is_workspace_root_agent(&state.agent_by_id("cross").unwrap().clone()));
+    }
+
+    #[test]
+    fn subagents_picker_opens_selected_child_as_tab() {
+        let mut state = subagent_test_state();
+        let actions = state.open_subagents_picker();
+        assert!(actions.is_empty());
+        match &state.modal {
+            Some(Modal::Picker(picker)) => {
+                assert!(matches!(
+                    &picker.kind,
+                    PickerKind::Subagent { parent_agent_id } if parent_agent_id == "parent"
+                ));
+                assert_eq!(picker.title, "Subagents (1)");
+                assert_eq!(picker.options[0].id, "child");
+                assert!(picker.options[0].label.contains("child-task"));
+                assert!(picker.options[0].label.contains("[running · codex]"));
+                assert!(!picker.options[0].label.contains("[open]"));
+            }
+            other => panic!("expected subagent picker, got {other:?}"),
+        }
+        state.confirm_picker_selection();
+        assert!(state.open_subagent_tabs.contains("child"));
+        assert_eq!(state.selected_agent.as_deref(), Some("child"));
+        assert_eq!(state.focus, Focus::Timeline);
+        let tabs: Vec<String> = state
+            .current_workspace_tabs()
+            .into_iter()
+            .map(|agent| agent.id.clone())
+            .collect();
+        assert_eq!(tabs.len(), 2);
+        assert!(tabs.contains(&"parent".to_owned()));
+        assert!(tabs.contains(&"child".to_owned()));
+
+        // Selecting the parent again marks the already-open child as [open].
+        state.select_agent("parent".to_owned());
+        state.open_subagents_picker();
+        match &state.modal {
+            Some(Modal::Picker(picker)) => {
+                assert!(picker.options[0].label.contains("[open]"));
+            }
+            other => panic!("expected subagent picker, got {other:?}"),
+        }
+        state.modal = None;
+
+        // A child without subagents only sets a status hint.
+        state.select_agent("child".to_owned());
+        assert!(state.open_subagents_picker().is_empty());
+        assert_eq!(state.status_message, "No subagents for current agent");
+    }
+
+    #[test]
+    fn pending_jump_to_subagent_opens_its_tab() {
+        let mut state = subagent_test_state();
+        if let Some(child) = state.agents.iter_mut().find(|agent| agent.id == "child") {
+            child.requires_attention = true;
+            child.attention_reason = Some("permission".to_owned());
+        }
+        assert_eq!(state.selected_agent.as_deref(), Some("parent"));
+        state.select_next_pending();
+        assert_eq!(state.selected_agent.as_deref(), Some("child"));
+        assert!(state.open_subagent_tabs.contains("child"));
+        let tabs: Vec<String> = state
+            .current_workspace_tabs()
+            .into_iter()
+            .map(|agent| agent.id.clone())
+            .collect();
+        assert_eq!(tabs.len(), 2);
+        assert!(tabs.contains(&"parent".to_owned()));
+        assert!(tabs.contains(&"child".to_owned()));
+    }
+
+    #[test]
+    fn closing_subagent_tab_is_layout_only_while_root_tab_archives() {
+        let mut state = subagent_test_state();
+        state.open_subagent_tabs.insert("child".to_owned());
+        state.select_agent("child".to_owned());
+
+        // Root-close entry (Ctrl+W) on a subagent only removes the tab view.
+        let actions = state.archive_current();
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, Action::ArchiveAgent { .. })),
+            "closing a subagent tab must not archive: {actions:?}"
+        );
+        assert!(!state.open_subagent_tabs.contains("child"));
+        assert_eq!(state.selected_agent.as_deref(), Some("parent"));
+        assert_eq!(
+            state.status_message,
+            format!("Closed subagent tab {}", short_id("child"))
+        );
+
+        // Tab close button / middle click path behaves the same.
+        state.open_subagent_tabs.insert("child".to_owned());
+        state.select_agent("child".to_owned());
+        let actions = state.close_agent_tab("child".to_owned());
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, Action::ArchiveAgent { .. })),
+            "closing a subagent tab must not archive: {actions:?}"
+        );
+        assert!(!state.open_subagent_tabs.contains("child"));
+        assert_eq!(state.selected_agent.as_deref(), Some("parent"));
+
+        // Root agent tabs still emit ArchiveAgent.
+        let actions = state.close_agent_tab("parent".to_owned());
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::ArchiveAgent { agent_id }] if agent_id == "parent"
+        ));
+    }
+
+    #[test]
+    fn cross_workspace_subagent_is_root_and_archives_on_close() {
+        let mut state = subagent_test_state();
+        state.workspaces.push(Workspace {
+            id: "w3".to_owned(),
+            workspace_directory: "/tmp/w3".to_owned(),
+            ..Default::default()
+        });
+        state.agents.push(AgentSnapshot {
+            id: "w3-root".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w3".to_owned()),
+            status: "idle".to_owned(),
+            ..Default::default()
+        });
+        state.agents.push(AgentSnapshot {
+            id: "w3-child".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w3".to_owned()),
+            parent_agent_id: Some("parent".to_owned()),
+            status: "idle".to_owned(),
+            ..Default::default()
+        });
+        let ids: Vec<String> = state
+            .tab_agents_in_workspace("w3")
+            .into_iter()
+            .map(|agent| agent.id.clone())
+            .collect();
+        assert!(ids.contains(&"w3-root".to_owned()));
+        assert!(ids.contains(&"w3-child".to_owned()));
+        // Cross-workspace child is a root, so archive semantics apply.
+        let actions = state.close_agent_tab("w3-child".to_owned());
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::ArchiveAgent { agent_id }] if agent_id == "w3-child"
+        ));
     }
 
     #[test]

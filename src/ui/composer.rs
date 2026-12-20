@@ -282,6 +282,7 @@ pub struct ComposerControlsLayout {
     pub model: Option<Rect>,
     pub thinking: Option<Rect>,
     pub mode: Option<Rect>,
+    pub subagents: Option<Rect>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -292,6 +293,7 @@ pub fn render_composer(
     active: bool,
     title: &str,
     agent: Option<&AgentSnapshot>,
+    subagents: &[&AgentSnapshot],
     hover_target: Option<&ClickKind>,
 ) -> ComposerControlsLayout {
     let border_style = if active {
@@ -315,6 +317,7 @@ pub fn render_composer(
     let controls_layout = if area.width > 4 && area.height >= 2 {
         let (line, layout) = composer_toolbar_line(
             agent,
+            subagents,
             area.x + 1,
             area.y + area.height - 1,
             area.width.saturating_sub(2) as usize,
@@ -427,10 +430,12 @@ enum ControlSlot {
     Model,
     Thinking,
     Mode,
+    Subagents,
 }
 
 fn composer_toolbar_line(
     agent: Option<&AgentSnapshot>,
+    subagents: &[&AgentSnapshot],
     start_x: u16,
     bottom_y: u16,
     max_width: usize,
@@ -483,6 +488,34 @@ fn composer_toolbar_line(
         ));
     }
 
+    if !subagents.is_empty() {
+        let total = subagents.len();
+        let running = subagents
+            .iter()
+            .filter(|agent| matches!(agent.status.as_str(), "running" | "initializing"))
+            .count();
+        let pending = subagents
+            .iter()
+            .any(|agent| agent.has_pending_permission() || agent.status == "needs_input");
+        let label = if running > 0 {
+            format!(" Subagents: {total} ({running} running) ▾ ")
+        } else {
+            format!(" Subagents: {total} ▾ ")
+        };
+        let color = if pending {
+            Color::Yellow
+        } else if running > 0 {
+            Color::Green
+        } else {
+            Color::Cyan
+        };
+        parts.push((
+            ControlSlot::Subagents,
+            label,
+            Style::default().fg(color),
+        ));
+    }
+
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut used = 0usize;
     for (idx, (slot, text, style)) in parts.into_iter().enumerate() {
@@ -506,12 +539,14 @@ fn composer_toolbar_line(
             ControlSlot::Model => layout.model = Some(rect),
             ControlSlot::Thinking => layout.thinking = Some(rect),
             ControlSlot::Mode => layout.mode = Some(rect),
+            ControlSlot::Subagents => layout.subagents = Some(rect),
         }
         let hovered = matches!(
             (slot, hover_target),
             (ControlSlot::Model, Some(ClickKind::ComposerModel))
                 | (ControlSlot::Thinking, Some(ClickKind::ComposerThinking))
                 | (ControlSlot::Mode, Some(ClickKind::ComposerMode))
+                | (ControlSlot::Subagents, Some(ClickKind::ComposerSubagents))
         );
         let style = if hovered {
             style.add_modifier(Modifier::UNDERLINED)

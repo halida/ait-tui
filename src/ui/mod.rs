@@ -121,6 +121,10 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         format!("{composer_title} · 附件: {}", names.join("、"))
     };
     let current_agent = state.current_agent().cloned();
+    let subagents: Vec<&crate::client::protocol::AgentSnapshot> = current_agent
+        .as_ref()
+        .map(|agent| state.subagents_of(&agent.id))
+        .unwrap_or_default();
     let controls_layout = composer::render_composer(
         frame,
         composer_area,
@@ -128,11 +132,13 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         state.mode == InputMode::Insert,
         &composer_title,
         current_agent.as_ref(),
+        &subagents,
         state.hover_target.as_ref(),
     );
     state.layout.composer_model = controls_layout.model;
     state.layout.composer_thinking = controls_layout.thinking;
     state.layout.composer_mode = controls_layout.mode;
+    state.layout.composer_subagents = controls_layout.subagents;
     render_status(frame, status_area, state);
     state.layout.modal = modal::render_modal(frame, area, state);
     state.layout.click_targets = build_click_targets(state);
@@ -270,6 +276,7 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
     push(ClickKind::ComposerModel, layout.composer_model);
     push(ClickKind::ComposerThinking, layout.composer_thinking);
     push(ClickKind::ComposerMode, layout.composer_mode);
+    push(ClickKind::ComposerSubagents, layout.composer_subagents);
     push(ClickKind::Composer, layout.composer);
     push(ClickKind::TabNew, layout.tab_new_button);
     for (rect, agent_id) in &layout.tab_close_buttons {
@@ -541,7 +548,7 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
         })
         .unwrap_or_else(|| "(no workspace)".to_owned());
     let agents: Vec<_> = state
-        .current_workspace_agents()
+        .current_workspace_tabs()
         .into_iter()
         .cloned()
         .collect();
@@ -589,8 +596,13 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
             .enumerate()
             .map(|(idx, agent)| {
                 let (sym, color) = status_symbol(agent);
+                let prefix = if agent.parent_agent_id.is_some() {
+                    "↳ "
+                } else {
+                    ""
+                };
                 let title = fit_text(&agent.display_title(), max_tab_title);
-                let label = format!(" {sym} {title} × ");
+                let label = format!(" {sym} {prefix}{title} × ");
                 (agent.id.clone(), label, color, idx == selected_idx)
             })
             .collect();
@@ -1002,6 +1014,7 @@ mod tests {
                 last_error: None,
                 active_turn: None,
                 host_id: String::new(),
+                parent_agent_id: None,
             },
             AgentSnapshot {
                 id: "agent-2".to_owned(),
@@ -1022,6 +1035,7 @@ mod tests {
                 last_error: None,
                 active_turn: None,
                 host_id: String::new(),
+                parent_agent_id: None,
             },
             AgentSnapshot {
                 id: "agent-3".to_owned(),
@@ -1042,6 +1056,7 @@ mod tests {
                 last_error: None,
                 active_turn: None,
                 host_id: String::new(),
+                parent_agent_id: None,
             },
         ];
         state.selected_workspace = Some("wks_1".to_owned());
@@ -2561,6 +2576,131 @@ mod tests {
         assert_eq!(project_groups.len(), 1);
         assert_eq!(project_groups[0].label, "ait");
         assert_eq!(project_groups[0].items.len(), 2);
+    }
+
+    #[test]
+    fn composer_subagents_control_renders_hover_and_click_opens_picker() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        fn moved(column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind: MouseEventKind::Moved,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }
+        }
+        fn left_click(column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }
+        }
+        fn frame_buffer(state: &mut AppState) -> ratatui::buffer::Buffer {
+            let backend = TestBackend::new(120, 36);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, state)).unwrap();
+            terminal.backend().buffer().clone()
+        }
+
+        let mut state = sample_state();
+        state.agents.push(AgentSnapshot {
+            id: "agent-child".to_owned(),
+            provider: "codex".to_owned(),
+            cwd: "/tmp/ait".to_owned(),
+            workspace_id: Some("wks_1".to_owned()),
+            status: "running".to_owned(),
+            title: Some("child-task".to_owned()),
+            parent_agent_id: Some("agent-1".to_owned()),
+            updated_at: Some("2026-12-20T09:00:00Z".to_owned()),
+            ..Default::default()
+        });
+        state.selected_agent = Some("agent-1".to_owned());
+        render(&mut state, 120, 36);
+        let rect = state
+            .layout
+            .composer_subagents
+            .expect("subagents control rect");
+        let buffer = frame_buffer(&mut state);
+        let mut row_text = String::new();
+        for x in rect.x..rect.x + rect.width {
+            row_text.push_str(buffer[(x, rect.y)].symbol());
+        }
+        assert!(
+            row_text.contains("Subagents: 1 (1 running) ▾"),
+            "unexpected subagents control text: {row_text:?}"
+        );
+
+        // Hovering underlines the control.
+        input::handle_mouse(&mut state, moved(rect.x + 1, rect.y));
+        assert_eq!(state.hover_target, Some(ClickKind::ComposerSubagents));
+        let buffer = frame_buffer(&mut state);
+        let underlined: String = (rect.x..rect.x + rect.width)
+            .filter(|x| buffer[(*x, rect.y)].modifier.contains(Modifier::UNDERLINED))
+            .map(|x| buffer[(x, rect.y)].symbol())
+            .collect();
+        assert!(underlined.contains("Subagents"), "{underlined:?}");
+
+        // Clicking opens the subagent picker and Enter opens the child tab.
+        let actions = input::handle_mouse(&mut state, left_click(rect.x + 1, rect.y));
+        assert!(actions.is_empty());
+        match &state.modal {
+            Some(Modal::Picker(picker)) => {
+                assert!(matches!(
+                    &picker.kind,
+                    crate::state::PickerKind::Subagent { parent_agent_id }
+                        if parent_agent_id == "agent-1"
+                ));
+                assert_eq!(picker.options[0].id, "agent-child");
+            }
+            other => panic!("expected subagent picker, got {other:?}"),
+        }
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            crate::state::Action::SubscribeTimeline { agent_id } if agent_id == "agent-child"
+        )));
+        assert_eq!(state.selected_agent.as_deref(), Some("agent-child"));
+        assert!(state.open_subagent_tabs.contains("agent-child"));
+
+        render(&mut state, 120, 36);
+        assert!(
+            state
+                .layout
+                .tab_items
+                .iter()
+                .any(|(_, id)| id == "agent-child"),
+            "opened subagent should appear in the tab bar"
+        );
+        let buffer = frame_buffer(&mut state);
+        let mut frame_text = String::new();
+        for y in 0..36 {
+            for x in 0..120 {
+                frame_text.push_str(buffer[(x, y)].symbol());
+            }
+        }
+        assert!(frame_text.contains("↳ child-task"), "{frame_text}");
+
+        // Closing the subagent tab via × only closes the view and returns to parent.
+        let (close_rect, _) = state
+            .layout
+            .tab_close_buttons
+            .iter()
+            .find(|(_, id)| id == "agent-child")
+            .cloned()
+            .expect("subagent close button");
+        let actions = input::handle_mouse(&mut state, left_click(close_rect.x, close_rect.y));
+        assert!(!actions.iter().any(|action| matches!(
+            action,
+            crate::state::Action::ArchiveAgent { .. }
+        )));
+        assert!(!state.open_subagent_tabs.contains("agent-child"));
+        assert_eq!(state.selected_agent.as_deref(), Some("agent-1"));
     }
 
     #[test]

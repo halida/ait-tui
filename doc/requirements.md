@@ -86,6 +86,8 @@
 
 | 2026-12-20 | 性能/交互 | 「优化鼠标悬停高亮（hover）导致的卡顿问题」 | 已实现，工作区未提交；`tui_loop` 增加脏检查（`needs_redraw`）与连续 `Moved` 事件非阻塞合并，被动鼠标事件仅 `hover_target` 变化才重绘；普通 `TimelineEntry { is_tool: false }` 保留点击选中但不再作为 hover 目标/highlight，仅工具条目与折叠段高亮；`Timeline` 增加 `revision`，`TimelineView.lines_cache` 缓存排版行（按 revision/len/width/mode/running/expanded/selected 失效），hover 仅作用于可见行拷贝，scroll/tick 复用缓存；`online_account.snapshot()`/`sync_remote_clients()` 改在启动、tick 与 online 动作后执行，不再随鼠标移动执行；新增事件脏检查、Timeline 缓存命中/失效与普通消息点击测试 |
 
+| 2026-12-20 | 功能/交互 | 实现与 `ait` 一致的子 Agent（Subagent）行为：默认不弹出新 Tab，展示当前 Agent 的子 Agent 入口，点击/快捷键弹出列表选择打开，关闭子 Agent Tab 仅关闭视图不归档 | 已实现，工作区未提交；`AgentSnapshot` 新增 `parent_agent_id`（优先 `parentAgentId`，回退 `labels["ait.agent.parent-id"]` / `labels["paseo.parent-agent-id"]`）；`AppState` 新增 `open_subagent_tabs`、`is_workspace_root_agent`、`subagents_of`、`tab_agents_in_workspace`、`current_workspace_tabs`、`open_subagent`、`open_subagents_picker`、`close_agent_tab`，Tab 栏渲染/导航/重排/切换 Workspace 默认选中改用可见 Tab 列表，侧边栏状态仍用全量 `agents_in_workspace`；Composer 底部工具栏新增 `Subagents: N (X running) ▾` 控件（`ClickKind::ComposerSubagents` / `UiLayout.composer_subagents`，hover 下划线，点击或 Normal `c` 打开 `PickerKind::Subagent`），列表项带状态符号/`[status · provider]`/`[open]`/`[!]`，选中打开为带 `↳ ` 前缀的 Tab；关闭子 Agent Tab 仅移除 `open_subagent_tabs` 并切回父 Agent（不发 `Action::ArchiveAgent`），根 Agent Tab 仍归档；Agent 从列表移除时同步清理 `open_subagent_tabs`；帮助面板、`doc/keybindings.md` 与测试同步更新（协议解析回退、隐藏子 Agent 侧栏状态、跨 Workspace/孤儿 root、Composer 控件交互、列表打开、子/根 Tab 关闭策略） |
+
 ## 维护约定
 
 - 新增或变更需求时，先在表末追加一行（或更新原行状态），保留用户原话/核心意图与对应提交/文件。

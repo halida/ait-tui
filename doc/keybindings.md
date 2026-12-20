@@ -26,7 +26,7 @@
 
 1. `Ctrl+Q`：无条件退出。
 2. `Ctrl+B`：无条件折叠/展开侧边栏。
-3. `Ctrl+W`（仅 `modal.is_none()`）：归档当前 Agent Tab；在 Insert 模式下同样生效。
+3. `Ctrl+W`（仅 `modal.is_none()`）：关闭当前 Agent Tab（根 Agent 归档；同 Workspace 子 Agent 仅关闭 Tab 视图并切回父 Agent，不归档）；在 Insert 模式下同样生效。
 4. `Ctrl+C`：当前 Agent 运行中则取消运行；否则退出（Modal 打开时同样生效）。
 5. `modal.is_some()` → `handle_modal_key`，后续分派全部跳过。
 6. `InputMode::Insert` → `handle_insert_key`。
@@ -38,12 +38,12 @@
 - **左键 `handle_left_click`**：
   1. Modal 打开时：点击弹窗外关闭；Help 任意点击关闭；Picker 点行即选中并确认；NewAgent 点 provider/model 行或 prompt 区域切焦点。
   2. 待审批角标/允许/拒绝/下一个审批按钮。
-  3. Composer 上的 Model / Thinking / Mode 控件（打开对应 Picker）。
+  3. Composer 上的 Model / Thinking / Mode / Subagents 控件（打开对应 Picker）。
   4. Composer 区域（进入 Insert）。
-  5. Tab 栏 `+`（新建 Agent）；Tab 关闭按钮（归档该 Agent）；Tab 项（切到该 Agent 并聚焦 Timeline）。
+  5. Tab 栏 `+`（新建 Agent）；Tab 关闭按钮（根 Agent 归档；子 Agent 仅关闭 Tab 视图）；Tab 项（切到该 Agent 并聚焦 Timeline）。
   6. 侧边栏头（切换分组模式）、分组行（折叠/展开）、Workspace 行（选中）。
   7. 时间线：工具调用行切换折叠，其他行选中。
-- **中键**：点击 Tab 项归档该 Agent（仅无 Modal 时）。
+- **中键**：点击 Tab 项关闭该 Tab（根 Agent 归档；子 Agent 仅关闭视图，仅无 Modal 时）。
 
 左键落到非输入区域时会把 `mode` 复位为 `Normal`，保证从 Insert 误点后回到导航态。
 
@@ -56,7 +56,7 @@
 | `Ctrl+Q` | 退出 |
 | `Ctrl+C` | 当前 Agent 运行中则取消运行；否则退出 |
 | `Ctrl+B` | 折叠/展开侧边栏 |
-| `Ctrl+W`（无弹窗时） | 归档当前 Agent Tab |
+| `Ctrl+W`（无弹窗时） | 关闭当前 Agent Tab（根 Agent 归档；子 Agent 仅关闭视图） |
 
 ### 3.1.1 左侧栏顶部菜单行
 
@@ -87,12 +87,20 @@
 | `f` | 打开 Share File 弹窗（生成本地传输命令，把本地文件传到本机附加到当前对话） |
 | `s` | 切换侧边栏分组（Status / Project / Host）；Host 模式按主机分组显示全部主机（本机 + 已登录在线服务）的 Workspace |
 | `m` / `t` / `M` | 打开当前 Agent 的 Model / Thinking / Mode 选择器 |
-| `h` / `l`（`H` / `L` 亦兼容） | 在当前 Workspace 的 Agent Tabs 间左/右切换 |
+| `c` | 打开当前 Agent 的子 Agent 列表（`PickerKind::Subagent`）；无子 Agent 时状态栏提示 `No subagents for current agent` |
+| `h` / `l`（`H` / `L` 亦兼容） | 在当前 Workspace 可见的 Agent Tabs 间左/右切换 |
 | `Alt+h` / `Alt+l`（或 `Alt+←/→`） | 左/右移动当前 Agent Tab；顺序在当前会话内按 Workspace 保持（`workspace_tab_order`），不受 Agent 更新时间影响 |
 | `R` | 重命名当前 Agent Tab（打开 Rename 弹窗） |
-| `1`–`9` | 跳到第 N 个 Agent Tab |
+| `1`–`9` | 跳到第 N 个可见 Agent Tab |
 | `Tab` / `Shift+Tab` | 在 Sidebar 与 Timeline 之间切焦点 |
 | `[` / `]` | 选择上一条/下一条 Timeline 条目 |
+
+子 Agent Tab 策略（与 `ait` 的 `workspace-root-policy` / `close-tab-policy` 一致）：
+- 同 Workspace 的子 Agent 默认不在 Tab 栏占位，但侧边栏状态与 Agent 计数仍包含它们（隐藏子 Agent running / pending permission 会反映到 Workspace 状态分组）。
+- 入口：当前 Agent 有子 Agent 时，Composer 底部边框出现可点击/hover 下划线的 `Subagents: N (X running) ▾` 控件（有 pending 权限黄色、有 running 绿色、否则青色），点击或按 `c` 打开 `Subagents (N)` 列表；列表项显示状态符号、标题、`[status · provider]`，已打开为 Tab 标 `[open]`，有 pending 权限标 `[!]`。
+- 从列表选中后该子 Agent 加入 `open_subagent_tabs`（跨 Workspace 自动切过去）并显示为带 `↳ ` 前缀的 Tab；通过待审批跳转（`p` / PendingBadge）落到子 Agent 时也会自动加入。
+- 跨 Workspace 的子 Agent 或父 Agent 已不在列表的孤儿子 Agent 按根 Agent 处理，正常出现在 Tab 栏。
+- 关闭子 Agent Tab（`Ctrl+W`、Tab `×` 或中键）只从 `open_subagent_tabs` 移除并切回父 Agent（父 Agent 不在则切到同 Workspace 其他 Tab 或置空），不发 `agent.archive.request`；关闭根 Agent Tab 仍走归档。
 
 按焦点分派：
 
@@ -133,7 +141,7 @@
 | `Esc` / `?` / `q` / `Enter` | 关闭帮助 |
 | 其他 | 忽略 |
 
-### 3.5 Modal — Picker（Model / Thinking / Mode 选择器）
+### 3.5 Modal — Picker（Model / Thinking / Mode / Subagent 选择器）
 
 | 按键 | 动作 |
 |---|---|
@@ -142,6 +150,8 @@
 | `↑` / `↓` | 上/下移动选中 |
 | `Backspace` | 删除过滤字符 |
 | 非 Ctrl/Alt 可见字符 | 追加到过滤串并重置选中到第 0 项 |
+
+`m` / `t` / `M` 分别打开 Model / Thinking / Mode 选择器；`c` 或点击 Composer 的 Subagents 控件打开 `PickerKind::Subagent`。Subagent 列表支持上述全部交互（搜索过滤、上下选择、滚轮、hover、点击或 Enter 确认、Esc 关闭），确认后调用 `AppState::open_subagent` 打开并选中该子 Agent Tab。
 
 ### 3.6 Modal — Online Service（在线服务）
 

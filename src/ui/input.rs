@@ -1232,6 +1232,7 @@ fn handle_normal_key(state: &mut AppState, key: KeyEvent, _shift: bool, alt: boo
         KeyCode::Char('m') => state.open_model_picker(),
         KeyCode::Char('t') => state.open_thinking_picker(),
         KeyCode::Char('M') => state.open_mode_picker(),
+        KeyCode::Char('c') => state.open_subagents_picker(),
         KeyCode::Char('h' | 'H') => state.move_agent_tab(-1),
         KeyCode::Char('l' | 'L') => state.move_agent_tab(1),
         KeyCode::Char('R') if !alt => state.open_rename_agent_modal(),
@@ -1677,7 +1678,7 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                 .find(|(rect, _)| rect.contains(pos))
                 .cloned()
             {
-                return state.archive_agent(agent_id);
+                return state.close_agent_tab(agent_id);
             }
             Vec::new()
         }
@@ -1775,6 +1776,10 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.mode = InputMode::Normal;
             state.open_mode_picker()
         }
+        ClickKind::ComposerSubagents => {
+            state.mode = InputMode::Normal;
+            state.open_subagents_picker()
+        }
         ClickKind::Composer => {
             if state.selected_agent.is_some() {
                 state.mode = InputMode::Insert;
@@ -1789,7 +1794,7 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
         }
         ClickKind::TabClose(agent_id) => {
             state.mode = InputMode::Normal;
-            state.archive_agent(agent_id)
+            state.close_agent_tab(agent_id)
         }
         ClickKind::TabSelect(agent_id) => {
             state.mode = InputMode::Normal;
