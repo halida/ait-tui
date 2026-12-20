@@ -87,7 +87,7 @@
 | `f` | 打开 Share File 弹窗（生成本地传输命令，把本地文件传到本机附加到当前对话） |
 | `s` | 切换侧边栏分组（Status / Project / Host）；Host 模式按主机分组显示全部主机（本机 + 已登录在线服务）的 Workspace |
 | `m` / `t` / `M` | 打开当前 Agent 的 Model / Thinking / Mode 选择器 |
-| `c` | 打开当前 Agent 的子 Agent 列表（`PickerKind::Subagent`）；无子 Agent 时状态栏提示 `No subagents for current agent` |
+| `c` | 打开当前 Agent 的子 Agent 列表（`PickerKind::Subagent`）；Bot Tab 下列出 Bot 内置对话的隐藏会话 `sessionAgentId`（首个已开始回合后出现一行 `Bot session`）；无子 Agent 时状态栏提示 `No subagents for current agent` |
 | `h` / `l`（`H` / `L` 亦兼容） | 在当前 Workspace 的可见 Agent Tabs 与已打开的 Bot Tab 间循环切换 |
 | `Alt+h` / `Alt+l`（或 `Alt+←/→`） | 左/右移动当前 Agent Tab；顺序在当前会话内按 Workspace 保持（`workspace_tab_order`），不受 Agent 更新时间影响 |
 | `R` | 重命名当前 Agent Tab（打开 Rename 弹窗） |
@@ -97,10 +97,10 @@
 
 子 Agent Tab 策略（与 `ait` 的 `workspace-root-policy` / `close-tab-policy` 一致）：
 - 同 Workspace 的子 Agent 默认不在 Tab 栏占位，但侧边栏状态与 Agent 计数仍包含它们（隐藏子 Agent running / pending permission 会反映到 Workspace 状态分组）。
-- 入口：当前 Agent 有子 Agent 时，Composer 底部边框出现可点击/hover 下划线的 `Subagents: N (X running) ▾` 控件（有 pending 权限黄色、有 running 绿色、否则青色），点击或按 `c` 打开 `Subagents (N)` 列表；列表项显示状态符号、标题、`[status · provider]`，已打开为 Tab 标 `[open]`，有 pending 权限标 `[!]`。
+- 入口：当前 Agent 有子 Agent 时，Composer 底部边框出现可点击/hover 下划线的 `Subagents: N (X running) ▾` 控件（有 pending 权限黄色、有 running 绿色、否则青色），点击或按 `c` 打开 `Subagents (N)` 列表；列表项显示状态符号、标题、`[status · provider]`，已打开为 Tab 标 `[open]`，有 pending 权限标 `[!]`。Bot Tab 复用同一控件、列表与选中逻辑，但列出的是内置对话的隐藏会话本身（`bot.conversation.*` 返回的 `sessionAgentId`，标题 `Bot session`）：它不在 `agent.list.request` 目录里，所以由 `AppState` 根据当前对话与回合派生合成快照，只有当前 generation 出现非 `queued` 回合后才显示（与 `ait` 的 BotSessionTrack 一致）；running/idle 取当前是否有待处理回合。控件显示在 Bot Message 输入框底部；该隐藏会话的子 Agent 默认不在 Tab 栏占位（父不在目录时也不按孤儿子 Agent 当根 Tab）。
 - 从列表选中后该子 Agent 加入 `open_subagent_tabs`（跨 Workspace 自动切过去）并显示为带 `↳ ` 前缀的 Tab；通过待审批跳转（`p` / PendingBadge）落到子 Agent 时也会自动加入。
 - 跨 Workspace 的子 Agent 或父 Agent 已不在列表的孤儿子 Agent 按根 Agent 处理，正常出现在 Tab 栏。
-- 关闭子 Agent Tab（`Ctrl+W`、Tab `×` 或中键）只从 `open_subagent_tabs` 移除并切回父 Agent（父 Agent 不在则切到同 Workspace 其他 Tab 或置空），不发 `agent.archive.request`；关闭根 Agent Tab 仍走归档。
+- 关闭子 Agent Tab（`Ctrl+W`、Tab `×` 或中键）只从 `open_subagent_tabs` 移除并切回父 Agent（父 Agent 不在则切到同 Workspace 其他 Tab 或置空；关闭从 Bot Tab 打开的隐藏会话 Tab 时切回 Bot Tab），不发 `agent.archive.request`；关闭根 Agent Tab 仍走归档。Bot 对话重置轮换 `sessionAgentId` 或移除 Bot 时，退役会话（含隐藏会话本身）的子 Agent Tab 仅关闭视图。
 
 按焦点分派：
 
@@ -230,7 +230,8 @@ Bot Tab 的 Chat 且未输入时：Bot 专属键与全局/Tab 键同时可用（
 | Chat | `j` / `k`、`PgUp` / `PgDn`、`g` / `G` | 滚动对话 / 跳顶 / 跟随底部（焦点在 Sidebar 时 `j/k` 仍操作 Sidebar） |
 | Chat | `x` | 取消当前运行中的 Bot 回合（`bot.turn.cancel.request`） |
 | Chat | `Space` | 暂停 / 恢复 Bot（`bot.pause.request` / `bot.resume.request`） |
-| Chat | `R`、`s`、`c`、`r` | 重置对话确认 / 设置 / 返回对话 / 刷新 |
+| Chat | `c` | 打开当前 Bot 会话的子 Agent 列表（与普通 Agent Tab 相同，`PickerKind::Subagent`） |
+| Chat | `R`、`s`、`r` | 重置对话确认 / 设置 / 刷新 |
 | Chat | `h/l`、`1-9` | 在 Agent Tabs 与 Bot Tab 间切换 |
 | Chat | `Esc` | 不关闭 Bot Tab（关闭用 `Ctrl+W` 或 `×`） |
 | Chat / Bot Tab | `Ctrl+W` | 仅关闭 Bot Tab 视图并回到当前 Workspace 的 Agent Tab |

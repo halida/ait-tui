@@ -60,7 +60,7 @@ ait-tui --probe
 - **Agent 快速确认**：Agent 返回内容等待确认时，Normal 下直接按 `y` 发送 `yes, continue`、按 `d` 发送 `no, deny`，无需进入输入模式。
 - **Composer**：多行输入与发送；底边框显示当前 `provider · model`、`Thinking`、`Mode`，可点击或用快捷键打开选择器切换。
 - **新建 Agent**（`n`）：选择 provider / model 并填写初始 Prompt，默认沿用上次选择；支持在 Search 焦点按模型名跨全部 provider 全局搜索并自动切换 provider/model。
-- **Workspace Bot**：复刻 ait 的工作区 Bot，替代主区右栏显示（保留侧边栏）：首次打开选择 provider / model 创建 Bot，Chat 视图查看并续写对话（发送 / 取消回合 / 重置对话），支持暂停 / 恢复 / 移除、模型修改、记忆编辑、权限摘要与外部 Channel 列表查看；运行中自动轮询更新。按 `b` 打开当前 Workspace 的 Bot 右栏；按 `B` 或点击侧栏顶部 `Bot` 菜单打开全局 Bot 列表，汇总本机与在线主机所有 Workspace 的 Bot，选中后直接进入对应 Workspace 的 Bot 视图。
+- **Workspace Bot**：复刻 ait 的工作区 Bot，以工作区 Tab 展示（保留侧边栏与 Tab 栏）：首次打开选择 provider / model 创建 Bot，Chat 视图查看并续写对话（发送 / 取消回合 / 重置对话），支持暂停 / 恢复 / 移除、模型修改、记忆编辑、权限摘要与外部 Channel 列表查看，并复用普通 Agent Tab 的子 Agent 控件/列表查看 Bot 会话的子 Agent；运行中自动轮询更新。按 `b` 打开当前 Workspace 的 Bot Tab；按 `B` 或点击侧栏顶部 `Bot` 菜单打开全局 Bot 列表，汇总本机与在线主机所有 Workspace 的 Bot，选中后直接进入对应 Workspace 的 Bot 视图。
 - **在线服务登录**（`o`）：浏览器 PKCE 登录或 SSH/远程回调，登录后展示在线主机列表；支持退出登录与自动重连（远程会话中继尚未接入）。
 - **计划 Schedules**（`S`）：跨主机查看计划列表与运行记录，支持暂停/恢复、立即运行、二次确认删除，以及新建/编辑表单（单次/固定间隔/Cron、新 Agent 或已有 Agent 目标）。
 - **鼠标操作与 `?` 帮助面板**：点击侧边栏/Tab/Timeline/Composer/按钮，滚轮滚动；帮助面板按界面区域分组并附带状态与 Tab 颜色图例。
@@ -120,7 +120,132 @@ ait-tui --url ws://127.0.0.1:7316/v1/ws --token "$AIT_SERVER_TOKEN"
 | `A` | 归档当前 Workspace（确认弹窗） |
 | `m` / `t` / `M` | 选择当前 Agent 的 Model / Thinking / Mode（也可点击 Composer 底边框） |
 | `y` / `d` / `p` | 有待审批时允许 / 拒绝 / 下一个审批；Agent 等待确认时 `y` / `d` 快速回复 `yes, continue` / `no, deny` |
+| `b` / `B` | 打开当前 Workspace 的 Bot Tab / 全局 Bot 列表 |
+alida.com/ait-tui/)；截图与演示均使用虚构数据，不代表任何真实账号或会话内容。可使用 `python3 scripts/record_demo.py` 一键重录演示。
+
+**在线示例**：https://blog.linjunhalida.com/ait-tui/ ｜ **Ait 项目**：https://github.com/ait-app/ait
+
+## 快速开始
+
+前置条件：Rust 工具链（edition 2024，需要 `rustc` 1.85 及以上），以及一个正在运行的 Ait daemon（`aitd`）。
+
+```bash
+git clone https://github.com/halida/ait-tui.git
+cd ait-tui
+cargo run --release
+```
+
+启动后会自动寻找本机 daemon 并连接；需要连接远端或覆盖地址时见[连接与配置](#连接与配置)。
+
+## 安装到系统
+
+构建发布版并安装到用户目录（确保 `~/.local/bin` 在 `PATH` 中）：
+
+```bash
+cargo build --release
+install -Dm755 target/release/ait-tui ~/.local/bin/ait-tui
+```
+
+安装到系统目录（需要 sudo）：
+
+```bash
+cargo build --release
+sudo install -Dm755 target/release/ait-tui /usr/local/bin/ait-tui
+```
+
+也可以用 Cargo 直接安装到 Cargo 的 bin 目录：
+
+```bash
+cargo install --path .
+```
+
+安装后确认：
+
+```bash
+ait-tui --version
+ait-tui --probe
+```
+
+建议使用支持真彩色和盲文字符的终端；复制登录 URL 需要终端支持 OSC 52。
+
+## 功能
+
+- **Workspace 侧边栏**：顶部一行菜单 `计划`（Schedules） / `Bot`（全局 Bot 列表）；下方按 Status（Needs input / Failed / Ready to review / Working / Done）或 Project 分组，支持折叠、置顶与待审批角标。
+- **Agent Tab 栏**：顶部多 Tab 切换，状态符号带颜色；支持移动顺序、重命名、归档关闭（`Ctrl+W` 或点击 `×`）。
+- **实时对话 Timeline**：用户/助手消息、Thinking 摘要、工具调用折叠与展开、中文宽字符折行、流式更新与滚动；运行中的 Agent 在 Timeline 框左下角显示旋转的 `正在工作…` 提示。
+- **权限审批**：底部审批条展示待审批命令，`y` 同意/继续（允许）、`d` 拒绝、`p` 跳到下一个待审批 Agent。
+- **Agent 快速确认**：Agent 返回内容等待确认时，Normal 下直接按 `y` 发送 `yes, continue`、按 `d` 发送 `no, deny`，无需进入输入模式。
+- **Composer**：多行输入与发送；底边框显示当前 `provider · model`、`Thinking`、`Mode`，可点击或用快捷键打开选择器切换。
+- **新建 Agent**（`n`）：选择 provider / model 并填写初始 Prompt，默认沿用上次选择；支持在 Search 焦点按模型名跨全部 provider 全局搜索并自动切换 provider/model。
+- **Workspace Bot**：复刻 ait 的工作区 Bot，以工作区 Tab 展示（保留侧边栏与 Tab 栏）：首次打开选择 provider / model 创建 Bot，Chat 视图查看并续写对话（发送 / 取消回合 / 重置对话），支持暂停 / 恢复 / 移除、模型修改、记忆编辑、权限摘要与外部 Channel 列表查看，并复用普通 Agent Tab 的子 Agent 控件/列表查看 Bot 会话的子 Agent；运行中自动轮询更新。按 `b` 打开当前 Workspace 的 Bot Tab；按 `B` 或点击侧栏顶部 `Bot` 菜单打开全局 Bot 列表，汇总本机与在线主机所有 Workspace 的 Bot，选中后直接进入对应 Workspace 的 Bot 视图。
+- **在线服务登录**（`o`）：浏览器 PKCE 登录或 SSH/远程回调，登录后展示在线主机列表；支持退出登录与自动重连（远程会话中继尚未接入）。
+- **计划 Schedules**（`S`）：跨主机查看计划列表与运行记录，支持暂停/恢复、立即运行、二次确认删除，以及新建/编辑表单（单次/固定间隔/Cron、新 Agent 或已有 Agent 目标）。
+- **鼠标操作与 `?` 帮助面板**：点击侧边栏/Tab/Timeline/Composer/按钮，滚轮滚动；帮助面板按界面区域分组并附带状态与 Tab 颜色图例。
+
+## 连接与配置
+
+默认会按以下顺序寻找数据目录并读取 `local-api.token` 与 `config.toml` 的监听地址（默认 `127.0.0.1:7316`，WebSocket 路径 `/v1/ws`）：
+
+1. `--data-dir` / `$AIT_DATA_DIR`
+2. `~/.ait`
+3. `~/.ait-server-desktop`
+4. `~/.ait-server`
+
+### 连接远端 daemon
+
+```bash
+ait-tui --url ws://server:7316/v1/ws --token "$AIT_SERVER_TOKEN"
+```
+
+也可以先通过 SSH 转发端口，再连接本机地址：
+
+```bash
+ssh -L 7316:127.0.0.1:7316 user@server
+ait-tui --url ws://127.0.0.1:7316/v1/ws --token "$AIT_SERVER_TOKEN"
+```
+
+`--url` 同时接受 `host:port`、`http(s)://...` 和完整的 `ws(s)://.../v1/ws` 地址；也可以用 `AIT_SERVER_URL`、`AIT_SERVER_TOKEN` 环境变量覆盖。
+
+### 常用命令行参数
+
+| 参数 | 说明 |
+|---|---|
+| `--url <URL>` | 覆盖 daemon 地址（`host:port`、`http(s)` 或 `ws(s)` 均可） |
+| `--token <TOKEN>` | 覆盖 `AIT_SERVER_TOKEN` 与 `local-api.token` |
+| `--data-dir <DIR>` | 指定包含 `local-api.token` / `config.toml` 的数据目录 |
+| `--log-file <FILE>` | 将协议与调试日志追加到文件，不污染 TUI 画面 |
+| `--probe` | 非交互探测：连接 daemon、握手并打印 workspaces / agents / timeline 摘要后退出 |
+
+## 使用
+
+进入界面后按 `?` 查看按界面区域分组的完整快捷键与颜色图例。常用操作：
+
+| 按键 | 动作 |
+|---|---|
+| `i` / `a` | 进入 Composer 输入模式 |
+| `Enter` / `Shift+Enter` | 发送消息 / 输入换行 |
+| `Ctrl+Enter` | Agent 运行中时暂存消息到下一轮（排队，不打断当前轮） |
+| `Esc` | 退出输入或关闭弹窗 |
+| `Tab` / `Shift+Tab` | 在 Sidebar 与 Timeline 之间切换焦点 |
+| `j` / `k`、`PgUp` / `PgDn`、`g` / `G` | 移动选择或滚动 Timeline |
+| `h` / `l`、`1`–`9` | 切换当前 Workspace 的 Agent Tab |
+| `Alt+h` / `Alt+l` | 左/右移动当前 Agent Tab |
+| `R` | 重命名当前 Agent Tab |
+| `Ctrl+W` | 归档并关闭当前 Agent Tab |
+| `n` | 新建 Agent |
+| `N` | 新建 Workspace（Directory / Worktree） |
+| `A` | 归档当前 Workspace（确认弹窗） |
+| `m` / `t` / `M` | 选择当前 Agent 的 Model / Thinking / Mode（也可点击 Composer 底边框） |
+<<<<<<< HEAD
+| `y` / `d` / `p` | 有待审批时允许 / 拒绝 / 下一个审批；Agent 等待确认时 `y` / `d` 快速回复 `yes, continue` / `no, deny` |
 | `b` / `B` | 打开当前 Workspace 的 Bot 右栏 / 全局 Bot 列表 |
+||||||| parent of 973c936 (feat(tui): show subagents in bot tab)
+| `y` / `d` / `p` | 允许 / 拒绝当前审批 / 跳到下一个待审批 Agent |
+| `b` / `B` | 打开当前 Workspace 的 Bot 右栏 / 全局 Bot 列表 |
+=======
+| `y` / `d` / `p` | 允许 / 拒绝当前审批 / 跳到下一个待审批 Agent |
+| `b` / `B` | 打开当前 Workspace 的 Bot Tab / 全局 Bot 列表 |
+>>>>>>> 973c936 (feat(tui): show subagents in bot tab)
 | `o` | 打开在线服务登录与在线主机列表 |
 | `u` | 查看用量额度与 Token 历史（`r` 刷新、`t` 切换已用/剩余、`1/2/3` 切换周期） |
 | `S` | 打开计划列表（`r` 刷新、`Tab` 主机过滤、`n` 新建、`e` 编辑、`Space` 暂停/恢复、`R` 立即运行、`d` 删除） |

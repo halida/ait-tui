@@ -428,10 +428,7 @@ fn handle_bot_chat_action_key(state: &mut AppState, key: KeyEvent) -> Vec<Action
         }
         KeyCode::Char('s') => state.open_bot_settings(),
         KeyCode::Char('r') => state.refresh_bot_modal(),
-        KeyCode::Char('c') => {
-            state.open_bot_chat();
-            Vec::new()
-        }
+        KeyCode::Char('c') => state.open_subagents_picker(),
         KeyCode::PageDown => {
             state.bot_scroll(10);
             Vec::new()
@@ -531,10 +528,7 @@ fn handle_bot_key(
                     }
                     KeyCode::Char('s') => state.open_bot_settings(),
                     KeyCode::Char('r') => state.refresh_bot_modal(),
-                    KeyCode::Char('c') => {
-                        state.open_bot_chat();
-                        Vec::new()
-                    }
+                    KeyCode::Char('c') => state.open_subagents_picker(),
                     _ => Vec::new(),
                 }
             }
@@ -2506,6 +2500,73 @@ mod tests {
             status: "idle".to_owned(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn bot_chat_c_opens_subagent_picker_while_settings_c_still_returns_to_chat() {
+        let mut state = bot_input_state();
+        state.agents = vec![input_agent("a1", "w1")];
+        state.selected_agent = Some("a1".to_owned());
+        state.focus = Focus::Timeline;
+        {
+            let modal = state.active_bot_mut().unwrap();
+            let conversation = modal.conversation.as_mut().unwrap();
+            conversation.session_agent_id = Some("bot-session".to_owned());
+            modal.turns.push(crate::bot::BotTurn {
+                id: "turn-1".to_owned(),
+                conversation_id: "conv-1".to_owned(),
+                sequence: 1,
+                generation: 0,
+                status: "running".to_owned(),
+                created_at: "2026-12-20T10:00:00Z".to_owned(),
+                ..Default::default()
+            });
+        }
+        state.bot_session_agents.insert("bot-session".to_owned());
+
+        // c works from Timeline focus in Bot Chat and lists the hidden session,
+        // which is absent from agent.list (state.agents).
+        let actions = bot_key(&mut state, KeyCode::Char('c'));
+        assert!(actions.is_empty());
+        match &state.modal {
+            Some(Modal::Picker(picker)) => {
+                assert!(matches!(
+                    &picker.kind,
+                    crate::state::PickerKind::Subagent { parent_agent_id }
+                        if parent_agent_id == "bot-session"
+                ));
+                assert_eq!(picker.options[0].id, "bot-session");
+            }
+            other => panic!("expected subagent picker, got {other:?}"),
+        }
+        bot_key(&mut state, KeyCode::Esc);
+        assert!(state.modal.is_none());
+        assert!(state.is_bot_tab_active());
+
+        // Sidebar focus still routes c to the Bot Chat subagent action.
+        state.focus = Focus::Sidebar;
+        let actions = bot_key(&mut state, KeyCode::Char('c'));
+        assert!(actions.is_empty());
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Picker(picker)) if picker.options[0].id == "bot-session"
+        ));
+        bot_key(&mut state, KeyCode::Esc);
+
+        // Typing mode keeps c as a literal character (same as Agent Insert).
+        bot_key(&mut state, KeyCode::Char('i'));
+        assert!(state.active_bot().unwrap().typing);
+        bot_key(&mut state, KeyCode::Char('c'));
+        assert!(state.modal.is_none());
+        assert_eq!(state.active_bot().unwrap().input.text(), "c");
+        bot_key(&mut state, KeyCode::Esc);
+
+        // In Settings, c keeps its Bot subview meaning (back to Chat).
+        bot_key(&mut state, KeyCode::Char('s'));
+        assert_eq!(state.active_bot().unwrap().view, BotPane::Settings);
+        bot_key(&mut state, KeyCode::Char('c'));
+        assert_eq!(state.active_bot().unwrap().view, BotPane::Chat);
+        assert!(state.modal.is_none());
     }
 
     #[test]

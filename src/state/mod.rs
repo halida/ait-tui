@@ -1258,6 +1258,12 @@ pub struct AppState {
     pub bot_tabs: HashMap<String, BotModal>,
     /// Workspace whose Bot tab is currently active on the right side.
     pub active_bot_workspace: Option<String>,
+    /// Hidden Bot session agent ids reported by `bot.conversation.*`.
+    /// Their children are presented as subagents (never as root tabs).
+    pub bot_session_agents: HashSet<String>,
+    /// Synthetic snapshots of the active hidden Bot session, used as the Bot
+    /// Tab's subagent row and when that session is opened in a read-only tab.
+    pub bot_session_snapshots: HashMap<String, AgentSnapshot>,
     /// Cached provider availability for the New Agent window, refreshed in
     /// the background and replaced only after a new list arrives.
     pub provider_list_cache: Option<Vec<ProviderInfo>>,
@@ -1324,6 +1330,8 @@ impl AppState {
             timeline_views: HashMap::new(),
             bot_tabs: HashMap::new(),
             active_bot_workspace: None,
+            bot_session_agents: HashSet::new(),
+            bot_session_snapshots: HashMap::new(),
             provider_list_cache: None,
             provider_models_cache: HashMap::new(),
             last_agent_selection: None,
@@ -1710,9 +1718,27 @@ impl AppState {
             self.open_subagent_tabs.remove(agent_id);
             self.discard_agent_draft(agent_id);
         }
+        let removed_sessions: Vec<String> = self
+            .bot_tabs
+            .iter()
+            .filter(|(workspace_id, modal)| {
+                modal.host_id == host_id || removed_workspaces.contains(workspace_id)
+            })
+            .filter_map(|(_, modal)| {
+                modal
+                    .conversation
+                    .as_ref()
+                    .and_then(|conversation| conversation.session_agent_id.clone())
+            })
+            .collect();
+        for session_id in removed_sessions {
+            self.bot_session_agents.remove(&session_id);
+            self.open_subagent_tabs.remove(&session_id);
+        }
         self.bot_tabs.retain(|workspace_id, modal| {
             modal.host_id != host_id && !removed_workspaces.contains(workspace_id)
         });
+        self.sync_bot_session_snapshots();
         if self
             .active_bot_workspace
             .as_deref()
@@ -2007,10 +2033,130 @@ impl AppState {
         let Some(parent_id) = agent.parent_agent_id.as_deref() else {
             return true;
         };
+        // A Bot's hidden session is not in the Agent directory, but its
+        // children still belong to it and stay hidden until explicitly opened.
+        if self.bot_session_agents.contains(parent_id) {
+            return false;
+        }
         let Some(parent) = self.agent_by_id(parent_id) else {
             return true;
         };
         self.agent_workspace_id(agent) != self.agent_workspace_id(parent)
+    }
+
+    /// Agent id whose children the active view presents as subagents.
+    /// Normal Agent Tabs use the selected Agent; the Bot Tab uses the Bot's
+    /// current hidden session agent.
+    pub fn subagent_parent_id(&self) -> Option<String> {
+        if self.is_bot_tab_active() {
+            return self
+                .active_bot()
+                .and_then(|modal| modal.conversation.as_ref())
+                .and_then(|conversation| conversation.session_agent_id.clone());
+        }
+        self.selected_agent.clone()
+    }
+
+    /// Whether `id` is the hidden session agent of any open Workspace Bot.
+    /// The daemon excludes these internal Agents from `agent.list.request`, so
+    /// they never exist in `self.agents`; other endpoints still address them by
+    /// full id (ADR-221).
+    pub fn is_bot_session_agent(&self, id: &str) -> bool {
+        self.bot_tabs.values().any(|modal| {
+            modal
+                .conversation
+                .as_ref()
+                .and_then(|conversation| conversation.session_agent_id.as_deref())
+                == Some(id)
+        })
+    }
+
+    /// Whether `id` is the currently rendered hidden Bot session snapshot.
+    pub fn is_bot_session_tab(&self, id: &str) -> bool {
+        self.bot_session_snapshots.contains_key(id)
+    }
+
+    /// A Bot turn creates the hidden session only when it starts running, and
+    /// reset rotates it. Mirror `ait`, which exposes the session row only after
+    /// a started (non-queued) turn of the current conversation generation.
+    fn bot_session_started(modal: &BotModal) -> bool {
+        let Some(conversation) = modal.conversation.as_ref() else {
+            return false;
+        };
+        if conversation.session_agent_id.is_none() {
+            return false;
+        }
+        modal.turns.iter().any(|turn| {
+            turn.generation == conversation.generation && turn.status != "queued"
+        })
+    }
+
+    fn bot_session_snapshot_for(&self, modal: &BotModal) -> Option<AgentSnapshot> {
+        if !Self::bot_session_started(modal) {
+            return None;
+        }
+        let conversation = modal.conversation.as_ref()?;
+        let session_id = conversation.session_agent_id.clone()?;
+        let provider = modal
+            .bot
+            .as_ref()
+            .map(|bot| bot.execution.provider.clone())
+            .filter(|provider| !provider.trim().is_empty())
+            .unwrap_or_else(|| "bot".to_owned());
+        let cwd = self
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.id == modal.workspace_id)
+            .map(|workspace| workspace.workspace_directory.clone())
+            .unwrap_or_default();
+        let running = modal.turns.iter().any(|turn| turn.is_pending());
+        let updated_at = modal
+            .turns
+            .iter()
+            .filter_map(|turn| (!turn.created_at.is_empty()).then_some(turn.created_at.clone()))
+            .max();
+        Some(AgentSnapshot {
+            id: session_id,
+            provider,
+            cwd,
+            workspace_id: Some(modal.workspace_id.clone()),
+            status: if running { "running" } else { "idle" }.to_owned(),
+            title: Some("Bot session".to_owned()),
+            updated_at,
+            host_id: modal.host_id.clone(),
+            ..Default::default()
+        })
+    }
+
+    /// Rebuild synthetic hidden Bot session snapshots from the open Bot tabs.
+    /// Call after Bot/conversation/turn RPC results and before rendering.
+    pub fn sync_bot_session_snapshots(&mut self) {
+        let snapshots: HashMap<String, AgentSnapshot> = self
+            .bot_tabs
+            .values()
+            .filter_map(|modal| self.bot_session_snapshot_for(modal))
+            .map(|snapshot| (snapshot.id.clone(), snapshot))
+            .collect();
+        self.bot_session_snapshots = snapshots;
+    }
+
+    /// Subagent rows of the active view, shared by Agent Tabs and the Bot Tab.
+    /// A normal Agent lists its children; the Bot Tab lists the Bot's own
+    /// hidden session as one row (the session is absent from `agent.list`).
+    pub fn current_subagents(&self) -> Vec<&AgentSnapshot> {
+        if self.is_bot_tab_active() {
+            return self
+                .active_bot()
+                .and_then(|modal| modal.conversation.as_ref())
+                .and_then(|conversation| conversation.session_agent_id.as_deref())
+                .and_then(|session_id| self.bot_session_snapshots.get(session_id))
+                .into_iter()
+                .collect();
+        }
+        let Some(parent_id) = self.selected_agent.clone() else {
+            return Vec::new();
+        };
+        self.subagents_of(&parent_id)
     }
 
     /// Direct children of `parent_agent_id`, active/running/needs-input first,
@@ -2042,15 +2188,43 @@ impl AppState {
     }
 
     /// Agents shown in the tab bar for `workspace_id`: workspace roots plus
-    /// subagents explicitly opened by the user.
+    /// subagents explicitly opened by the user (including the Bot's hidden
+    /// session once opened from the Bot Tab).
     pub fn tab_agents_in_workspace(&self, workspace_id: &str) -> Vec<&AgentSnapshot> {
-        self.agents_in_workspace(workspace_id)
+        let mut list: Vec<&AgentSnapshot> = self
+            .agents_in_workspace(workspace_id)
             .into_iter()
             .filter(|agent| {
                 self.is_workspace_root_agent(agent)
                     || self.open_subagent_tabs.contains(&agent.id)
             })
-            .collect()
+            .collect();
+        for snapshot in self.bot_session_snapshots.values() {
+            if snapshot.workspace_id.as_deref() == Some(workspace_id)
+                && self.open_subagent_tabs.contains(&snapshot.id)
+                && !self.agents.iter().any(|agent| agent.id == snapshot.id)
+            {
+                list.push(snapshot);
+            }
+        }
+        let order = self.workspace_tab_order.get(workspace_id);
+        let rank =
+            |agent: &AgentSnapshot| order.and_then(|ids| ids.iter().position(|id| id == &agent.id));
+        list.sort_by(|a, b| {
+            match (rank(a), rank(b)) {
+                (Some(left), Some(right)) => return left.cmp(&right),
+                (Some(_), None) => return std::cmp::Ordering::Less,
+                (None, Some(_)) => return std::cmp::Ordering::Greater,
+                (None, None) => {}
+            }
+            let a_closed = a.status == "closed";
+            let b_closed = b.status == "closed";
+            a_closed
+                .cmp(&b_closed)
+                .then_with(|| b.updated_at.cmp(&a.updated_at))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        list
     }
 
     pub fn current_workspace_tabs(&self) -> Vec<&AgentSnapshot> {
@@ -2452,7 +2626,10 @@ impl AppState {
     }
 
     pub fn agent_by_id(&self, id: &str) -> Option<&AgentSnapshot> {
-        self.agents.iter().find(|agent| agent.id == id)
+        self.agents
+            .iter()
+            .find(|agent| agent.id == id)
+            .or_else(|| self.bot_session_snapshots.get(id))
     }
 
     pub fn current_agent(&self) -> Option<&AgentSnapshot> {
@@ -2877,10 +3054,10 @@ impl AppState {
                     self.agent_subscription_id = parsed.subscription_id;
                 }
                 let mut actions = Vec::new();
-                let still_selected = self
-                    .selected_agent
-                    .as_deref()
-                    .is_some_and(|id| self.agents.iter().any(|agent| agent.id == id));
+                let still_selected = self.selected_agent.as_deref().is_some_and(|id| {
+                    self.agents.iter().any(|agent| agent.id == id)
+                        || self.bot_session_snapshots.contains_key(id)
+                });
                 if !still_selected {
                     if let Some(first) = self.first_tab_agent_id() {
                         actions.extend(self.select_agent(first));
@@ -2904,7 +3081,9 @@ impl AppState {
                     return Vec::new();
                 }
                 let needs_refresh = page.history_needs_refresh == Some(true);
-                if let Some(mut agent) = page.agent.clone() {
+                if let Some(mut agent) = page.agent.clone()
+                    && !self.is_bot_session_agent(&agent.id)
+                {
                     if agent.host_id.is_empty() {
                         agent.host_id = host_id.to_owned();
                     }
@@ -3920,6 +4099,31 @@ impl AppState {
         let Some(agent) = self.agent_by_id(&agent_id).cloned() else {
             return self.archive_agent(agent_id);
         };
+        if self.bot_session_snapshots.contains_key(&agent_id) {
+            self.open_subagent_tabs.remove(&agent_id);
+            let ws_id = self.agent_workspace_id(&agent);
+            let mut actions = Vec::new();
+            if self.selected_agent.as_deref() == Some(agent_id.as_str()) {
+                let tabs: Vec<String> = self
+                    .tab_agents_in_workspace(&ws_id)
+                    .into_iter()
+                    .map(|a| a.id.clone())
+                    .filter(|id| id != &agent_id)
+                    .collect();
+                actions = match tabs.first().cloned() {
+                    Some(target) => self.select_agent(target),
+                    None => self.clear_selected_agent(),
+                };
+                if self.has_bot_tab(&ws_id) {
+                    self.active_bot_workspace = Some(ws_id);
+                }
+                self.focus = Focus::Timeline;
+                self.mode = InputMode::Normal;
+            }
+            self.status_message = format!("Closed subagent tab {}", short_id(&agent_id));
+            self.sync_bot_session_snapshots();
+            return actions;
+        }
         if self.is_workspace_root_agent(&agent) {
             return self.archive_agent(agent_id);
         }
@@ -3937,11 +4141,25 @@ impl AppState {
                 .as_deref()
                 .filter(|parent_id| tabs.iter().any(|id| id == parent_id))
                 .map(str::to_owned);
-            let target = parent.or_else(|| tabs.first().cloned());
-            actions = match target {
-                Some(target) => self.select_agent(target),
-                None => self.clear_selected_agent(),
-            };
+            let bot_parent = agent
+                .parent_agent_id
+                .as_deref()
+                .is_some_and(|parent_id| self.bot_session_agents.contains(parent_id));
+            if parent.is_none() && bot_parent && self.has_bot_tab(&ws_id) {
+                actions = match tabs.first().cloned() {
+                    Some(target) => self.select_agent(target),
+                    None => self.clear_selected_agent(),
+                };
+                self.active_bot_workspace = Some(ws_id);
+                self.focus = Focus::Timeline;
+                self.mode = InputMode::Normal;
+            } else {
+                let target = parent.or_else(|| tabs.first().cloned());
+                actions = match target {
+                    Some(target) => self.select_agent(target),
+                    None => self.clear_selected_agent(),
+                };
+            }
         }
         self.status_message = format!("Closed subagent tab {}", short_id(&agent_id));
         actions
@@ -4169,10 +4387,19 @@ impl AppState {
             .map(|agent| agent.id.clone())
             .collect();
         self.workspaces.retain(|ws| ws.id != workspace_id);
-        self.bot_tabs.remove(workspace_id);
+        if let Some(modal) = self.bot_tabs.remove(workspace_id)
+            && let Some(session_id) = modal
+                .conversation
+                .as_ref()
+                .and_then(|conversation| conversation.session_agent_id.as_deref())
+        {
+            self.bot_session_agents.remove(session_id);
+            self.open_subagent_tabs.remove(session_id);
+        }
         if self.active_bot_workspace.as_deref() == Some(workspace_id) {
             self.active_bot_workspace = None;
         }
+        self.sync_bot_session_snapshots();
         for agent_id in &removed_agents {
             self.agents.retain(|agent| &agent.id != agent_id);
             self.open_subagent_tabs.remove(agent_id);
@@ -4212,11 +4439,24 @@ impl AppState {
     }
 
     pub fn open_subagents_picker(&mut self) -> Vec<Action> {
-        let Some(agent) = self.current_agent().cloned() else {
-            self.status_message = "No agent selected".to_owned();
+        self.sync_bot_session_snapshots();
+        let bot_active = self.is_bot_tab_active();
+        let Some(parent_agent_id) = self.subagent_parent_id() else {
+            self.status_message = if bot_active {
+                "No subagents for current agent".to_owned()
+            } else {
+                "No agent selected".to_owned()
+            };
             return Vec::new();
         };
-        let subagents = self.subagents_of(&agent.id);
+        let subagents: Vec<AgentSnapshot> = if bot_active {
+            self.current_subagents().into_iter().cloned().collect()
+        } else {
+            self.subagents_of(&parent_agent_id)
+                .into_iter()
+                .cloned()
+                .collect()
+        };
         if subagents.is_empty() {
             self.status_message = "No subagents for current agent".to_owned();
             return Vec::new();
@@ -4249,9 +4489,9 @@ impl AppState {
         let title = format!("Subagents ({})", options.len());
         self.modal = Some(Modal::Picker(PickerModal {
             kind: PickerKind::Subagent {
-                parent_agent_id: agent.id.clone(),
+                parent_agent_id: parent_agent_id.clone(),
             },
-            agent_id: agent.id,
+            agent_id: parent_agent_id,
             provider: String::new(),
             current_id: None,
             title,
@@ -4262,6 +4502,52 @@ impl AppState {
             error: None,
         }));
         Vec::new()
+    }
+
+    /// Close layout-only tabs of a retired Bot session (the hidden session tab
+    /// itself and any visible child tabs spawned from it).
+    fn retire_bot_session_subagent_tabs(&mut self, session_agent_id: &str) -> Vec<Action> {
+        let mut retired_ids: Vec<String> = self
+            .agents
+            .iter()
+            .filter(|agent| {
+                agent.parent_agent_id.as_deref() == Some(session_agent_id)
+                    && self.open_subagent_tabs.contains(&agent.id)
+            })
+            .map(|agent| agent.id.clone())
+            .collect();
+        let selected_is_hidden = self.selected_agent.as_deref() == Some(session_agent_id);
+        if self.open_subagent_tabs.contains(session_agent_id) || selected_is_hidden {
+            retired_ids.push(session_agent_id.to_owned());
+        }
+        for retired_id in &retired_ids {
+            self.open_subagent_tabs.remove(retired_id);
+        }
+        let mut actions = Vec::new();
+        if let Some(selected) = self.selected_agent.clone()
+            && retired_ids.contains(&selected)
+        {
+            if self.is_bot_tab_active() {
+                actions = self.clear_selected_agent();
+            } else {
+                let next = self
+                    .selected_workspace
+                    .as_deref()
+                    .and_then(|workspace_id| {
+                        self.tab_agents_in_workspace(workspace_id)
+                            .first()
+                            .map(|agent| agent.id.clone())
+                    });
+                actions = match next {
+                    Some(agent_id) => self.select_agent(agent_id),
+                    None => self.clear_selected_agent(),
+                };
+            }
+        }
+        for retired_id in &retired_ids {
+            self.discard_agent_draft(retired_id);
+        }
+        actions
     }
 
     pub fn open_model_picker(&mut self) -> Vec<Action> {
@@ -5075,7 +5361,17 @@ impl AppState {
         let Some(ws_id) = self.selected_workspace.clone() else {
             return Vec::new();
         };
-        self.bot_tabs.remove(&ws_id);
+        let removed_session = self.bot_tabs.remove(&ws_id).and_then(|modal| {
+            modal
+                .conversation
+                .as_ref()
+                .and_then(|conversation| conversation.session_agent_id.clone())
+        });
+        if let Some(session_id) = removed_session {
+            self.bot_session_agents.remove(&session_id);
+            self.open_subagent_tabs.remove(&session_id);
+        }
+        self.sync_bot_session_snapshots();
         if self.active_bot_workspace.as_deref() != Some(ws_id.as_str()) {
             return Vec::new();
         }
@@ -6277,6 +6573,17 @@ impl AppState {
         method: &str,
         result: &Value,
     ) -> Vec<Action> {
+        let actions = self.handle_bot_rpc_result_inner(host_id, method, result);
+        self.sync_bot_session_snapshots();
+        actions
+    }
+
+    fn handle_bot_rpc_result_inner(
+        &mut self,
+        host_id: &str,
+        method: &str,
+        result: &Value,
+    ) -> Vec<Action> {
         if matches!(self.modal, Some(Modal::BotDirectory(_))) {
             if method == BOT_GET_METHOD {
                 return self.handle_bot_directory_get_result(host_id, result);
@@ -6364,6 +6671,11 @@ impl AppState {
                 }
             }
             BOT_REMOVE_METHOD => {
+                let retired_session = self
+                    .bot_tabs
+                    .get(&key)
+                    .and_then(|modal| modal.conversation.as_ref())
+                    .and_then(|conversation| conversation.session_agent_id.clone());
                 if let Some(modal) = self.bot_tabs.get_mut(&key) {
                     modal.pending = false;
                     modal.error = None;
@@ -6377,8 +6689,13 @@ impl AppState {
                     modal.loading = false;
                     modal.view = BotPane::Settings;
                 }
+                let mut actions = Vec::new();
+                if let Some(session_id) = retired_session {
+                    self.bot_session_agents.remove(&session_id);
+                    actions.extend(self.retire_bot_session_subagent_tabs(&session_id));
+                }
                 self.status_message = "Bot 已移除".to_owned();
-                Vec::new()
+                actions
             }
             BOT_CONVERSATION_OPEN_METHOD
             | BOT_CONVERSATION_RESET_METHOD
@@ -6388,6 +6705,14 @@ impl AppState {
                     .get("conversation")
                     .and_then(BotConversation::from_value);
                 let conversation_id = conversation.as_ref().map(|c| c.id.clone());
+                let session_agent_id = conversation
+                    .as_ref()
+                    .and_then(|c| c.session_agent_id.clone());
+                let previous_session = self
+                    .bot_tabs
+                    .get(&key)
+                    .and_then(|modal| modal.conversation.as_ref())
+                    .and_then(|conversation| conversation.session_agent_id.clone());
                 if let Some(modal) = self.bot_tabs.get_mut(&key) {
                     modal.pending = false;
                     modal.error = None;
@@ -6403,23 +6728,32 @@ impl AppState {
                         modal.conversation = Some(conversation);
                     }
                 }
+                if let Some(session_id) = session_agent_id.clone() {
+                    self.bot_session_agents.insert(session_id);
+                }
+                let mut actions = Vec::new();
+                if let Some(previous) = previous_session
+                    && session_agent_id.as_deref() != Some(previous.as_str())
+                {
+                    self.bot_session_agents.remove(&previous);
+                    actions.extend(self.retire_bot_session_subagent_tabs(&previous));
+                }
                 if reset {
                     self.status_message = "Bot 对话已重置".to_owned();
                 }
-                conversation_id
-                    .map(|conversation_id| {
-                        vec![self.bot_request_action(
-                            &modal_host,
-                            BOT_HISTORY_GET_METHOD,
-                            json!({
-                                "workspaceId": workspace_id,
-                                "conversationId": conversation_id,
-                                "afterSequence": 0,
-                                "limit": 50,
-                            }),
-                        )]
-                    })
-                    .unwrap_or_default()
+                if let Some(conversation_id) = conversation_id {
+                    actions.push(self.bot_request_action(
+                        &modal_host,
+                        BOT_HISTORY_GET_METHOD,
+                        json!({
+                            "workspaceId": workspace_id,
+                            "conversationId": conversation_id,
+                            "afterSequence": 0,
+                            "limit": 50,
+                        }),
+                    ));
+                }
+                actions
             }
             BOT_CONVERSATION_LIST_METHOD => {
                 let conversations: Vec<BotConversation> = result
@@ -6442,6 +6776,12 @@ impl AppState {
                     .into_iter()
                     .find(|conversation| conversation.channel_id == builtin);
                 let conversation_id = conversation.as_ref().map(|c| c.id.clone());
+                if let Some(session_id) = conversation
+                    .as_ref()
+                    .and_then(|conversation| conversation.session_agent_id.clone())
+                {
+                    self.bot_session_agents.insert(session_id);
+                }
                 if let Some(modal) = self.bot_tabs.get_mut(&key) {
                     modal.history_loading = conversation_id.is_some();
                     modal.history_loaded = conversation_id.is_none();
@@ -8650,6 +8990,300 @@ mod tests {
         state.select_workspace("w1".to_owned());
         assert!(!state.is_bot_tab_active());
         assert!(state.has_bot_tab("w1"));
+    }
+
+    fn bot_turn_json(generation: u64, status: &str) -> Value {
+        json!({
+            "id": "turn-1",
+            "conversationId": "conv-1",
+            "sequence": 1,
+            "generation": generation,
+            "status": status,
+            "createdAt": "2026-12-20T10:00:00Z"
+        })
+    }
+
+    #[test]
+    fn bot_tab_lists_hidden_session_as_subagent_and_opens_it_without_archive() {
+        let mut state = bot_test_state();
+        state.agents.push(AgentSnapshot {
+            id: "root".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            status: "idle".to_owned(),
+            title: Some("root".to_owned()),
+            ..Default::default()
+        });
+        state.agents.push(AgentSnapshot {
+            id: "root-child".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            parent_agent_id: Some("root".to_owned()),
+            status: "idle".to_owned(),
+            title: Some("root-child-task".to_owned()),
+            ..Default::default()
+        });
+        state.select_agent("root".to_owned());
+        state.open_bot_tab();
+        state.on_rpc_result(
+            BOT_GET_METHOD,
+            json!({"bot": bot_view_json("active"), "workspaceId": "w1"}),
+        );
+        let actions = state.on_rpc_result(
+            BOT_CONVERSATION_OPEN_METHOD,
+            json!({"conversation": {
+                "id": "conv-1", "channelId": "chan-1", "peer": "owner",
+                "sender": "owner", "generation": 0, "nextSequence": 1,
+                "sessionAgentId": "bot-session"
+            }}),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, .. }] if method == BOT_HISTORY_GET_METHOD
+        ));
+        assert!(state.bot_session_agents.contains("bot-session"));
+        assert_eq!(state.subagent_parent_id().as_deref(), Some("bot-session"));
+
+        // The daemon excludes the hidden Bot session from agent.list.request,
+        // and before a started turn it has no snapshot or subagent row yet.
+        let tab_ids = |state: &AppState| -> Vec<String> {
+            state
+                .current_workspace_tabs()
+                .into_iter()
+                .map(|agent| agent.id.clone())
+                .collect()
+        };
+        assert_eq!(tab_ids(&state), ["root"]);
+        assert!(state.current_subagents().is_empty());
+        assert!(state.open_subagents_picker().is_empty());
+        assert_eq!(state.status_message, "No subagents for current agent");
+
+        // History for the current generation proves the hidden session exists.
+        state.on_rpc_result(
+            BOT_HISTORY_GET_METHOD,
+            json!({"turns": [bot_turn_json(0, "running")]}),
+        );
+        let current: Vec<String> = state
+            .current_subagents()
+            .into_iter()
+            .map(|agent| agent.id.clone())
+            .collect();
+        assert_eq!(current, ["bot-session"]);
+        let snapshot = state.bot_session_snapshots.get("bot-session").unwrap();
+        assert_eq!(snapshot.status, "running");
+        assert_eq!(snapshot.provider, "codex");
+        assert_eq!(snapshot.display_title(), "Bot session");
+        assert_eq!(tab_ids(&state), ["root"]);
+
+        // Same picker as an Agent Tab, listing the hidden session itself.
+        assert!(state.open_subagents_picker().is_empty());
+        match &state.modal {
+            Some(Modal::Picker(picker)) => {
+                assert!(matches!(
+                    &picker.kind,
+                    PickerKind::Subagent { parent_agent_id } if parent_agent_id == "bot-session"
+                ));
+                assert_eq!(picker.title, "Subagents (1)");
+                assert_eq!(picker.options[0].id, "bot-session");
+                assert!(picker.options[0].label.contains("Bot session"));
+                assert!(picker.options[0].label.contains("[running · codex]"));
+            }
+            other => panic!("expected subagent picker, got {other:?}"),
+        }
+        state.confirm_picker_selection();
+        assert!(state.open_subagent_tabs.contains("bot-session"));
+        assert_eq!(state.selected_agent.as_deref(), Some("bot-session"));
+        assert!(!state.is_bot_tab_active());
+        assert_eq!(state.focus, Focus::Timeline);
+        assert!(tab_ids(&state).contains(&"bot-session".to_owned()));
+
+        // Directory refresh excludes the hidden session, but the opened tab and
+        // selection survive because the snapshot is tracked separately.
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({"entries": [
+                {"agent": {"id": "root", "provider": "codex", "workspaceId": "w1", "status": "idle"}},
+                {"agent": {"id": "root-child", "provider": "codex", "workspaceId": "w1",
+                    "parentAgentId": "root", "status": "idle"}}
+            ]}),
+        );
+        assert_eq!(state.selected_agent.as_deref(), Some("bot-session"));
+        assert!(state.open_subagent_tabs.contains("bot-session"));
+        assert!(!state.agents.iter().any(|agent| agent.id == "bot-session"));
+
+        // Timeline responses carrying the hidden snapshot must not inject it into
+        // the public Agent list.
+        state.on_rpc_result(
+            "agent.timeline.get.request",
+            json!({
+                "agentId": "bot-session",
+                "agent": {"id": "bot-session", "provider": "codex", "workspaceId": "w1", "status": "running"},
+                "entries": []
+            }),
+        );
+        assert!(!state.agents.iter().any(|agent| agent.id == "bot-session"));
+
+        // Closing the hidden session tab is layout-only and returns to the Bot Tab.
+        let actions = state.close_agent_tab("bot-session".to_owned());
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, Action::ArchiveAgent { .. }))
+        );
+        assert!(!state.open_subagent_tabs.contains("bot-session"));
+        assert!(state.is_bot_tab_active());
+        assert_eq!(state.selected_workspace.as_deref(), Some("w1"));
+
+        // Switching back to a normal Agent Tab uses that Agent as the subagent parent.
+        state.select_agent("root".to_owned());
+        assert_eq!(state.subagent_parent_id().as_deref(), Some("root"));
+        state.open_subagents_picker();
+        match &state.modal {
+            Some(Modal::Picker(picker)) => {
+                assert!(matches!(
+                    &picker.kind,
+                    PickerKind::Subagent { parent_agent_id } if parent_agent_id == "root"
+                ));
+                assert_eq!(picker.options[0].id, "root-child");
+            }
+            other => panic!("expected root subagent picker, got {other:?}"),
+        }
+        state.modal = None;
+    }
+
+    #[test]
+    fn bot_session_subagent_waits_for_started_turn_of_current_generation() {
+        let mut state = bot_test_state();
+        state.open_bot_tab();
+        state.on_rpc_result(
+            BOT_GET_METHOD,
+            json!({"bot": bot_view_json("active"), "workspaceId": "w1"}),
+        );
+        state.on_rpc_result(
+            BOT_CONVERSATION_OPEN_METHOD,
+            json!({"conversation": {
+                "id": "conv-1", "channelId": "chan-1", "generation": 0,
+                "sessionAgentId": "bot-session"
+            }}),
+        );
+        // A queued receipt has not created/started the hidden session yet.
+        state.on_rpc_result(
+            BOT_HISTORY_GET_METHOD,
+            json!({"turns": [bot_turn_json(0, "queued")]}),
+        );
+        assert!(state.current_subagents().is_empty());
+        assert!(!state.bot_session_snapshots.contains_key("bot-session"));
+
+        // Once the turn starts running the row appears and reports running.
+        state.on_rpc_result(
+            BOT_TURN_GET_METHOD,
+            json!({"turn": {
+                "id": "turn-1", "conversationId": "conv-1", "sequence": 1,
+                "generation": 0, "status": "running", "createdAt": "2026-12-20T10:00:00Z"
+            }}),
+        );
+        let snapshot = state.bot_session_snapshots.get("bot-session").expect("running snapshot");
+        assert_eq!(snapshot.status, "running");
+        assert_eq!(state.current_subagents().len(), 1);
+
+        // Completing the turn keeps the row visible but idle.
+        state.on_rpc_result(
+            BOT_TURN_GET_METHOD,
+            json!({"turn": {
+                "id": "turn-1", "conversationId": "conv-1", "sequence": 1,
+                "generation": 0, "status": "completed", "createdAt": "2026-12-20T10:00:00Z"
+            }}),
+        );
+        assert_eq!(
+            state.bot_session_snapshots.get("bot-session").unwrap().status,
+            "idle"
+        );
+        // A turn from another generation does not prove the new session exists.
+        state.on_rpc_result(
+            BOT_CONVERSATION_RESET_METHOD,
+            json!({"conversation": {
+                "id": "conv-1", "channelId": "chan-1", "generation": 1,
+                "sessionAgentId": "session-new"
+            }}),
+        );
+        state.on_rpc_result(
+            BOT_HISTORY_GET_METHOD,
+            json!({"turns": [
+                {"id": "turn-old", "generation": 0, "status": "completed"},
+                {"id": "turn-new", "generation": 1, "status": "queued"}
+            ]}),
+        );
+        assert!(state.current_subagents().is_empty());
+        assert!(!state.bot_session_snapshots.contains_key("session-new"));
+    }
+
+    #[test]
+    fn bot_session_change_retires_old_subagent_tabs_and_tracks_new_session() {
+        let mut state = bot_test_state();
+        state.agents.push(AgentSnapshot {
+            id: "root".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            status: "idle".to_owned(),
+            title: Some("root".to_owned()),
+            ..Default::default()
+        });
+        state.open_bot_tab();
+        state.on_rpc_result(
+            BOT_GET_METHOD,
+            json!({"bot": bot_view_json("active"), "workspaceId": "w1"}),
+        );
+        state.on_rpc_result(
+            BOT_CONVERSATION_OPEN_METHOD,
+            json!({"conversation": {
+                "id": "conv-1", "channelId": "chan-1", "generation": 0,
+                "sessionAgentId": "session-old"
+            }}),
+        );
+        state.on_rpc_result(
+            BOT_HISTORY_GET_METHOD,
+            json!({"turns": [bot_turn_json(0, "completed")]}),
+        );
+        state.open_subagents_picker();
+        state.confirm_picker_selection();
+        assert!(state.open_subagent_tabs.contains("session-old"));
+        assert_eq!(state.selected_agent.as_deref(), Some("session-old"));
+        state.select_bot_tab();
+
+        // Reset rotates the hidden session: the old session tab is retired and
+        // the picker follows the new session only after its first started turn.
+        state.open_bot_confirm_reset();
+        state.confirm_bot_reset();
+        state.on_rpc_result(
+            BOT_CONTEXT_RESET_METHOD,
+            json!({"conversation": {
+                "id": "conv-1", "channelId": "chan-1", "generation": 1,
+                "sessionAgentId": "session-new"
+            }}),
+        );
+        assert!(!state.open_subagent_tabs.contains("session-old"));
+        assert!(!state.bot_session_snapshots.contains_key("session-old"));
+        assert!(state.bot_session_agents.contains("session-new"));
+        assert_eq!(state.subagent_parent_id().as_deref(), Some("session-new"));
+        state.open_subagents_picker();
+        assert!(!matches!(state.modal, Some(Modal::Picker(_))));
+        assert_eq!(state.status_message, "No subagents for current agent");
+
+        state.on_rpc_result(
+            BOT_HISTORY_GET_METHOD,
+            json!({"turns": [{
+                "id": "turn-2", "conversationId": "conv-1", "sequence": 1,
+                "generation": 1, "status": "idle", "createdAt": "2026-12-20T11:00:00Z"
+            }]}),
+        );
+        state.open_subagents_picker();
+        match &state.modal {
+            Some(Modal::Picker(picker)) => {
+                assert_eq!(picker.title, "Subagents (1)");
+                assert_eq!(picker.options[0].id, "session-new");
+            }
+            other => panic!("expected new session subagent picker, got {other:?}"),
+        }
     }
 
     #[test]

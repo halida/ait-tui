@@ -433,6 +433,35 @@ enum ControlSlot {
     Subagents,
 }
 
+/// Shared label/color for the Subagents control shown on both the Agent
+/// Composer footer and the Bot Tab message input footer.
+pub fn subagent_control_label(subagents: &[&AgentSnapshot]) -> Option<(String, Color)> {
+    if subagents.is_empty() {
+        return None;
+    }
+    let total = subagents.len();
+    let running = subagents
+        .iter()
+        .filter(|agent| matches!(agent.status.as_str(), "running" | "initializing"))
+        .count();
+    let pending = subagents
+        .iter()
+        .any(|agent| agent.has_pending_permission() || agent.status == "needs_input");
+    let label = if running > 0 {
+        format!(" Subagents: {total} ({running} running) ▾ ")
+    } else {
+        format!(" Subagents: {total} ▾ ")
+    };
+    let color = if pending {
+        Color::Yellow
+    } else if running > 0 {
+        Color::Green
+    } else {
+        Color::Cyan
+    };
+    Some((label, color))
+}
+
 fn composer_toolbar_line(
     agent: Option<&AgentSnapshot>,
     subagents: &[&AgentSnapshot],
@@ -488,27 +517,7 @@ fn composer_toolbar_line(
         ));
     }
 
-    if !subagents.is_empty() {
-        let total = subagents.len();
-        let running = subagents
-            .iter()
-            .filter(|agent| matches!(agent.status.as_str(), "running" | "initializing"))
-            .count();
-        let pending = subagents
-            .iter()
-            .any(|agent| agent.has_pending_permission() || agent.status == "needs_input");
-        let label = if running > 0 {
-            format!(" Subagents: {total} ({running} running) ▾ ")
-        } else {
-            format!(" Subagents: {total} ▾ ")
-        };
-        let color = if pending {
-            Color::Yellow
-        } else if running > 0 {
-            Color::Green
-        } else {
-            Color::Cyan
-        };
+    if let Some((label, color)) = subagent_control_label(subagents) {
         parts.push((
             ControlSlot::Subagents,
             label,

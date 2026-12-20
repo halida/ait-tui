@@ -6,8 +6,8 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 use unicode_width::UnicodeWidthChar;
 
 use crate::bot::{BotPermissions, BotTurn};
-use crate::state::{AppState, BotEditorField, BotPane, Modal, ModalLayout};
-use crate::ui::composer::display_width;
+use crate::state::{AppState, BotEditorField, BotPane, ClickKind, Modal, ModalLayout};
+use crate::ui::composer::{display_width, subagent_control_label};
 use crate::ui::sidebar::fit_text;
 
 fn wrap_text(text: &str, width: usize) -> Vec<String> {
@@ -63,8 +63,8 @@ fn hints_for(view: BotPane, typing: bool, pending: bool) -> Vec<&'static str> {
             "Esc 退出输入  / 其他编辑键移动光标",
         ],
         BotPane::Chat => vec![
-            "i 输入  j/k 滚动  g/G 顶部/底部  x 取消回合  Space 暂停/恢复",
-            "R 重置  s 设置  c 对话  r 刷新  h/l 切 Tab  Ctrl+W 关闭",
+            "i 输入  j/k 滚动  x 取消  Space 暂停  c 子Agent  Ctrl+W 关闭",
+            "R 重置  s 设置  r 刷新  h/l 切 Tab  Esc 不退 Tab",
         ],
         BotPane::Settings if pending => vec!["正在提交，请稍候…"],
         BotPane::Settings => vec![
@@ -546,9 +546,11 @@ fn render_chat_input(
     frame: &mut Frame,
     area: Rect,
     modal: &crate::state::BotModal,
-) {
+    subagents: &[&crate::client::protocol::AgentSnapshot],
+    subagents_hovered: bool,
+) -> Option<Rect> {
     if area.width < 4 || area.height < 2 {
-        return;
+        return None;
     }
     let active = modal.typing;
     let border_style = if active {
@@ -564,7 +566,25 @@ fn render_chat_input(
         ),
         None => " Message ".to_owned(),
     };
-    let block = Block::bordered()
+    let mut subagent_title = None;
+    let mut subagent_rect = None;
+    if let Some((label, color)) = subagent_control_label(subagents) {
+        let max_width = area.width.saturating_sub(2) as usize;
+        let label = fit_text(&label, max_width);
+        let mut style = Style::default().fg(color);
+        if subagents_hovered {
+            style = style.add_modifier(Modifier::UNDERLINED);
+        }
+        let label_width = display_width(&label) as u16;
+        subagent_rect = Some(Rect::new(
+            area.x + 1,
+            area.y + area.height - 1,
+            label_width.min(area.width.saturating_sub(2)),
+            1,
+        ));
+        subagent_title = Some(Line::from(Span::styled(label, style)));
+    }
+    let mut block = Block::bordered()
         .title(Span::styled(
             fit_text(&title, area.width.saturating_sub(2) as usize),
             if active {
@@ -576,10 +596,13 @@ fn render_chat_input(
             },
         ))
         .border_style(border_style);
+    if let Some(line) = subagent_title {
+        block = block.title_bottom(line);
+    }
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height == 0 {
-        return;
+        return subagent_rect;
     }
     let text = modal.input.text();
     let line = if text.is_empty() {
@@ -606,6 +629,7 @@ fn render_chat_input(
         ))
     };
     frame.render_widget(Paragraph::new(line), inner);
+    subagent_rect
 }
 
 pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalLayout {
@@ -623,6 +647,12 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
         .is_some_and(|editor| editor.editing);
     let typing = modal.typing;
     let pending = modal.pending;
+    let subagents: Vec<crate::client::protocol::AgentSnapshot> = state
+        .current_subagents()
+        .into_iter()
+        .cloned()
+        .collect();
+    let subagents_hovered = state.is_hovered(&ClickKind::ComposerSubagents);
     let title = bot_title(view, editing, &modal.workspace_title);
     let hints = hints_for(view, typing, pending);
     frame.render_widget(Clear, area);
@@ -792,8 +822,21 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
             let has_bot = state
                 .active_bot()
                 .is_some_and(|modal| modal.bot.is_some());
-            if has_bot && let Some(modal) = state.active_bot() {
-                render_chat_input(frame, input_area, modal);
+            if has_bot {
+                let subagent_refs: Vec<&crate::client::protocol::AgentSnapshot> =
+                    subagents.iter().collect();
+                let subagent_rect = state.active_bot().and_then(|modal| {
+                    render_chat_input(
+                        frame,
+                        input_area,
+                        modal,
+                        &subagent_refs,
+                        subagents_hovered,
+                    )
+                });
+                if let Some(rect) = subagent_rect {
+                    state.layout.composer_subagents = Some(rect);
+                }
             }
         }
     }

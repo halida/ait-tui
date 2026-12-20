@@ -22,6 +22,7 @@ use crate::ui::composer::display_width;
 use crate::ui::sidebar::{fit_text, status_symbol};
 
 pub fn draw(frame: &mut Frame, state: &mut AppState) {
+    state.sync_bot_session_snapshots();
     state.layout = UiLayout::default();
     let area = frame.area();
     if area.width < 20 || area.height < 8 {
@@ -610,7 +611,8 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
         .enumerate()
         .map(|(idx, agent)| {
             let (sym, color) = status_symbol(agent);
-            let prefix = if agent.parent_agent_id.is_some() {
+            let prefix = if agent.parent_agent_id.is_some() || state.is_bot_session_tab(&agent.id)
+            {
                 "↳ "
             } else {
                 ""
@@ -2763,6 +2765,172 @@ mod tests {
         )));
         assert!(!state.open_subagent_tabs.contains("agent-child"));
         assert_eq!(state.selected_agent.as_deref(), Some("agent-1"));
+    }
+
+    #[test]
+    fn bot_tab_subagents_control_renders_hover_and_click_opens_shared_picker() {
+        use crate::bot::{BotConversation, BotExecution, BotStateKind, BotTurn, BotView};
+        use crate::state::{BotModal, BotPane};
+        use crossterm::event::{
+            KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        };
+
+        fn moved(column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind: MouseEventKind::Moved,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }
+        }
+        fn left_click(column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }
+        }
+
+        let mut state = sample_state();
+        state.bot_session_agents.insert("bot-session".to_owned());
+        state.bot_tabs.insert(
+            "wks_1".to_owned(),
+            BotModal {
+                host_id: "local".to_owned(),
+                workspace_id: "wks_1".to_owned(),
+                workspace_title: "ait".to_owned(),
+                supported: true,
+                loaded: true,
+                view: BotPane::Chat,
+                follow: true,
+                bot: Some(BotView {
+                    workspace_id: "wks_1".to_owned(),
+                    execution: BotExecution {
+                        provider: "codex".to_owned(),
+                        model: Some("gpt-5".to_owned()),
+                        ..Default::default()
+                    },
+                    builtin_channel_id: "chan-1".to_owned(),
+                    state: BotStateKind::Active,
+                    ..Default::default()
+                }),
+                conversation: Some(BotConversation {
+                    id: "conv-1".to_owned(),
+                    channel_id: "chan-1".to_owned(),
+                    session_agent_id: Some("bot-session".to_owned()),
+                    ..Default::default()
+                }),
+                turns: vec![BotTurn {
+                    id: "turn-1".to_owned(),
+                    conversation_id: "conv-1".to_owned(),
+                    sequence: 1,
+                    generation: 0,
+                    status: "running".to_owned(),
+                    created_at: "2026-12-20T10:00:00Z".to_owned(),
+                    ..Default::default()
+                }],
+                history_loaded: true,
+                ..Default::default()
+            },
+        );
+        state.active_bot_workspace = Some("wks_1".to_owned());
+
+        render(&mut state, 120, 36);
+        let rect = state
+            .layout
+            .composer_subagents
+            .expect("bot subagents control rect");
+        let buffer = {
+            let backend = TestBackend::new(120, 36);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+            terminal.backend().buffer().clone()
+        };
+        let mut row_text = String::new();
+        for x in rect.x..rect.x + rect.width {
+            row_text.push_str(buffer[(x, rect.y)].symbol());
+        }
+        assert!(
+            row_text.contains("Subagents: 1 (1 running) ▾"),
+            "unexpected bot subagents control text: {row_text:?}"
+        );
+
+        input::handle_mouse(&mut state, moved(rect.x + 1, rect.y));
+        assert_eq!(state.hover_target, Some(ClickKind::ComposerSubagents));
+        let buffer = {
+            let backend = TestBackend::new(120, 36);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+            terminal.backend().buffer().clone()
+        };
+        let underlined: String = (rect.x..rect.x + rect.width)
+            .filter(|x| buffer[(*x, rect.y)].modifier.contains(Modifier::UNDERLINED))
+            .map(|x| buffer[(x, rect.y)].symbol())
+            .collect();
+        assert!(underlined.contains("Subagents"), "{underlined:?}");
+
+        // Clicking opens the shared subagent picker scoped to the Bot session.
+        let actions = input::handle_mouse(&mut state, left_click(rect.x + 1, rect.y));
+        assert!(actions.is_empty());
+        match &state.modal {
+            Some(Modal::Picker(picker)) => {
+                assert!(matches!(
+                    &picker.kind,
+                    crate::state::PickerKind::Subagent { parent_agent_id }
+                        if parent_agent_id == "bot-session"
+                ));
+                assert_eq!(picker.options[0].id, "bot-session");
+                assert!(picker.options[0].label.contains("Bot session"));
+            }
+            other => panic!("expected bot subagent picker, got {other:?}"),
+        }
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            crate::state::Action::SubscribeTimeline { agent_id } if agent_id == "bot-session"
+        )));
+        assert_eq!(state.selected_agent.as_deref(), Some("bot-session"));
+        assert!(!state.is_bot_tab_active());
+        assert!(state.open_subagent_tabs.contains("bot-session"));
+
+        // The opened hidden session renders as a subagent tab (↳ prefix) and
+        // closing it is layout-only, returning to the Bot Tab.
+        render(&mut state, 120, 36);
+        let buffer = {
+            let backend = TestBackend::new(120, 36);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+            terminal.backend().buffer().clone()
+        };
+        let mut frame_text = String::new();
+        for y in 0..36 {
+            for x in 0..120 {
+                frame_text.push_str(buffer[(x, y)].symbol());
+            }
+            frame_text.push('\n');
+        }
+        assert!(frame_text.contains("↳ Bot session"), "{frame_text}");
+        let (close_rect, _) = state
+            .layout
+            .tab_close_buttons
+            .iter()
+            .find(|(_, id)| id == "bot-session")
+            .cloned()
+            .expect("hidden session close button");
+        let actions = input::handle_mouse(
+            &mut state,
+            left_click(close_rect.x, close_rect.y),
+        );
+        assert!(!actions.iter().any(|action| matches!(
+            action,
+            crate::state::Action::ArchiveAgent { .. }
+        )));
+        assert!(!state.open_subagent_tabs.contains("bot-session"));
+        assert!(state.is_bot_tab_active());
     }
 
     #[test]
