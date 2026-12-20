@@ -60,7 +60,7 @@ ait-tui --probe
 - **Agent 快速确认**：Agent 返回内容等待确认时，Normal 下直接按 `y` 发送 `yes, continue`、按 `d` 发送 `no, deny`，无需进入输入模式。
 - **Composer**：多行输入与发送；底边框显示当前 `provider · model`、`Thinking`、`Mode`，可点击或用快捷键打开选择器切换。
 - **新建 Agent**（`n`）：选择 provider / model 并填写初始 Prompt，默认沿用上次选择；支持在 Search 焦点按模型名跨全部 provider 全局搜索并自动切换 provider/model。
-- **Workspace Bot**：复刻 ait 的工作区 Bot，以工作区 Tab 展示（保留侧边栏与 Tab 栏）：首次打开选择 provider / model 创建 Bot，Chat 视图查看并续写对话（发送 / 取消回合 / 重置对话），支持暂停 / 恢复 / 移除、模型修改、记忆编辑、权限摘要与外部 Channel 列表查看，并复用普通 Agent Tab 的子 Agent 控件/列表查看 Bot 会话的子 Agent；运行中自动轮询更新。按 `b` 打开当前 Workspace 的 Bot Tab；按 `B` 或点击侧栏顶部 `Bot` 菜单打开全局 Bot 列表，汇总本机与在线主机所有 Workspace 的 Bot，选中后直接进入对应 Workspace 的 Bot 视图。
+- **Workspace Bot**：复刻 ait 的工作区 Bot，与普通 Agent Tab 共用同一套 Tab、Composer、子 Agent 与快捷键实现（Bot 只保留对话/设置数据适配层）：首次打开选择 provider / model 创建 Bot，Chat 视图查看并续写对话（统一 Composer 发送 / 草稿隔离 / `y`、`d` 快速回复 / 取消回合 / 重置对话），支持暂停 / 恢复 / 移除、模型修改、记忆编辑、权限摘要与外部 Channel 列表查看，并复用普通 Agent Tab 的 Composer 底栏、Model 控件与子 Agent 控件/列表查看 Bot 会话的子 Agent；运行中自动轮询更新。按 `b` 打开当前 Workspace 的 Bot Tab；按 `B` 或点击侧栏顶部 `Bot` 菜单打开全局 Bot 列表，汇总本机与在线主机所有 Workspace 的 Bot，选中后直接进入对应 Workspace 的 Bot 视图。
 - **在线服务登录**（`o`）：浏览器 PKCE 登录或 SSH/远程回调，登录后展示在线主机列表；支持退出登录与自动重连（远程会话中继尚未接入）。
 - **计划 Schedules**（`S`）：跨主机查看计划列表与运行记录，支持暂停/恢复、立即运行、二次确认删除，以及新建/编辑表单（单次/固定间隔/Cron、新 Agent 或已有 Agent 目标）。
 - **鼠标操作与 `?` 帮助面板**：点击侧边栏/Tab/Timeline/Composer/按钮，滚轮滚动；帮助面板按界面区域分组并附带状态与 Tab 颜色图例。
@@ -177,7 +177,7 @@ ait-tui --probe
 - **Agent 快速确认**：Agent 返回内容等待确认时，Normal 下直接按 `y` 发送 `yes, continue`、按 `d` 发送 `no, deny`，无需进入输入模式。
 - **Composer**：多行输入与发送；底边框显示当前 `provider · model`、`Thinking`、`Mode`，可点击或用快捷键打开选择器切换。
 - **新建 Agent**（`n`）：选择 provider / model 并填写初始 Prompt，默认沿用上次选择；支持在 Search 焦点按模型名跨全部 provider 全局搜索并自动切换 provider/model。
-- **Workspace Bot**：复刻 ait 的工作区 Bot，以工作区 Tab 展示（保留侧边栏与 Tab 栏）：首次打开选择 provider / model 创建 Bot，Chat 视图查看并续写对话（发送 / 取消回合 / 重置对话），支持暂停 / 恢复 / 移除、模型修改、记忆编辑、权限摘要与外部 Channel 列表查看，并复用普通 Agent Tab 的子 Agent 控件/列表查看 Bot 会话的子 Agent；运行中自动轮询更新。按 `b` 打开当前 Workspace 的 Bot Tab；按 `B` 或点击侧栏顶部 `Bot` 菜单打开全局 Bot 列表，汇总本机与在线主机所有 Workspace 的 Bot，选中后直接进入对应 Workspace 的 Bot 视图。
+- **Workspace Bot**：复刻 ait 的工作区 Bot，与普通 Agent Tab 共用同一套 Tab、Composer、子 Agent 与快捷键实现（Bot 只保留对话/设置数据适配层）：首次打开选择 provider / model 创建 Bot，Chat 视图查看并续写对话（统一 Composer 发送 / 草稿隔离 / `y`、`d` 快速回复 / 取消回合 / 重置对话），支持暂停 / 恢复 / 移除、模型修改、记忆编辑、权限摘要与外部 Channel 列表查看，并复用普通 Agent Tab 的 Composer 底栏、Model 控件与子 Agent 控件/列表查看 Bot 会话的子 Agent；运行中自动轮询更新。按 `b` 打开当前 Workspace 的 Bot Tab；按 `B` 或点击侧栏顶部 `Bot` 菜单打开全局 Bot 列表，汇总本机与在线主机所有 Workspace 的 Bot，选中后直接进入对应 Workspace 的 Bot 视图。
 - **在线服务登录**（`o`）：浏览器 PKCE 登录或 SSH/远程回调，登录后展示在线主机列表；支持退出登录与自动重连（远程会话中继尚未接入）。
 - **计划 Schedules**（`S`）：跨主机查看计划列表与运行记录，支持暂停/恢复、立即运行、二次确认删除，以及新建/编辑表单（单次/固定间隔/Cron、新 Agent 或已有 Agent 目标）。
 - **鼠标操作与 `?` 帮助面板**：点击侧边栏/Tab/Timeline/Composer/按钮，滚轮滚动；帮助面板按界面区域分组并附带状态与 Tab 颜色图例。
@@ -236,16 +236,8 @@ ait-tui --url ws://127.0.0.1:7316/v1/ws --token "$AIT_SERVER_TOKEN"
 | `N` | 新建 Workspace（Directory / Worktree） |
 | `A` | 归档当前 Workspace（确认弹窗） |
 | `m` / `t` / `M` | 选择当前 Agent 的 Model / Thinking / Mode（也可点击 Composer 底边框） |
-<<<<<<< HEAD
-| `y` / `d` / `p` | 有待审批时允许 / 拒绝 / 下一个审批；Agent 等待确认时 `y` / `d` 快速回复 `yes, continue` / `no, deny` |
-| `b` / `B` | 打开当前 Workspace 的 Bot 右栏 / 全局 Bot 列表 |
-||||||| parent of 973c936 (feat(tui): show subagents in bot tab)
-| `y` / `d` / `p` | 允许 / 拒绝当前审批 / 跳到下一个待审批 Agent |
-| `b` / `B` | 打开当前 Workspace 的 Bot 右栏 / 全局 Bot 列表 |
-=======
-| `y` / `d` / `p` | 允许 / 拒绝当前审批 / 跳到下一个待审批 Agent |
+| `y` / `d` / `p` | 有待审批时允许 / 拒绝 / 下一个审批；Agent 等待确认时 `y` / `d` 快速回复 `yes, continue` / `no, deny`（Bot Tab 同样适用） |
 | `b` / `B` | 打开当前 Workspace 的 Bot Tab / 全局 Bot 列表 |
->>>>>>> 973c936 (feat(tui): show subagents in bot tab)
 | `o` | 打开在线服务登录与在线主机列表 |
 | `u` | 查看用量额度与 Token 历史（`r` 刷新、`t` 切换已用/剩余、`1/2/3` 切换周期） |
 | `S` | 打开计划列表（`r` 刷新、`Tab` 主机过滤、`n` 新建、`e` 编辑、`Space` 暂停/恢复、`R` 立即运行、`d` 删除） |

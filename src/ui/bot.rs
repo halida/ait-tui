@@ -6,8 +6,8 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 use unicode_width::UnicodeWidthChar;
 
 use crate::bot::{BotPermissions, BotTurn};
-use crate::state::{AppState, BotEditorField, BotPane, ClickKind, Modal, ModalLayout};
-use crate::ui::composer::{cursor_line_spans, display_width, subagent_control_label};
+use crate::state::{AppState, BotEditorField, BotPane, Modal, ModalLayout};
+use crate::ui::composer::{cursor_line_spans, display_width};
 use crate::ui::sidebar::fit_text;
 
 fn wrap_text(text: &str, width: usize) -> Vec<String> {
@@ -56,16 +56,11 @@ fn bot_title(view: BotPane, editing: bool, workspace: &str) -> String {
     }
 }
 
-fn hints_for(view: BotPane, typing: bool, pending: bool) -> Vec<&'static str> {
+fn hints_for(view: BotPane, pending: bool) -> Vec<&'static str> {
     match view {
-        BotPane::Chat if typing => vec![
-            "Enter 发送  Shift+Enter 换行  Ctrl+S 发送",
-            "Esc 退出输入  / 其他编辑键移动光标",
-        ],
-        BotPane::Chat => vec![
-            "i 输入  j/k 滚动  x 取消  Space 暂停  c 子Agent  Ctrl+W 关闭",
-            "R 重置  s 设置  r 刷新  h/l 切 Tab  Esc 不退 Tab",
-        ],
+        // Chat renders through the shared Agent Tab layout (shared composer),
+        // so it has no Bot-only hint block here.
+        BotPane::Chat => Vec::new(),
         BotPane::Settings if pending => vec!["正在提交，请稍候…"],
         BotPane::Settings => vec![
             "e 改模型  m 编辑记忆  Space 暂停/恢复  R 重置对话",
@@ -542,99 +537,6 @@ fn build_editor_lines(modal: &crate::state::BotModal, width: usize) -> Vec<Line<
     lines
 }
 
-fn render_chat_input(
-    frame: &mut Frame,
-    area: Rect,
-    modal: &crate::state::BotModal,
-    subagents: &[&crate::client::protocol::AgentSnapshot],
-    subagents_hovered: bool,
-) -> Option<Rect> {
-    if area.width < 4 || area.height < 2 {
-        return None;
-    }
-    let active = modal.typing;
-    let border_style = if active {
-        Style::default().fg(Color::Cyan)
-    } else {
-        Style::default().fg(Color::DarkGray)
-    };
-    let title = match &modal.bot {
-        Some(bot) => format!(
-            " Message · {} · {} · i 输入 ",
-            bot.state.label(),
-            bot.execution.display()
-        ),
-        None => " Message ".to_owned(),
-    };
-    let mut subagent_title = None;
-    let mut subagent_rect = None;
-    if let Some((label, color)) = subagent_control_label(subagents) {
-        let max_width = area.width.saturating_sub(2) as usize;
-        let label = fit_text(&label, max_width);
-        let mut style = Style::default().fg(color);
-        if subagents_hovered {
-            style = style.add_modifier(Modifier::UNDERLINED);
-        }
-        let label_width = display_width(&label) as u16;
-        subagent_rect = Some(Rect::new(
-            area.x + 1,
-            area.y + area.height - 1,
-            label_width.min(area.width.saturating_sub(2)),
-            1,
-        ));
-        subagent_title = Some(Line::from(Span::styled(label, style)));
-    }
-    let mut block = Block::bordered()
-        .title(Span::styled(
-            fit_text(&title, area.width.saturating_sub(2) as usize),
-            if active {
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(Color::Gray)
-            },
-        ))
-        .border_style(border_style);
-    if let Some(line) = subagent_title {
-        block = block.title_bottom(line);
-    }
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    if inner.width == 0 || inner.height == 0 {
-        return subagent_rect;
-    }
-    let text = modal.input.text();
-    let line = if text.is_empty() && !active {
-        Line::from(Span::styled(
-            "› 按 i 输入消息…",
-            Style::default().fg(Color::DarkGray),
-        ))
-    } else if active {
-        let style = Style::default().fg(Color::White);
-        let display = text.replace('\n', " ");
-        let prefix = "› ";
-        let budget = (inner.width as usize)
-            .saturating_sub(display_width(prefix))
-            .max(1);
-        let mut spans = vec![Span::styled(prefix, style)];
-        spans.extend(cursor_line_spans(
-            &display,
-            modal.input.cursor(),
-            budget,
-            style,
-        ));
-        Line::from(spans)
-    } else {
-        Line::from(Span::styled(
-            format!("› {}", text.replace('\n', " ")),
-            Style::default().fg(Color::Gray),
-        ))
-    };
-    frame.render_widget(Paragraph::new(line), inner);
-    subagent_rect
-}
-
 /// Wrap the Bot memory draft and place the block cursor at the real byte
 /// offset, wrapping across visual rows while keeping the cursor visible.
 fn memory_draft_lines(composer: &crate::ui::composer::Composer, width: usize) -> Vec<Line<'static>> {
@@ -689,6 +591,45 @@ fn memory_draft_lines(composer: &crate::ui::composer::Composer, width: usize) ->
     lines
 }
 
+pub fn render_bot_chat(frame: &mut Frame, area: Rect, state: &mut AppState) {
+    let Some(modal) = state.active_bot() else {
+        return;
+    };
+    let title = bot_title(BotPane::Chat, false, &modal.workspace_title);
+    frame.render_widget(Clear, area);
+    let block = Block::bordered()
+        .title(Span::styled(
+            title,
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .border_style(Style::default().fg(Color::Cyan));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let width = inner.width as usize;
+    let lines = state
+        .active_bot()
+        .map(|modal| build_chat_lines(modal, width))
+        .unwrap_or_default();
+    let height = inner.height as usize;
+    let max_scroll = lines.len().saturating_sub(height);
+    let Some(modal) = state.active_bot_mut() else {
+        return;
+    };
+    let scroll = if modal.follow {
+        max_scroll
+    } else {
+        modal.scroll.min(max_scroll)
+    };
+    modal.scroll = scroll;
+    let visible: Vec<Line<'static>> = lines.into_iter().skip(scroll).take(height).collect();
+    frame.render_widget(Paragraph::new(visible), inner);
+}
+
 pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalLayout {
     let layout = ModalLayout {
         rect: area,
@@ -698,20 +639,14 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
         return layout;
     };
     let view = modal.view;
-    let editing = modal
-        .editor
-        .as_ref()
-        .is_some_and(|editor| editor.editing);
-    let typing = modal.typing;
+    if view == BotPane::Chat {
+        render_bot_chat(frame, area, state);
+        return layout;
+    }
+    let editing = modal.editor.as_ref().is_some_and(|editor| editor.editing);
     let pending = modal.pending;
-    let subagents: Vec<crate::client::protocol::AgentSnapshot> = state
-        .current_subagents()
-        .into_iter()
-        .cloned()
-        .collect();
-    let subagents_hovered = state.is_hovered(&ClickKind::ComposerSubagents);
     let title = bot_title(view, editing, &modal.workspace_title);
-    let hints = hints_for(view, typing, pending);
+    let hints = hints_for(view, pending);
     frame.render_widget(Clear, area);
     let border_color = if view == BotPane::ConfirmRemove {
         Color::Red
@@ -838,58 +773,7 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
             frame.render_widget(Paragraph::new(visible), content_area);
         }
         BotPane::Chat => {
-            let input_height = 3u16.min(content_area.height);
-            let chat_height = content_area.height.saturating_sub(input_height);
-            let chat_area = Rect {
-                height: chat_height,
-                ..content_area
-            };
-            let input_area = Rect {
-                y: content_area.y + chat_height,
-                height: input_height,
-                ..content_area
-            };
-            let lines = state
-                .active_bot()
-                .map(|modal| build_chat_lines(modal, width))
-                .unwrap_or_default();
-            let total = lines.len();
-            let height = chat_area.height as usize;
-            let max_scroll = total.saturating_sub(height);
-            let (scroll, visible) = match state.active_bot_mut() {
-                Some(modal) => {
-                    let scroll = if modal.follow {
-                        max_scroll
-                    } else {
-                        modal.scroll.min(max_scroll)
-                    };
-                    modal.scroll = scroll;
-                    let visible = lines.into_iter().skip(scroll).take(height).collect::<Vec<_>>();
-                    (scroll, visible)
-                }
-                None => (0, Vec::new()),
-            };
-            let _ = scroll;
-            frame.render_widget(Paragraph::new(visible), chat_area);
-            let has_bot = state
-                .active_bot()
-                .is_some_and(|modal| modal.bot.is_some());
-            if has_bot {
-                let subagent_refs: Vec<&crate::client::protocol::AgentSnapshot> =
-                    subagents.iter().collect();
-                let subagent_rect = state.active_bot().and_then(|modal| {
-                    render_chat_input(
-                        frame,
-                        input_area,
-                        modal,
-                        &subagent_refs,
-                        subagents_hovered,
-                    )
-                });
-                if let Some(rect) = subagent_rect {
-                    state.layout.composer_subagents = Some(rect);
-                }
-            }
+            render_bot_chat(frame, content_area, state);
         }
     }
 

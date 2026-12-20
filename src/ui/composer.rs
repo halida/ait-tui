@@ -433,8 +433,8 @@ enum ControlSlot {
     Subagents,
 }
 
-/// Shared label/color for the Subagents control shown on both the Agent
-/// Composer footer and the Bot Tab message input footer.
+/// Shared label/color for the Subagents control on the unified Agent/Bot
+/// Composer footer.
 pub fn subagent_control_label(subagents: &[&AgentSnapshot]) -> Option<(String, Color)> {
     if subagents.is_empty() {
         return None;

@@ -99,6 +99,8 @@
 
 | 2026-12-20 | 缺陷 | 「ait-tui 的 composer 输入框在左右移动光标时，光标位置没有更新。」 | 已实现，工作区未提交（分支 `fix/composer-cursor`，worktree `.worktree/composer-cursor`）；根因：Bot Chat/记忆编辑、Rename、New Workspace、New Agent Prompt、Online 输入等 Composer 输入在渲染时忽略 `Composer::cursor()`（把光标固定画在文本末尾或不画），状态已移动但显示不更新；新增共享 `cursor_line_spans` 按真实 cursor 渲染并支持长行横向滚动/宽字符，各输入渲染改用它，补充主 Composer/Bot/弹窗光标移动测试 |
 
+| 2026-12-20 | 重构/统一 | 「Bot 的 Tab 功能应该和普通 Agent Tab 一样，合并起来，不要重复开发」：梳理 Bot Tab 与普通 Agent Tab 的渲染/状态/交互重复实现（Tab 列表与切换、sub agent 控件/列表、快捷键、composer/草稿/快速回复/审批条等），统一到同一套组件、数据结构与路径，只保留必要的 Bot 数据适配层 | 已实现，工作区未提交（分支 `refactor/unify-bot-agent-tab`，worktree `.worktree/unify-bot-agent-tab`）；`AppState` 以 `synthetic_agents` 单一适配层把每个打开的 Bot 合成为 `bot-tab:<workspace>` 的 AgentSnapshot（`selected_agent` 即当前 Tab），隐藏 Bot 会话合成为其子 Agent 快照，移除 `active_bot_workspace` / `bot_session_agents` / `bot_session_snapshots` 及 Bot 专属 Tab 类型、点击目标、Tab 合并与 `move_agent_tab`/`select_agent_tab_index`/`close_agent_tab` 特殊分支；`tab_agents_in_workspace`、`subagents_of`、`open_subagents_picker`、`current_subagents`、`close_agent_tab` 全部走普通 Agent 路径；Bot Chat 渲染改为共享右侧布局（内容区 + 共享权限条 + 共享 Composer，含 Model/Subagents 控件与 y/d 快速回复），草稿统一存 `state.composer`/`agent_drafts`，移除 `BotModal.input`/`typing` 与 `handle_bot_chat_key`/`render_chat_input` 等重复实现；Bot 只保留对话/设置 RPC 与 Settings/Setup/MemoryEdit/Confirm 子视图适配；帮助文档、`doc/keybindings.md`、README 与回归测试同步更新；`cargo test` 163 passed、`cargo clippy --all-targets -- -D warnings` 通过 |
+
 ## 维护约定
 
 - 新增或变更需求时，先在表末追加一行（或更新原行状态），保留用户原话/核心意图与对应提交/文件。

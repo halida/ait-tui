@@ -15,14 +15,14 @@ use ratatui::widgets::{Block, Paragraph};
 
 use crate::online::Phase as OnlinePhase;
 use crate::state::{
-    AppState, ClickKind, ClickTarget, ConnectionStatus, Focus, InputMode, Modal, ModalLayout,
-    UiLayout,
+    AppState, BotPane, ClickKind, ClickTarget, ConnectionStatus, Focus, InputMode, Modal,
+    ModalLayout, UiLayout,
 };
 use crate::ui::composer::display_width;
 use crate::ui::sidebar::{fit_text, status_symbol};
 
 pub fn draw(frame: &mut Frame, state: &mut AppState) {
-    state.sync_bot_session_snapshots();
+    state.sync_synthetic_agents();
     state.layout = UiLayout::default();
     let area = frame.area();
     if area.width < 20 || area.height < 8 {
@@ -69,7 +69,10 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
     state.layout.tab_bar = Some(tab_bar_area);
     render_agent_tabs(frame, tab_bar_area, state);
 
-    if state.is_bot_tab_active() {
+    let bot_subview = state
+        .active_bot()
+        .is_some_and(|modal| modal.view != BotPane::Chat);
+    if bot_subview {
         let _ = bot::render_bot(frame, below_tabs_area, state);
     } else {
         let current_has_permission = state.current_permission().is_some();
@@ -89,9 +92,13 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         .areas(below_tabs_area);
 
         state.layout.timeline = Some(timeline_area);
-        let timeline_rows = render_timeline_area(frame, timeline_area, state);
-        state.layout.timeline_rows = timeline_rows.items;
-        state.layout.timeline_collapsed_rows = timeline_rows.collapsed;
+        if state.is_bot_tab_active() {
+            bot::render_bot_chat(frame, timeline_area, state);
+        } else {
+            let timeline_rows = render_timeline_area(frame, timeline_area, state);
+            state.layout.timeline_rows = timeline_rows.items;
+            state.layout.timeline_collapsed_rows = timeline_rows.collapsed;
+        }
         if permission_height > 0 {
             state.layout.permission_bar = Some(permission_area);
             render_permission(frame, permission_area, state);
@@ -118,10 +125,7 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
             format!("{composer_title} · 附件: {}", names.join("、"))
         };
         let current_agent = state.current_agent().cloned();
-        let subagents: Vec<&crate::client::protocol::AgentSnapshot> = current_agent
-            .as_ref()
-            .map(|agent| state.subagents_of(&agent.id))
-            .unwrap_or_default();
+        let subagents = state.current_subagents();
         let controls_layout = composer::render_composer(
             frame,
             composer_area,
@@ -268,8 +272,6 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
     for (rect, agent_id) in &layout.tab_items {
         push(ClickKind::TabSelect(agent_id.clone()), Some(*rect));
     }
-    push(ClickKind::TabCloseBot, layout.tab_bot_close);
-    push(ClickKind::TabSelectBot, layout.tab_bot_item);
     if let Some(sidebar) = layout.sidebar {
         push(ClickKind::SidebarHeader, layout.sidebar_header);
         for (y, group_key) in &layout.sidebar_group_rows {
@@ -404,14 +406,8 @@ fn header_left_spans(
     let max_x = max_x as usize;
 
     let status_width = display_width(status_formatted);
-    let header_status = (x < max_x).then(|| {
-        Rect::new(
-            x as u16,
-            y,
-            status_width.min(max_x - x) as u16,
-            1,
-        )
-    });
+    let header_status =
+        (x < max_x).then(|| Rect::new(x as u16, y, status_width.min(max_x - x) as u16, 1));
     let mut status_style = Style::default()
         .fg(status_color)
         .add_modifier(Modifier::BOLD);
@@ -532,28 +528,11 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 .then(|| "Other Agents".to_owned())
         })
         .unwrap_or_else(|| "(no workspace)".to_owned());
-    let agents: Vec<_> = state
-        .current_workspace_tabs()
-        .into_iter()
-        .cloned()
-        .collect();
-    let bot_workspace = state
-        .selected_workspace
-        .as_deref()
-        .filter(|ws_id| state.has_bot_tab(ws_id))
-        .map(str::to_owned);
-    let bot_tab_open = bot_workspace.is_some();
-    let header_title = if bot_tab_open {
-        format!(
-            " {ws_title} · {} Agent(s) + Bot [h/l · 1-9 · Alt+h/l] ",
-            agents.len()
-        )
-    } else {
-        format!(
-            " {ws_title} · {} Agent(s) [h/l · 1-9 · Alt+h/l] ",
-            agents.len()
-        )
-    };
+    let agents: Vec<_> = state.current_workspace_tabs();
+    let header_title = format!(
+        " {ws_title} · {} Tab(s) [h/l · 1-9 · Alt+h/l] ",
+        agents.len()
+    );
     let block = Block::bordered()
         .title(Span::styled(
             fit_text(&header_title, area.width.saturating_sub(2) as usize),
@@ -572,69 +551,27 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
     let new_btn_w = display_width(new_btn_label);
     let max_tabs_width = (inner.width as usize).saturating_sub(new_btn_w + 1);
 
-    enum TabKind {
-        Agent(String),
-        Bot,
-    }
-    let bot_selected = state.is_bot_tab_active();
-    let selected_idx = if bot_selected {
-        agents.len()
-    } else {
-        state
-            .selected_agent
-            .as_deref()
-            .and_then(|id| agents.iter().position(|a| a.id == id))
-            .unwrap_or(0)
-    };
-    let bot_color = bot_workspace
+    let selected_idx = state
+        .selected_agent
         .as_deref()
-        .and_then(|ws_id| state.bot_tabs.get(ws_id))
-        .map(|modal| {
-            if modal.error.is_some() {
-                Color::Red
-            } else if let Some(bot) = &modal.bot {
-                if bot.state.is_active() {
-                    Color::Green
-                } else if bot.state.is_paused() {
-                    Color::Yellow
-                } else {
-                    Color::Cyan
-                }
-            } else {
-                Color::Cyan
-            }
-        })
-        .unwrap_or(Color::Cyan);
+        .and_then(|id| agents.iter().position(|a| a.id == id))
+        .unwrap_or(0);
     let max_tab_title = 20usize;
-    let mut tabs: Vec<(TabKind, String, Color, bool)> = agents
+    let tabs: Vec<(String, String, Color, bool)> = agents
         .iter()
         .enumerate()
         .map(|(idx, agent)| {
             let (sym, color) = status_symbol(agent);
-            let prefix = if agent.parent_agent_id.is_some() || state.is_bot_session_tab(&agent.id)
-            {
+            let prefix = if agent.parent_agent_id.is_some() {
                 "↳ "
             } else {
                 ""
             };
             let title = fit_text(&agent.display_title(), max_tab_title);
             let label = format!(" {sym} {prefix}{title} × ");
-            (
-                TabKind::Agent(agent.id.clone()),
-                label,
-                color,
-                idx == selected_idx,
-            )
+            (agent.id.clone(), label, color, idx == selected_idx)
         })
         .collect();
-    if bot_tab_open {
-        tabs.push((
-            TabKind::Bot,
-            " 🤖 Bot × ".to_owned(),
-            bot_color,
-            bot_selected,
-        ));
-    }
 
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut cursor_x = inner.x;
@@ -673,7 +610,7 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
 
         let limit_x =
             inner.x + (max_tabs_width as u16).saturating_sub(if has_right { 2 } else { 0 });
-        for (kind, label, color, active) in &tabs[start..end] {
+        for (agent_id, label, color, active) in &tabs[start..end] {
             let avail = limit_x.saturating_sub(cursor_x) as usize;
             if avail == 0 {
                 break;
@@ -695,36 +632,16 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 }
                 style
             };
-            let (hover_tab, hover_close) = match kind {
-                TabKind::Agent(agent_id) => (
-                    state.is_hovered(&ClickKind::TabSelect(agent_id.clone())),
-                    state.is_hovered(&ClickKind::TabClose(agent_id.clone())),
-                ),
-                TabKind::Bot => (
-                    state.is_hovered(&ClickKind::TabSelectBot),
-                    state.is_hovered(&ClickKind::TabCloseBot),
-                ),
-            };
+            let hover_tab = state.is_hovered(&ClickKind::TabSelect(agent_id.clone()));
+            let hover_close = state.is_hovered(&ClickKind::TabClose(agent_id.clone()));
             let rect = Rect::new(cursor_x, inner.y, w, 1);
-            match kind {
-                TabKind::Agent(agent_id) => {
-                    state.layout.tab_items.push((rect, agent_id.clone()));
-                }
-                TabKind::Bot => {
-                    state.layout.tab_bot_item = Some(rect);
-                }
-            }
+            state.layout.tab_items.push((rect, agent_id.clone()));
             if rendered.ends_with("× ") && w >= 2 {
                 let close_rect = Rect::new(cursor_x + w - 2, inner.y, 2, 1);
-                match kind {
-                    TabKind::Agent(agent_id) => state
-                        .layout
-                        .tab_close_buttons
-                        .push((close_rect, agent_id.clone())),
-                    TabKind::Bot => {
-                        state.layout.tab_bot_close = Some(close_rect);
-                    }
-                }
+                state
+                    .layout
+                    .tab_close_buttons
+                    .push((close_rect, agent_id.clone()));
                 let main = &rendered[..rendered.len() - "× ".len()];
                 let main_style = if hover_tab {
                     hover_style(base_style)
@@ -2793,7 +2710,6 @@ mod tests {
         }
 
         let mut state = sample_state();
-        state.bot_session_agents.insert("bot-session".to_owned());
         state.bot_tabs.insert(
             "wks_1".to_owned(),
             BotModal {
@@ -2834,7 +2750,8 @@ mod tests {
                 ..Default::default()
             },
         );
-        state.active_bot_workspace = Some("wks_1".to_owned());
+        state.select_bot_tab();
+        let bot_tab = crate::state::bot_tab_id("wks_1");
 
         render(&mut state, 120, 36);
         let rect = state
@@ -2878,7 +2795,7 @@ mod tests {
                 assert!(matches!(
                     &picker.kind,
                     crate::state::PickerKind::Subagent { parent_agent_id }
-                        if parent_agent_id == "bot-session"
+                        if *parent_agent_id == bot_tab
                 ));
                 assert_eq!(picker.options[0].id, "bot-session");
                 assert!(picker.options[0].label.contains("Bot session"));
@@ -2921,16 +2838,101 @@ mod tests {
             .find(|(_, id)| id == "bot-session")
             .cloned()
             .expect("hidden session close button");
-        let actions = input::handle_mouse(
-            &mut state,
-            left_click(close_rect.x, close_rect.y),
+        let actions = input::handle_mouse(&mut state, left_click(close_rect.x, close_rect.y));
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, crate::state::Action::ArchiveAgent { .. }))
         );
-        assert!(!actions.iter().any(|action| matches!(
-            action,
-            crate::state::Action::ArchiveAgent { .. }
-        )));
         assert!(!state.open_subagent_tabs.contains("bot-session"));
         assert!(state.is_bot_tab_active());
+    }
+
+    #[test]
+    fn bot_chat_renders_shared_composer_controls_and_quick_reply_hint() {
+        use crate::bot::{BotConversation, BotExecution, BotStateKind, BotView};
+        use crate::state::{BotModal, BotPane};
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+        let mut state = sample_state();
+        state.selected_workspace = Some("wks_1".to_owned());
+        state.bot_tabs.insert(
+            "wks_1".to_owned(),
+            BotModal {
+                host_id: "local".to_owned(),
+                workspace_id: "wks_1".to_owned(),
+                workspace_title: "ait".to_owned(),
+                supported: true,
+                loaded: true,
+                view: BotPane::Chat,
+                follow: true,
+                bot: Some(BotView {
+                    workspace_id: "wks_1".to_owned(),
+                    execution: BotExecution {
+                        provider: "codex".to_owned(),
+                        model: Some("gpt-5".to_owned()),
+                        ..Default::default()
+                    },
+                    builtin_channel_id: "chan-1".to_owned(),
+                    state: BotStateKind::Active,
+                    ..Default::default()
+                }),
+                conversation: Some(BotConversation {
+                    id: "conv-1".to_owned(),
+                    channel_id: "chan-1".to_owned(),
+                    ..Default::default()
+                }),
+                history_loaded: true,
+                ..Default::default()
+            },
+        );
+        state.select_bot_tab();
+        render(&mut state, 120, 36);
+        assert!(state.layout.composer.is_some());
+        let model_rect = state
+            .layout
+            .composer_model
+            .expect("Bot chat uses the shared composer model control");
+        let text = {
+            let backend = TestBackend::new(120, 36);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut out = String::new();
+            for y in 0..36 {
+                for x in 0..120 {
+                    out.push_str(buffer[(x, y)].symbol());
+                }
+                out.push('\n');
+            }
+            out
+        };
+        let flat: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+        assert!(flat.contains("codex·gpt-5"), "{text}");
+        assert!(flat.contains("y同意/继续"), "{text}");
+
+        // Clicking Model uses the Bot adapter to open its model editor through
+        // the same click target as Agent tabs.
+        let actions = input::handle_mouse(
+            &mut state,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: model_rect.x + 1,
+                row: model_rect.y,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            },
+        );
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, crate::state::Action::FetchProviders))
+        );
+        assert!(matches!(
+            state.active_bot(),
+            Some(modal)
+                if modal.view == BotPane::Setup
+                    && modal.editor.as_ref().is_some_and(|editor| editor.editing)
+        ));
     }
 
     #[test]
@@ -3500,11 +3502,6 @@ mod tests {
                 ..Default::default()
             }],
             history_loaded: true,
-            input: {
-                let mut composer = crate::ui::composer::Composer::default();
-                composer.set_text("下一件事");
-                composer
-            },
             channels: vec![BotChannel {
                 id: "chan-2".to_owned(),
                 kind: "telegram".to_owned(),
@@ -3516,7 +3513,9 @@ mod tests {
         };
         state.selected_workspace = Some("wks_1".to_owned());
         state.bot_tabs.insert("wks_1".to_owned(), modal);
-        state.active_bot_workspace = Some("wks_1".to_owned());
+        state.select_bot_tab();
+        state.composer.set_text("下一件事");
+        let bot_tab = crate::state::bot_tab_id("wks_1");
         for (width, height) in [(120, 36), (80, 24)] {
             let text = frame_text(&mut state, width, height);
             let flat = squash_ui(&text);
@@ -3527,8 +3526,14 @@ mod tests {
             // The Bot pane replaces the right side only; the sidebar remains visible.
             assert!(flat.contains("ait"), "sidebar missing:\n{text}");
             let tab_bar = state.layout.tab_bar.expect("tab bar layout");
-            assert!(tab_bar.x > 0 && tab_bar.width < width, "tab bar should stay on the right side");
-            assert!(state.layout.tab_bot_item.is_some(), "Bot tab should be visible in tab bar");
+            assert!(
+                tab_bar.x > 0 && tab_bar.width < width,
+                "tab bar should stay on the right side"
+            );
+            assert!(
+                state.layout.tab_items.iter().any(|(_, id)| id == &bot_tab),
+                "Bot tab should be visible in tab bar"
+            );
         }
 
         // Settings view shows permissions, memory and channels.
@@ -3668,6 +3673,7 @@ mod tests {
         }
 
         let mut state = sample_state();
+        let bot_tab = crate::state::bot_tab_id("wks_1");
         state.server_capabilities = crate::bot::BOT_CORE_CAPABILITIES
             .iter()
             .map(|method| (*method).to_owned())
@@ -3707,15 +3713,37 @@ mod tests {
             modal.history_loaded = true;
         }
         render(&mut state, 120, 36);
-        assert_eq!(state.layout.tab_items.len(), 2, "Agent tabs stay visible");
+        assert_eq!(
+            state.layout.tab_items.len(),
+            3,
+            "Agent tabs and Bot tab share the tab bar"
+        );
         assert!(state.layout.tab_items.iter().any(|(_, id)| id == "agent-1"));
         assert!(state.layout.tab_items.iter().any(|(_, id)| id == "agent-2"));
-        let bot_item = state.layout.tab_bot_item.expect("Bot tab item");
+        let bot_item_rect = |state: &AppState| {
+            state
+                .layout
+                .tab_items
+                .iter()
+                .find(|(_, id)| id == &bot_tab)
+                .map(|(rect, _)| *rect)
+                .expect("Bot tab item")
+        };
+        let bot_close_rect = |state: &AppState| {
+            state
+                .layout
+                .tab_close_buttons
+                .iter()
+                .find(|(_, id)| id == &bot_tab)
+                .map(|(rect, _)| *rect)
+                .expect("Bot tab close button")
+        };
+        let bot_item = bot_item_rect(&state);
+        let _ = bot_close_rect(&state);
         assert!(
-            state.layout.tab_bot_close.is_some(),
-            "Bot tab close button should be present"
+            state.layout.timeline.is_some(),
+            "Bot chat uses the shared Agent Tab layout"
         );
-        assert!(state.layout.timeline.is_none(), "Bot body replaces right timeline");
         assert!(state.layout.tab_bar.is_some());
         let text = {
             let backend = TestBackend::new(120, 36);
@@ -3735,7 +3763,7 @@ mod tests {
         assert!(flat.contains("fix-login-bug"), "{text}");
         assert!(flat.contains("summarize-doc"), "{text}");
         assert!(flat.contains("Bot"), "{text}");
-        assert!(flat.contains("Agent(s)+Bot"), "{text}");
+        assert!(flat.contains("Tab(s)"), "{text}");
 
         // Click the Bot tab -> active; click an Agent tab -> back to Agent view.
         input::handle_mouse(
@@ -3765,14 +3793,14 @@ mod tests {
 
         // Click the Bot tab then its × -> only the view closes, no bot.remove.
         render(&mut state, 120, 36);
-        let bot_item = state.layout.tab_bot_item.expect("Bot tab item");
+        let bot_item = bot_item_rect(&state);
         input::handle_mouse(
             &mut state,
             click(MouseEventKind::Down(MouseButton::Left), bot_item.x + 2, bot_item.y),
         );
         assert!(state.is_bot_tab_active());
         render(&mut state, 120, 36);
-        let bot_close = state.layout.tab_bot_close.expect("Bot tab close");
+        let bot_close = bot_close_rect(&state);
         let actions = input::handle_mouse(
             &mut state,
             click(
@@ -3781,7 +3809,17 @@ mod tests {
                 bot_close.y,
             ),
         );
-        assert!(actions.is_empty(), "closing Bot tab is view-only: {actions:?}");
+        assert!(
+            !actions.iter().any(|action| match action {
+                crate::state::Action::ArchiveAgent { .. } => true,
+                crate::state::Action::Request { method, .. }
+                | crate::state::Action::RequestTo { method, .. } => {
+                    method == crate::bot::BOT_REMOVE_METHOD
+                }
+                _ => false,
+            }),
+            "closing Bot tab is view-only: {actions:?}"
+        );
         assert!(!state.has_bot_tab("wks_1"));
         assert!(!state.is_bot_tab_active());
         assert_eq!(state.selected_agent.as_deref(), Some("agent-2"));
@@ -3794,7 +3832,7 @@ mod tests {
             KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE),
         );
         render(&mut state, 120, 36);
-        let bot_item = state.layout.tab_bot_item.expect("reopened Bot tab");
+        let bot_item = bot_item_rect(&state);
         let actions = input::handle_mouse(
             &mut state,
             click(
@@ -3803,7 +3841,12 @@ mod tests {
                 bot_item.y,
             ),
         );
-        assert!(actions.is_empty());
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, crate::state::Action::ArchiveAgent { .. })),
+            "closing Bot tab is view-only: {actions:?}"
+        );
         assert!(!state.has_bot_tab("wks_1"));
         assert!(!state.is_bot_tab_active());
         assert_eq!(state.selected_agent.as_deref(), Some("agent-2"));
@@ -3815,29 +3858,27 @@ mod tests {
         use crate::state::{BotDirectoryEntry, BotDirectoryModal};
 
         let mut state = sample_state();
-        let entry = |workspace_id: &str, title: &str, host: &str, active: bool| {
-            BotDirectoryEntry {
-                host_label: host.to_owned(),
+        let entry = |workspace_id: &str, title: &str, host: &str, active: bool| BotDirectoryEntry {
+            host_label: host.to_owned(),
+            workspace_id: workspace_id.to_owned(),
+            workspace_title: title.to_owned(),
+            bot: BotView {
                 workspace_id: workspace_id.to_owned(),
-                workspace_title: title.to_owned(),
-                bot: BotView {
-                    workspace_id: workspace_id.to_owned(),
-                    execution: BotExecution {
-                        provider: "codex".to_owned(),
-                        model: Some("gpt-5".to_owned()),
-                        ..Default::default()
-                    },
-                    builtin_channel_id: format!("chan-{workspace_id}"),
-                    state: if active {
-                        BotStateKind::Active
-                    } else {
-                        BotStateKind::Paused {
-                            reason: "user".to_owned(),
-                        }
-                    },
+                execution: BotExecution {
+                    provider: "codex".to_owned(),
+                    model: Some("gpt-5".to_owned()),
                     ..Default::default()
                 },
-            }
+                builtin_channel_id: format!("chan-{workspace_id}"),
+                state: if active {
+                    BotStateKind::Active
+                } else {
+                    BotStateKind::Paused {
+                        reason: "user".to_owned(),
+                    }
+                },
+                ..Default::default()
+            },
         };
         state.modal = Some(Modal::BotDirectory(Box::new(BotDirectoryModal {
             rows: vec![
@@ -4271,8 +4312,6 @@ mod tests {
         use crate::state::{BotModal, BotPane};
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         let mut state = sample_state();
-        let mut input = crate::ui::composer::Composer::default();
-        input.set_text("abc");
         state.selected_workspace = Some("wks_1".to_owned());
         state.bot_tabs.insert(
             "wks_1".to_owned(),
@@ -4283,13 +4322,13 @@ mod tests {
                 supported: true,
                 loaded: true,
                 view: BotPane::Chat,
-                typing: true,
                 bot: Some(crate::bot::BotView::default()),
-                input,
                 ..Default::default()
             },
         );
-        state.active_bot_workspace = Some("wks_1".to_owned());
+        state.select_bot_tab();
+        state.mode = InputMode::Insert;
+        state.composer.set_text("abc");
         render(&mut state, 120, 36);
         let tab = state.layout.tab_bar.expect("tab bar");
         let area = Rect::new(0, tab.y + tab.height, 120, 36 - tab.y - tab.height - 1);
@@ -4307,7 +4346,6 @@ mod tests {
         draft.set_text("ab\ncd");
         if let Some(modal) = state.bot_tabs.get_mut("wks_1") {
             modal.view = BotPane::MemoryEdit;
-            modal.typing = false;
             modal.memory_draft = draft;
         }
         let end = cursor_cell(&mut state, 120, 36, area);
