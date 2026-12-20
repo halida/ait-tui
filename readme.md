@@ -55,7 +55,7 @@ ait-tui --probe
 
 - **Workspace 侧边栏**：顶部一行菜单 `历史`（History） / `计划`（Schedules） / `Bot`（全局 Bot 列表）；下方按 Status（Needs input / Failed / Ready to review / Working / Done）或 Project 分组，支持折叠、置顶与待审批角标。
 - **Agent Tab 栏**：顶部多 Tab 切换，状态符号带颜色；支持移动顺序、重命名、归档关闭（`Ctrl+W` 或点击 `×`）。
-- **实时对话 Timeline**：用户/助手消息、Thinking 摘要、工具调用折叠与展开、中文宽字符折行、流式更新与滚动；运行中的 Agent 在 Timeline 框左下角显示旋转的 `正在工作…` 提示。
+- **实时对话 Timeline**：用户/助手消息（Markdown 格式化，复用 tui-markdown：标题、粗体/斜体、列表/任务列表、引用/提示块、行内代码、代码块、链接、表格与分隔线；长代码行按宽度截断、宽表格自动换行）、Thinking 摘要、工具调用折叠与展开、中文宽字符折行、流式更新与滚动；运行中的 Agent 在 Timeline 框左下角显示旋转的 `正在工作…` 提示。
 - **权限审批**：底部审批条展示待审批命令，`y` 同意/继续（允许）、`d` 拒绝、`p` 跳到下一个待审批 Agent。
 - **Agent 快速确认**：Agent 返回内容等待确认时，Normal 下直接按 `y` 发送 `yes, continue`、按 `d` 发送 `no, deny`，无需进入输入模式。
 - **Composer**：多行输入与发送；底边框显示当前 `provider · model`、`Thinking`、`Mode`，可点击或用快捷键打开选择器切换。
@@ -173,7 +173,7 @@ ait-tui --probe
 
 - **Workspace 侧边栏**：顶部一行菜单 `历史`（History） / `计划`（Schedules） / `Bot`（全局 Bot 列表）；下方按 Status（Needs input / Failed / Ready to review / Working / Done）或 Project 分组，支持折叠、置顶与待审批角标。
 - **Agent Tab 栏**：顶部多 Tab 切换，状态符号带颜色；支持移动顺序、重命名、归档关闭（`Ctrl+W` 或点击 `×`）。
-- **实时对话 Timeline**：用户/助手消息、Thinking 摘要、工具调用折叠与展开、中文宽字符折行、流式更新与滚动；运行中的 Agent 在 Timeline 框左下角显示旋转的 `正在工作…` 提示。
+- **实时对话 Timeline**：用户/助手消息（Markdown 格式化，复用 tui-markdown：标题、粗体/斜体、列表/任务列表、引用/提示块、行内代码、代码块、链接、表格与分隔线；长代码行按宽度截断、宽表格自动换行）、Thinking 摘要、工具调用折叠与展开、中文宽字符折行、流式更新与滚动；运行中的 Agent 在 Timeline 框左下角显示旋转的 `正在工作…` 提示。
 - **权限审批**：底部审批条展示待审批命令，`y` 同意/继续（允许）、`d` 拒绝、`p` 跳到下一个待审批 Agent。
 - **Agent 快速确认**：Agent 返回内容等待确认时，Normal 下直接按 `y` 发送 `yes, continue`、按 `d` 发送 `no, deny`，无需进入输入模式。
 - **Composer**：多行输入与发送；底边框显示当前 `provider · model`、`Thinking`、`Mode`，可点击或用快捷键打开选择器切换。

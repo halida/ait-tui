@@ -13,6 +13,7 @@ use crate::state::timeline::{
 };
 use crate::state::{ClickKind, TimelineView};
 use crate::ui::apply_line_hover_bg;
+use crate::ui::markdown::{MarkdownCache, render_with_prefix};
 use crate::ui::sidebar::fit_text;
 
 fn char_width(ch: char) -> usize {
@@ -149,6 +150,7 @@ fn push_entry_lines(
     expanded: bool,
     width: usize,
     compact_key_event: bool,
+    markdown_cache: &mut MarkdownCache,
 ) {
     let selection_marker = if selected { "▌" } else { " " };
     let kind = item_type(&entry.item);
@@ -188,13 +190,14 @@ fn push_entry_lines(
             if !text.trim().is_empty() {
                 let bar = if kind == "user_message" { "┃" } else { "│" };
                 let bar_style = Style::default().fg(role_color).add_modifier(Modifier::BOLD);
-                let wrapped = wrap_limited(&text, width.saturating_sub(2).max(1), 300);
-                for line in wrapped {
-                    lines.push(Line::from(vec![
-                        Span::styled(format!("{bar} "), bar_style),
-                        Span::styled(line, Style::default().fg(Color::White)),
-                    ]));
-                }
+                render_with_prefix(
+                    lines,
+                    markdown_cache,
+                    &text,
+                    width,
+                    &format!("{bar} "),
+                    bar_style,
+                );
             }
         }
         "tool_call" => {
@@ -390,6 +393,14 @@ pub fn render_timeline(
         .as_ref()
         .is_some_and(|cache| cache.key == cache_key);
     if !cache_hit {
+        let previous_cache = view.lines_cache.take();
+        let generation = previous_cache
+            .as_ref()
+            .map(|cache| cache.generation + 1)
+            .unwrap_or(1);
+        let mut markdown_cache = previous_cache
+            .map(|cache| cache.markdown_cache)
+            .unwrap_or_default();
         let mut lines: Vec<Line<'static>> = Vec::new();
         let mut line_meta: Vec<Option<LineTarget>> = Vec::new();
         {
@@ -413,6 +424,7 @@ pub fn render_timeline(
                             expanded,
                             width,
                             compact,
+                            &mut markdown_cache,
                         );
                     }
                     Row::Collapsed { range, summary } => {
@@ -457,6 +469,7 @@ pub fn render_timeline(
                                     child_expanded,
                                     width,
                                     false,
+                                    &mut markdown_cache,
                                 );
                             }
                         } else {
@@ -467,16 +480,12 @@ pub fn render_timeline(
                 }
             }
         }
-        let generation = view
-            .lines_cache
-            .as_ref()
-            .map(|cache| cache.generation + 1)
-            .unwrap_or(1);
         view.lines_cache = Some(TimelineLinesCache {
             key: cache_key,
             generation,
             lines,
             line_meta,
+            markdown_cache,
         });
     }
 

@@ -2,6 +2,7 @@ pub mod bot;
 pub mod composer;
 pub mod history;
 pub mod input;
+pub mod markdown;
 pub mod modal;
 pub mod schedules;
 pub mod sidebar;
@@ -1113,6 +1114,21 @@ mod tests {
         let backend = TestBackend::new(width, height);
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|frame| draw(frame, state)).unwrap();
+    }
+
+    fn render_text(state: &mut AppState, width: u16, height: u16) -> String {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let mut out = String::new();
+        for y in 0..height {
+            for x in 0..width {
+                out.push_str(buffer[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
     }
 
     #[test]
@@ -4475,6 +4491,139 @@ mod tests {
         state.agents[0].status = "idle".to_owned();
         render(&mut state, 100, 36);
         assert_eq!(generation(&state), Some(7));
+    }
+
+    #[test]
+    fn timeline_markdown_formats_messages_and_reuses_parse_cache() {
+        let mut state = sample_state();
+        {
+            let timeline = state.timelines.get_mut("agent-1").unwrap();
+            timeline.entries[1].item = json!({
+                "type": "assistant_message",
+                "text": "## 小结\n\n**重点** 与 `code`\n\n- 第一项\n- 第二项\n\n```rust\nlet x = 1;\n```"
+            });
+            timeline.revision = timeline.revision.wrapping_add(1);
+        }
+        let text = render_text(&mut state, 120, 40);
+        let flat: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+        assert!(flat.contains("小结"), "{text}");
+        assert!(!flat.contains("##小结"), "{text}");
+        assert!(flat.contains("重点"), "{text}");
+        assert!(!flat.contains("**重点**"), "{text}");
+        assert!(flat.contains("-第一项"), "{text}");
+        assert!(flat.contains("-第二项"), "{text}");
+        assert!(flat.contains("letx=1;"), "{text}");
+        assert!(!flat.contains("```"), "{text}");
+
+        let markdown_stats = |state: &AppState| {
+            let cache = &state
+                .timeline_views
+                .get("agent-1")
+                .unwrap()
+                .lines_cache
+                .as_ref()
+                .unwrap()
+                .markdown_cache;
+            (cache.hits(), cache.misses())
+        };
+        let (hits, misses) = markdown_stats(&state);
+        assert!(misses >= 2, "initial markdown renders should miss");
+
+        // Selection change rebuilds layout lines but reuses parsed Markdown.
+        state
+            .timeline_views
+            .get_mut("agent-1")
+            .unwrap()
+            .selected_entry = Some(0);
+        render(&mut state, 120, 40);
+        let (next_hits, next_misses) = markdown_stats(&state);
+        assert!(next_hits > hits, "unchanged markdown should hit cache");
+        assert_eq!(next_misses, misses, "selection rebuild must not reparse");
+
+        // Streaming/edit update reparses only the changed message.
+        {
+            let timeline = state.timelines.get_mut("agent-1").unwrap();
+            timeline.entries[1].item = json!({
+                "type": "assistant_message",
+                "text": "## 更新\n\n新的**内容**"
+            });
+            timeline.revision = timeline.revision.wrapping_add(1);
+        }
+        let text = render_text(&mut state, 120, 40);
+        let flat: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+        assert!(flat.contains("更新"), "{text}");
+        assert!(!flat.contains("**内容**"), "{text}");
+        let (_, updated_misses) = markdown_stats(&state);
+        assert_eq!(
+            updated_misses,
+            next_misses + 1,
+            "only changed message should parse again"
+        );
+    }
+
+    #[test]
+    fn bot_chat_markdown_uses_shared_renderer_and_cache() {
+        use crate::bot::{BotExecution, BotStateKind, BotTurn, BotTurnMessage, BotView};
+        use crate::state::{BotModal, BotPane};
+
+        let mut state = sample_state();
+        let modal = BotModal {
+            host_id: "local".to_owned(),
+            workspace_id: "wks_1".to_owned(),
+            workspace_title: "bot-workspace".to_owned(),
+            supported: true,
+            loaded: true,
+            view: BotPane::Chat,
+            follow: true,
+            bot: Some(BotView {
+                workspace_id: "wks_1".to_owned(),
+                execution: BotExecution {
+                    provider: "codex".to_owned(),
+                    ..Default::default()
+                },
+                builtin_channel_id: "chan-1".to_owned(),
+                state: BotStateKind::Active,
+                permissions: None,
+                wake_scope: None,
+                created_at: "t".to_owned(),
+            }),
+            turns: vec![BotTurn {
+                id: "t1".to_owned(),
+                conversation_id: "conv-1".to_owned(),
+                text: "**提问**".to_owned(),
+                messages: vec![BotTurnMessage {
+                    id: "m1".to_owned(),
+                    text: "## 回复\n\n- `a`\n- **b**".to_owned(),
+                    status: "completed".to_owned(),
+                }],
+                status: "completed".to_owned(),
+                ..Default::default()
+            }],
+            history_loaded: true,
+            ..Default::default()
+        };
+        state.bot_tabs.insert("wks_1".to_owned(), modal);
+        state.select_bot_tab();
+        let text = render_text(&mut state, 120, 36);
+        let flat: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+        assert!(flat.contains("提问"), "{text}");
+        assert!(!flat.contains("**提问**"), "{text}");
+        assert!(flat.contains("回复"), "{text}");
+        assert!(!flat.contains("##回复"), "{text}");
+        assert!(flat.contains("-a"), "{text}");
+        assert!(flat.contains("-b"), "{text}");
+        assert!(!flat.contains("**b**"), "{text}");
+        assert!(!flat.contains("`a`"), "{text}");
+
+        let stats = |state: &AppState| {
+            let cache = &state.active_bot().unwrap().markdown_cache;
+            (cache.hits(), cache.misses())
+        };
+        let (hits, misses) = stats(&state);
+        render(&mut state, 120, 36);
+        let (next_hits, next_misses) = stats(&state);
+        assert!(next_hits > hits, "Bot Chat should reuse markdown cache");
+        assert_eq!(next_misses, misses);
     }
 
     fn cursor_cell(state: &mut AppState, width: u16, height: u16, area: Rect) -> (u16, u16) {

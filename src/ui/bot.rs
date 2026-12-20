@@ -8,6 +8,7 @@ use unicode_width::UnicodeWidthChar;
 use crate::bot::{BotPermissions, BotTurn};
 use crate::state::{AppState, BotEditorField, BotPane, Modal, ModalLayout};
 use crate::ui::composer::{cursor_line_spans, display_width};
+use crate::ui::markdown::{MarkdownCache, render_with_prefix};
 use crate::ui::sidebar::fit_text;
 
 fn wrap_text(text: &str, width: usize) -> Vec<String> {
@@ -104,7 +105,12 @@ fn push_wrapped_styled(
     }
 }
 
-fn push_turn_lines(lines: &mut Vec<Line<'static>>, turn: &BotTurn, width: usize) {
+fn push_turn_lines(
+    lines: &mut Vec<Line<'static>>,
+    turn: &BotTurn,
+    width: usize,
+    markdown_cache: &mut MarkdownCache,
+) {
     if turn.has_wake() {
         lines.push(Line::from(vec![
             role_badge("事件", Color::Yellow),
@@ -127,7 +133,14 @@ fn push_turn_lines(lines: &mut Vec<Line<'static>>, turn: &BotTurn, width: usize)
         }
     } else {
         lines.push(Line::from(role_badge("You", Color::Cyan)));
-        push_wrapped_styled(lines, "┃ ", &turn.text, width, Style::default().fg(Color::White));
+        render_with_prefix(
+            lines,
+            markdown_cache,
+            &turn.text,
+            width,
+            "┃ ",
+            Style::default().fg(Color::White),
+        );
     }
     let messages = turn.visible_messages();
     if !messages.is_empty() {
@@ -138,7 +151,14 @@ fn push_turn_lines(lines: &mut Vec<Line<'static>>, turn: &BotTurn, width: usize)
             } else {
                 "│ "
             };
-            push_wrapped_styled(lines, marker, &message.text, width, Style::default().fg(Color::White));
+            render_with_prefix(
+                lines,
+                markdown_cache,
+                &message.text,
+                width,
+                marker,
+                Style::default().fg(Color::White),
+            );
         }
     }
     if (turn.has_wake() || turn.passive) && turn.silent {
@@ -169,7 +189,7 @@ fn push_turn_lines(lines: &mut Vec<Line<'static>>, turn: &BotTurn, width: usize)
     lines.push(Line::from(""));
 }
 
-fn build_chat_lines(modal: &crate::state::BotModal, width: usize) -> Vec<Line<'static>> {
+fn build_chat_lines(modal: &mut crate::state::BotModal, width: usize) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     if !modal.supported {
         lines.push(Line::from(Span::styled(
@@ -243,7 +263,7 @@ fn build_chat_lines(modal: &crate::state::BotModal, width: usize) -> Vec<Line<'s
         }
     }
     for turn in &modal.turns {
-        push_turn_lines(&mut lines, turn, width);
+        push_turn_lines(&mut lines, turn, width, &mut modal.markdown_cache);
     }
     lines
 }
@@ -592,10 +612,11 @@ fn memory_draft_lines(composer: &crate::ui::composer::Composer, width: usize) ->
 }
 
 pub fn render_bot_chat(frame: &mut Frame, area: Rect, state: &mut AppState) {
-    let Some(modal) = state.active_bot() else {
+    let Some(workspace_title) = state.active_bot().map(|modal| modal.workspace_title.clone())
+    else {
         return;
     };
-    let title = bot_title(BotPane::Chat, false, &modal.workspace_title);
+    let title = bot_title(BotPane::Chat, false, &workspace_title);
     frame.render_widget(Clear, area);
     let block = Block::bordered()
         .title(Span::styled(
@@ -612,7 +633,7 @@ pub fn render_bot_chat(frame: &mut Frame, area: Rect, state: &mut AppState) {
     }
     let width = inner.width as usize;
     let lines = state
-        .active_bot()
+        .active_bot_mut()
         .map(|modal| build_chat_lines(modal, width))
         .unwrap_or_default();
     let height = inner.height as usize;

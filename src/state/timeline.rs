@@ -305,6 +305,9 @@ pub struct TimelineLinesCache {
     pub generation: u64,
     pub lines: Vec<Line<'static>>,
     pub line_meta: Vec<Option<TimelineLineTarget>>,
+    /// Survives layout-cache misses so streaming/selection frames only parse
+    /// Markdown entries whose text or width actually changed.
+    pub markdown_cache: crate::ui::markdown::MarkdownCache,
 }
 
 /// One projected timeline row. Indices always refer to the original

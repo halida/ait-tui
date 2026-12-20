@@ -1120,6 +1120,7 @@ pub struct BotModal {
     pub memory: Option<(String, String)>,
     pub memory_draft: Composer,
     pub last_poll_tick: u64,
+    pub markdown_cache: crate::ui::markdown::MarkdownCache,
 }
 
 #[derive(Debug, Clone)]
