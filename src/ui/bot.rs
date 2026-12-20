@@ -7,7 +7,7 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::bot::{BotPermissions, BotTurn};
 use crate::state::{AppState, BotEditorField, BotPane, ClickKind, Modal, ModalLayout};
-use crate::ui::composer::{display_width, subagent_control_label};
+use crate::ui::composer::{cursor_line_spans, display_width, subagent_control_label};
 use crate::ui::sidebar::fit_text;
 
 fn wrap_text(text: &str, width: usize) -> Vec<String> {
@@ -605,23 +605,26 @@ fn render_chat_input(
         return subagent_rect;
     }
     let text = modal.input.text();
-    let line = if text.is_empty() {
-        if active {
-            Line::from(Span::styled(
-                "› █",
-                Style::default().fg(Color::White),
-            ))
-        } else {
-            Line::from(Span::styled(
-                "› 按 i 输入消息…",
-                Style::default().fg(Color::DarkGray),
-            ))
-        }
-    } else if active {
+    let line = if text.is_empty() && !active {
         Line::from(Span::styled(
-            format!("› {}█", text.replace('\n', " ")),
-            Style::default().fg(Color::White),
+            "› 按 i 输入消息…",
+            Style::default().fg(Color::DarkGray),
         ))
+    } else if active {
+        let style = Style::default().fg(Color::White);
+        let display = text.replace('\n', " ");
+        let prefix = "› ";
+        let budget = (inner.width as usize)
+            .saturating_sub(display_width(prefix))
+            .max(1);
+        let mut spans = vec![Span::styled(prefix, style)];
+        spans.extend(cursor_line_spans(
+            &display,
+            modal.input.cursor(),
+            budget,
+            style,
+        ));
+        Line::from(spans)
     } else {
         Line::from(Span::styled(
             format!("› {}", text.replace('\n', " ")),
@@ -630,6 +633,60 @@ fn render_chat_input(
     };
     frame.render_widget(Paragraph::new(line), inner);
     subagent_rect
+}
+
+/// Wrap the Bot memory draft and place the block cursor at the real byte
+/// offset, wrapping across visual rows while keeping the cursor visible.
+fn memory_draft_lines(composer: &crate::ui::composer::Composer, width: usize) -> Vec<Line<'static>> {
+    let text = composer.text();
+    let cursor = composer.cursor().min(text.len());
+    let budget = width.saturating_sub(2).max(1);
+    let style = Style::default().fg(Color::White);
+    let mut lines = Vec::new();
+    let mut line_start = 0usize;
+    for raw in text.split('\n') {
+        let line_end = line_start + raw.len();
+        let cursor_in_line =
+            (cursor >= line_start && cursor <= line_end).then_some(cursor - line_start);
+        let mut chunks: Vec<(usize, usize)> = Vec::new();
+        if raw.is_empty() {
+            chunks.push((0, 0));
+        } else {
+            let mut chunk_start = 0usize;
+            let mut used = 0usize;
+            for (index, ch) in raw.char_indices() {
+                let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+                if index > chunk_start && used + w > budget {
+                    chunks.push((chunk_start, index));
+                    chunk_start = index;
+                    used = 0;
+                }
+                used += w;
+            }
+            chunks.push((chunk_start, raw.len()));
+        }
+        for (chunk_index, (start, end)) in chunks.iter().enumerate() {
+            let prefix = if chunk_index == 0 { "› " } else { "  " };
+            let chunk = &raw[*start..*end];
+            let is_cursor_chunk = cursor_in_line.is_some_and(|offset| {
+                if chunk_index + 1 == chunks.len() {
+                    offset >= *start && offset <= *end
+                } else {
+                    offset >= *start && offset < *end
+                }
+            });
+            if is_cursor_chunk {
+                let local = cursor_in_line.expect("cursor chunk") - *start;
+                let mut spans = vec![Span::styled(prefix, style)];
+                spans.extend(cursor_line_spans(chunk, local, budget, style));
+                lines.push(Line::from(spans));
+            } else {
+                lines.push(Line::from(Span::styled(format!("{prefix}{chunk}"), style)));
+            }
+        }
+        line_start = line_end + 1;
+    }
+    lines
 }
 
 pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalLayout {
@@ -745,12 +802,7 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
                         Style::default().fg(Color::DarkGray),
                     )));
                 } else {
-                    for line in wrap_text(text, width.saturating_sub(2).max(1)) {
-                        lines.push(Line::from(Span::styled(
-                            format!("› {line}"),
-                            Style::default().fg(Color::White),
-                        )));
-                    }
+                    lines.extend(memory_draft_lines(&modal.memory_draft, width));
                 }
                 if modal.pending {
                     lines.push(Line::from(Span::styled(

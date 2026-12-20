@@ -10,7 +10,7 @@ use crate::state::{
     NewWorkspaceModal, ONLINE_ENTRY_LABELS, OnlineModal, PickerModal, RenameAgentModal,
     ShareFileModal, WorkspaceField, WorkspaceKind, WorktreeAction, format_file_size,
 };
-use crate::ui::composer::display_width;
+use crate::ui::composer::{cursor_line_spans, display_width};
 use crate::ui::sidebar::{AGENT_STATUS_LEGEND, fit_text};
 use crate::ui::apply_line_hover_bg;
 
@@ -290,15 +290,12 @@ fn render_rename(frame: &mut Frame, area: Rect, modal: &RenameAgentModal) -> Mod
     let width = inner.width as usize;
     let mut lines: Vec<Line<'static>> = Vec::new();
     let text = modal.name.text();
-    let input = if text.is_empty() {
-        "  › █".to_owned()
-    } else {
-        format!("  › {text}█")
-    };
-    lines.push(Line::from(Span::styled(
-        fit_text(&input, width),
-        Style::default().fg(Color::White),
-    )));
+    let style = Style::default().fg(Color::White);
+    let prefix = "  › ";
+    let budget = width.saturating_sub(display_width(prefix)).max(1);
+    let mut spans = vec![Span::styled(prefix, style)];
+    spans.extend(cursor_line_spans(text, modal.name.cursor(), budget, style));
+    lines.push(Line::from(spans));
     if let Some(error) = &modal.error {
         lines.push(Line::from(Span::styled(
             fit_text(&format!("! {error}"), width),
@@ -316,6 +313,43 @@ fn render_rename(frame: &mut Frame, area: Rect, modal: &RenameAgentModal) -> Mod
     )));
     frame.render_widget(Paragraph::new(lines), inner);
     layout
+}
+
+fn composer_field_line(
+    label: String,
+    label_style: Style,
+    composer: &crate::ui::composer::Composer,
+    focused: bool,
+    placeholder: &str,
+    value_style: Style,
+    width: usize,
+) -> Line<'static> {
+    let label_width = display_width(&label);
+    let mut spans = vec![Span::styled(label, label_style)];
+    let budget = width.saturating_sub(label_width);
+    let text = composer.text().replace('\n', " ");
+    if focused {
+        let prefix = "› ";
+        let value_width = budget.saturating_sub(display_width(prefix)).max(1);
+        spans.push(Span::styled(prefix, value_style));
+        spans.extend(cursor_line_spans(
+            &text,
+            composer.cursor(),
+            value_width,
+            value_style,
+        ));
+    } else if text.is_empty() {
+        spans.push(Span::styled(
+            fit_text(&format!("› {placeholder}"), budget),
+            Style::default().fg(Color::DarkGray),
+        ));
+    } else {
+        spans.push(Span::styled(
+            fit_text(&format!("› {text}"), budget),
+            value_style,
+        ));
+    }
+    Line::from(spans)
 }
 
 fn render_new_workspace(
@@ -394,31 +428,23 @@ fn render_new_workspace(
         WorkspaceKind::Directory => "Directory",
         WorkspaceKind::Worktree => "Repository",
     };
-    let path_value = if modal.path.text().is_empty() && modal.field != WorkspaceField::Path {
-        match modal.kind {
-            WorkspaceKind::Directory => "(existing folder)".to_owned(),
-            WorkspaceKind::Worktree => "(existing repository)".to_owned(),
-        }
-    } else {
-        format!("{}█", modal.path.text())
+    let path_placeholder = match modal.kind {
+        WorkspaceKind::Directory => "(existing folder)",
+        WorkspaceKind::Worktree => "(existing repository)",
     };
-    lines.push(Line::from(vec![
-        Span::styled(
-            format!(
-                "{} {path_label:<9} ",
-                field_marker(WorkspaceField::Path)
-            ),
-            label_style(modal.field == WorkspaceField::Path),
+    let path_focused = modal.field == WorkspaceField::Path;
+    lines.push(composer_field_line(
+        format!(
+            "{} {path_label:<9} ",
+            field_marker(WorkspaceField::Path)
         ),
-        Span::styled(
-            format!("› {path_value}"),
-            if modal.path.text().is_empty() && modal.field != WorkspaceField::Path {
-                Style::default().fg(Color::DarkGray)
-            } else {
-                value_style(modal.field == WorkspaceField::Path)
-            },
-        ),
-    ]));
+        label_style(path_focused),
+        &modal.path,
+        path_focused,
+        path_placeholder,
+        value_style(path_focused),
+        width,
+    ));
 
     if modal.kind == WorkspaceKind::Worktree {
         lines.push(Line::from(vec![
@@ -435,79 +461,50 @@ fn render_new_workspace(
             WorktreeAction::BranchOff => "New branch",
             WorktreeAction::Checkout => "Branch    ",
         };
-        let branch_empty = modal.branch.text().is_empty();
-        let branch_value = if branch_empty && modal.field != WorkspaceField::Branch {
-            match modal.action {
-                WorktreeAction::BranchOff => "(generated if empty)".to_owned(),
-                WorktreeAction::Checkout => "(existing branch name)".to_owned(),
-            }
-        } else {
-            format!("{}█", modal.branch.text())
+        let branch_placeholder = match modal.action {
+            WorktreeAction::BranchOff => "(generated if empty)",
+            WorktreeAction::Checkout => "(existing branch name)",
         };
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!(
-                    "{} {branch_label} ",
-                    field_marker(WorkspaceField::Branch)
-                ),
-                label_style(modal.field == WorkspaceField::Branch),
+        let branch_focused = modal.field == WorkspaceField::Branch;
+        lines.push(composer_field_line(
+            format!(
+                "{} {branch_label} ",
+                field_marker(WorkspaceField::Branch)
             ),
-            Span::styled(
-                format!("› {branch_value}"),
-                if branch_empty && modal.field != WorkspaceField::Branch {
-                    Style::default().fg(Color::DarkGray)
-                } else {
-                    value_style(modal.field == WorkspaceField::Branch)
-                },
-            ),
-        ]));
+            label_style(branch_focused),
+            &modal.branch,
+            branch_focused,
+            branch_placeholder,
+            value_style(branch_focused),
+            width,
+        ));
         if modal.action == WorktreeAction::BranchOff {
-            let base_empty = modal.base_branch.text().is_empty();
-            let base_value = if base_empty && modal.field != WorkspaceField::BaseBranch {
-                "(default branch if empty)".to_owned()
-            } else {
-                format!("{}█", modal.base_branch.text())
-            };
-            lines.push(Line::from(vec![
-                Span::styled(
-                    format!(
-                        "{} Base      ",
-                        field_marker(WorkspaceField::BaseBranch)
-                    ),
-                    label_style(modal.field == WorkspaceField::BaseBranch),
+            let base_focused = modal.field == WorkspaceField::BaseBranch;
+            lines.push(composer_field_line(
+                format!(
+                    "{} Base      ",
+                    field_marker(WorkspaceField::BaseBranch)
                 ),
-                Span::styled(
-                    format!("› {base_value}"),
-                    if base_empty && modal.field != WorkspaceField::BaseBranch {
-                        Style::default().fg(Color::DarkGray)
-                    } else {
-                        value_style(modal.field == WorkspaceField::BaseBranch)
-                    },
-                ),
-            ]));
+                label_style(base_focused),
+                &modal.base_branch,
+                base_focused,
+                "(default branch if empty)",
+                value_style(base_focused),
+                width,
+            ));
         }
     }
 
-    let title_empty = modal.title.text().is_empty();
-    let title_value = if title_empty && modal.field != WorkspaceField::Title {
-        "(optional)".to_owned()
-    } else {
-        format!("{}█", modal.title.text())
-    };
-    lines.push(Line::from(vec![
-        Span::styled(
-            format!("{} Title     ", field_marker(WorkspaceField::Title)),
-            label_style(modal.field == WorkspaceField::Title),
-        ),
-        Span::styled(
-            format!("› {title_value}"),
-            if title_empty && modal.field != WorkspaceField::Title {
-                Style::default().fg(Color::DarkGray)
-            } else {
-                value_style(modal.field == WorkspaceField::Title)
-            },
-        ),
-    ]));
+    let title_focused = modal.field == WorkspaceField::Title;
+    lines.push(composer_field_line(
+        format!("{} Title     ", field_marker(WorkspaceField::Title)),
+        label_style(title_focused),
+        &modal.title,
+        title_focused,
+        "(optional)",
+        value_style(title_focused),
+        width,
+    ));
 
     if let Some(error) = &modal.error {
         lines.push(Line::from(Span::styled(
@@ -615,11 +612,17 @@ fn render_online(
                     .fg(Color::Cyan)
                     .add_modifier(Modifier::BOLD),
             )));
-            let input = format!("  › {}", modal.custom_url.text());
-            lines.push(Line::from(Span::styled(
-                fit_text(&format!("{input}█"), width),
-                Style::default().fg(Color::White),
-            )));
+            let style = Style::default().fg(Color::White);
+            let prefix = "  › ";
+            let budget = width.saturating_sub(display_width(prefix)).max(1);
+            let mut spans = vec![Span::styled(prefix, style)];
+            spans.extend(cursor_line_spans(
+                modal.custom_url.text(),
+                modal.custom_url.cursor(),
+                budget,
+                style,
+            ));
+            lines.push(Line::from(spans));
             if let Some(error) = &modal.error {
                 lines.push(Line::from(Span::styled(
                     fit_text(&format!("! {error}"), width),
@@ -814,11 +817,17 @@ fn render_online(
                 ),
                 Style::default().fg(Color::Cyan),
             )));
-            let input = format!("  › {}", modal.callback_url.text());
-            lines.push(Line::from(Span::styled(
-                fit_text(&format!("{input}█"), width),
-                Style::default().fg(Color::White),
-            )));
+            let style = Style::default().fg(Color::White);
+            let prefix = "  › ";
+            let budget = width.saturating_sub(display_width(prefix)).max(1);
+            let mut spans = vec![Span::styled(prefix, style)];
+            spans.extend(cursor_line_spans(
+                modal.callback_url.text(),
+                modal.callback_url.cursor(),
+                budget,
+                style,
+            ));
+            lines.push(Line::from(spans));
             if let Some(error) = snapshot
                 .callback_error
                 .as_deref()
@@ -1525,47 +1534,75 @@ fn render_new_agent(
         prompt_label_style,
     )));
     let prompt_text = modal.prompt.text();
+    let prompt_cursor = modal.prompt.cursor().min(prompt_text.len());
+    let cursor_line = prompt_text[..prompt_cursor].matches('\n').count();
     let lines_of_prompt: Vec<&str> = prompt_text.split('\n').collect();
     let available_prompt_lines = (inner.height as usize)
         .saturating_sub(lines.len() + 2)
         .clamp(1, 3);
-    let start_prompt = lines_of_prompt.len().saturating_sub(available_prompt_lines);
+    let start_prompt = if lines_of_prompt.len() > available_prompt_lines {
+        cursor_line
+            .saturating_sub(available_prompt_lines - 1)
+            .min(lines_of_prompt.len() - available_prompt_lines)
+    } else {
+        0
+    };
     let mut prompt_style = Style::default().fg(Color::DarkGray);
     if prompt_hovered {
         prompt_style = prompt_style.add_modifier(Modifier::UNDERLINED);
     }
     if prompt_text.is_empty() {
-        lines.push(Line::from(Span::styled(
-            if modal.focus == ModalFocus::Prompt {
-                "  › █"
+        if modal.focus == ModalFocus::Prompt {
+            let base = Style::default().fg(Color::White).add_modifier(if prompt_hovered {
+                Modifier::UNDERLINED
             } else {
-                "  › (optional prompt)"
-            },
-            prompt_style,
-        )));
-    } else {
-        for (offset, line) in lines_of_prompt.iter().skip(start_prompt).enumerate() {
-            let prefix = if start_prompt + offset == 0 {
-                "  › "
-            } else {
-                "    "
-            };
+                Modifier::empty()
+            });
+            let prefix = "  › ";
             let budget = width.saturating_sub(display_width(prefix)).max(1);
-            let mut chosen = String::new();
-            let mut used = 0usize;
-            for ch in line.chars() {
-                let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-                if used + w > budget {
-                    break;
+            let mut spans = vec![Span::styled(prefix, base)];
+            spans.extend(cursor_line_spans("", 0, budget, base));
+            lines.push(Line::from(spans));
+        } else {
+            lines.push(Line::from(Span::styled(
+                "  › (optional prompt)",
+                prompt_style,
+            )));
+        }
+    } else {
+        let mut line_start = 0usize;
+        for (index, line) in lines_of_prompt.iter().enumerate() {
+            if index >= start_prompt && index < start_prompt + available_prompt_lines {
+                let prefix = if index == 0 { "  › " } else { "    " };
+                let budget = width.saturating_sub(display_width(prefix)).max(1);
+                let mut style = Style::default().fg(Color::White);
+                if prompt_hovered {
+                    style = style.add_modifier(Modifier::UNDERLINED);
                 }
-                chosen.push(ch);
-                used += w;
+                if modal.focus == ModalFocus::Prompt && index == cursor_line {
+                    let mut spans = vec![Span::styled(prefix, style)];
+                    spans.extend(cursor_line_spans(
+                        line,
+                        prompt_cursor.saturating_sub(line_start),
+                        budget,
+                        style,
+                    ));
+                    lines.push(Line::from(spans));
+                } else {
+                    let mut chosen = String::new();
+                    let mut used = 0usize;
+                    for ch in line.chars() {
+                        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+                        if used + w > budget {
+                            break;
+                        }
+                        chosen.push(ch);
+                        used += w;
+                    }
+                    lines.push(Line::from(Span::styled(format!("{prefix}{chosen}"), style)));
+                }
             }
-            let mut style = Style::default().fg(Color::White);
-            if prompt_hovered {
-                style = style.add_modifier(Modifier::UNDERLINED);
-            }
-            lines.push(Line::from(Span::styled(format!("{prefix}{chosen}"), style)));
+            line_start += line.len() + 1;
         }
     }
 

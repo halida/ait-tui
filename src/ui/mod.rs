@@ -4223,4 +4223,143 @@ mod tests {
         render(&mut state, 100, 36);
         assert_eq!(generation(&state), Some(7));
     }
+
+    fn cursor_cell(state: &mut AppState, width: u16, height: u16, area: Rect) -> (u16, u16) {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let mut hits = Vec::new();
+        for y in area.y..area.y.saturating_add(area.height) {
+            for x in area.x..area.x.saturating_add(area.width) {
+                let cell = &buffer[(x, y)];
+                if cell.bg == Color::Cyan && cell.fg == Color::Black {
+                    hits.push((x, y));
+                }
+            }
+        }
+        assert_eq!(hits.len(), 1, "expected one cursor cell, got {hits:?}");
+        hits[0]
+    }
+
+    #[test]
+    fn composer_cursor_position_updates_when_moving_left_right() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut state = sample_state();
+        state.mode = InputMode::Insert;
+        state.composer.set_text("abc");
+        render(&mut state, 120, 36);
+        let area = state.layout.composer.expect("composer rect");
+        let end = cursor_cell(&mut state, 120, 36, area);
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+        );
+        let left = cursor_cell(&mut state, 120, 36, area);
+        assert_eq!(left.1, end.1);
+        assert_eq!(left.0 + 1, end.0);
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Right, KeyModifiers::NONE),
+        );
+        let right = cursor_cell(&mut state, 120, 36, area);
+        assert_eq!(right, end);
+    }
+
+    #[test]
+    fn bot_chat_and_memory_inputs_track_cursor_movement() {
+        use crate::state::{BotModal, BotPane};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut state = sample_state();
+        let mut input = crate::ui::composer::Composer::default();
+        input.set_text("abc");
+        state.selected_workspace = Some("wks_1".to_owned());
+        state.bot_tabs.insert(
+            "wks_1".to_owned(),
+            BotModal {
+                host_id: "local".to_owned(),
+                workspace_id: "wks_1".to_owned(),
+                workspace_title: "bot".to_owned(),
+                supported: true,
+                loaded: true,
+                view: BotPane::Chat,
+                typing: true,
+                bot: Some(crate::bot::BotView::default()),
+                input,
+                ..Default::default()
+            },
+        );
+        state.active_bot_workspace = Some("wks_1".to_owned());
+        render(&mut state, 120, 36);
+        let tab = state.layout.tab_bar.expect("tab bar");
+        let area = Rect::new(0, tab.y + tab.height, 120, 36 - tab.y - tab.height - 1);
+        let end = cursor_cell(&mut state, 120, 36, area);
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+        );
+        let left = cursor_cell(&mut state, 120, 36, area);
+        assert_eq!(left.1, end.1);
+        assert_eq!(left.0 + 1, end.0);
+
+        // Multi-line memory draft follows cursor across logical lines too.
+        let mut draft = crate::ui::composer::Composer::default();
+        draft.set_text("ab\ncd");
+        if let Some(modal) = state.bot_tabs.get_mut("wks_1") {
+            modal.view = BotPane::MemoryEdit;
+            modal.typing = false;
+            modal.memory_draft = draft;
+        }
+        let end = cursor_cell(&mut state, 120, 36, area);
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+        );
+        let left = cursor_cell(&mut state, 120, 36, area);
+        assert_eq!(left.1, end.1);
+        assert_eq!(left.0 + 1, end.0);
+    }
+
+    #[test]
+    fn modal_composer_inputs_track_cursor_movement() {
+        use crate::state::{ModalFocus, NewAgentModal, RenameAgentModal};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut name = crate::ui::composer::Composer::default();
+        name.set_text("abc");
+        let mut state = sample_state();
+        state.modal = Some(Modal::RenameAgent(RenameAgentModal {
+            name,
+            ..Default::default()
+        }));
+        render(&mut state, 120, 36);
+        let area = state.layout.modal.as_ref().expect("modal").rect;
+        let end = cursor_cell(&mut state, 120, 36, area);
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+        );
+        let left = cursor_cell(&mut state, 120, 36, area);
+        assert_eq!(left.1, end.1);
+        assert_eq!(left.0 + 1, end.0);
+
+        let mut prompt = crate::ui::composer::Composer::default();
+        prompt.set_text("ab\ncd");
+        let mut state = sample_state();
+        state.modal = Some(Modal::NewAgent(NewAgentModal {
+            focus: ModalFocus::Prompt,
+            prompt,
+            ..Default::default()
+        }));
+        render(&mut state, 120, 36);
+        let area = state.layout.modal.as_ref().expect("modal").rect;
+        let end = cursor_cell(&mut state, 120, 36, area);
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+        );
+        let left = cursor_cell(&mut state, 120, 36, area);
+        assert_eq!(left.1, end.1);
+        assert_eq!(left.0 + 1, end.0);
+    }
 }

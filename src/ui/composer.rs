@@ -585,6 +585,61 @@ fn line_byte_offset(text: &str, line_index: usize) -> usize {
     text.len()
 }
 
+/// Clamp a byte offset to a char boundary within `text`.
+fn clamp_cursor(text: &str, cursor: usize) -> usize {
+    let mut cursor = cursor.min(text.len());
+    while cursor > 0 && !text.is_char_boundary(cursor) {
+        cursor -= 1;
+    }
+    cursor
+}
+
+/// Render a single logical line of `text` with the cursor at byte offset
+/// `cursor`, horizontally scrolled within `max_width` so the cursor stays
+/// visible. The character under the cursor (or a space at end of line) is
+/// painted as a block cursor. Shared by every Composer-backed input so cursor
+/// movement updates the display wherever editing happens.
+pub fn cursor_line_spans(
+    text: &str,
+    cursor: usize,
+    max_width: usize,
+    style: Style,
+) -> Vec<Span<'static>> {
+    let max_width = max_width.max(1);
+    let cursor = clamp_cursor(text, cursor);
+    let before = &text[..cursor];
+    let after = &text[cursor..];
+    let mut remaining_before = display_width(before);
+    let mut drop_bytes = 0usize;
+    for (index, ch) in before.char_indices() {
+        if remaining_before < max_width {
+            break;
+        }
+        remaining_before = remaining_before.saturating_sub(char_width(ch));
+        drop_bytes = index + ch.len_utf8();
+    }
+    let visible_before = &before[drop_bytes..];
+    let mut spans = Vec::new();
+    if !visible_before.is_empty() {
+        spans.push(Span::styled(visible_before.to_owned(), style));
+    }
+    let budget = max_width
+        .saturating_sub(display_width(visible_before))
+        .max(1);
+    spans.push(cursor_span(after, budget));
+    if let Some(next_char) = after.chars().next() {
+        let rest = &after[next_char.len_utf8()..];
+        let used = char_width(next_char).max(1);
+        if budget > used {
+            let tail = clip_line(rest, 0, budget - used);
+            if !tail.is_empty() {
+                spans.push(Span::styled(tail, style));
+            }
+        }
+    }
+    spans
+}
+
 fn cursor_span(after: &str, budget: usize) -> Span<'static> {
     let ch = after.chars().next();
     match ch {
@@ -720,6 +775,35 @@ mod tests {
         assert_eq!(composer.cursor(), 0);
         composer.apply_edit_key(&key(KeyCode::End, ctrl));
         assert_eq!(composer.cursor(), composer.text().len());
+    }
+
+    #[test]
+    fn cursor_line_spans_tracks_cursor_and_scrolls() {
+        let style = Style::default().fg(Color::White);
+        let render = |text: &str, cursor: usize, width: usize| -> String {
+            cursor_line_spans(text, cursor, width, style)
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
+        };
+        let text = "abc";
+        assert_eq!(render(text, 3, 10), "abc ");
+        assert_eq!(render(text, 2, 10), "abc");
+        assert_eq!(render(text, 1, 10), "abc");
+        // Cursor cell is the 2nd glyph when cursor is before 'c'.
+        let spans = cursor_line_spans(text, 2, 10, style);
+        assert_eq!(spans[1].content.as_ref(), "c");
+        assert_eq!(spans[1].style.bg, Some(Color::Cyan));
+        // Long lines scroll so the cursor stays visible.
+        let long = "0123456789abcdef";
+        let scrolled = render(long, 16, 8);
+        assert_eq!(display_width(&scrolled), 8);
+        assert_eq!(render(long, 4, 8), "01234567");
+        // CJK cursor stays on a char boundary.
+        let cjk = "你好abc";
+        let spans = cursor_line_spans(cjk, "你".len(), 10, style);
+        assert_eq!(spans[1].content.as_ref(), "好");
+        assert_eq!(spans[1].style.bg, Some(Color::Cyan));
     }
 
     #[test]
