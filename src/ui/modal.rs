@@ -58,7 +58,6 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> Opti
         Modal::Online(modal) => Some(render_online(frame, area, modal, state)),
         Modal::Usage(_) => None,
         Modal::Schedules(_) => None,
-        Modal::Bot(_) => None,
         Modal::BotDirectory(_) => None,
         Modal::RenameAgent(modal) => Some(render_rename(frame, area, modal)),
     }
@@ -1040,7 +1039,7 @@ const HELP_KEY_WIDTH: usize = 15;
 fn help_left_rows() -> Vec<HelpRow> {
     vec![
         HelpRow::Section("全局（任意位置）"),
-        HelpRow::Entry("o/u/f/S/b/B", "在线·用量·分享·计划·Bot·全局Bot"),
+        HelpRow::Entry("o/u/f/S/b/B", "在线·用量·分享·计划·Bot Tab·全局Bot"),
         HelpRow::Entry("N", "新建 Workspace"),
         HelpRow::Entry("A", "归档当前 Workspace"),
         HelpRow::Entry("Ctrl+Q / Ctrl+C", "退出 / 取消运行 / ? 帮助"),
@@ -1048,7 +1047,7 @@ fn help_left_rows() -> Vec<HelpRow> {
         HelpRow::Section("顶部 Tab 栏"),
         HelpRow::Entry("h / l · Alt+h / l", "切换 / 移动 Tab"),
         HelpRow::Entry("1-9", "直达第 N 个 Tab"),
-        HelpRow::Entry("n / Ctrl+W", "新建/关闭 ↳仅关视图"),
+        HelpRow::Entry("n / Ctrl+W", "新建 / 关闭（Bot 仅关 Tab）"),
         HelpRow::Entry("↳ / c", "子Agent Tab / 列表"),
         HelpRow::Entry("R", "重命名当前 Tab"),
         HelpRow::Section("左侧 Sidebar"),

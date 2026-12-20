@@ -23,6 +23,9 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
         return Vec::new();
     }
     if ctrl && key.code == KeyCode::Char('w') && state.modal.is_none() {
+        if state.is_bot_tab_active() {
+            return state.close_bot_tab();
+        }
         return state.archive_current();
     }
     if ctrl && key.code == KeyCode::Char('c') {
@@ -35,6 +38,16 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
 
     if state.modal.is_some() {
         return handle_modal_key(state, key, ctrl, alt);
+    }
+
+    if state.is_bot_tab_active() {
+        let bot_owns_keys = state.active_bot().is_some_and(|modal| {
+            modal.typing || modal.view != BotPane::Chat
+        });
+        if bot_owns_keys {
+            return handle_bot_key(state, key, ctrl, alt);
+        }
+        return handle_bot_chat_key(state, key, shift, alt);
     }
 
     match state.mode {
@@ -101,10 +114,6 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
 
     if matches!(state.modal, Some(Modal::BotDirectory(_))) {
         return handle_bot_directory_key(state, key);
-    }
-
-    if matches!(state.modal, Some(Modal::Bot(_))) {
-        return handle_bot_key(state, key, ctrl, alt);
     }
 
     if matches!(state.modal, Some(Modal::RenameAgent(_))) {
@@ -315,38 +324,166 @@ fn handle_bot_directory_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> 
     }
 }
 
+fn handle_bot_chat_key(
+    state: &mut AppState,
+    key: KeyEvent,
+    _shift: bool,
+    alt: bool,
+) -> Vec<Action> {
+    if alt {
+        match key.code {
+            KeyCode::Char('h' | 'H') | KeyCode::Left => return state.move_current_tab(-1),
+            KeyCode::Char('l' | 'L') | KeyCode::Right => return state.move_current_tab(1),
+            _ => {}
+        }
+    }
+    match key.code {
+        KeyCode::Char('?') => {
+            state.modal = Some(Modal::Help);
+            Vec::new()
+        }
+        KeyCode::Char('o') => {
+            state.open_online_modal();
+            Vec::new()
+        }
+        KeyCode::Char('u') => state.open_usage_modal(),
+        KeyCode::Char('S') if !alt => state.open_schedules_modal(),
+        KeyCode::Char('b') => state.open_bot_tab(),
+        KeyCode::Char('B') => state.open_bot_directory(),
+        KeyCode::Char('q') => {
+            state.should_quit = true;
+            vec![Action::Quit]
+        }
+        KeyCode::Char('n') => state.open_new_agent_modal(),
+        KeyCode::Char('N') => state.open_new_workspace_modal(),
+        KeyCode::Char('h' | 'H') => state.move_agent_tab(-1),
+        KeyCode::Char('l' | 'L') => state.move_agent_tab(1),
+        KeyCode::Char(ch @ '1'..='9') => {
+            let idx = (ch as u8 - b'1') as usize;
+            state.select_agent_tab_index(idx)
+        }
+        KeyCode::Tab | KeyCode::BackTab => {
+            state.focus = match state.focus {
+                Focus::Sidebar => Focus::Timeline,
+                Focus::Timeline => Focus::Sidebar,
+            };
+            Vec::new()
+        }
+        KeyCode::Esc => Vec::new(),
+        _ => match state.focus {
+            Focus::Sidebar => match key.code {
+                KeyCode::Char('j') | KeyCode::Down => state.move_selection(1),
+                KeyCode::Char('k') | KeyCode::Up => state.move_selection(-1),
+                KeyCode::Enter => {
+                    state.focus = Focus::Timeline;
+                    Vec::new()
+                }
+                _ => handle_bot_chat_action_key(state, key),
+            },
+            Focus::Timeline => match key.code {
+                KeyCode::Char('j') | KeyCode::Down => {
+                    state.bot_scroll(1);
+                    Vec::new()
+                }
+                KeyCode::Char('k') | KeyCode::Up => {
+                    state.bot_scroll(-1);
+                    Vec::new()
+                }
+                KeyCode::PageDown => {
+                    state.bot_scroll(10);
+                    Vec::new()
+                }
+                KeyCode::PageUp => {
+                    state.bot_scroll(-10);
+                    Vec::new()
+                }
+                KeyCode::Home | KeyCode::Char('g') => {
+                    state.bot_scroll_home();
+                    Vec::new()
+                }
+                KeyCode::End | KeyCode::Char('G') => {
+                    state.bot_scroll_end();
+                    Vec::new()
+                }
+                _ => handle_bot_chat_action_key(state, key),
+            },
+        },
+    }
+}
+
+fn handle_bot_chat_action_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
+    match key.code {
+        KeyCode::Char('i') | KeyCode::Char('a') => {
+            if let Some(modal) = state.active_bot_mut() {
+                modal.typing = true;
+            }
+            state.focus = Focus::Timeline;
+            Vec::new()
+        }
+        KeyCode::Char('x') => state.cancel_bot_turn(),
+        KeyCode::Char(' ') => state.toggle_bot_pause(),
+        KeyCode::Char('R') => {
+            state.open_bot_confirm_reset();
+            Vec::new()
+        }
+        KeyCode::Char('s') => state.open_bot_settings(),
+        KeyCode::Char('r') => state.refresh_bot_modal(),
+        KeyCode::Char('c') => {
+            state.open_bot_chat();
+            Vec::new()
+        }
+        KeyCode::PageDown => {
+            state.bot_scroll(10);
+            Vec::new()
+        }
+        KeyCode::PageUp => {
+            state.bot_scroll(-10);
+            Vec::new()
+        }
+        KeyCode::Home | KeyCode::Char('g') => {
+            state.bot_scroll_home();
+            Vec::new()
+        }
+        KeyCode::End | KeyCode::Char('G') => {
+            state.bot_scroll_end();
+            Vec::new()
+        }
+        _ => Vec::new(),
+    }
+}
+
 fn handle_bot_key(
     state: &mut AppState,
     key: KeyEvent,
     ctrl: bool,
     alt: bool,
 ) -> Vec<Action> {
-    let view = match &state.modal {
-        Some(Modal::Bot(modal)) => modal.view,
-        _ => return Vec::new(),
+    let view = match state.active_bot() {
+        Some(modal) => modal.view,
+        None => return Vec::new(),
     };
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
     match view {
         BotPane::Chat => {
-            let typing = matches!(&state.modal, Some(Modal::Bot(modal)) if modal.typing);
+            let typing = state.active_bot().is_some_and(|modal| modal.typing);
             if typing {
                 match key.code {
                     KeyCode::Esc => {
-                        if let Some(Modal::Bot(modal)) = &mut state.modal {
+                        if let Some(modal) = state.active_bot_mut() {
                             modal.typing = false;
                         }
                         Vec::new()
                     }
                     KeyCode::Enter if ctrl => state.send_bot_message(),
                     KeyCode::Enter if shift || alt => {
-                        if let Some(Modal::Bot(modal)) = &mut state.modal {
+                        if let Some(modal) = state.active_bot_mut() {
                             modal.input.insert_char('\n');
                         }
                         Vec::new()
                     }
                     KeyCode::Enter => state.send_bot_message(),
                     _ => {
-                        if let Some(Modal::Bot(modal)) = &mut state.modal {
+                        if let Some(modal) = state.active_bot_mut() {
                             modal.input.apply_edit_key(&key);
                         }
                         Vec::new()
@@ -354,14 +491,12 @@ fn handle_bot_key(
                 }
             } else {
                 match key.code {
-                    KeyCode::Esc | KeyCode::Char('q') => {
-                        state.modal = None;
-                        Vec::new()
-                    }
+                    KeyCode::Esc => Vec::new(),
                     KeyCode::Char('i') | KeyCode::Char('a') => {
-                        if let Some(Modal::Bot(modal)) = &mut state.modal {
+                        if let Some(modal) = state.active_bot_mut() {
                             modal.typing = true;
                         }
+                        state.focus = Focus::Timeline;
                         Vec::new()
                     }
                     KeyCode::Down | KeyCode::Char('j') => {
@@ -453,30 +588,30 @@ fn handle_bot_key(
             _ => Vec::new(),
         },
         BotPane::Setup => {
-            let (pending, editor) = match &state.modal {
-                Some(Modal::Bot(modal)) => (
+            let (pending, editor) = match state.active_bot() {
+                Some(modal) => (
                     modal.pending,
                     modal
                         .editor
                         .as_ref()
                         .map(|editor| (editor.editing, editor.field)),
                 ),
-                _ => return Vec::new(),
+                None => return Vec::new(),
             };
             if pending {
                 return Vec::new();
             }
             if key.code == KeyCode::Esc {
                 if editor.is_some_and(|(editing, _)| editing) {
-                    if let Some(Modal::Bot(modal)) = &mut state.modal {
+                    if let Some(modal) = state.active_bot_mut() {
                         modal.view = BotPane::Settings;
                         modal.editor = None;
                         modal.error = None;
                     }
+                    return Vec::new();
                 } else {
-                    state.modal = None;
+                    return state.close_bot_tab();
                 }
-                return Vec::new();
             }
             if (ctrl && matches!(key.code, KeyCode::Char('s') | KeyCode::Enter))
                 || (alt && key.code == KeyCode::Enter)
@@ -506,7 +641,7 @@ fn handle_bot_key(
                 },
                 KeyCode::Enter => match editor.map(|(_, field)| field) {
                     Some(BotEditorField::Provider) => {
-                        if let Some(Modal::Bot(modal)) = &mut state.modal
+                        if let Some(modal) = state.active_bot_mut()
                             && let Some(editor) = &mut modal.editor
                         {
                             editor.field = BotEditorField::Model;
@@ -520,10 +655,10 @@ fn handle_bot_key(
             }
         }
         BotPane::MemoryEdit => {
-            let pending = matches!(&state.modal, Some(Modal::Bot(modal)) if modal.pending);
+            let pending = state.active_bot().is_some_and(|modal| modal.pending);
             match key.code {
                 KeyCode::Esc if !pending => {
-                    if let Some(Modal::Bot(modal)) = &mut state.modal {
+                    if let Some(modal) = state.active_bot_mut() {
                         modal.view = BotPane::Settings;
                         modal.error = None;
                     }
@@ -532,14 +667,14 @@ fn handle_bot_key(
                 KeyCode::Char('s') if ctrl => state.save_bot_memory(),
                 KeyCode::Enter if ctrl || alt => state.save_bot_memory(),
                 KeyCode::Enter => {
-                    if let Some(Modal::Bot(modal)) = &mut state.modal {
+                    if let Some(modal) = state.active_bot_mut() {
                         modal.memory_draft.insert_char('\n');
                     }
                     Vec::new()
                 }
                 _ => {
                     if !pending
-                        && let Some(Modal::Bot(modal)) = &mut state.modal
+                        && let Some(modal) = state.active_bot_mut()
                     {
                         modal.memory_draft.apply_edit_key(&key);
                     }
@@ -1097,6 +1232,20 @@ fn insert_paste_multiline(composer: &mut Composer, text: &str) {
 /// main composer and the New Agent prompt, pasting there was silently dropped.
 pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
     if state.modal.is_none() {
+        if state.is_bot_tab_active() {
+            if let Some(modal) = state.active_bot_mut() {
+                match modal.view {
+                    BotPane::Chat if modal.typing => {
+                        insert_paste_multiline(&mut modal.input, text)
+                    }
+                    BotPane::MemoryEdit if !modal.pending => {
+                        insert_paste_multiline(&mut modal.memory_draft, text);
+                    }
+                    _ => {}
+                }
+            }
+            return Vec::new();
+        }
         if state.mode == InputMode::Insert {
             insert_paste_multiline(&mut state.composer, text);
         } else {
@@ -1159,13 +1308,6 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
             modal.selected_idx = 0;
         }
         Some(Modal::Schedules(_)) => {}
-        Some(Modal::Bot(modal)) => match modal.view {
-            BotPane::Chat if modal.typing => insert_paste_multiline(&mut modal.input, text),
-            BotPane::MemoryEdit if !modal.pending => {
-                insert_paste_multiline(&mut modal.memory_draft, text);
-            }
-            _ => {}
-        },
         Some(Modal::BotDirectory(_)) => {}
         // Help / Usage / ArchiveWorkspace / ShareFile have no text field.
         Some(
@@ -1198,7 +1340,7 @@ fn handle_normal_key(state: &mut AppState, key: KeyEvent, _shift: bool, alt: boo
         }
         KeyCode::Char('u') => state.open_usage_modal(),
         KeyCode::Char('S') if !alt => state.open_schedules_modal(),
-        KeyCode::Char('b') => state.open_bot_modal(),
+        KeyCode::Char('b') => state.open_bot_tab(),
         KeyCode::Char('B') => state.open_bot_directory(),
         KeyCode::Char('f') => state.open_share_file_modal(),
         KeyCode::Char('q') => {
@@ -1538,10 +1680,6 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                 state.move_bot_directory_selection(-1);
                 return Vec::new();
             }
-            if matches!(state.modal, Some(Modal::Bot(_))) {
-                state.bot_scroll(-1);
-                return Vec::new();
-            }
             if let Some(Modal::Picker(picker)) = &mut state.modal {
                 picker.move_selection(-1);
             } else if matches!(state.modal, Some(Modal::NewAgent(_))) {
@@ -1592,6 +1730,8 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                 return state.move_agent_tab(-1);
             } else if rect_contains(state.layout.sidebar, pos) {
                 return state.move_selection(-1);
+            } else if state.is_bot_tab_active() {
+                state.bot_scroll(-1);
             } else if let Some(view) = state.current_view_mut() {
                 view.scroll_up(3);
             }
@@ -1608,10 +1748,6 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             }
             if matches!(state.modal, Some(Modal::BotDirectory(_))) {
                 state.move_bot_directory_selection(1);
-                return Vec::new();
-            }
-            if matches!(state.modal, Some(Modal::Bot(_))) {
-                state.bot_scroll(1);
                 return Vec::new();
             }
             if let Some(Modal::Picker(picker)) = &mut state.modal {
@@ -1664,6 +1800,8 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                 return state.move_agent_tab(1);
             } else if rect_contains(state.layout.sidebar, pos) {
                 return state.move_selection(1);
+            } else if state.is_bot_tab_active() {
+                state.bot_scroll(1);
             } else if let Some(view) = state.current_view_mut() {
                 view.scroll_down(3);
             }
@@ -1671,6 +1809,13 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
         }
         MouseEventKind::Down(MouseButton::Left) => handle_left_click(state, pos),
         MouseEventKind::Down(MouseButton::Middle) if state.modal.is_none() => {
+            if state
+                .layout
+                .tab_bot_item
+                .is_some_and(|rect| rect.contains(pos))
+            {
+                return state.close_bot_tab();
+            }
             if let Some((_, agent_id)) = state
                 .layout
                 .tab_items
@@ -1710,9 +1855,6 @@ fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
                 return state.close_share_file_modal();
             }
             return state.confirm_share_file_modal();
-        }
-        if matches!(state.modal, Some(Modal::Bot(_))) {
-            return Vec::new();
         }
         if !modal_layout.rect.contains(pos) {
             state.modal = None;
@@ -1801,6 +1943,14 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.focus = Focus::Timeline;
             state.select_agent(agent_id)
         }
+        ClickKind::TabCloseBot => {
+            state.mode = InputMode::Normal;
+            state.close_bot_tab()
+        }
+        ClickKind::TabSelectBot => {
+            state.mode = InputMode::Normal;
+            state.select_bot_tab()
+        }
         ClickKind::SidebarHeader => {
             state.mode = InputMode::Normal;
             state.focus = Focus::Sidebar;
@@ -1814,18 +1964,9 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             Vec::new()
         }
         ClickKind::SidebarWorkspace(workspace_id) => {
-            if matches!(state.modal, Some(Modal::Bot(_))) {
-                // The Bot pane only covers the right side; clicking a sidebar
-                // workspace switches the Bot pane to that workspace.
-                state.modal = None;
-                let mut actions = state.select_workspace(workspace_id);
-                actions.extend(state.open_bot_modal());
-                actions
-            } else {
-                state.mode = InputMode::Normal;
-                state.focus = Focus::Sidebar;
-                state.select_workspace(workspace_id)
-            }
+            state.mode = InputMode::Normal;
+            state.focus = Focus::Sidebar;
+            state.select_workspace(workspace_id)
         }
         ClickKind::TimelineCollapsed { start, end } => {
             state.mode = InputMode::Normal;
@@ -2105,7 +2246,7 @@ mod tests {
             .iter()
             .map(|method| (*method).to_owned())
             .collect();
-        state.modal = Some(Modal::Bot(Box::new(BotModal {
+        state.bot_tabs.insert("w1".to_owned(), BotModal {
             host_id: "local".to_owned(),
             workspace_id: "w1".to_owned(),
             workspace_title: "bot".to_owned(),
@@ -2130,7 +2271,8 @@ mod tests {
                 ..Default::default()
             }),
             ..Default::default()
-        })));
+        });
+        state.active_bot_workspace = Some("w1".to_owned());
         state
     }
 
@@ -2156,11 +2298,11 @@ mod tests {
             [Action::Request { method, params }]
                 if method == crate::bot::BOT_GET_METHOD && params["workspaceId"] == "w1"
         ));
-        assert!(matches!(&state.modal, Some(Modal::Bot(modal)) if modal.loading));
+        assert!(matches!(state.active_bot(), Some(modal) if modal.loading));
 
         let mut state = bot_input_state();
         bot_key(&mut state, KeyCode::Char('i'));
-        assert!(matches!(&state.modal, Some(Modal::Bot(modal)) if modal.typing));
+        assert!(matches!(state.active_bot(), Some(modal) if modal.typing));
         for ch in "hello".chars() {
             bot_key(&mut state, KeyCode::Char(ch));
         }
@@ -2172,8 +2314,8 @@ mod tests {
         // The next Enter is blocked while the send is pending.
         let actions = bot_key(&mut state, KeyCode::Enter);
         assert!(actions.is_empty());
-        let Some(Modal::Bot(modal)) = &state.modal else {
-            panic!("bot modal");
+        let Some(modal) = state.active_bot() else {
+            panic!("bot tab");
         };
         assert_eq!(modal.input.text(), "hello");
         assert!(modal.pending);
@@ -2181,13 +2323,13 @@ mod tests {
         // Pasting inserts text while typing.
         handle_paste(&mut state, " world");
         assert!(matches!(
-            &state.modal,
-            Some(Modal::Bot(modal)) if modal.input.text() == "hello world"
+            state.active_bot(),
+            Some(modal) if modal.input.text() == "hello world"
         ));
         bot_key(&mut state, KeyCode::Esc);
-        assert!(matches!(&state.modal, Some(Modal::Bot(modal)) if !modal.typing));
+        assert!(matches!(state.active_bot(), Some(modal) if !modal.typing));
         bot_key(&mut state, KeyCode::Esc);
-        assert!(state.modal.is_none());
+        assert!(state.is_bot_tab_active(), "Esc in Chat must not close the Bot tab");
     }
 
     #[test]
@@ -2198,27 +2340,27 @@ mod tests {
         let actions = bot_key(&mut state, KeyCode::Char('e'));
         assert!(actions.iter().any(|action| matches!(action, Action::FetchProviders)));
         assert!(matches!(
-            &state.modal,
-            Some(Modal::Bot(modal))
+            state.active_bot(),
+            Some(modal)
                 if modal.view == BotPane::Setup
                     && modal.editor.as_ref().is_some_and(|e| e.editing)
         ));
         // Esc returns to settings without closing.
         bot_key(&mut state, KeyCode::Esc);
         assert!(matches!(
-            &state.modal,
-            Some(Modal::Bot(modal)) if modal.view == BotPane::Settings
+            state.active_bot(),
+            Some(modal) if modal.view == BotPane::Settings
         ));
         // Remove confirmation and cancel/confirm.
         bot_key(&mut state, KeyCode::Char('d'));
         assert!(matches!(
-            &state.modal,
-            Some(Modal::Bot(modal)) if modal.view == BotPane::ConfirmRemove
+            state.active_bot(),
+            Some(modal) if modal.view == BotPane::ConfirmRemove
         ));
         bot_key(&mut state, KeyCode::Esc);
         assert!(matches!(
-            &state.modal,
-            Some(Modal::Bot(modal)) if modal.view == BotPane::Settings
+            state.active_bot(),
+            Some(modal) if modal.view == BotPane::Settings
         ));
         bot_key(&mut state, KeyCode::Char('d'));
         let actions = bot_key(&mut state, KeyCode::Enter);
@@ -2231,8 +2373,8 @@ mod tests {
         bot_key(&mut state, KeyCode::Char('s'));
         bot_key(&mut state, KeyCode::Char('R'));
         assert!(matches!(
-            &state.modal,
-            Some(Modal::Bot(modal)) if modal.view == BotPane::ConfirmReset
+            state.active_bot(),
+            Some(modal) if modal.view == BotPane::ConfirmReset
         ));
         bot_key(&mut state, KeyCode::Char('n'));
         // Pause toggles via Space; pending blocks repeat.
@@ -2242,18 +2384,18 @@ mod tests {
             [Action::Request { method, .. }] if method == crate::bot::BOT_PAUSE_METHOD
         ));
         // Memory editing with paste and save.
-        if let Some(Modal::Bot(modal)) = &mut state.modal {
+        if let Some(modal) = state.active_bot_mut() {
             modal.pending = false;
             modal.memory = Some(("old".to_owned(), "rev-1".to_owned()));
         }
         bot_key(&mut state, KeyCode::Char('m'));
         assert!(matches!(
-            &state.modal,
-            Some(Modal::Bot(modal)) if modal.view == BotPane::MemoryEdit
+            state.active_bot(),
+            Some(modal) if modal.view == BotPane::MemoryEdit
         ));
         assert!(matches!(
-            &state.modal,
-            Some(Modal::Bot(modal)) if modal.memory_draft.text() == "old"
+            state.active_bot(),
+            Some(modal) if modal.memory_draft.text() == "old"
         ));
         handle_paste(&mut state, "\n+new");
         let actions = handle_key(
@@ -2324,7 +2466,7 @@ mod tests {
         })));
         bot_key(&mut state, KeyCode::Char('j'));
         let actions = bot_key(&mut state, KeyCode::Enter);
-        assert!(matches!(&state.modal, Some(Modal::Bot(modal)) if modal.workspace_id == "w2"));
+        assert!(matches!(state.active_bot(), Some(modal) if modal.workspace_id == "w2"));
         assert!(actions.iter().any(|action| matches!(
             action,
             Action::Request { method, params }
@@ -2342,5 +2484,160 @@ mod tests {
         )));
         bot_key(&mut state, KeyCode::Esc);
         assert!(state.modal.is_none());
+    }
+
+    fn input_agent(id: &str, workspace_id: &str) -> crate::client::protocol::AgentSnapshot {
+        crate::client::protocol::AgentSnapshot {
+            id: id.to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some(workspace_id.to_owned()),
+            status: "idle".to_owned(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn bot_tab_shortcuts_switch_tabs_preserve_state_and_ctrl_w_is_view_only() {
+        let mut state = bot_input_state();
+        state.agents = vec![input_agent("a1", "w1"), input_agent("a2", "w1")];
+        state.selected_agent = Some("a1".to_owned());
+        state.focus = Focus::Timeline;
+        {
+            let modal = state.active_bot_mut().unwrap();
+            modal.input.set_text("keep me");
+            modal.typing = true;
+            modal.scroll = 5;
+            modal.follow = false;
+        }
+        bot_key(&mut state, KeyCode::Esc);
+        assert!(!state.active_bot().unwrap().typing);
+
+        // l from the Bot tab wraps to the first Agent tab; h goes back.
+        bot_key(&mut state, KeyCode::Char('l'));
+        assert!(!state.is_bot_tab_active());
+        assert_eq!(state.selected_agent.as_deref(), Some("a1"));
+        bot_key(&mut state, KeyCode::Char('h'));
+        assert!(state.is_bot_tab_active());
+        assert_eq!(state.active_bot().unwrap().input.text(), "keep me");
+
+        // 1-9 selects Agent tabs then the Bot tab.
+        bot_key(&mut state, KeyCode::Char('1'));
+        assert_eq!(state.selected_agent.as_deref(), Some("a1"));
+        bot_key(&mut state, KeyCode::Char('2'));
+        assert_eq!(state.selected_agent.as_deref(), Some("a2"));
+        bot_key(&mut state, KeyCode::Char('3'));
+        assert!(state.is_bot_tab_active());
+        let modal = state.active_bot().unwrap();
+        assert_eq!(modal.input.text(), "keep me");
+        assert!(!modal.typing);
+        assert_eq!(modal.scroll, 5);
+        assert!(!modal.follow);
+
+        // Pressing b again jumps to the existing Bot tab without resetting state.
+        bot_key(&mut state, KeyCode::Char('2'));
+        assert_eq!(state.selected_agent.as_deref(), Some("a2"));
+        let actions = bot_key(&mut state, KeyCode::Char('b'));
+        assert!(actions.is_empty());
+        assert!(state.is_bot_tab_active());
+        assert_eq!(state.active_bot().unwrap().input.text(), "keep me");
+
+        // Ctrl+W closes only the Bot tab view and returns to an Agent tab.
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL),
+        );
+        assert!(
+            !actions.iter().any(|action| matches!(
+                action,
+                Action::Request { method, .. } if method == crate::bot::BOT_REMOVE_METHOD
+            )),
+            "Ctrl+W must not remove the Bot: {actions:?}"
+        );
+        assert!(!state.has_bot_tab("w1"));
+        assert!(!state.is_bot_tab_active());
+        assert!(state.selected_agent.is_some());
+        assert_eq!(state.mode, InputMode::Normal);
+        assert_eq!(state.focus, Focus::Timeline);
+    }
+
+    #[test]
+    fn bot_typing_and_subviews_own_keys_without_switching_tabs() {
+        let mut state = bot_input_state();
+        state.agents = vec![input_agent("a1", "w1"), input_agent("a2", "w1")];
+        state.selected_agent = Some("a1".to_owned());
+        state.focus = Focus::Timeline;
+        state.active_bot_mut().unwrap().typing = true;
+
+        // Typing owns h/l/1-9 as text input.
+        bot_key(&mut state, KeyCode::Char('h'));
+        bot_key(&mut state, KeyCode::Char('l'));
+        bot_key(&mut state, KeyCode::Char('1'));
+        assert!(state.is_bot_tab_active());
+        assert_eq!(state.selected_agent.as_deref(), Some("a1"));
+        assert_eq!(state.active_bot().unwrap().input.text(), "hl1");
+        bot_key(&mut state, KeyCode::Esc);
+
+        // Settings owns keys; l/1 must not switch tabs.
+        bot_key(&mut state, KeyCode::Char('s'));
+        assert_eq!(state.active_bot().unwrap().view, BotPane::Settings);
+        bot_key(&mut state, KeyCode::Char('l'));
+        bot_key(&mut state, KeyCode::Char('1'));
+        assert!(state.is_bot_tab_active());
+        assert_eq!(state.selected_agent.as_deref(), Some("a1"));
+        assert_eq!(state.active_bot().unwrap().view, BotPane::Settings);
+
+        // Model editor (Setup editing) owns keys; digits/letters do not switch.
+        let _ = bot_key(&mut state, KeyCode::Char('e'));
+        assert_eq!(state.active_bot().unwrap().view, BotPane::Setup);
+        assert!(state.active_bot().unwrap().editor.as_ref().unwrap().editing);
+        bot_key(&mut state, KeyCode::Char('1'));
+        bot_key(&mut state, KeyCode::Char('l'));
+        assert!(state.is_bot_tab_active());
+        assert_eq!(state.selected_agent.as_deref(), Some("a1"));
+        bot_key(&mut state, KeyCode::Esc);
+        assert_eq!(state.active_bot().unwrap().view, BotPane::Settings);
+
+        // Memory editor owns keys as text edits.
+        if let Some(modal) = state.active_bot_mut() {
+            modal.memory = Some(("old".to_owned(), "rev-1".to_owned()));
+        }
+        bot_key(&mut state, KeyCode::Char('m'));
+        assert_eq!(state.active_bot().unwrap().view, BotPane::MemoryEdit);
+        bot_key(&mut state, KeyCode::Char('h'));
+        bot_key(&mut state, KeyCode::Char('l'));
+        assert!(state.is_bot_tab_active());
+        assert_eq!(state.selected_agent.as_deref(), Some("a1"));
+        assert_eq!(state.active_bot().unwrap().memory_draft.text(), "oldhl");
+    }
+
+    #[test]
+    fn bot_chat_with_sidebar_focus_switches_workspace_with_j_and_k() {
+        let mut state = bot_input_state();
+        state.workspaces.push(crate::client::protocol::Workspace {
+            id: "w2".to_owned(),
+            workspace_directory: "/tmp/w2".to_owned(),
+            ..Default::default()
+        });
+        state.agents = vec![input_agent("a1", "w1"), input_agent("a2", "w2")];
+        state.selected_agent = Some("a1".to_owned());
+        state.focus = Focus::Timeline;
+
+        // Tab moves focus to Sidebar; j switches workspace and leaves Bot view.
+        bot_key(&mut state, KeyCode::Tab);
+        assert_eq!(state.focus, Focus::Sidebar);
+        bot_key(&mut state, KeyCode::Char('j'));
+        let other_workspace = state.selected_workspace.clone().expect("workspace");
+        assert_ne!(other_workspace, "w1");
+        assert!(!state.is_bot_tab_active());
+
+        // Open that workspace's Bot tab, focus Sidebar, and k switches back.
+        let _ = bot_key(&mut state, KeyCode::Char('b'));
+        assert!(state.is_bot_tab_active());
+        bot_key(&mut state, KeyCode::Tab);
+        assert_eq!(state.focus, Focus::Sidebar);
+        bot_key(&mut state, KeyCode::Char('k'));
+        assert_eq!(state.selected_workspace.as_deref(), Some("w1"));
+        assert!(!state.is_bot_tab_active());
+        assert!(state.has_bot_tab("w1"));
     }
 }

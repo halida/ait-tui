@@ -26,7 +26,7 @@
 
 1. `Ctrl+Q`：无条件退出。
 2. `Ctrl+B`：无条件折叠/展开侧边栏。
-3. `Ctrl+W`（仅 `modal.is_none()`）：关闭当前 Agent Tab（根 Agent 归档；同 Workspace 子 Agent 仅关闭 Tab 视图并切回父 Agent，不归档）；在 Insert 模式下同样生效。
+3. `Ctrl+W`（仅 `modal.is_none()`）：若当前激活的是 Bot Tab，仅关闭 Bot Tab 视图（切回当前 Workspace 的 Agent Tab，不发 `bot.remove.request`）；否则关闭当前 Agent Tab（根 Agent 归档；同 Workspace 子 Agent 仅关闭 Tab 视图并切回父 Agent，不归档）；在 Insert 模式下同样生效。
 4. `Ctrl+C`：当前 Agent 运行中则取消运行；否则退出（Modal 打开时同样生效）。
 5. `modal.is_some()` → `handle_modal_key`，后续分派全部跳过。
 6. `InputMode::Insert` → `handle_insert_key`。
@@ -34,16 +34,16 @@
 
 ### 2.3 鼠标分派顺序（`handle_mouse`）
 
-- **滚轮**：Modal（Picker 选择移动 / NewAgent 按行命中移动 Provider 或 Model）→ Tab 栏（切换 Agent Tab）→ 侧边栏（移动选中）→ 时间线（滚动 3 行）。
+- **滚轮**：Modal（Picker 选择移动 / NewAgent 按行命中移动 Provider 或 Model）→ Tab 栏（切换 Tab，含 Bot Tab）→ 侧边栏（移动选中）→ Bot Tab 激活时滚动 Bot 页面，否则滚动时间线 3 行。
 - **左键 `handle_left_click`**：
   1. Modal 打开时：点击弹窗外关闭；Help 任意点击关闭；Picker 点行即选中并确认；NewAgent 点 provider/model 行或 prompt 区域切焦点。
   2. 待审批角标/允许/拒绝/下一个审批按钮。
   3. Composer 上的 Model / Thinking / Mode / Subagents 控件（打开对应 Picker）。
   4. Composer 区域（进入 Insert）。
-  5. Tab 栏 `+`（新建 Agent）；Tab 关闭按钮（根 Agent 归档；子 Agent 仅关闭 Tab 视图）；Tab 项（切到该 Agent 并聚焦 Timeline）。
+  5. Tab 栏 `+`（新建 Agent）；Agent Tab 关闭按钮（根 Agent 归档；子 Agent 仅关闭 Tab 视图）；Bot Tab 关闭 `×`（仅关闭 Bot Tab 视图，不发 `bot.remove.request`）；Tab 项（切到该 Agent 并聚焦 Timeline）；Bot Tab 项（切到 Bot Tab）。
   6. 侧边栏头（切换分组模式）、分组行（折叠/展开）、Workspace 行（选中）。
   7. 时间线：工具调用行切换折叠，其他行选中。
-- **中键**：点击 Tab 项关闭该 Tab（根 Agent 归档；子 Agent 仅关闭视图，仅无 Modal 时）。
+- **中键**：点击 Agent Tab 项关闭该 Tab（根 Agent 归档；子 Agent 仅关闭视图）；点击 Bot Tab 项仅关闭 Bot Tab 视图（均仅无 Modal 时）。
 
 左键落到非输入区域时会把 `mode` 复位为 `Normal`，保证从 Insert 误点后回到导航态。
 
@@ -56,11 +56,11 @@
 | `Ctrl+Q` | 退出 |
 | `Ctrl+C` | 当前 Agent 运行中则取消运行；否则退出 |
 | `Ctrl+B` | 折叠/展开侧边栏 |
-| `Ctrl+W`（无弹窗时） | 关闭当前 Agent Tab（根 Agent 归档；子 Agent 仅关闭视图） |
+| `Ctrl+W`（无弹窗时） | Bot Tab 激活时仅关闭 Bot Tab 视图（切回 Agent Tab，不发 `bot.remove`）；否则关闭当前 Agent Tab（根 Agent 归档；子 Agent 仅关闭视图） |
 
 ### 3.1.1 左侧栏顶部菜单行
 
-左侧 Sidebar 顶部固定一行菜单：`计划`、`Bot`（同一行，青色高亮），鼠标点击分别打开 Schedules 弹窗与全局 Bot 列表（等同 `B`）；在 Bot 右栏打开时同样可点击切换。菜单始终固定在侧栏内容区第一行，不随 Workspace 列表滚动。
+左侧 Sidebar 顶部固定一行菜单：`计划`、`Bot`（同一行，青色高亮），鼠标点击分别打开 Schedules 弹窗与全局 Bot 列表（等同 `B`）；在 Bot Tab 打开时同样可点击打开全局 Bot 列表。菜单始终固定在侧栏内容区第一行，不随 Workspace 列表滚动。
 
 ### 3.2 Normal 模式
 
@@ -73,8 +73,8 @@
 | `i` / `a` | 进入 Insert（需已选中 Agent，否则状态栏提示 `No agent selected`） |
 | `n` | 打开新建 Agent 弹窗 |
 | `N` | 打开新建 Workspace 弹窗（Directory / Worktree） |
-| `b` | 打开当前 Workspace 的 Bot 右栏（替代主区右方，保留侧边栏） |
-| `B` | 打开全局 Bot 列表（跨本机与在线主机列出所有 Workspace Bot）；`Enter` 进入对应 Workspace 的 Bot 右栏 |
+| `b` | 打开并跳转当前 Workspace 的 Bot Tab（追加在 Tab 栏末尾；重复按保持已有聊天/滚动/草稿并跳回；不覆盖 Tab 栏与侧边栏） |
+| `B` | 打开全局 Bot 列表（跨本机与在线主机列出所有 Workspace Bot）；`Enter` 切到对应 Workspace 并打开其 Bot Tab |
 | `A` | 打开归档当前 Workspace 的确认弹窗（需已选中真实 Workspace） |
 | `x` | 取消当前运行中的 Agent |
 | `y` / `d` | 允许 / 拒绝当前待审批权限 |
@@ -88,10 +88,10 @@
 | `s` | 切换侧边栏分组（Status / Project / Host）；Host 模式按主机分组显示全部主机（本机 + 已登录在线服务）的 Workspace |
 | `m` / `t` / `M` | 打开当前 Agent 的 Model / Thinking / Mode 选择器 |
 | `c` | 打开当前 Agent 的子 Agent 列表（`PickerKind::Subagent`）；无子 Agent 时状态栏提示 `No subagents for current agent` |
-| `h` / `l`（`H` / `L` 亦兼容） | 在当前 Workspace 可见的 Agent Tabs 间左/右切换 |
+| `h` / `l`（`H` / `L` 亦兼容） | 在当前 Workspace 的可见 Agent Tabs 与已打开的 Bot Tab 间循环切换 |
 | `Alt+h` / `Alt+l`（或 `Alt+←/→`） | 左/右移动当前 Agent Tab；顺序在当前会话内按 Workspace 保持（`workspace_tab_order`），不受 Agent 更新时间影响 |
 | `R` | 重命名当前 Agent Tab（打开 Rename 弹窗） |
-| `1`–`9` | 跳到第 N 个可见 Agent Tab |
+| `1`–`9` | 跳到第 N 个可见 Tab（Agent Tabs 之后是 Bot Tab） |
 | `Tab` / `Shift+Tab` | 在 Sidebar 与 Timeline 之间切焦点 |
 | `[` / `]` | 选择上一条/下一条 Timeline 条目 |
 
@@ -215,9 +215,11 @@ Normal 下按 `N` 打开。默认类型为 `Directory` 并预填当前 Workspace
 | `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 提交创建 |
 | `Esc` | 取消并关闭弹窗 |
 
-### 3.10 Modal — Bot（Workspace Bot）
+### 3.10 Workspace Bot Tab
 
-Normal 下按 `b` 在主区右栏（原 Agent Tab / Timeline / Composer 区域，保留左侧边栏）打开当前 Workspace 的 Bot 界面，按所属主机路由请求；主机未声明 Bot 核心能力时显示不支持提示。点击侧边栏其他 Workspace 会切换并重新加载该 Workspace 的 Bot。全局列表 `Enter` 也可打开对应 Workspace 的 Bot。Normal 下按 `B` 打开全局 Bot 列表：跨本机与在线主机遍历全部 Workspace 逐个（每主机同时 1 个）调用 `bot.get.request`，汇总显示所有非 retired 的 Bot（active 在前、暂停在后），`j/k` 选择、`Enter` 选中对应 Workspace 并打开其 Bot 右栏、`r` 刷新、`Esc` 关闭；不支持 Bot 的主机会在列表顶部提示。打开后调用 `bot.get.request`：未设置 Bot 时自动进入 Setup 选择 provider / model 并 `bot.setup.request`；已设置时进入 Chat，加载内置对话（`bot.conversation.open.request` 或暂停时的 `bot.conversation.list.request`）与历史（`bot.history.get.request`），并加载 Channel 列表与记忆。运行中的 Bot Chat 每 ~1s 轮询待处理回合（`bot.turn.get.request`）与新增历史（`bot.history.get.request` `afterSequence`），空闲时每 ~3s 轮询。
+每个 Workspace 至多一个 Bot 单例 Tab（与 `ait` `panel-manifest.ts` 的 `kind: "bot", singleton: true, showCloseButton: true` 一致）。Normal 下按 `b` 打开并跳转当前 Workspace 的 Bot Tab：已打开时保留聊天记录、滚动位置和输入草稿并直接跳回（未加载成功时触发一次刷新）；首次打开时在 Tab 栏末尾追加 Bot Tab，按所属主机路由 `bot.get.request`，主机未声明 Bot 核心能力时显示不支持提示。Tab 栏始终保留，右侧 Tab 栏下方渲染 Bot 内容或 Timeline/Composer；`h/l`、`1-9`、点击 Tab 可在 Agent Tabs 与 Bot Tab 间切换；`b` 仍用于打开/跳转当前 workspace 的 Bot Tab。点击 Agent Tab、新建 Agent、待办权限跳转、切到其他 Workspace 时退回 Agent 视图（目标 Workspace 已开过的 Bot Tab 仍保留在 Tab 栏）。`Ctrl+W`、点击 Bot Tab 的 `×` 或中键仅关闭 Bot Tab 视图并返回当前 Workspace 的 Agent Tab，不调用 `bot.remove.request`。在 Bot Tab 上仍可打开 `?`/`B`/`S`/`n` 等真正弹窗，`modal::render_modal` 照常覆盖。全局列表 `B` 跨本机与在线主机遍历全部 Workspace 逐个（每主机同时 1 个）调用 `bot.get.request`，汇总显示所有非 retired 的 Bot（active 在前、暂停在后），`j/k` 选择、`Enter` 切到对应 Workspace 并打开其 Bot Tab、`r` 刷新、`Esc` 关闭；不支持 Bot 的主机会在列表顶部提示。打开后调用 `bot.get.request`：未设置 Bot 时自动进入 Setup 选择 provider / model 并 `bot.setup.request`；已设置时进入 Chat，加载内置对话（`bot.conversation.open.request` 或暂停时的 `bot.conversation.list.request`）与历史（`bot.history.get.request`），并加载 Channel 列表与记忆。运行中的 Bot Chat 每 ~1s 轮询待处理回合（`bot.turn.get.request`）与新增历史（`bot.history.get.request` `afterSequence`），空闲时每 ~3s 轮询；RPC 响应按 workspace/host/conversation 路由回对应 Bot Tab，切走 Tab 后响应不丢失。
+
+Bot Tab 的 Chat 且未输入时：Bot 专属键与全局/Tab 键同时可用（全局 `h/l/H/L`、`1-9`、`Tab/Shift+Tab`、`n`、`N`、`b`、`B`、`S`、`u`、`o`、`?`、`q`；焦点在 Sidebar 时 `j/k/Enter` 操作 Sidebar）；`Esc` 不关闭 Bot Tab。进入输入或 Settings / ModelEdit / MemoryEdit / ConfirmReset / ConfirmRemove 子视图后按键由 Bot 独占处理；关闭用 `Ctrl+W` 或点 `×`。
 
 | 视图 | 按键 | 动作 |
 |---|---|---|
@@ -225,16 +227,19 @@ Normal 下按 `b` 在主区右栏（原 Agent Tab / Timeline / Composer 区域�
 | Chat 输入 | `Enter` / `Ctrl+S` | 发送 `bot.message.send.request`（带 `conversationId` + 稳定 `messageId`，失败可用同 id 重试） |
 | Chat 输入 | `Shift+Enter` | 换行 |
 | Chat 输入 | `Esc` | 退出输入模式 |
-| Chat | `j` / `k`、`PgUp` / `PgDn`、`g` / `G` | 滚动对话 / 跳顶 / 跟随底部 |
+| Chat | `j` / `k`、`PgUp` / `PgDn`、`g` / `G` | 滚动对话 / 跳顶 / 跟随底部（焦点在 Sidebar 时 `j/k` 仍操作 Sidebar） |
 | Chat | `x` | 取消当前运行中的 Bot 回合（`bot.turn.cancel.request`） |
 | Chat | `Space` | 暂停 / 恢复 Bot（`bot.pause.request` / `bot.resume.request`） |
 | Chat | `R`、`s`、`c`、`r` | 重置对话确认 / 设置 / 返回对话 / 刷新 |
-| Chat / 设置 | `Esc` / `q` | Chat 下关闭弹窗；设置下返回 Chat |
+| Chat | `h/l`、`1-9` | 在 Agent Tabs 与 Bot Tab 间切换 |
+| Chat | `Esc` | 不关闭 Bot Tab（关闭用 `Ctrl+W` 或 `×`） |
+| Chat / Bot Tab | `Ctrl+W` | 仅关闭 Bot Tab 视图并回到当前 Workspace 的 Agent Tab |
+| 设置 | `Esc` / `q` | 返回 Chat |
 | Setup / 编辑模型 | `↑` / `↓`、`j` / `k` | Provider 焦点切换 Provider 并拉取模型；Model 焦点切换模型 |
 | Setup / 编辑模型 | `Tab` / `Shift+Tab` | Provider ↔ Model 切换 |
 | Setup / 编辑模型 | `Enter` | Provider 焦点进入 Model；Model 焦点提交 |
 | Setup / 编辑模型 | `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 提交 `bot.setup.request`（新 Bot）或 `bot.update.request`（编辑模型，保留同 provider 的 mode/thinking） |
-| Setup / 编辑模型 | `Esc` | 编辑模型时返回设置；新建时关闭弹窗 |
+| Setup / 编辑模型 | `Esc` | 编辑模型时返回设置；新建时关闭 Bot Tab |
 | 设置 | `e` / `m` | 编辑模型 / 编辑记忆（`bot.memory.get.request` / `bot.memory.update.request`，带 revision 防冲突） |
 | 设置 | `Space`、`R`、`d` | 暂停/恢复 / 重置对话确认 / 移除 Bot 确认 |
 | 设置 | `r`、`c`、`s` | 刷新 / 返回对话 / 重新加载 Channel 与记忆 |

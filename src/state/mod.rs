@@ -304,6 +304,8 @@ pub enum ClickKind {
     TabNew,
     TabClose(String),
     TabSelect(String),
+    TabCloseBot,
+    TabSelectBot,
     SidebarHeader,
     SidebarGroup(String),
     SidebarWorkspace(String),
@@ -352,6 +354,8 @@ pub struct UiLayout {
     pub tab_items: Vec<(Rect, String)>,
     pub tab_close_buttons: Vec<(Rect, String)>,
     pub tab_new_button: Option<Rect>,
+    pub tab_bot_item: Option<Rect>,
+    pub tab_bot_close: Option<Rect>,
     pub timeline: Option<Rect>,
     pub timeline_rows: Vec<(u16, usize, bool)>,
     /// Visible collapsed process rows: `(y, range_start, range_end_exclusive)`.
@@ -1142,7 +1146,6 @@ pub enum Modal {
     Online(OnlineModal),
     Usage(UsageModal),
     Schedules(Box<SchedulesModal>),
-    Bot(Box<BotModal>),
     BotDirectory(Box<BotDirectoryModal>),
     RenameAgent(RenameAgentModal),
 }
@@ -1250,6 +1253,10 @@ pub struct AppState {
     pub agent_drafts: HashMap<String, AgentDraft>,
     pub timelines: HashMap<String, Timeline>,
     pub timeline_views: HashMap<String, TimelineView>,
+    /// Open Workspace Bot tabs keyed by workspace id.
+    pub bot_tabs: HashMap<String, BotModal>,
+    /// Workspace whose Bot tab is currently active on the right side.
+    pub active_bot_workspace: Option<String>,
     /// Cached provider availability for the New Agent window, refreshed in
     /// the background and replaced only after a new list arrives.
     pub provider_list_cache: Option<Vec<ProviderInfo>>,
@@ -1314,6 +1321,8 @@ impl AppState {
             agent_drafts: HashMap::new(),
             timelines: HashMap::new(),
             timeline_views: HashMap::new(),
+            bot_tabs: HashMap::new(),
+            active_bot_workspace: None,
             provider_list_cache: None,
             provider_models_cache: HashMap::new(),
             last_agent_selection: None,
@@ -1365,7 +1374,6 @@ impl AppState {
         );
         match &self.modal {
             None => !modal_target,
-            Some(Modal::Bot(_)) => !modal_target,
             Some(_) => modal_target,
         }
     }
@@ -1687,6 +1695,12 @@ impl AppState {
             .filter(|agent| effective_host_id(&agent.host_id) == host_id)
             .map(|agent| agent.id.clone())
             .collect();
+        let removed_workspaces: Vec<String> = self
+            .workspaces
+            .iter()
+            .filter(|workspace| effective_host_id(&workspace.host_id) == host_id)
+            .map(|workspace| workspace.id.clone())
+            .collect();
         self.workspaces
             .retain(|workspace| effective_host_id(&workspace.host_id) != host_id);
         self.agents
@@ -1694,6 +1708,16 @@ impl AppState {
         for agent_id in &removed_agents {
             self.open_subagent_tabs.remove(agent_id);
             self.discard_agent_draft(agent_id);
+        }
+        self.bot_tabs.retain(|workspace_id, modal| {
+            modal.host_id != host_id && !removed_workspaces.contains(workspace_id)
+        });
+        if self
+            .active_bot_workspace
+            .as_deref()
+            .is_some_and(|ws_id| !self.bot_tabs.contains_key(ws_id))
+        {
+            self.active_bot_workspace = None;
         }
         self.clear_schedule_host_state(host_id);
         if self
@@ -2033,6 +2057,35 @@ impl AppState {
             return Vec::new();
         };
         self.tab_agents_in_workspace(ws_id)
+    }
+
+    pub fn has_bot_tab(&self, workspace_id: &str) -> bool {
+        self.bot_tabs.contains_key(workspace_id)
+    }
+
+    pub fn is_bot_tab_active(&self) -> bool {
+        let Some(ws_id) = self.active_bot_workspace.as_deref() else {
+            return false;
+        };
+        self.selected_workspace.as_deref() == Some(ws_id)
+            && self.bot_tabs.contains_key(ws_id)
+    }
+
+    pub fn active_bot(&self) -> Option<&BotModal> {
+        if !self.is_bot_tab_active() {
+            return None;
+        }
+        self.active_bot_workspace
+            .as_deref()
+            .and_then(|ws_id| self.bot_tabs.get(ws_id))
+    }
+
+    pub fn active_bot_mut(&mut self) -> Option<&mut BotModal> {
+        if !self.is_bot_tab_active() {
+            return None;
+        }
+        let ws_id = self.active_bot_workspace.clone()?;
+        self.bot_tabs.get_mut(&ws_id)
     }
 
     fn workspace_bucket(
@@ -3524,6 +3577,7 @@ impl AppState {
 
     pub fn select_workspace(&mut self, workspace_id: String) -> Vec<Action> {
         self.selected_workspace = Some(workspace_id.clone());
+        self.active_bot_workspace = None;
         self.mode = InputMode::Normal;
         let ws_tabs = self.tab_agents_in_workspace(&workspace_id);
         let preferred = self
@@ -3556,6 +3610,7 @@ impl AppState {
     }
 
     pub fn select_agent(&mut self, agent_id: String) -> Vec<Action> {
+        self.active_bot_workspace = None;
         if let Some(agent) = self.agent_by_id(&agent_id).cloned() {
             let ws_id = self.agent_workspace_id(&agent);
             self.selected_workspace = Some(ws_id.clone());
@@ -3690,16 +3745,31 @@ impl AppState {
             .into_iter()
             .map(|a| a.id.clone())
             .collect();
-        if ids.is_empty() {
+        let has_bot = self
+            .selected_workspace
+            .as_deref()
+            .is_some_and(|ws_id| self.has_bot_tab(ws_id));
+        let total = ids.len() + usize::from(has_bot);
+        if total == 0 {
             return Vec::new();
         }
-        let current = self
-            .selected_agent
-            .as_deref()
-            .and_then(|id| ids.iter().position(|item| item == id))
-            .unwrap_or(0);
-        let next = (current as isize + delta).rem_euclid(ids.len() as isize) as usize;
-        if ids[next] == ids[current] && self.selected_agent.is_some() {
+        let current = if self.is_bot_tab_active() {
+            ids.len()
+        } else {
+            self.selected_agent
+                .as_deref()
+                .and_then(|id| ids.iter().position(|item| item == id))
+                .unwrap_or(0)
+        };
+        let next = (current as isize + delta).rem_euclid(total as isize) as usize;
+        if has_bot && next == ids.len() {
+            if self.is_bot_tab_active() {
+                return Vec::new();
+            }
+            self.select_bot_tab();
+            return Vec::new();
+        }
+        if !self.is_bot_tab_active() && ids[next] == ids[current] && self.selected_agent.is_some() {
             return Vec::new();
         }
         self.select_agent(ids[next].clone())
@@ -3744,14 +3814,26 @@ impl AppState {
     }
 
     pub fn select_agent_tab_index(&mut self, index: usize) -> Vec<Action> {
-        let agent_id = self
-            .current_workspace_tabs()
-            .get(index)
-            .map(|a| a.id.clone());
-        match agent_id {
-            Some(id) => self.select_agent(id),
-            None => Vec::new(),
+        let tabs_len = self.current_workspace_tabs().len();
+        if index < tabs_len {
+            let agent_id = self
+                .current_workspace_tabs()
+                .get(index)
+                .map(|a| a.id.clone());
+            return match agent_id {
+                Some(id) => self.select_agent(id),
+                None => Vec::new(),
+            };
         }
+        if index == tabs_len
+            && self
+                .selected_workspace
+                .as_deref()
+                .is_some_and(|ws_id| self.has_bot_tab(ws_id))
+        {
+            self.select_bot_tab();
+        }
+        Vec::new()
     }
 
     pub fn refresh_actions(&mut self) -> Vec<Action> {
@@ -4086,6 +4168,10 @@ impl AppState {
             .map(|agent| agent.id.clone())
             .collect();
         self.workspaces.retain(|ws| ws.id != workspace_id);
+        self.bot_tabs.remove(workspace_id);
+        if self.active_bot_workspace.as_deref() == Some(workspace_id) {
+            self.active_bot_workspace = None;
+        }
         for agent_id in &removed_agents {
             self.agents.retain(|agent| &agent.id != agent_id);
             self.open_subagent_tabs.remove(agent_id);
@@ -4850,10 +4936,7 @@ impl AppState {
         capabilities.iter().any(|item| item == method)
     }
 
-    pub fn open_bot_modal(&mut self) -> Vec<Action> {
-        if matches!(self.modal, Some(Modal::Bot(_))) {
-            return Vec::new();
-        }
+    pub fn open_bot_tab(&mut self) -> Vec<Action> {
         let Some(workspace) = self.current_workspace().cloned() else {
             self.status_message = "No workspace selected".to_owned();
             return Vec::new();
@@ -4862,18 +4945,48 @@ impl AppState {
             self.status_message = "No workspace selected".to_owned();
             return Vec::new();
         }
+        let ws_id = workspace.id.clone();
+        if let Some(existing) = self.bot_tabs.get(&ws_id) {
+            let needs_refresh = existing.supported
+                && !existing.loading
+                && (!existing.loaded
+                    || (existing.bot.is_none()
+                        && existing.error.is_some()
+                        && existing.view == BotPane::Chat));
+            self.active_bot_workspace = Some(ws_id.clone());
+            self.focus = Focus::Timeline;
+            self.mode = InputMode::Normal;
+            if !needs_refresh {
+                return Vec::new();
+            }
+            let Some(modal) = self.bot_tabs.get_mut(&ws_id) else {
+                return Vec::new();
+            };
+            modal.error = None;
+            modal.loading = modal.bot.is_none();
+            let host_id = modal.host_id.clone();
+            let workspace_id = modal.workspace_id.clone();
+            return vec![self.bot_request_action(
+                &host_id,
+                BOT_GET_METHOD,
+                json!({ "workspaceId": workspace_id }),
+            )];
+        }
         let host_id = effective_host_id(&workspace.host_id).to_owned();
         let supported = self.supports_bot_for_host(&host_id);
         let modal = BotModal {
             host_id: host_id.clone(),
-            workspace_id: workspace.id.clone(),
+            workspace_id: ws_id.clone(),
             workspace_title: workspace.display_name().to_owned(),
             supported,
             loading: supported,
             follow: true,
             ..Default::default()
         };
-        self.modal = Some(Modal::Bot(Box::new(modal)));
+        self.bot_tabs.insert(ws_id.clone(), modal);
+        self.active_bot_workspace = Some(ws_id);
+        self.focus = Focus::Timeline;
+        self.mode = InputMode::Normal;
         if !supported {
             return Vec::new();
         }
@@ -4882,6 +4995,61 @@ impl AppState {
             BOT_GET_METHOD,
             json!({ "workspaceId": workspace.id }),
         )]
+    }
+
+    pub fn select_bot_tab(&mut self) -> Vec<Action> {
+        let Some(ws_id) = self.selected_workspace.clone() else {
+            return Vec::new();
+        };
+        if !self.bot_tabs.contains_key(&ws_id) {
+            return Vec::new();
+        }
+        self.active_bot_workspace = Some(ws_id);
+        self.focus = Focus::Timeline;
+        self.mode = InputMode::Normal;
+        Vec::new()
+    }
+
+    /// Close the current workspace's Bot tab view only; the Bot itself is
+    /// untouched (no `bot.remove.request`).
+    pub fn close_bot_tab(&mut self) -> Vec<Action> {
+        let Some(ws_id) = self.selected_workspace.clone() else {
+            return Vec::new();
+        };
+        self.bot_tabs.remove(&ws_id);
+        if self.active_bot_workspace.as_deref() != Some(ws_id.as_str()) {
+            return Vec::new();
+        }
+        self.active_bot_workspace = None;
+        self.mode = InputMode::Normal;
+        self.focus = Focus::Timeline;
+        let valid_agent = self.selected_agent.as_deref().is_some_and(|agent_id| {
+            self.agent_by_id(agent_id)
+                .is_some_and(|agent| self.agent_workspace_id(agent) == ws_id)
+        });
+        if valid_agent {
+            return Vec::new();
+        }
+        let tabs: Vec<String> = self
+            .tab_agents_in_workspace(&ws_id)
+            .into_iter()
+            .map(|agent| agent.id.clone())
+            .collect();
+        let preferred = self
+            .workspace_active_agent
+            .get(&ws_id)
+            .filter(|id| tabs.iter().any(|tab| tab == *id))
+            .cloned()
+            .or_else(|| tabs.first().cloned())
+            .or_else(|| {
+                self.agents_in_workspace(&ws_id)
+                    .first()
+                    .map(|agent| agent.id.clone())
+            });
+        if let Some(agent_id) = preferred {
+            return self.select_agent(agent_id);
+        }
+        self.clear_selected_agent()
     }
 
     fn host_display_label(&self, host_id: &str) -> String {
@@ -5019,7 +5187,7 @@ impl AppState {
         };
         self.modal = None;
         let mut actions = self.select_workspace(workspace_id);
-        actions.extend(self.open_bot_modal());
+        actions.extend(self.open_bot_tab());
         actions
     }
 
@@ -5073,7 +5241,7 @@ impl AppState {
     }
 
     pub fn refresh_bot_modal(&mut self) -> Vec<Action> {
-        let Some(Modal::Bot(modal)) = &mut self.modal else {
+        let Some(modal) = self.active_bot_mut() else {
             return Vec::new();
         };
         if !modal.supported {
@@ -5091,7 +5259,7 @@ impl AppState {
     }
 
     pub fn open_bot_settings(&mut self) -> Vec<Action> {
-        let Some(Modal::Bot(modal)) = &mut self.modal else {
+        let Some(modal) = self.active_bot_mut() else {
             return Vec::new();
         };
         modal.view = BotPane::Settings;
@@ -5122,17 +5290,24 @@ impl AppState {
     }
 
     pub fn open_bot_chat(&mut self) {
-        if let Some(Modal::Bot(modal)) = &mut self.modal {
+        if let Some(modal) = self.active_bot_mut() {
             modal.view = BotPane::Chat;
             modal.error = None;
         }
     }
 
     fn open_bot_editor(&mut self, editing: bool) -> Vec<Action> {
-        let bot_execution = match &self.modal {
-            Some(Modal::Bot(modal)) => modal.bot.as_ref().map(|bot| bot.execution.clone()),
-            _ => None,
+        let Some(workspace_id) = self.active_bot_workspace.clone() else {
+            return Vec::new();
         };
+        self.open_bot_editor_for(&workspace_id, editing)
+    }
+
+    fn open_bot_editor_for(&mut self, workspace_id: &str, editing: bool) -> Vec<Action> {
+        let bot_execution = self
+            .bot_tabs
+            .get(workspace_id)
+            .and_then(|modal| modal.bot.as_ref().map(|bot| bot.execution.clone()));
         let selection = if editing {
             bot_execution.map(|execution| (execution.provider, execution.model))
         } else {
@@ -5172,7 +5347,7 @@ impl AppState {
             models_loading,
             ..Default::default()
         };
-        if let Some(Modal::Bot(modal)) = &mut self.modal {
+        if let Some(modal) = self.bot_tabs.get_mut(workspace_id) {
             modal.view = BotPane::Setup;
             modal.previous_view = BotPane::Setup;
             modal.error = None;
@@ -5192,7 +5367,7 @@ impl AppState {
     }
 
     pub fn open_bot_memory_edit(&mut self) -> Vec<Action> {
-        let Some(Modal::Bot(modal)) = &mut self.modal else {
+        let Some(modal) = self.active_bot_mut() else {
             return Vec::new();
         };
         modal.view = BotPane::MemoryEdit;
@@ -5217,7 +5392,7 @@ impl AppState {
     }
 
     pub fn save_bot_memory(&mut self) -> Vec<Action> {
-        let Some(Modal::Bot(modal)) = &mut self.modal else {
+        let Some(modal) = self.active_bot_mut() else {
             return Vec::new();
         };
         if modal.pending {
@@ -5248,7 +5423,7 @@ impl AppState {
     }
 
     pub fn open_bot_confirm_reset(&mut self) {
-        if let Some(Modal::Bot(modal)) = &mut self.modal {
+        if let Some(modal) = self.active_bot_mut() {
             modal.previous_view = modal.view;
             modal.view = BotPane::ConfirmReset;
             modal.error = None;
@@ -5256,7 +5431,7 @@ impl AppState {
     }
 
     pub fn open_bot_confirm_remove(&mut self) {
-        if let Some(Modal::Bot(modal)) = &mut self.modal {
+        if let Some(modal) = self.active_bot_mut() {
             modal.previous_view = modal.view;
             modal.view = BotPane::ConfirmRemove;
             modal.error = None;
@@ -5264,7 +5439,7 @@ impl AppState {
     }
 
     pub fn bot_confirm_back(&mut self) {
-        if let Some(Modal::Bot(modal)) = &mut self.modal {
+        if let Some(modal) = self.active_bot_mut() {
             let previous = modal.previous_view;
             modal.view = match previous {
                 BotPane::ConfirmRemove | BotPane::ConfirmReset => BotPane::Settings,
@@ -5275,14 +5450,14 @@ impl AppState {
     }
 
     pub fn confirm_bot_reset(&mut self) -> Vec<Action> {
-        let Some(Modal::Bot(modal)) = &self.modal else {
+        let Some(modal) = self.active_bot() else {
             return Vec::new();
         };
         if modal.pending {
             return Vec::new();
         }
         if modal.active_turn().is_some() {
-            if let Some(Modal::Bot(modal)) = &mut self.modal {
+            if let Some(modal) = self.active_bot_mut() {
                 modal.error = Some("Bot 正在运行，无法重置对话".to_owned());
             }
             return Vec::new();
@@ -5301,12 +5476,12 @@ impl AppState {
                 json!({ "workspaceId": workspace_id, "conversationId": conversation_id }),
             )
         } else {
-            if let Some(Modal::Bot(modal)) = &mut self.modal {
+            if let Some(modal) = self.active_bot_mut() {
                 modal.error = Some("没有可重置的 Bot 对话".to_owned());
             }
             return Vec::new();
         };
-        if let Some(Modal::Bot(modal)) = &mut self.modal {
+        if let Some(modal) = self.active_bot_mut() {
             modal.pending = true;
             modal.error = None;
         }
@@ -5314,7 +5489,7 @@ impl AppState {
     }
 
     pub fn confirm_bot_remove(&mut self) -> Vec<Action> {
-        let Some(Modal::Bot(modal)) = &mut self.modal else {
+        let Some(modal) = self.active_bot_mut() else {
             return Vec::new();
         };
         if modal.pending {
@@ -5332,7 +5507,7 @@ impl AppState {
     }
 
     pub fn toggle_bot_pause(&mut self) -> Vec<Action> {
-        let Some(Modal::Bot(modal)) = &mut self.modal else {
+        let Some(modal) = self.active_bot_mut() else {
             return Vec::new();
         };
         if modal.pending {
@@ -5360,7 +5535,7 @@ impl AppState {
     }
 
     pub fn cancel_bot_turn(&mut self) -> Vec<Action> {
-        let Some(Modal::Bot(modal)) = &mut self.modal else {
+        let Some(modal) = self.active_bot_mut() else {
             return Vec::new();
         };
         let Some(turn_id) = modal.active_turn().map(|turn| turn.id.clone()) else {
@@ -5378,7 +5553,7 @@ impl AppState {
     }
 
     pub fn send_bot_message(&mut self) -> Vec<Action> {
-        let Some(Modal::Bot(modal)) = &mut self.modal else {
+        let Some(modal) = self.active_bot_mut() else {
             return Vec::new();
         };
         if modal.pending {
@@ -5428,7 +5603,7 @@ impl AppState {
     }
 
     pub fn bot_editor_cycle_field(&mut self) {
-        if let Some(Modal::Bot(modal)) = &mut self.modal
+        if let Some(modal) = self.active_bot_mut()
             && let Some(editor) = &mut modal.editor
         {
             editor.field = match editor.field {
@@ -5439,7 +5614,8 @@ impl AppState {
     }
 
     pub fn bot_editor_move_provider(&mut self, delta: isize) -> Vec<Action> {
-        let Some(Modal::Bot(modal)) = &mut self.modal else {
+        let cache = self.provider_models_cache.clone();
+        let Some(modal) = self.active_bot_mut() else {
             return Vec::new();
         };
         let Some(editor) = &mut modal.editor else {
@@ -5468,11 +5644,7 @@ impl AppState {
             editor.models_loading = false;
             return Vec::new();
         }
-        let cached = self
-            .provider_models_cache
-            .get(&provider)
-            .cloned()
-            .unwrap_or_default();
+        let cached = cache.get(&provider).cloned().unwrap_or_default();
         if cached.is_empty() {
             editor.models_loading = true;
             vec![Action::FetchModels { provider }]
@@ -5490,7 +5662,7 @@ impl AppState {
     }
 
     pub fn bot_editor_move_model(&mut self, delta: isize) {
-        if let Some(Modal::Bot(modal)) = &mut self.modal
+        if let Some(modal) = self.active_bot_mut()
             && let Some(editor) = &mut modal.editor
             && !editor.models.is_empty()
         {
@@ -5505,7 +5677,7 @@ impl AppState {
     }
 
     pub fn bot_editor_submit(&mut self) -> Vec<Action> {
-        let Some(Modal::Bot(modal)) = &self.modal else {
+        let Some(modal) = self.active_bot() else {
             return Vec::new();
         };
         if modal.pending {
@@ -5515,7 +5687,7 @@ impl AppState {
             return Vec::new();
         };
         if editor.models_loading {
-            if let Some(Modal::Bot(modal)) = &mut self.modal
+            if let Some(modal) = self.active_bot_mut()
                 && let Some(editor) = &mut modal.editor
             {
                 editor.error = Some("模型列表仍在加载…".to_owned());
@@ -5523,7 +5695,7 @@ impl AppState {
             return Vec::new();
         }
         let Some(provider) = editor.selected_provider().filter(|p| p.available) else {
-            if let Some(Modal::Bot(modal)) = &mut self.modal
+            if let Some(modal) = self.active_bot_mut()
                 && let Some(editor) = &mut modal.editor
             {
                 editor.error = Some("请选择可用的 Provider".to_owned());
@@ -5551,7 +5723,7 @@ impl AppState {
         };
         let host_id = modal.host_id.clone();
         let workspace_id = modal.workspace_id.clone();
-        if let Some(Modal::Bot(modal)) = &mut self.modal {
+        if let Some(modal) = self.active_bot_mut() {
             modal.pending = true;
             modal.error = None;
             if let Some(editor) = &mut modal.editor {
@@ -5578,7 +5750,7 @@ impl AppState {
     }
 
     pub fn bot_scroll(&mut self, delta: isize) {
-        if let Some(Modal::Bot(modal)) = &mut self.modal {
+        if let Some(modal) = self.active_bot_mut() {
             if delta < 0 {
                 modal.follow = false;
                 modal.scroll = modal.scroll.saturating_sub((-delta) as usize);
@@ -5589,82 +5761,265 @@ impl AppState {
     }
 
     pub fn bot_scroll_home(&mut self) {
-        if let Some(Modal::Bot(modal)) = &mut self.modal {
+        if let Some(modal) = self.active_bot_mut() {
             modal.follow = false;
             modal.scroll = 0;
         }
     }
 
     pub fn bot_scroll_end(&mut self) {
-        if let Some(Modal::Bot(modal)) = &mut self.modal {
+        if let Some(modal) = self.active_bot_mut() {
             modal.follow = true;
         }
     }
 
     pub fn poll_bot(&mut self) -> Vec<Action> {
-        let Some(Modal::Bot(modal)) = &self.modal else {
-            return Vec::new();
-        };
-        if !modal.supported || modal.loading || modal.pending {
-            return Vec::new();
-        }
-        if !modal.bot.as_ref().is_some_and(|bot| bot.state.is_active()) {
-            return Vec::new();
-        }
-        let Some(conversation_id) = modal.conversation.as_ref().map(|c| c.id.clone()) else {
-            return Vec::new();
-        };
-        let pending_ids: Vec<String> = modal
-            .turns
-            .iter()
-            .filter(|turn| turn.is_pending())
-            .map(|turn| turn.id.clone())
-            .collect();
-        let interval = if pending_ids.is_empty() { 25 } else { 8 };
-        if self.animation_tick.saturating_sub(modal.last_poll_tick) < interval {
-            return Vec::new();
-        }
-        let after_sequence = modal
-            .turns
-            .iter()
-            .map(|turn| turn.sequence)
-            .max()
-            .unwrap_or(0);
-        let host_id = modal.host_id.clone();
-        let workspace_id = modal.workspace_id.clone();
-        if let Some(Modal::Bot(modal)) = &mut self.modal {
-            modal.last_poll_tick = self.animation_tick;
-        }
         let mut actions = Vec::new();
-        for turn_id in pending_ids {
-            actions.push(self.bot_request_action(
-                &host_id,
-                BOT_TURN_GET_METHOD,
-                json!({ "workspaceId": workspace_id, "turnId": turn_id }),
+        let tick = self.animation_tick;
+        for modal in self.bot_tabs.values_mut() {
+            if !modal.supported || modal.loading || modal.pending {
+                continue;
+            }
+            if !modal.bot.as_ref().is_some_and(|bot| bot.state.is_active()) {
+                continue;
+            }
+            let Some(conversation_id) = modal.conversation.as_ref().map(|c| c.id.clone()) else {
+                continue;
+            };
+            let pending_ids: Vec<String> = modal
+                .turns
+                .iter()
+                .filter(|turn| turn.is_pending())
+                .map(|turn| turn.id.clone())
+                .collect();
+            let interval = if pending_ids.is_empty() { 25 } else { 8 };
+            if tick.saturating_sub(modal.last_poll_tick) < interval {
+                continue;
+            }
+            let after_sequence = modal
+                .turns
+                .iter()
+                .map(|turn| turn.sequence)
+                .max()
+                .unwrap_or(0);
+            let host_id = modal.host_id.clone();
+            let workspace_id = modal.workspace_id.clone();
+            modal.last_poll_tick = tick;
+            let request = |method: &str, params: Value| {
+                if host_id == LOCAL_HOST_ID {
+                    Action::Request {
+                        method: method.to_owned(),
+                        params,
+                    }
+                } else {
+                    Action::RequestTo {
+                        host_id: host_id.clone(),
+                        method: method.to_owned(),
+                        params,
+                    }
+                }
+            };
+            for turn_id in pending_ids {
+                actions.push(request(
+                    BOT_TURN_GET_METHOD,
+                    json!({ "workspaceId": workspace_id, "turnId": turn_id }),
+                ));
+            }
+            actions.push(request(
+                BOT_HISTORY_GET_METHOD,
+                json!({
+                    "workspaceId": workspace_id,
+                    "conversationId": conversation_id,
+                    "afterSequence": after_sequence,
+                    "limit": 50,
+                }),
             ));
         }
-        actions.push(self.bot_request_action(
-            &host_id,
-            BOT_HISTORY_GET_METHOD,
-            json!({
-                "workspaceId": workspace_id,
-                "conversationId": conversation_id,
-                "afterSequence": after_sequence,
-                "limit": 50,
-            }),
-        ));
         actions
     }
 
-    fn bot_after_loaded(&mut self) -> Vec<Action> {
-        let (host_id, workspace_id, active, has_bot) = match &self.modal {
-            Some(Modal::Bot(modal)) => (
+    fn ordered_bot_tab_keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = self.bot_tabs.keys().cloned().collect();
+        keys.sort();
+        if let Some(active) = self
+            .active_bot_workspace
+            .as_deref()
+            .filter(|key| self.bot_tabs.contains_key(*key))
+            && let Some(pos) = keys.iter().position(|key| key == active)
+        {
+            let active = keys.remove(pos);
+            keys.insert(0, active);
+        }
+        keys
+    }
+
+    fn bot_tab_key_for_response(
+        &self,
+        host_id: &str,
+        method: &str,
+        result: Option<&Value>,
+    ) -> Option<String> {
+        let result_workspace = result
+            .and_then(|result| {
+                result
+                    .get("workspaceId")
+                    .and_then(Value::as_str)
+                    .or_else(|| result.get("workspace_id").and_then(Value::as_str))
+                    .or_else(|| {
+                        result
+                            .get("bot")
+                            .and_then(|bot| bot.get("workspaceId"))
+                            .and_then(Value::as_str)
+                    })
+                    .or_else(|| {
+                        result
+                            .get("turn")
+                            .and_then(|turn| turn.get("workspaceId"))
+                            .and_then(Value::as_str)
+                    })
+                    .or_else(|| {
+                        result
+                            .get("conversation")
+                            .and_then(|conversation| conversation.get("workspaceId"))
+                            .and_then(Value::as_str)
+                    })
+            })
+            .map(str::to_owned);
+        if let Some(workspace_id) = result_workspace
+            && self
+                .bot_tabs
+                .get(&workspace_id)
+                .is_some_and(|modal| modal.host_id == host_id)
+        {
+            return Some(workspace_id);
+        }
+        let host_keys: Vec<String> = self
+            .ordered_bot_tab_keys()
+            .into_iter()
+            .filter(|key| {
+                self.bot_tabs
+                    .get(key)
+                    .is_some_and(|modal| modal.host_id == host_id)
+            })
+            .collect();
+        if host_keys.is_empty() {
+            return None;
+        }
+        let result_turn_id = result
+            .and_then(|result| {
+                result
+                    .get("turn")
+                    .and_then(|turn| turn.get("id"))
+                    .and_then(Value::as_str)
+            })
+            .map(str::to_owned);
+        if let Some(turn_id) = result_turn_id
+            && let Some(key) = host_keys.iter().find(|key| {
+                self.bot_tabs.get(*key).is_some_and(|modal| {
+                    modal.turns.iter().any(|turn| turn.id == turn_id)
+                })
+            })
+        {
+            return Some(key.clone());
+        }
+        let result_conversation_id = result
+            .and_then(|result| {
+                result
+                    .get("conversationId")
+                    .and_then(Value::as_str)
+                    .or_else(|| {
+                        result
+                            .get("turn")
+                            .and_then(|turn| turn.get("conversationId"))
+                            .and_then(Value::as_str)
+                    })
+                    .or_else(|| {
+                        result
+                            .get("conversation")
+                            .and_then(|conversation| conversation.get("id"))
+                            .and_then(Value::as_str)
+                    })
+                    .or_else(|| {
+                        result
+                            .get("turns")
+                            .and_then(Value::as_array)
+                            .and_then(|turns| turns.first())
+                            .and_then(|turn| turn.get("conversationId"))
+                            .and_then(Value::as_str)
+                    })
+            })
+            .map(str::to_owned);
+        if let Some(conversation_id) = result_conversation_id
+            && let Some(key) = host_keys.iter().find(|key| {
+                self.bot_tabs.get(*key).is_some_and(|modal| {
+                    modal
+                        .conversation
+                        .as_ref()
+                        .is_some_and(|conversation| conversation.id == conversation_id)
+                })
+            })
+        {
+            return Some(key.clone());
+        }
+        let wants_response = |modal: &BotModal| match method {
+            BOT_GET_METHOD => modal.loading || !modal.loaded,
+            BOT_SETUP_METHOD
+            | BOT_UPDATE_METHOD
+            | BOT_PAUSE_METHOD
+            | BOT_RESUME_METHOD
+            | BOT_REMOVE_METHOD
+            | BOT_MEMORY_UPDATE_METHOD
+            | BOT_MESSAGE_SEND_METHOD => modal.pending || modal.history_loading,
+            BOT_CONVERSATION_OPEN_METHOD
+            | BOT_CONVERSATION_RESET_METHOD
+            | BOT_CONTEXT_RESET_METHOD
+            | BOT_CONVERSATION_LIST_METHOD
+            | BOT_HISTORY_GET_METHOD => modal.history_loading || modal.pending,
+            BOT_TURN_GET_METHOD | BOT_TURN_CANCEL_METHOD => {
+                modal.turns.iter().any(|turn| turn.is_pending())
+            }
+            BOT_MEMORY_GET_METHOD | BOT_CHANNEL_LIST_METHOD => {
+                matches!(modal.view, BotPane::Settings | BotPane::MemoryEdit)
+            }
+            _ => false,
+        };
+        if let Some(key) = host_keys.iter().find(|key| {
+            self.bot_tabs
+                .get(*key)
+                .is_some_and(wants_response)
+        }) {
+            return Some(key.clone());
+        }
+        if let Some(active) = self.active_bot_workspace.as_deref()
+            && host_keys.iter().any(|key| key == active)
+        {
+            return Some(active.to_owned());
+        }
+        if let Some(selected) = self.selected_workspace.as_deref()
+            && host_keys.iter().any(|key| key == selected)
+        {
+            return Some(selected.to_owned());
+        }
+        host_keys.into_iter().next()
+    }
+
+    fn bot_editor_tab_key(&self) -> Option<String> {
+        self.ordered_bot_tab_keys().into_iter().find(|key| {
+            self.bot_tabs
+                .get(key)
+                .is_some_and(|modal| modal.editor.is_some())
+        })
+    }
+
+    fn bot_after_loaded(&mut self, workspace_id: &str) -> Vec<Action> {
+        let (host_id, workspace_id, active, has_bot) = match self.bot_tabs.get(workspace_id) {
+            Some(modal) => (
                 modal.host_id.clone(),
                 modal.workspace_id.clone(),
                 modal.bot.as_ref().is_some_and(|bot| bot.state.is_active()),
                 modal.bot.is_some(),
             ),
-            _ => return Vec::new(),
+            None => return Vec::new(),
         };
         if !has_bot {
             return Vec::new();
@@ -5700,14 +6055,20 @@ impl AppState {
                 json!({ "workspaceId": workspace_id }),
             ));
         }
-        if history_loading && let Some(Modal::Bot(modal)) = &mut self.modal {
+        if history_loading
+            && let Some(modal) = self.bot_tabs.get_mut(&workspace_id)
+        {
             modal.history_loading = true;
         }
         actions
     }
 
     fn apply_bot_provider_list(&mut self, providers: &[ProviderInfo]) -> Vec<Action> {
-        let Some(Modal::Bot(modal)) = &mut self.modal else {
+        let Some(key) = self.bot_editor_tab_key() else {
+            return Vec::new();
+        };
+        let cache = self.provider_models_cache.clone();
+        let Some(modal) = self.bot_tabs.get_mut(&key) else {
             return Vec::new();
         };
         let Some(editor) = &mut modal.editor else {
@@ -5723,11 +6084,7 @@ impl AppState {
             editor.models_loading = false;
             return Vec::new();
         };
-        let cached = self
-            .provider_models_cache
-            .get(&provider)
-            .cloned()
-            .unwrap_or_default();
+        let cached = cache.get(&provider).cloned().unwrap_or_default();
         if cached.is_empty() {
             editor.models.clear();
             editor.model_idx = 0;
@@ -5751,19 +6108,30 @@ impl AppState {
     }
 
     fn apply_bot_models_result(&mut self, parsed: &ModelsResult) {
-        let Some(Modal::Bot(modal)) = &mut self.modal else {
+        let keys = self.ordered_bot_tab_keys();
+        let Some(key) = keys.into_iter().find(|key| {
+            self.bot_tabs
+                .get(key)
+                .and_then(|modal| modal.editor.as_ref())
+                .is_some_and(|editor| {
+                    let current = editor
+                        .selected_provider()
+                        .map(|provider| provider.provider.clone())
+                        .or_else(|| {
+                            (!editor.desired_provider.is_empty())
+                                .then(|| editor.desired_provider.clone())
+                        });
+                    current.as_deref() == Some(parsed.provider.as_str())
+                })
+        }) else {
+            return;
+        };
+        let Some(modal) = self.bot_tabs.get_mut(&key) else {
             return;
         };
         let Some(editor) = &mut modal.editor else {
             return;
         };
-        let current = editor
-            .selected_provider()
-            .map(|provider| provider.provider.clone())
-            .or_else(|| (!editor.desired_provider.is_empty()).then(|| editor.desired_provider.clone()));
-        if current.as_deref() != Some(parsed.provider.as_str()) {
-            return;
-        }
         editor.models_loading = false;
         if let Some(error) = &parsed.error {
             editor.error = Some(error.clone());
@@ -5783,7 +6151,10 @@ impl AppState {
     }
 
     fn handle_bot_provider_error(&mut self, method: &str, text: &str) {
-        let Some(Modal::Bot(modal)) = &mut self.modal else {
+        let Some(key) = self.bot_editor_tab_key() else {
+            return;
+        };
+        let Some(modal) = self.bot_tabs.get_mut(&key) else {
             return;
         };
         let Some(editor) = &mut modal.editor else {
@@ -5818,12 +6189,12 @@ impl AppState {
             }
             return Vec::new();
         }
-        let Some(Modal::Bot(modal)) = &mut self.modal else {
+        let Some(key) = self.bot_tab_key_for_response(host_id, method, None) else {
             return Vec::new();
         };
-        if modal.host_id != host_id {
+        let Some(modal) = self.bot_tabs.get_mut(&key) else {
             return Vec::new();
-        }
+        };
         modal.loading = false;
         modal.pending = false;
         modal.history_loading = false;
@@ -5831,7 +6202,9 @@ impl AppState {
         if method == BOT_GET_METHOD {
             modal.loaded = true;
         }
-        if method.starts_with("provider.") && let Some(editor) = &mut modal.editor {
+        if method.starts_with("provider.")
+            && let Some(editor) = &mut modal.editor
+        {
             editor.providers_loading = false;
             editor.models_loading = false;
             editor.error = Some(text.to_owned());
@@ -5851,14 +6224,13 @@ impl AppState {
             }
             return Vec::new();
         }
-        let Some(Modal::Bot(modal)) = &self.modal else {
+        let Some(key) = self.bot_tab_key_for_response(host_id, method, Some(result)) else {
             return Vec::new();
         };
-        if modal.host_id != host_id {
-            return Vec::new();
-        }
-        let workspace_id = modal.workspace_id.clone();
-        let modal_host = modal.host_id.clone();
+        let (workspace_id, modal_host) = match self.bot_tabs.get(&key) {
+            Some(modal) => (modal.workspace_id.clone(), modal.host_id.clone()),
+            None => return Vec::new(),
+        };
         match method {
             BOT_GET_METHOD => {
                 let bot = result
@@ -5866,7 +6238,7 @@ impl AppState {
                     .filter(|bot| bot.is_object())
                     .and_then(BotView::from_value);
                 let has_bot = bot.is_some();
-                if let Some(Modal::Bot(modal)) = &mut self.modal {
+                if let Some(modal) = self.bot_tabs.get_mut(&key) {
                     modal.loading = false;
                     modal.loaded = true;
                     modal.error = None;
@@ -5878,14 +6250,14 @@ impl AppState {
                     }
                 }
                 if !has_bot {
-                    return self.open_bot_editor(false);
+                    return self.open_bot_editor_for(&key, false);
                 }
-                self.bot_after_loaded()
+                self.bot_after_loaded(&key)
             }
             BOT_SETUP_METHOD | BOT_UPDATE_METHOD => {
                 let bot = result.get("bot").and_then(BotView::from_value);
                 let setup = method == BOT_SETUP_METHOD;
-                if let Some(Modal::Bot(modal)) = &mut self.modal {
+                if let Some(modal) = self.bot_tabs.get_mut(&key) {
                     modal.pending = false;
                     modal.error = None;
                     modal.editor = None;
@@ -5905,7 +6277,7 @@ impl AppState {
                     "Bot 设置已保存".to_owned()
                 };
                 if setup {
-                    self.bot_after_loaded()
+                    self.bot_after_loaded(&key)
                 } else {
                     Vec::new()
                 }
@@ -5914,7 +6286,7 @@ impl AppState {
                 let bot = result.get("bot").and_then(BotView::from_value);
                 let resume = method == BOT_RESUME_METHOD;
                 let active = bot.as_ref().is_some_and(|b| b.state.is_active());
-                if let Some(Modal::Bot(modal)) = &mut self.modal {
+                if let Some(modal) = self.bot_tabs.get_mut(&key) {
                     modal.pending = false;
                     modal.error = None;
                     if let Some(bot) = bot {
@@ -5927,13 +6299,13 @@ impl AppState {
                     "Bot 已暂停".to_owned()
                 };
                 if resume && active {
-                    self.bot_after_loaded()
+                    self.bot_after_loaded(&key)
                 } else {
                     Vec::new()
                 }
             }
             BOT_REMOVE_METHOD => {
-                if let Some(Modal::Bot(modal)) = &mut self.modal {
+                if let Some(modal) = self.bot_tabs.get_mut(&key) {
                     modal.pending = false;
                     modal.error = None;
                     modal.bot = None;
@@ -5957,7 +6329,7 @@ impl AppState {
                     .get("conversation")
                     .and_then(BotConversation::from_value);
                 let conversation_id = conversation.as_ref().map(|c| c.id.clone());
-                if let Some(Modal::Bot(modal)) = &mut self.modal {
+                if let Some(modal) = self.bot_tabs.get_mut(&key) {
                     modal.pending = false;
                     modal.error = None;
                     modal.history_loading = conversation_id.is_some();
@@ -6001,19 +6373,17 @@ impl AppState {
                             .collect()
                     })
                     .unwrap_or_default();
-                let builtin = match &self.modal {
-                    Some(Modal::Bot(modal)) => modal
-                        .bot
-                        .as_ref()
-                        .map(|bot| bot.builtin_channel_id.clone())
-                        .unwrap_or_default(),
-                    _ => String::new(),
-                };
+                let builtin = self
+                    .bot_tabs
+                    .get(&key)
+                    .and_then(|modal| modal.bot.as_ref())
+                    .map(|bot| bot.builtin_channel_id.clone())
+                    .unwrap_or_default();
                 let conversation = conversations
                     .into_iter()
                     .find(|conversation| conversation.channel_id == builtin);
                 let conversation_id = conversation.as_ref().map(|c| c.id.clone());
-                if let Some(Modal::Bot(modal)) = &mut self.modal {
+                if let Some(modal) = self.bot_tabs.get_mut(&key) {
                     modal.history_loading = conversation_id.is_some();
                     modal.history_loaded = conversation_id.is_none();
                     modal.conversation = conversation;
@@ -6044,7 +6414,7 @@ impl AppState {
                             .collect::<Vec<_>>()
                     })
                     .unwrap_or_default();
-                if let Some(Modal::Bot(modal)) = &mut self.modal {
+                if let Some(modal) = self.bot_tabs.get_mut(&key) {
                     for turn in turns {
                         modal.upsert_turn(turn);
                     }
@@ -6056,7 +6426,7 @@ impl AppState {
             }
             BOT_TURN_GET_METHOD => {
                 if let Some(turn) = result.get("turn").and_then(BotTurn::from_value)
-                    && let Some(Modal::Bot(modal)) = &mut self.modal
+                    && let Some(modal) = self.bot_tabs.get_mut(&key)
                 {
                     modal.upsert_turn(turn);
                 }
@@ -6064,7 +6434,7 @@ impl AppState {
             }
             BOT_TURN_CANCEL_METHOD => {
                 if let Some(turn) = result.get("turn").and_then(BotTurn::from_value)
-                    && let Some(Modal::Bot(modal)) = &mut self.modal
+                    && let Some(modal) = self.bot_tabs.get_mut(&key)
                 {
                     modal.upsert_turn(turn);
                 }
@@ -6077,7 +6447,7 @@ impl AppState {
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
                 let turn = result.get("turn").and_then(BotTurn::from_value);
-                if let Some(Modal::Bot(modal)) = &mut self.modal {
+                if let Some(modal) = self.bot_tabs.get_mut(&key) {
                     modal.pending = false;
                     if !accepted {
                         modal.error = Some("Bot 未接受消息".to_owned());
@@ -6110,7 +6480,7 @@ impl AppState {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
-                if let Some(Modal::Bot(modal)) = &mut self.modal {
+                if let Some(modal) = self.bot_tabs.get_mut(&key) {
                     modal.memory = Some((text.clone(), revision));
                     if modal.view == BotPane::MemoryEdit {
                         modal.memory_draft.set_text(text);
@@ -6124,7 +6494,7 @@ impl AppState {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
-                if let Some(Modal::Bot(modal)) = &mut self.modal {
+                if let Some(modal) = self.bot_tabs.get_mut(&key) {
                     modal.pending = false;
                     modal.error = None;
                     let text = modal.memory_draft.text().to_owned();
@@ -6145,7 +6515,7 @@ impl AppState {
                             .collect()
                     })
                     .unwrap_or_default();
-                if let Some(Modal::Bot(modal)) = &mut self.modal {
+                if let Some(modal) = self.bot_tabs.get_mut(&key) {
                     modal.channels = channels;
                 }
                 Vec::new()
@@ -7551,26 +7921,25 @@ mod tests {
             ..Default::default()
         }];
         state.selected_workspace = Some("w1".to_owned());
-        assert!(state.open_bot_modal().is_empty());
+        assert!(state.open_bot_tab().is_empty());
         assert!(matches!(
-            &state.modal,
-            Some(Modal::Bot(modal)) if !modal.supported
+            state.active_bot(),
+            Some(modal) if !modal.supported
         ));
-        state.modal = None;
 
         let mut state = bot_test_state();
-        let actions = state.open_bot_modal();
+        let actions = state.open_bot_tab();
         assert!(matches!(
             actions.as_slice(),
             [Action::Request { method, params }]
                 if method == BOT_GET_METHOD && params["workspaceId"] == "w1"
         ));
-        assert!(matches!(&state.modal, Some(Modal::Bot(modal)) if modal.loading));
+        assert!(matches!(state.active_bot(), Some(modal) if modal.loading));
 
         // No Bot yet: bot.get returns null and opens the setup editor.
         let actions = state.on_rpc_result(BOT_GET_METHOD, json!({"bot": null}));
         assert!(matches!(actions.as_slice(), [Action::FetchProviders]));
-        let Some(Modal::Bot(modal)) = &state.modal else {
+        let Some(modal) = state.active_bot() else {
             panic!("bot modal");
         };
         assert_eq!(modal.view, BotPane::Setup);
@@ -7594,7 +7963,7 @@ mod tests {
                 {"id": "gpt-4", "label": "GPT-4"}
             ]}),
         );
-        let Some(Modal::Bot(modal)) = &state.modal else {
+        let Some(modal) = state.active_bot() else {
             panic!("bot modal");
         };
         assert_eq!(modal.editor.as_ref().map(|e| e.models.len()), Some(2));
@@ -7629,7 +7998,7 @@ mod tests {
             action,
             Action::Request { method, .. } if method == BOT_MEMORY_GET_METHOD
         )));
-        let Some(Modal::Bot(modal)) = &state.modal else {
+        let Some(modal) = state.active_bot() else {
             panic!("bot modal");
         };
         assert_eq!(modal.view, BotPane::Chat);
@@ -7640,7 +8009,7 @@ mod tests {
     #[test]
     fn bot_chat_history_send_poll_save_memory_reset_and_remove() {
         let mut state = bot_test_state();
-        state.open_bot_modal();
+        state.open_bot_tab();
         state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
         let actions = state.on_rpc_result(
             BOT_CONVERSATION_OPEN_METHOD,
@@ -7662,7 +8031,7 @@ mod tests {
                 "status": "completed", "delivery": "delivered", "createdAt": "t"
             }], "nextSequence": 1}),
         );
-        let Some(Modal::Bot(modal)) = &state.modal else {
+        let Some(modal) = state.active_bot() else {
             panic!("bot modal");
         };
         assert_eq!(modal.turns.len(), 1);
@@ -7670,7 +8039,7 @@ mod tests {
         assert!(modal.history_loaded);
 
         // Type and send a message; retry identity is kept until accepted.
-        if let Some(Modal::Bot(modal)) = &mut state.modal {
+        if let Some(modal) = state.active_bot_mut() {
             modal.input.set_text("next task");
             modal.typing = true;
         }
@@ -7695,7 +8064,7 @@ mod tests {
                 "status": "queued", "delivery": "pending", "createdAt": "t"
             }}),
         );
-        let Some(Modal::Bot(modal)) = &state.modal else {
+        let Some(modal) = state.active_bot() else {
             panic!("bot modal");
         };
         assert!(modal.input.is_empty());
@@ -7725,7 +8094,7 @@ mod tests {
                 "status": "completed", "delivery": "delivered", "createdAt": "t"
             }}),
         );
-        let Some(Modal::Bot(modal)) = &state.modal else {
+        let Some(modal) = state.active_bot() else {
             panic!("bot modal");
         };
         assert!(!modal.turns[1].is_pending());
@@ -7751,13 +8120,13 @@ mod tests {
                 {"id": "chan-2", "config": {"kind": "telegram"}, "enabled": true, "access": "observe"}
             ]}),
         );
-        let Some(Modal::Bot(modal)) = &state.modal else {
+        let Some(modal) = state.active_bot() else {
             panic!("bot modal");
         };
         assert_eq!(modal.channels.len(), 2);
         assert_eq!(modal.channels[1].access_label(), "只查看");
         state.open_bot_memory_edit();
-        if let Some(Modal::Bot(modal)) = &mut state.modal {
+        if let Some(modal) = state.active_bot_mut() {
             modal.memory_draft.set_text("new memory");
         }
         let actions = state.save_bot_memory();
@@ -7769,7 +8138,7 @@ mod tests {
                     && params["text"] == "new memory"
         ));
         state.on_rpc_result(BOT_MEMORY_UPDATE_METHOD, json!({"revision": "rev-2"}));
-        let Some(Modal::Bot(modal)) = &state.modal else {
+        let Some(modal) = state.active_bot() else {
             panic!("bot modal");
         };
         assert_eq!(modal.view, BotPane::Settings);
@@ -7789,8 +8158,8 @@ mod tests {
             json!({"bot": bot_view_json("paused")}),
         );
         assert!(matches!(
-            &state.modal,
-            Some(Modal::Bot(modal)) if modal.bot.as_ref().is_some_and(|b| b.state.is_paused())
+            state.active_bot(),
+            Some(modal) if modal.bot.as_ref().is_some_and(|b| b.state.is_paused())
         ));
         let actions = state.toggle_bot_pause();
         assert!(matches!(
@@ -7824,8 +8193,8 @@ mod tests {
             [Action::Request { method, .. }] if method == BOT_HISTORY_GET_METHOD
         ));
         assert!(matches!(
-            &state.modal,
-            Some(Modal::Bot(modal)) if modal.turns.is_empty() && modal.view == BotPane::Chat
+            state.active_bot(),
+            Some(modal) if modal.turns.is_empty() && modal.view == BotPane::Chat
         ));
 
         // Remove flow confirms and clears the Bot.
@@ -7837,7 +8206,7 @@ mod tests {
             [Action::Request { method, .. }] if method == BOT_REMOVE_METHOD
         ));
         state.on_rpc_result(BOT_REMOVE_METHOD, json!({"removed": true}));
-        let Some(Modal::Bot(modal)) = &state.modal else {
+        let Some(modal) = state.active_bot() else {
             panic!("bot modal");
         };
         assert!(modal.bot.is_none());
@@ -7855,7 +8224,7 @@ mod tests {
                 thinking_options: vec![],
             }],
         );
-        state.open_bot_modal();
+        state.open_bot_tab();
         state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
         let actions = state.open_bot_model_editor();
         assert!(actions.iter().any(|action| matches!(
@@ -7888,8 +8257,8 @@ mod tests {
             }}),
         );
         assert!(matches!(
-            &state.modal,
-            Some(Modal::Bot(modal))
+            state.active_bot(),
+            Some(modal)
                 if modal.view == BotPane::Settings
                     && modal.bot.as_ref().unwrap().execution.model.as_deref() == Some("gpt-5-mini")
         ));
@@ -7975,13 +8344,191 @@ mod tests {
 
         state.move_bot_directory_selection(1);
         let actions = state.open_selected_bot_directory_entry();
-        assert!(matches!(&state.modal, Some(Modal::Bot(modal)) if modal.workspace_id == "w2"));
+        assert!(matches!(state.active_bot(), Some(modal) if modal.workspace_id == "w2"));
         assert!(actions.iter().any(|action| matches!(
             action,
             Action::RequestTo { host_id, method, params }
                 if host_id == "node-1" && method == BOT_GET_METHOD && params["workspaceId"] == "w2"
         )));
     }
+    #[test]
+    fn bot_tab_is_preserved_per_workspace_and_routes_responses_after_switching() {
+        let mut state = bot_test_state();
+        state.workspaces.push(Workspace {
+            id: "w2".to_owned(),
+            workspace_directory: "/tmp/w2".to_owned(),
+            ..Default::default()
+        });
+        state.agents.push(AgentSnapshot {
+            id: "a1".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            status: "idle".to_owned(),
+            ..Default::default()
+        });
+        state.selected_agent = Some("a1".to_owned());
+
+        let actions = state.open_bot_tab();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, params }]
+                if method == BOT_GET_METHOD && params["workspaceId"] == "w1"
+        ));
+        assert!(state.is_bot_tab_active());
+        assert!(state.has_bot_tab("w1"));
+        assert_eq!(state.focus, Focus::Timeline);
+        assert_eq!(state.mode, InputMode::Normal);
+
+        // Switch workspace while the GET is in flight: the response still lands
+        // in w1's Bot tab instead of being dropped.
+        state.select_workspace("w2".to_owned());
+        assert!(!state.is_bot_tab_active());
+        assert!(state.has_bot_tab("w1"));
+        state.on_rpc_result(
+            BOT_GET_METHOD,
+            json!({"bot": bot_view_json("active"), "workspaceId": "w1"}),
+        );
+        assert!(state.active_bot().is_none());
+        let w1 = state.bot_tabs.get("w1").expect("w1 bot tab");
+        assert!(w1.loaded);
+        assert!(w1.bot.is_some());
+        state.on_rpc_result(
+            BOT_CONVERSATION_OPEN_METHOD,
+            json!({"conversation": {
+                "id": "conv-1", "channelId": "chan-1", "peer": "owner",
+                "sender": "owner", "generation": 0, "nextSequence": 1
+            }}),
+        );
+        assert_eq!(
+            state
+                .bot_tabs
+                .get("w1")
+                .and_then(|modal| modal.conversation.as_ref())
+                .map(|conversation| conversation.id.as_str()),
+            Some("conv-1")
+        );
+
+        // Mutate local Bot tab state, leave, and reopen with `b`: the tab is
+        // reused (singleton) and chat/scroll/draft state is preserved.
+        {
+            let modal = state.bot_tabs.get_mut("w1").unwrap();
+            modal.input.set_text("draft message");
+            modal.typing = true;
+            modal.scroll = 7;
+            modal.follow = false;
+        }
+        state.select_workspace("w1".to_owned());
+        assert!(!state.is_bot_tab_active());
+        let actions = state.open_bot_tab();
+        assert!(actions.is_empty(), "already loaded Bot tab should just activate");
+        assert!(state.is_bot_tab_active());
+        let modal = state.active_bot().expect("active bot");
+        assert_eq!(modal.input.text(), "draft message");
+        assert!(modal.typing);
+        assert_eq!(modal.scroll, 7);
+        assert!(!modal.follow);
+        assert_eq!(state.bot_tabs.len(), 1);
+        assert!(state.open_bot_tab().is_empty());
+        assert_eq!(state.bot_tabs.len(), 1);
+    }
+
+    #[test]
+    fn bot_tab_navigation_includes_bot_tab_and_close_is_view_only() {
+        let mut state = bot_test_state();
+        for id in ["a1", "a2"] {
+            state.agents.push(AgentSnapshot {
+                id: id.to_owned(),
+                workspace_id: Some("w1".to_owned()),
+                status: "idle".to_owned(),
+                ..Default::default()
+            });
+        }
+        state.select_agent("a1".to_owned());
+        state.open_bot_tab();
+        state.on_rpc_result(
+            BOT_GET_METHOD,
+            json!({"bot": bot_view_json("active"), "workspaceId": "w1"}),
+        );
+        assert!(state.is_bot_tab_active());
+
+        // From Bot (last tab), l wraps to the first Agent tab; h wraps back.
+        state.move_agent_tab(1);
+        assert!(!state.is_bot_tab_active());
+        assert_eq!(state.selected_agent.as_deref(), Some("a1"));
+        state.move_agent_tab(-1);
+        assert!(state.is_bot_tab_active());
+
+        // Numeric selection covers Agent tabs then the Bot tab.
+        state.select_agent_tab_index(0);
+        assert_eq!(state.selected_agent.as_deref(), Some("a1"));
+        assert!(!state.is_bot_tab_active());
+        state.select_agent_tab_index(1);
+        assert_eq!(state.selected_agent.as_deref(), Some("a2"));
+        state.select_agent_tab_index(2);
+        assert!(state.is_bot_tab_active());
+
+        // Closing the Bot tab returns to a workspace Agent tab and never
+        // sends bot.remove.request.
+        let actions = state.close_bot_tab();
+        assert!(
+            !actions.iter().any(|action| matches!(
+                action,
+                Action::Request { method, .. }
+                    | Action::RequestTo { method, .. }
+                    if method == BOT_REMOVE_METHOD
+            )),
+            "closing Bot tab must not remove the Bot itself: {actions:?}"
+        );
+        assert!(!state.has_bot_tab("w1"));
+        assert!(!state.is_bot_tab_active());
+        assert!(state.selected_agent.is_some());
+        assert_eq!(state.mode, InputMode::Normal);
+        assert_eq!(state.focus, Focus::Timeline);
+
+        // Workspace switch clears the active Bot view, but the Bot tab remains
+        // available in the target workspace's tab bar.
+        state.open_bot_tab();
+        assert!(state.is_bot_tab_active());
+        state.select_agent("a2".to_owned());
+        assert!(!state.is_bot_tab_active());
+        assert!(state.has_bot_tab("w1"));
+        state.open_bot_tab();
+        assert!(state.is_bot_tab_active());
+        state.select_workspace("w1".to_owned());
+        assert!(!state.is_bot_tab_active());
+        assert!(state.has_bot_tab("w1"));
+    }
+
+    #[test]
+    fn archive_or_host_removal_cleans_up_bot_tabs() {
+        let mut state = bot_test_state();
+        state.workspaces.push(Workspace {
+            id: "w2".to_owned(),
+            name: "remote".to_owned(),
+            host_id: "node-1".to_owned(),
+            workspace_directory: "/tmp/remote".to_owned(),
+            ..Default::default()
+        });
+        state.host_capabilities.insert(
+            "node-1".to_owned(),
+            crate::bot::BOT_CORE_CAPABILITIES
+                .iter()
+                .map(|method| (*method).to_owned())
+                .collect(),
+        );
+        state.open_bot_tab();
+        assert!(state.has_bot_tab("w1"));
+        state.remove_host_records("node-1");
+        assert!(state.has_bot_tab("w1"));
+        assert!(state.is_bot_tab_active());
+
+        state.select_workspace("w1".to_owned());
+        state.open_bot_tab();
+        let actions = state.remove_workspace_and_reselect("w1");
+        assert!(!state.has_bot_tab("w1"));
+        assert!(!state.is_bot_tab_active());
+        assert!(actions.is_empty() || !state.is_bot_tab_active());
+    }
+
     fn draft_test_state() -> AppState {
         let mut state = AppState::new("ws://test/v1/ws".to_owned());
         state.workspaces = vec![

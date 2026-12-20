@@ -88,6 +88,9 @@
 
 | 2026-12-20 | 功能/交互 | 实现与 `ait` 一致的子 Agent（Subagent）行为：默认不弹出新 Tab，展示当前 Agent 的子 Agent 入口，点击/快捷键弹出列表选择打开，关闭子 Agent Tab 仅关闭视图不归档 | 已实现，工作区未提交；`AgentSnapshot` 新增 `parent_agent_id`（优先 `parentAgentId`，回退 `labels["ait.agent.parent-id"]` / `labels["paseo.parent-agent-id"]`）；`AppState` 新增 `open_subagent_tabs`、`is_workspace_root_agent`、`subagents_of`、`tab_agents_in_workspace`、`current_workspace_tabs`、`open_subagent`、`open_subagents_picker`、`close_agent_tab`，Tab 栏渲染/导航/重排/切换 Workspace 默认选中改用可见 Tab 列表，侧边栏状态仍用全量 `agents_in_workspace`；Composer 底部工具栏新增 `Subagents: N (X running) ▾` 控件（`ClickKind::ComposerSubagents` / `UiLayout.composer_subagents`，hover 下划线，点击或 Normal `c` 打开 `PickerKind::Subagent`），列表项带状态符号/`[status · provider]`/`[open]`/`[!]`，选中打开为带 `↳ ` 前缀的 Tab；关闭子 Agent Tab 仅移除 `open_subagent_tabs` 并切回父 Agent（不发 `Action::ArchiveAgent`），根 Agent Tab 仍归档；Agent 从列表移除时同步清理 `open_subagent_tabs`；帮助面板、`doc/keybindings.md` 与测试同步更新（协议解析回退、隐藏子 Agent 侧栏状态、跨 Workspace/孤儿 root、Composer 控件交互、列表打开、子/根 Tab 关闭策略） |
 
+| 2026-12-20 | 布局/交互 | 将 Workspace Bot 页面从覆盖右侧的 `Modal::Bot` 改为与 `ait` 一致的 Workspace Tab 展示，快捷键 `b` 仍用于打开并跳转到当前 workspace 的 Bot Tab | 已实现，工作区未提交；`AppState` 新增按 workspace 存储的 `bot_tabs: HashMap<String, BotModal>` 与 `active_bot_workspace: Option<String>`，移除 `Modal::Bot`，每个 workspace 独立单例 Bot Tab（保留聊天/滚动/草稿，切换与 RPC 响应按 workspace/host/conversation 路由）；`b` 打开/跳转，`h/l`、`1-9`、点击 Tab 与 Bot Tab 循环切换，`Ctrl+W`/点击 `×`/中键仅关闭 Bot Tab 视图不发 `bot.remove`；右侧始终保留 Tab 栏并在下方渲染 Bot 或 Timeline；Chat 且未输入时 Bot 专属键与全局/Tab 键并存，输入与子视图按键由 Bot 独占；更新帮助、`doc/keybindings.md` 与测试 |
+| 2026-12-20 | 缺陷 | 「我在 ait 页面上可以看到某条 assistant 消息，但是在 ait-tui 上面却没有看到这个消息，请修复。」 | 已实现，工作区未提交；根因：`Timeline::insert_entry` 与 `append_live` 仅按 `seq_start..=seq_end` 区间包含做去重，后台/长生命周期 `tool_call`（如 `377..=384`）会把中间的 `assistant_message`（`378..=383`）或并行 `tool_call` 误判为重复条目静默丢弃；新增 `covers_entry` 校验同类型与 `callId`/`messageId`/`turn_id` 后才判定覆盖，并补充单测 |
+
 ## 维护约定
 
 - 新增或变更需求时，先在表末追加一行（或更新原行状态），保留用户原话/核心意图与对应提交/文件。

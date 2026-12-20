@@ -63,82 +63,76 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         state.layout.sidebar_rows = sidebar_result.workspace_rows;
     }
 
-    // Workspace Bot replaces the right pane (agent tabs / timeline / composer)
-    // instead of covering the whole screen, so the sidebar stays visible.
-    if matches!(state.modal, Some(crate::state::Modal::Bot(_))) {
-        let layout = bot::render_bot(frame, right_area, state);
-        render_status(frame, status_area, state);
-        state.layout.modal = Some(layout);
-        state.layout.click_targets = build_click_targets(state);
-        state.refresh_hover_target();
-        return;
-    }
-
-    let current_has_permission = state.current_permission().is_some();
-    let total_pending = state.total_pending_permissions();
-    let permission_height = if current_has_permission {
-        4
-    } else if total_pending > 0 {
-        3
-    } else {
-        0
-    };
-    let [tab_bar_area, timeline_area, permission_area, composer_area] = Layout::vertical([
-        Constraint::Length(3),
-        Constraint::Min(3),
-        Constraint::Length(permission_height),
-        Constraint::Length(4),
-    ])
-    .areas(right_area);
-
+    let [tab_bar_area, below_tabs_area] =
+        Layout::vertical([Constraint::Length(3), Constraint::Min(3)]).areas(right_area);
     state.layout.tab_bar = Some(tab_bar_area);
     render_agent_tabs(frame, tab_bar_area, state);
 
-    state.layout.timeline = Some(timeline_area);
-    let timeline_rows = render_timeline_area(frame, timeline_area, state);
-    state.layout.timeline_rows = timeline_rows.items;
-    state.layout.timeline_collapsed_rows = timeline_rows.collapsed;
-    if permission_height > 0 {
-        state.layout.permission_bar = Some(permission_area);
-        render_permission(frame, permission_area, state);
-    }
-    state.layout.composer = Some(composer_area);
-    let composer_title = match state.mode {
-        InputMode::Insert => {
-            "Composer · Insert (Enter 发送 · Ctrl+Enter 暂存 · Shift+Enter 换行 · Esc 返回)"
-                .to_owned()
-        }
-        InputMode::Normal => "Composer · Normal (按 i/a 或点击输入)".to_owned(),
-    };
-    let composer_title = if state.draft_attachments.is_empty() {
-        composer_title
+    if state.is_bot_tab_active() {
+        let _ = bot::render_bot(frame, below_tabs_area, state);
     } else {
-        let names: Vec<String> = state
-            .draft_attachments
-            .iter()
-            .map(|attachment| attachment.file_name.clone())
-            .collect();
-        format!("{composer_title} · 附件: {}", names.join("、"))
-    };
-    let current_agent = state.current_agent().cloned();
-    let subagents: Vec<&crate::client::protocol::AgentSnapshot> = current_agent
-        .as_ref()
-        .map(|agent| state.subagents_of(&agent.id))
-        .unwrap_or_default();
-    let controls_layout = composer::render_composer(
-        frame,
-        composer_area,
-        &state.composer,
-        state.mode == InputMode::Insert,
-        &composer_title,
-        current_agent.as_ref(),
-        &subagents,
-        state.hover_target.as_ref(),
-    );
-    state.layout.composer_model = controls_layout.model;
-    state.layout.composer_thinking = controls_layout.thinking;
-    state.layout.composer_mode = controls_layout.mode;
-    state.layout.composer_subagents = controls_layout.subagents;
+        let current_has_permission = state.current_permission().is_some();
+        let total_pending = state.total_pending_permissions();
+        let permission_height = if current_has_permission {
+            4
+        } else if total_pending > 0 {
+            3
+        } else {
+            0
+        };
+        let [timeline_area, permission_area, composer_area] = Layout::vertical([
+            Constraint::Min(3),
+            Constraint::Length(permission_height),
+            Constraint::Length(4),
+        ])
+        .areas(below_tabs_area);
+
+        state.layout.timeline = Some(timeline_area);
+        let timeline_rows = render_timeline_area(frame, timeline_area, state);
+        state.layout.timeline_rows = timeline_rows.items;
+        state.layout.timeline_collapsed_rows = timeline_rows.collapsed;
+        if permission_height > 0 {
+            state.layout.permission_bar = Some(permission_area);
+            render_permission(frame, permission_area, state);
+        }
+        state.layout.composer = Some(composer_area);
+        let composer_title = match state.mode {
+            InputMode::Insert => {
+                "Composer · Insert (Enter 发送 · Ctrl+Enter 暂存 · Shift+Enter 换行 · Esc 返回)"
+                    .to_owned()
+            }
+            InputMode::Normal => "Composer · Normal (按 i/a 或点击输入)".to_owned(),
+        };
+        let composer_title = if state.draft_attachments.is_empty() {
+            composer_title
+        } else {
+            let names: Vec<String> = state
+                .draft_attachments
+                .iter()
+                .map(|attachment| attachment.file_name.clone())
+                .collect();
+            format!("{composer_title} · 附件: {}", names.join("、"))
+        };
+        let current_agent = state.current_agent().cloned();
+        let subagents: Vec<&crate::client::protocol::AgentSnapshot> = current_agent
+            .as_ref()
+            .map(|agent| state.subagents_of(&agent.id))
+            .unwrap_or_default();
+        let controls_layout = composer::render_composer(
+            frame,
+            composer_area,
+            &state.composer,
+            state.mode == InputMode::Insert,
+            &composer_title,
+            current_agent.as_ref(),
+            &subagents,
+            state.hover_target.as_ref(),
+        );
+        state.layout.composer_model = controls_layout.model;
+        state.layout.composer_thinking = controls_layout.thinking;
+        state.layout.composer_mode = controls_layout.mode;
+        state.layout.composer_subagents = controls_layout.subagents;
+    }
     render_status(frame, status_area, state);
     state.layout.modal = modal::render_modal(frame, area, state);
     state.layout.click_targets = build_click_targets(state);
@@ -196,21 +190,6 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
     };
 
     if let Some(modal) = &state.modal {
-        if matches!(modal, Modal::Bot(_)) {
-            // The Bot pane keeps the sidebar interactive: menu buttons and
-            // workspace rows still handle clicks.
-            push(ClickKind::SidebarSchedules, layout.sidebar_schedules);
-            push(ClickKind::SidebarBot, layout.sidebar_bot);
-            if let Some(sidebar) = layout.sidebar {
-                for (y, workspace_id) in &layout.sidebar_rows {
-                    push(
-                        ClickKind::SidebarWorkspace(workspace_id.clone()),
-                        Some(inner_row_rect(sidebar, *y)),
-                    );
-                }
-            }
-            return targets;
-        }
         let Some(modal_layout) = &layout.modal else {
             return targets;
         };
@@ -285,6 +264,8 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
     for (rect, agent_id) in &layout.tab_items {
         push(ClickKind::TabSelect(agent_id.clone()), Some(*rect));
     }
+    push(ClickKind::TabCloseBot, layout.tab_bot_close);
+    push(ClickKind::TabSelectBot, layout.tab_bot_item);
     if let Some(sidebar) = layout.sidebar {
         push(ClickKind::SidebarHeader, layout.sidebar_header);
         for (y, group_key) in &layout.sidebar_group_rows {
@@ -552,10 +533,23 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
         .into_iter()
         .cloned()
         .collect();
-    let header_title = format!(
-        " {ws_title} · {} Agent(s) [h/l · 1-9 · Alt+h/l] ",
-        agents.len()
-    );
+    let bot_workspace = state
+        .selected_workspace
+        .as_deref()
+        .filter(|ws_id| state.has_bot_tab(ws_id))
+        .map(str::to_owned);
+    let bot_tab_open = bot_workspace.is_some();
+    let header_title = if bot_tab_open {
+        format!(
+            " {ws_title} · {} Agent(s) + Bot [h/l · 1-9 · Alt+h/l] ",
+            agents.len()
+        )
+    } else {
+        format!(
+            " {ws_title} · {} Agent(s) [h/l · 1-9 · Alt+h/l] ",
+            agents.len()
+        )
+    };
     let block = Block::bordered()
         .title(Span::styled(
             fit_text(&header_title, area.width.saturating_sub(2) as usize),
@@ -574,38 +568,80 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
     let new_btn_w = display_width(new_btn_label);
     let max_tabs_width = (inner.width as usize).saturating_sub(new_btn_w + 1);
 
+    enum TabKind {
+        Agent(String),
+        Bot,
+    }
+    let bot_selected = state.is_bot_tab_active();
+    let selected_idx = if bot_selected {
+        agents.len()
+    } else {
+        state
+            .selected_agent
+            .as_deref()
+            .and_then(|id| agents.iter().position(|a| a.id == id))
+            .unwrap_or(0)
+    };
+    let bot_color = bot_workspace
+        .as_deref()
+        .and_then(|ws_id| state.bot_tabs.get(ws_id))
+        .map(|modal| {
+            if modal.error.is_some() {
+                Color::Red
+            } else if let Some(bot) = &modal.bot {
+                if bot.state.is_active() {
+                    Color::Green
+                } else if bot.state.is_paused() {
+                    Color::Yellow
+                } else {
+                    Color::Cyan
+                }
+            } else {
+                Color::Cyan
+            }
+        })
+        .unwrap_or(Color::Cyan);
+    let max_tab_title = 20usize;
+    let mut tabs: Vec<(TabKind, String, Color, bool)> = agents
+        .iter()
+        .enumerate()
+        .map(|(idx, agent)| {
+            let (sym, color) = status_symbol(agent);
+            let prefix = if agent.parent_agent_id.is_some() {
+                "↳ "
+            } else {
+                ""
+            };
+            let title = fit_text(&agent.display_title(), max_tab_title);
+            let label = format!(" {sym} {prefix}{title} × ");
+            (
+                TabKind::Agent(agent.id.clone()),
+                label,
+                color,
+                idx == selected_idx,
+            )
+        })
+        .collect();
+    if bot_tab_open {
+        tabs.push((
+            TabKind::Bot,
+            " 🤖 Bot × ".to_owned(),
+            bot_color,
+            bot_selected,
+        ));
+    }
+
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut cursor_x = inner.x;
 
-    if agents.is_empty() {
+    if tabs.is_empty() {
         let empty_text = " (no agents — press n or click [+]) ";
         let fitted = fit_text(empty_text, max_tabs_width);
         let w = display_width(&fitted) as u16;
         spans.push(Span::styled(fitted, Style::default().fg(Color::DarkGray)));
         cursor_x = cursor_x.saturating_add(w);
     } else {
-        // Build formatted tab entries: (agent_id, label, symbol_color, active)
-        let selected_idx = state
-            .selected_agent
-            .as_deref()
-            .and_then(|id| agents.iter().position(|a| a.id == id))
-            .unwrap_or(0);
-        let max_tab_title = 20usize;
-        let tabs: Vec<(String, String, Color, bool)> = agents
-            .iter()
-            .enumerate()
-            .map(|(idx, agent)| {
-                let (sym, color) = status_symbol(agent);
-                let prefix = if agent.parent_agent_id.is_some() {
-                    "↳ "
-                } else {
-                    ""
-                };
-                let title = fit_text(&agent.display_title(), max_tab_title);
-                let label = format!(" {sym} {prefix}{title} × ");
-                (agent.id.clone(), label, color, idx == selected_idx)
-            })
-            .collect();
+        let selected_idx = selected_idx.min(tabs.len() - 1);
 
         // Pick a visible slice that always includes `selected_idx`.
         let mut start = 0usize;
@@ -632,7 +668,7 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
 
         let limit_x =
             inner.x + (max_tabs_width as u16).saturating_sub(if has_right { 2 } else { 0 });
-        for (agent_id, label, color, active) in &tabs[start..end] {
+        for (kind, label, color, active) in &tabs[start..end] {
             let avail = limit_x.saturating_sub(cursor_x) as usize;
             if avail == 0 {
                 break;
@@ -654,16 +690,36 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 }
                 style
             };
-            let hover_tab = state.is_hovered(&ClickKind::TabSelect(agent_id.clone()));
-            let hover_close = state.is_hovered(&ClickKind::TabClose(agent_id.clone()));
+            let (hover_tab, hover_close) = match kind {
+                TabKind::Agent(agent_id) => (
+                    state.is_hovered(&ClickKind::TabSelect(agent_id.clone())),
+                    state.is_hovered(&ClickKind::TabClose(agent_id.clone())),
+                ),
+                TabKind::Bot => (
+                    state.is_hovered(&ClickKind::TabSelectBot),
+                    state.is_hovered(&ClickKind::TabCloseBot),
+                ),
+            };
             let rect = Rect::new(cursor_x, inner.y, w, 1);
-            state.layout.tab_items.push((rect, agent_id.clone()));
+            match kind {
+                TabKind::Agent(agent_id) => {
+                    state.layout.tab_items.push((rect, agent_id.clone()));
+                }
+                TabKind::Bot => {
+                    state.layout.tab_bot_item = Some(rect);
+                }
+            }
             if rendered.ends_with("× ") && w >= 2 {
                 let close_rect = Rect::new(cursor_x + w - 2, inner.y, 2, 1);
-                state
-                    .layout
-                    .tab_close_buttons
-                    .push((close_rect, agent_id.clone()));
+                match kind {
+                    TabKind::Agent(agent_id) => state
+                        .layout
+                        .tab_close_buttons
+                        .push((close_rect, agent_id.clone())),
+                    TabKind::Bot => {
+                        state.layout.tab_bot_close = Some(close_rect);
+                    }
+                }
                 let main = &rendered[..rendered.len() - "× ".len()];
                 let main_style = if hover_tab {
                     hover_style(base_style)
@@ -3284,7 +3340,9 @@ mod tests {
             memory: Some(("remember this".to_owned(), "rev".to_owned())),
             ..Default::default()
         };
-        state.modal = Some(Modal::Bot(Box::new(modal)));
+        state.selected_workspace = Some("wks_1".to_owned());
+        state.bot_tabs.insert("wks_1".to_owned(), modal);
+        state.active_bot_workspace = Some("wks_1".to_owned());
         for (width, height) in [(120, 36), (80, 24)] {
             let text = frame_text(&mut state, width, height);
             let flat = squash_ui(&text);
@@ -3294,12 +3352,13 @@ mod tests {
             assert!(flat.contains("下一件事"), "{text}");
             // The Bot pane replaces the right side only; the sidebar remains visible.
             assert!(flat.contains("ait"), "sidebar missing:\n{text}");
-            let rect = state.layout.modal.as_ref().expect("bot layout").rect;
-            assert!(rect.x > 0 && rect.width < width, "bot pane should be right side only");
+            let tab_bar = state.layout.tab_bar.expect("tab bar layout");
+            assert!(tab_bar.x > 0 && tab_bar.width < width, "tab bar should stay on the right side");
+            assert!(state.layout.tab_bot_item.is_some(), "Bot tab should be visible in tab bar");
         }
 
         // Settings view shows permissions, memory and channels.
-        if let Some(Modal::Bot(modal)) = &mut state.modal {
+        if let Some(modal) = state.bot_tabs.get_mut("wks_1") {
             modal.view = BotPane::Settings;
         }
         let text = frame_text(&mut state, 100, 40);
@@ -3309,7 +3368,7 @@ mod tests {
         assert!(flat.contains("Telegram"), "{text}");
 
         // Setup editor shows provider/model selectors.
-        if let Some(Modal::Bot(modal)) = &mut state.modal {
+        if let Some(modal) = state.bot_tabs.get_mut("wks_1") {
             modal.view = BotPane::Setup;
             modal.editor = Some(BotEditor {
                 providers: vec![crate::client::protocol::ProviderInfo {
@@ -3337,7 +3396,7 @@ mod tests {
             BotPane::MemoryEdit,
             BotPane::Chat,
         ] {
-            if let Some(Modal::Bot(modal)) = &mut state.modal {
+            if let Some(modal) = state.bot_tabs.get_mut("wks_1") {
                 modal.view = view;
             }
             render(&mut state, 80, 24);
@@ -3418,6 +3477,162 @@ mod tests {
         let flat: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
         assert!(flat.contains("计划"), "{text}");
         assert!(flat.contains("Bot"), "{text}");
+    }
+
+    #[test]
+    fn bot_tab_renders_in_tab_bar_and_mouse_switches_and_closes_without_remove() {
+        use crate::bot::{BotConversation, BotExecution, BotStateKind, BotView};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        fn click(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }
+        }
+
+        let mut state = sample_state();
+        state.server_capabilities = crate::bot::BOT_CORE_CAPABILITIES
+            .iter()
+            .map(|method| (*method).to_owned())
+            .collect();
+
+        // b opens the current workspace's Bot tab without hiding Agent tabs.
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE),
+        );
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            crate::state::Action::Request { method, params }
+                if method == crate::bot::BOT_GET_METHOD && params["workspaceId"] == "wks_1"
+        )));
+        {
+            let modal = state.active_bot_mut().expect("bot tab active");
+            modal.loaded = true;
+            modal.loading = false;
+            modal.view = crate::state::BotPane::Chat;
+            modal.bot = Some(BotView {
+                workspace_id: "wks_1".to_owned(),
+                execution: BotExecution {
+                    provider: "codex".to_owned(),
+                    model: Some("gpt-5".to_owned()),
+                    ..Default::default()
+                },
+                builtin_channel_id: "chan-1".to_owned(),
+                state: BotStateKind::Active,
+                ..Default::default()
+            });
+            modal.conversation = Some(BotConversation {
+                id: "conv-1".to_owned(),
+                channel_id: "chan-1".to_owned(),
+                ..Default::default()
+            });
+            modal.history_loaded = true;
+        }
+        render(&mut state, 120, 36);
+        assert_eq!(state.layout.tab_items.len(), 2, "Agent tabs stay visible");
+        assert!(state.layout.tab_items.iter().any(|(_, id)| id == "agent-1"));
+        assert!(state.layout.tab_items.iter().any(|(_, id)| id == "agent-2"));
+        let bot_item = state.layout.tab_bot_item.expect("Bot tab item");
+        assert!(
+            state.layout.tab_bot_close.is_some(),
+            "Bot tab close button should be present"
+        );
+        assert!(state.layout.timeline.is_none(), "Bot body replaces right timeline");
+        assert!(state.layout.tab_bar.is_some());
+        let text = {
+            let backend = TestBackend::new(120, 36);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut out = String::new();
+            for y in 0..36 {
+                for x in 0..120 {
+                    out.push_str(buffer[(x, y)].symbol());
+                }
+                out.push('\n');
+            }
+            out
+        };
+        let flat: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+        assert!(flat.contains("fix-login-bug"), "{text}");
+        assert!(flat.contains("summarize-doc"), "{text}");
+        assert!(flat.contains("Bot"), "{text}");
+        assert!(flat.contains("Agent(s)+Bot"), "{text}");
+
+        // Click the Bot tab -> active; click an Agent tab -> back to Agent view.
+        input::handle_mouse(
+            &mut state,
+            click(MouseEventKind::Down(MouseButton::Left), bot_item.x + 2, bot_item.y),
+        );
+        assert!(state.is_bot_tab_active());
+        assert_eq!(state.focus, Focus::Timeline);
+        render(&mut state, 120, 36);
+        let (agent2_rect, _) = state
+            .layout
+            .tab_items
+            .iter()
+            .find(|(_, id)| id == "agent-2")
+            .cloned()
+            .expect("agent-2 tab");
+        input::handle_mouse(
+            &mut state,
+            click(
+                MouseEventKind::Down(MouseButton::Left),
+                agent2_rect.x + 1,
+                agent2_rect.y,
+            ),
+        );
+        assert!(!state.is_bot_tab_active());
+        assert_eq!(state.selected_agent.as_deref(), Some("agent-2"));
+
+        // Click the Bot tab then its × -> only the view closes, no bot.remove.
+        render(&mut state, 120, 36);
+        let bot_item = state.layout.tab_bot_item.expect("Bot tab item");
+        input::handle_mouse(
+            &mut state,
+            click(MouseEventKind::Down(MouseButton::Left), bot_item.x + 2, bot_item.y),
+        );
+        assert!(state.is_bot_tab_active());
+        render(&mut state, 120, 36);
+        let bot_close = state.layout.tab_bot_close.expect("Bot tab close");
+        let actions = input::handle_mouse(
+            &mut state,
+            click(
+                MouseEventKind::Down(MouseButton::Left),
+                bot_close.x,
+                bot_close.y,
+            ),
+        );
+        assert!(actions.is_empty(), "closing Bot tab is view-only: {actions:?}");
+        assert!(!state.has_bot_tab("wks_1"));
+        assert!(!state.is_bot_tab_active());
+        assert_eq!(state.selected_agent.as_deref(), Some("agent-2"));
+        render(&mut state, 120, 36);
+        assert!(state.layout.timeline.is_some(), "Agent timeline returns");
+
+        // Middle click the Bot tab item also closes only the Bot tab view.
+        let _ = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('b'), KeyModifiers::NONE),
+        );
+        render(&mut state, 120, 36);
+        let bot_item = state.layout.tab_bot_item.expect("reopened Bot tab");
+        let actions = input::handle_mouse(
+            &mut state,
+            click(
+                MouseEventKind::Down(MouseButton::Middle),
+                bot_item.x + 2,
+                bot_item.y,
+            ),
+        );
+        assert!(actions.is_empty());
+        assert!(!state.has_bot_tab("wks_1"));
+        assert!(!state.is_bot_tab_active());
+        assert_eq!(state.selected_agent.as_deref(), Some("agent-2"));
     }
 
     #[test]

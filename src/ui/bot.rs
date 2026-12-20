@@ -64,7 +64,7 @@ fn hints_for(view: BotPane, typing: bool, pending: bool) -> Vec<&'static str> {
         ],
         BotPane::Chat => vec![
             "i 输入  j/k 滚动  g/G 顶部/底部  x 取消回合  Space 暂停/恢复",
-            "R 重置对话  s 设置  c 对话  r 刷新  Esc 关闭",
+            "R 重置  s 设置  c 对话  r 刷新  h/l 切 Tab  Ctrl+W 关闭",
         ],
         BotPane::Settings if pending => vec!["正在提交，请稍候…"],
         BotPane::Settings => vec![
@@ -613,7 +613,7 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
         rect: area,
         ..Default::default()
     };
-    let Some(Modal::Bot(modal)) = state.modal.as_ref() else {
+    let Some(modal) = state.active_bot() else {
         return layout;
     };
     let view = modal.view;
@@ -659,26 +659,17 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
 
     match view {
         BotPane::Setup => {
-            let lines = {
-                let Some(Modal::Bot(modal)) = state.modal.as_ref() else {
-                    return layout;
-                };
-                build_editor_lines(modal, width)
-            };
+            let lines = state
+                .active_bot()
+                .map(|modal| build_editor_lines(modal, width))
+                .unwrap_or_default();
             let max = content_area.height as usize;
             let visible: Vec<Line<'static>> = lines.into_iter().take(max).collect();
             frame.render_widget(Paragraph::new(visible), content_area);
         }
         BotPane::ConfirmRemove | BotPane::ConfirmReset => {
             let mut lines = Vec::new();
-            if let Some(error) = state
-                .modal
-                .as_ref()
-                .and_then(|modal| match modal {
-                    Modal::Bot(modal) => modal.error.as_deref(),
-                    _ => None,
-                })
-            {
+            if let Some(error) = state.active_bot().and_then(|modal| modal.error.as_deref()) {
                 push_wrapped_styled(&mut lines, "! ", error, width, Style::default().fg(Color::Red));
             }
             let text = if view == BotPane::ConfirmRemove {
@@ -710,7 +701,7 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
         }
         BotPane::MemoryEdit => {
             let lines = {
-                let Some(Modal::Bot(modal)) = state.modal.as_ref() else {
+                let Some(modal) = state.active_bot() else {
                     return layout;
                 };
                 let mut lines = Vec::new();
@@ -746,22 +737,20 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
             frame.render_widget(Paragraph::new(visible), content_area);
         }
         BotPane::Settings => {
-            let lines = {
-                let Some(Modal::Bot(modal)) = state.modal.as_ref() else {
-                    return layout;
-                };
-                build_settings_lines(modal, width)
-            };
+            let lines = state
+                .active_bot()
+                .map(|modal| build_settings_lines(modal, width))
+                .unwrap_or_default();
             let total = lines.len();
             let height = content_area.height as usize;
             let max_scroll = total.saturating_sub(height);
-            let scroll = match &mut state.modal {
-                Some(Modal::Bot(modal)) => {
+            let scroll = match state.active_bot_mut() {
+                Some(modal) => {
                     let scroll = modal.scroll.min(max_scroll);
                     modal.scroll = scroll;
                     scroll
                 }
-                _ => 0,
+                None => 0,
             };
             let visible: Vec<Line<'static>> = lines.into_iter().skip(scroll).take(height).collect();
             frame.render_widget(Paragraph::new(visible), content_area);
@@ -778,17 +767,15 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
                 height: input_height,
                 ..content_area
             };
-            let lines = {
-                let Some(Modal::Bot(modal)) = state.modal.as_ref() else {
-                    return layout;
-                };
-                build_chat_lines(modal, width)
-            };
+            let lines = state
+                .active_bot()
+                .map(|modal| build_chat_lines(modal, width))
+                .unwrap_or_default();
             let total = lines.len();
             let height = chat_area.height as usize;
             let max_scroll = total.saturating_sub(height);
-            let (scroll, visible) = match &mut state.modal {
-                Some(Modal::Bot(modal)) => {
+            let (scroll, visible) = match state.active_bot_mut() {
+                Some(modal) => {
                     let scroll = if modal.follow {
                         max_scroll
                     } else {
@@ -798,17 +785,14 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
                     let visible = lines.into_iter().skip(scroll).take(height).collect::<Vec<_>>();
                     (scroll, visible)
                 }
-                _ => (0, Vec::new()),
+                None => (0, Vec::new()),
             };
             let _ = scroll;
             frame.render_widget(Paragraph::new(visible), chat_area);
-            let has_bot = matches!(
-                state.modal.as_ref(),
-                Some(Modal::Bot(modal)) if modal.bot.is_some()
-            );
-            if has_bot
-                && let Some(Modal::Bot(modal)) = state.modal.as_ref()
-            {
+            let has_bot = state
+                .active_bot()
+                .is_some_and(|modal| modal.bot.is_some());
+            if has_bot && let Some(modal) = state.active_bot() {
                 render_chat_input(frame, input_area, modal);
             }
         }
