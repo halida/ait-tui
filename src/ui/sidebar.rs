@@ -6,7 +6,8 @@ use ratatui::widgets::{Block, Paragraph};
 use unicode_width::UnicodeWidthChar;
 
 use crate::client::protocol::AgentSnapshot;
-use crate::state::{AppState, SidebarWorkspaceItem, StatusBucket};
+use crate::state::{AppState, ClickKind, SidebarWorkspaceItem, StatusBucket};
+use crate::ui::{HOVER_BG, apply_line_hover_bg};
 
 #[derive(Debug, Clone, Default)]
 pub struct SidebarRenderResult {
@@ -109,13 +110,14 @@ pub fn render_sidebar(
         Style::default().fg(Color::DarkGray)
     };
     let title = format!(" Workspaces [s:{}] ", state.sidebar_group_mode.label());
+    let mut title_style = Style::default()
+        .fg(Color::White)
+        .add_modifier(Modifier::BOLD);
+    if state.is_hovered(&ClickKind::SidebarHeader) {
+        title_style = title_style.add_modifier(Modifier::UNDERLINED);
+    }
     let block = Block::bordered()
-        .title(Span::styled(
-            title,
-            Style::default()
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
-        ))
+        .title(Span::styled(title, title_style))
         .border_style(border_style);
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -130,14 +132,22 @@ pub fn render_sidebar(
     let menu_style = Style::default()
         .fg(Color::Cyan)
         .add_modifier(Modifier::BOLD);
+    let mut schedules_style = menu_style;
+    if state.is_hovered(&ClickKind::SidebarSchedules) {
+        schedules_style.bg = Some(HOVER_BG);
+    }
+    let mut bot_style = menu_style;
+    if state.is_hovered(&ClickKind::SidebarBot) {
+        bot_style.bg = Some(HOVER_BG);
+    }
     let schedules_label = " 计划 ";
     let bot_label = " Bot ";
     let schedules_width = schedules_label.chars().map(char_width).sum::<usize>();
     let bot_width = bot_label.chars().map(char_width).sum::<usize>();
     let menu_line = Line::from(vec![
-        Span::styled(schedules_label, menu_style),
+        Span::styled(schedules_label, schedules_style),
         Span::raw(" "),
-        Span::styled(bot_label, menu_style),
+        Span::styled(bot_label, bot_style),
     ]);
     frame.render_widget(
         Paragraph::new(menu_line),
@@ -186,10 +196,14 @@ pub fn render_sidebar(
         let arrow = if group.collapsed { "▸" } else { "▼" };
         let header_text = format!("{arrow} {} ({})", group.label, group.items.len());
         let color = group_header_color(group.bucket, group.pinned);
-        lines.push(Line::from(Span::styled(
+        let mut line = Line::from(Span::styled(
             fit_text(&header_text, width),
             Style::default().fg(color).add_modifier(Modifier::BOLD),
-        )));
+        ));
+        if state.is_hovered(&ClickKind::SidebarGroup(group.key.clone())) {
+            apply_line_hover_bg(&mut line, width, false);
+        }
+        lines.push(line);
         row_kinds.push(SidebarRowKind::Group(group.key.clone()));
 
         if group.collapsed {
@@ -202,7 +216,8 @@ pub fn render_sidebar(
             if is_selected && selected_line.is_none() {
                 selected_line = Some(line_index);
             }
-            lines.push(workspace_line(item, width, is_selected));
+            let hovered = state.is_hovered(&ClickKind::SidebarWorkspace(item.workspace_id.clone()));
+            lines.push(workspace_line(item, width, is_selected, hovered));
             row_kinds.push(SidebarRowKind::Workspace(item.workspace_id.clone()));
         }
     }
@@ -240,7 +255,12 @@ pub fn render_sidebar(
     result
 }
 
-fn workspace_line(item: &SidebarWorkspaceItem, width: usize, selected: bool) -> Line<'static> {
+fn workspace_line(
+    item: &SidebarWorkspaceItem,
+    width: usize,
+    selected: bool,
+    hovered: bool,
+) -> Line<'static> {
     let (symbol, color) = bucket_symbol(item.bucket);
     let count_suffix = if item.agent_count > 1 {
         format!(" ({})", item.agent_count)
@@ -285,7 +305,11 @@ fn workspace_line(item: &SidebarWorkspaceItem, width: usize, selected: bool) -> 
             }
         }
     }
-    Line::from(spans)
+    let mut line = Line::from(spans);
+    if hovered {
+        apply_line_hover_bg(&mut line, width, false);
+    }
+    line
 }
 
 #[cfg(test)]
@@ -311,19 +335,19 @@ mod tests {
             agent_count: 1,
             pending_count: 0,
         };
-        let line = workspace_line(&item, 40, false);
+        let line = workspace_line(&item, 40, false, false);
         let text: String = line.spans.iter().map(|span| span.content.as_ref()).collect();
         assert!(text.ends_with(" · t14"), "text: {text}");
         let host_span = line.spans.last().expect("host span");
         assert_eq!(host_span.style.fg, Some(Color::DarkGray));
         // Selected row keeps the host readable on the highlight background.
-        let selected = workspace_line(&item, 40, true);
+        let selected = workspace_line(&item, 40, true, false);
         assert_eq!(
             selected.spans.last().unwrap().style.fg,
             Some(Color::Gray)
         );
         // Narrow width drops the host suffix instead of overflowing.
-        let narrow = workspace_line(&item, 10, false);
+        let narrow = workspace_line(&item, 10, false, false);
         let narrow_text: String = narrow.spans.iter().map(|s| s.content.as_ref()).collect();
         let width: usize = narrow_text.chars().map(char_width).sum();
         assert!(width <= 10, "width {width}: {narrow_text}");

@@ -14,7 +14,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
 use crate::online::Phase as OnlinePhase;
-use crate::state::{AppState, ConnectionStatus, Focus, InputMode, UiLayout};
+use crate::state::{
+    AppState, ClickKind, ClickTarget, ConnectionStatus, Focus, InputMode, Modal, ModalLayout,
+    UiLayout,
+};
 use crate::ui::composer::display_width;
 use crate::ui::sidebar::{fit_text, status_symbol};
 
@@ -66,6 +69,8 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         let layout = bot::render_bot(frame, right_area, state);
         render_status(frame, status_area, state);
         state.layout.modal = Some(layout);
+        state.layout.click_targets = build_click_targets(state);
+        state.refresh_hover_target();
         return;
     }
 
@@ -123,12 +128,193 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         state.mode == InputMode::Insert,
         &composer_title,
         current_agent.as_ref(),
+        state.hover_target.as_ref(),
     );
     state.layout.composer_model = controls_layout.model;
     state.layout.composer_thinking = controls_layout.thinking;
     state.layout.composer_mode = controls_layout.mode;
     render_status(frame, status_area, state);
     state.layout.modal = modal::render_modal(frame, area, state);
+    state.layout.click_targets = build_click_targets(state);
+    state.refresh_hover_target();
+}
+
+/// Shared hover background for clickable rows and buttons.
+pub(crate) const HOVER_BG: Color = Color::Rgb(70, 82, 120);
+
+/// Paint the whole clickable row with the hover background. Existing span
+/// backgrounds (badges) are preserved when requested.
+pub(crate) fn apply_line_hover_bg(
+    line: &mut Line<'static>,
+    width: usize,
+    preserve_existing_bg: bool,
+) {
+    let mut used = 0usize;
+    for span in &mut line.spans {
+        used += display_width(&span.content);
+        if !preserve_existing_bg || span.style.bg.is_none() {
+            span.style.bg = Some(HOVER_BG);
+        }
+    }
+    if used < width {
+        line.spans.push(Span::styled(
+            " ".repeat(width - used),
+            Style {
+                bg: Some(HOVER_BG),
+                ..Default::default()
+            },
+        ));
+    }
+}
+
+fn inner_row_rect(container: Rect, y: u16) -> Rect {
+    Rect::new(
+        container.x.saturating_add(1),
+        y,
+        container.width.saturating_sub(2),
+        1,
+    )
+}
+
+fn modal_row_rect(modal: &ModalLayout, y: u16) -> Rect {
+    inner_row_rect(modal.rect, y)
+}
+
+fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
+    let layout = &state.layout;
+    let mut targets = Vec::new();
+    let mut push = |kind: ClickKind, rect: Option<Rect>| {
+        if let Some(rect) = rect {
+            targets.push(ClickTarget { kind, rect });
+        }
+    };
+
+    if let Some(modal) = &state.modal {
+        if matches!(modal, Modal::Bot(_)) {
+            // The Bot pane keeps the sidebar interactive: menu buttons and
+            // workspace rows still handle clicks.
+            push(ClickKind::SidebarSchedules, layout.sidebar_schedules);
+            push(ClickKind::SidebarBot, layout.sidebar_bot);
+            if let Some(sidebar) = layout.sidebar {
+                for (y, workspace_id) in &layout.sidebar_rows {
+                    push(
+                        ClickKind::SidebarWorkspace(workspace_id.clone()),
+                        Some(inner_row_rect(sidebar, *y)),
+                    );
+                }
+            }
+            return targets;
+        }
+        let Some(modal_layout) = &layout.modal else {
+            return targets;
+        };
+        match modal {
+            Modal::Online(_) if !state.online_active => {
+                for (y, index) in &modal_layout.provider_rows {
+                    push(
+                        ClickKind::OnlineChoice(*index),
+                        Some(modal_row_rect(modal_layout, *y)),
+                    );
+                }
+            }
+            Modal::Picker(_) => {
+                for (y, filtered_pos) in &modal_layout.picker_rows {
+                    push(
+                        ClickKind::PickerChoice(*filtered_pos),
+                        Some(modal_row_rect(modal_layout, *y)),
+                    );
+                }
+            }
+            Modal::NewAgent(_) => {
+                push(ClickKind::NewAgentSearchArea, modal_layout.search_area);
+                for (y, index) in &modal_layout.search_rows {
+                    push(
+                        ClickKind::NewAgentSearchRow(*index),
+                        Some(modal_row_rect(modal_layout, *y)),
+                    );
+                }
+                for (y, index) in &modal_layout.provider_rows {
+                    push(
+                        ClickKind::NewAgentProviderRow(*index),
+                        Some(modal_row_rect(modal_layout, *y)),
+                    );
+                }
+                for (y, index) in &modal_layout.model_rows {
+                    push(
+                        ClickKind::NewAgentModelRow(*index),
+                        Some(modal_row_rect(modal_layout, *y)),
+                    );
+                }
+                push(ClickKind::NewAgentPrompt, modal_layout.prompt_area);
+            }
+            Modal::ShareFile(_) => {
+                push(ClickKind::ShareFileConfirm, Some(modal_layout.rect));
+            }
+            _ => {}
+        }
+        return targets;
+    }
+
+    // Priority matches click dispatch: smaller controls before the areas
+    // that contain them (close × before tab, composer controls before body).
+    push(ClickKind::SidebarSchedules, layout.sidebar_schedules);
+    push(ClickKind::SidebarBot, layout.sidebar_bot);
+    push(ClickKind::HeaderStatus, layout.header_status);
+    push(ClickKind::OnlineHeader, layout.online_header);
+    if state.total_pending_permissions() > 0 {
+        push(ClickKind::PendingBadge, layout.pending_badge);
+    }
+    push(ClickKind::PermissionAllow, layout.permission_allow);
+    push(ClickKind::PermissionDeny, layout.permission_deny);
+    push(ClickKind::PermissionNext, layout.permission_next);
+    push(ClickKind::ComposerModel, layout.composer_model);
+    push(ClickKind::ComposerThinking, layout.composer_thinking);
+    push(ClickKind::ComposerMode, layout.composer_mode);
+    push(ClickKind::Composer, layout.composer);
+    push(ClickKind::TabNew, layout.tab_new_button);
+    for (rect, agent_id) in &layout.tab_close_buttons {
+        push(ClickKind::TabClose(agent_id.clone()), Some(*rect));
+    }
+    for (rect, agent_id) in &layout.tab_items {
+        push(ClickKind::TabSelect(agent_id.clone()), Some(*rect));
+    }
+    if let Some(sidebar) = layout.sidebar {
+        push(ClickKind::SidebarHeader, layout.sidebar_header);
+        for (y, group_key) in &layout.sidebar_group_rows {
+            push(
+                ClickKind::SidebarGroup(group_key.clone()),
+                Some(inner_row_rect(sidebar, *y)),
+            );
+        }
+        for (y, workspace_id) in &layout.sidebar_rows {
+            push(
+                ClickKind::SidebarWorkspace(workspace_id.clone()),
+                Some(inner_row_rect(sidebar, *y)),
+            );
+        }
+    }
+    if let Some(timeline) = layout.timeline {
+        for (y, start, end) in &layout.timeline_collapsed_rows {
+            push(
+                ClickKind::TimelineCollapsed {
+                    start: *start,
+                    end: *end,
+                },
+                Some(inner_row_rect(timeline, *y)),
+            );
+        }
+        for (y, index, is_tool) in &layout.timeline_rows {
+            push(
+                ClickKind::TimelineEntry {
+                    index: *index,
+                    is_tool: *is_tool,
+                },
+                Some(inner_row_rect(timeline, *y)),
+            );
+        }
+    }
+
+    targets
 }
 
 /// True once browser sign-in has completed (account name known) and the Hub
@@ -234,12 +420,13 @@ fn header_left_spans(
             1,
         )
     });
-    spans.push(Span::styled(
-        status_formatted.to_owned(),
-        Style::default()
-            .fg(status_color)
-            .add_modifier(Modifier::BOLD),
-    ));
+    let mut status_style = Style::default()
+        .fg(status_color)
+        .add_modifier(Modifier::BOLD);
+    if state.is_hovered(&ClickKind::HeaderStatus) {
+        status_style = status_style.add_modifier(Modifier::UNDERLINED);
+    }
+    spans.push(Span::styled(status_formatted.to_owned(), status_style));
     x += status_width;
 
     let mut online_header = None;
@@ -250,7 +437,13 @@ fn header_left_spans(
         if visible > 0 {
             online_header = Some(Rect::new(x as u16, y, visible as u16, 1));
         }
-        spans.extend(online_spans);
+        let online_hovered = state.is_hovered(&ClickKind::OnlineHeader);
+        spans.extend(online_spans.into_iter().map(|mut span| {
+            if online_hovered {
+                span.style = span.style.add_modifier(Modifier::UNDERLINED);
+            }
+            span
+        }));
     }
     (spans, header_status, online_header)
 }
@@ -268,13 +461,16 @@ fn render_header(frame: &mut Frame, area: Rect, state: &mut AppState) -> Option<
     }
 
     let pending = state.total_pending_permissions();
-    let badge_style = if pending > 0 {
+    let mut badge_style = if pending > 0 {
         Style::default()
             .fg(Color::Yellow)
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(Color::DarkGray)
     };
+    if pending > 0 && state.is_hovered(&ClickKind::PendingBadge) {
+        badge_style.bg = Some(HOVER_BG);
+    }
     let badge_text = if pending > 0 {
         format!("! {pending} Pending Approval")
     } else {
@@ -431,7 +627,7 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
             }
             let rendered = fit_text(label, avail);
             let w = display_width(&rendered) as u16;
-            let style = if *active {
+            let base_style = if *active {
                 Style::default()
                     .bg(Color::Cyan)
                     .fg(Color::Black)
@@ -439,6 +635,15 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
             } else {
                 Style::default().bg(Color::Rgb(36, 40, 59)).fg(*color)
             };
+            let hover_style = |mut style: Style| {
+                style.bg = Some(HOVER_BG);
+                if *active {
+                    style.fg = Some(Color::White);
+                }
+                style
+            };
+            let hover_tab = state.is_hovered(&ClickKind::TabSelect(agent_id.clone()));
+            let hover_close = state.is_hovered(&ClickKind::TabClose(agent_id.clone()));
             let rect = Rect::new(cursor_x, inner.y, w, 1);
             state.layout.tab_items.push((rect, agent_id.clone()));
             if rendered.ends_with("× ") && w >= 2 {
@@ -447,8 +652,29 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
                     .layout
                     .tab_close_buttons
                     .push((close_rect, agent_id.clone()));
+                let main = &rendered[..rendered.len() - "× ".len()];
+                let main_style = if hover_tab {
+                    hover_style(base_style)
+                } else {
+                    base_style
+                };
+                let close_style = if hover_close || hover_tab {
+                    hover_style(base_style)
+                } else {
+                    base_style
+                };
+                spans.push(Span::styled(main.to_owned(), main_style));
+                spans.push(Span::styled("× ".to_owned(), close_style));
+            } else {
+                spans.push(Span::styled(
+                    rendered,
+                    if hover_tab {
+                        hover_style(base_style)
+                    } else {
+                        base_style
+                    },
+                ));
             }
-            spans.push(Span::styled(rendered, style));
             cursor_x = cursor_x.saturating_add(w);
             if cursor_x < limit_x {
                 spans.push(Span::raw(" "));
@@ -465,12 +691,13 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
     if cursor_x + (new_btn_w as u16) <= inner.x + inner.width {
         let btn_rect = Rect::new(cursor_x, inner.y, new_btn_w as u16, 1);
         state.layout.tab_new_button = Some(btn_rect);
-        spans.push(Span::styled(
-            new_btn_label,
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ));
+        let mut btn_style = Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD);
+        if state.is_hovered(&ClickKind::TabNew) {
+            btn_style.bg = Some(HOVER_BG);
+        }
+        spans.push(Span::styled(new_btn_label, btn_style));
     }
 
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
@@ -497,6 +724,7 @@ fn render_timeline_area(
         &mut view,
         state.focus == Focus::Timeline,
         state.animation_tick,
+        state.hover_target.as_ref(),
     );
     if let Some(id) = agent_id {
         state.timeline_views.insert(id, view);
@@ -548,13 +776,41 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
         let allow_label = "[y] Allow";
         let deny_label = "[d] Deny";
         let next_label = "[p] Next pending";
-        let line2_text = format!(
-            "{allow_label}   {deny_label}   {next_label}   Agent: {agent_title} ({total} pending)"
-        );
-        let line2 = Line::from(Span::styled(
-            fit_text(&line2_text, width),
-            Style::default().fg(Color::White),
-        ));
+        let plain_style = Style::default().fg(Color::White);
+        let button_style = |kind: ClickKind| {
+            let mut style = plain_style;
+            if state.is_hovered(&kind) {
+                style.bg = Some(HOVER_BG);
+            }
+            style
+        };
+        let segments = [
+            (allow_label.to_owned(), button_style(ClickKind::PermissionAllow)),
+            ("   ".to_owned(), plain_style),
+            (deny_label.to_owned(), button_style(ClickKind::PermissionDeny)),
+            ("   ".to_owned(), plain_style),
+            (next_label.to_owned(), button_style(ClickKind::PermissionNext)),
+            (
+                format!("   Agent: {agent_title} ({total} pending)"),
+                plain_style,
+            ),
+        ];
+        let mut line2_spans = Vec::new();
+        let mut used = 0usize;
+        for (text, style) in segments {
+            if used >= width {
+                break;
+            }
+            let clipped = fit_text(&text, width - used);
+            let w = display_width(&clipped);
+            let truncated = clipped != text && clipped.ends_with('…');
+            line2_spans.push(Span::styled(clipped, style));
+            used += w;
+            if truncated {
+                break;
+            }
+        }
+        let line2 = Line::from(line2_spans);
         frame.render_widget(Paragraph::new(vec![line1, line2]), inner);
         if inner.height >= 2 {
             let btn_y = inner.y + 1;
@@ -586,10 +842,14 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
         if inner.height > 0 && inner.width > 0 {
             let text =
                 format!("! {total} pending approval(s) on other agents — press p or click to jump");
+            let mut style = Style::default().fg(Color::Yellow);
+            if state.is_hovered(&ClickKind::PermissionNext) {
+                style.bg = Some(HOVER_BG);
+            }
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
                     fit_text(&text, inner.width as usize),
-                    Style::default().fg(Color::Yellow),
+                    style,
                 ))),
                 inner,
             );
@@ -3081,5 +3341,194 @@ mod tests {
             assert!(flat.contains("已暂停"), "{text}");
             assert!(flat.contains("codex·gpt-5"), "{text}");
         }
+    }
+
+    #[test]
+    fn hover_highlights_rows_and_underlines_text_controls() {
+        use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
+
+        fn moved(column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind: MouseEventKind::Moved,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }
+        }
+
+        fn frame_buffer(state: &mut AppState) -> ratatui::buffer::Buffer {
+            let backend = TestBackend::new(120, 36);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, state)).unwrap();
+            terminal.backend().buffer().clone()
+        }
+
+        fn hover_bg_cells(buffer: &ratatui::buffer::Buffer) -> Vec<(u16, u16)> {
+            let area = buffer.area;
+            let mut cells = Vec::new();
+            for y in area.y..area.y + area.height {
+                for x in area.x..area.x + area.width {
+                    if buffer[(x, y)].bg == HOVER_BG {
+                        cells.push((x, y));
+                    }
+                }
+            }
+            cells
+        }
+
+        fn underlined_cells(buffer: &ratatui::buffer::Buffer) -> Vec<(u16, u16)> {
+            let area = buffer.area;
+            let mut cells = Vec::new();
+            for y in area.y..area.y + area.height {
+                for x in area.x..area.x + area.width {
+                    if buffer[(x, y)].modifier.contains(Modifier::UNDERLINED) {
+                        cells.push((x, y));
+                    }
+                }
+            }
+            cells
+        }
+
+        fn assert_bg_only_in(buffer: &ratatui::buffer::Buffer, rect: Rect, expected: &str) {
+            let cells = hover_bg_cells(buffer);
+            assert!(!cells.is_empty(), "hovered region must be highlighted");
+            for (x, y) in &cells {
+                assert!(
+                    rect.contains(ratatui::layout::Position::new(*x, *y)),
+                    "unexpected hover background at ({x},{y}) outside {rect:?}"
+                );
+            }
+            let text: String = cells
+                .iter()
+                .map(|(x, y)| buffer[(*x, *y)].symbol())
+                .collect();
+            assert!(
+                text.contains(expected),
+                "highlighted text {text:?} should contain {expected:?}"
+            );
+        }
+
+        fn assert_underlined_only_in(
+            buffer: &ratatui::buffer::Buffer,
+            rect: Rect,
+            expected: &str,
+        ) {
+            let cells = underlined_cells(buffer);
+            assert!(!cells.is_empty(), "hovered region must be underlined");
+            for (x, y) in &cells {
+                assert!(
+                    rect.contains(ratatui::layout::Position::new(*x, *y)),
+                    "unexpected underline at ({x},{y}) outside {rect:?}"
+                );
+            }
+            let text: String = cells
+                .iter()
+                .map(|(x, y)| buffer[(*x, *y)].symbol())
+                .collect();
+            assert!(
+                text.contains(expected),
+                "underlined text {text:?} should contain {expected:?}"
+            );
+        }
+
+        let mut state = sample_state();
+        state.selected_agent = Some("agent-1".to_owned());
+        render(&mut state, 120, 36);
+
+        // Tab hover highlights the whole tab with a background.
+        let tab = state
+            .layout
+            .tab_items
+            .iter()
+            .find(|(_, id)| id == "agent-1")
+            .expect("selected tab rect")
+            .0;
+        input::handle_mouse(&mut state, moved(tab.x + 2, tab.y));
+        let buffer = frame_buffer(&mut state);
+        assert_bg_only_in(&buffer, tab, "fix-login-bug");
+        assert!(underlined_cells(&buffer).is_empty());
+
+        // Hovering the close button highlights only the close glyph.
+        let close = state
+            .layout
+            .tab_close_buttons
+            .iter()
+            .find(|(_, id)| id == "agent-1")
+            .expect("selected tab close rect")
+            .0;
+        input::handle_mouse(&mut state, moved(close.x, close.y));
+        let buffer = frame_buffer(&mut state);
+        assert_bg_only_in(&buffer, close, "×");
+        assert_ne!(buffer[(tab.x + 2, tab.y)].bg, HOVER_BG);
+
+        // Workspace row hover fills the whole row with the hover background.
+        render(&mut state, 120, 36);
+        let sidebar = state.layout.sidebar.expect("sidebar rect");
+        let (row_y, _) = state
+            .layout
+            .sidebar_rows
+            .iter()
+            .find(|(_, id)| id == "wks_2")
+            .expect("workspace row")
+            .clone();
+        let row_rect = inner_row_rect(sidebar, row_y);
+        input::handle_mouse(&mut state, moved(row_rect.x + 2, row_y));
+        let buffer = frame_buffer(&mut state);
+        assert_bg_only_in(&buffer, row_rect, "ait-docs");
+        assert_eq!(buffer[(row_rect.x, row_y)].bg, HOVER_BG);
+
+        // Composer control hover underlines the control label instead.
+        let model_rect = state.layout.composer_model.expect("model control rect");
+        input::handle_mouse(&mut state, moved(model_rect.x + 1, model_rect.y));
+        let buffer = frame_buffer(&mut state);
+        assert_underlined_only_in(&buffer, model_rect, "codex");
+        assert!(hover_bg_cells(&buffer).is_empty());
+
+        // Hovering the composer body underlines its clickable title.
+        render(&mut state, 120, 36);
+        let composer_rect = state.layout.composer.expect("composer rect");
+        let title_row = Rect::new(
+            composer_rect.x,
+            composer_rect.y,
+            composer_rect.width,
+            1,
+        );
+        input::handle_mouse(&mut state, moved(composer_rect.x + 2, composer_rect.y + 1));
+        let buffer = frame_buffer(&mut state);
+        assert_underlined_only_in(&buffer, title_row, "Composer");
+
+        // Non-clickable area: no hover decoration.
+        input::handle_mouse(&mut state, moved(0, 35));
+        let buffer = frame_buffer(&mut state);
+        assert!(underlined_cells(&buffer).is_empty());
+        assert!(hover_bg_cells(&buffer).is_empty());
+
+        // Modal selectable rows get the hover background; the sidebar behind
+        // stops being interactive while the modal is open.
+        state.open_online_modal();
+        render(&mut state, 120, 36);
+        let modal_layout = state.layout.modal.clone().expect("online modal layout");
+        let (row_y, _) = modal_layout
+            .provider_rows
+            .first()
+            .copied()
+            .expect("online choice row");
+        let row_rect = modal_row_rect(&modal_layout, row_y);
+        input::handle_mouse(&mut state, moved(row_rect.x + 2, row_y));
+        let buffer = frame_buffer(&mut state);
+        assert_bg_only_in(&buffer, row_rect, "自动");
+
+        render(&mut state, 120, 36);
+        let sidebar = state.layout.sidebar.expect("sidebar rect");
+        let (workspace_y, _) = state
+            .layout
+            .sidebar_rows
+            .first()
+            .cloned()
+            .expect("workspace row behind modal");
+        input::handle_mouse(&mut state, moved(sidebar.x + 2, workspace_y));
+        let buffer = frame_buffer(&mut state);
+        assert!(hover_bg_cells(&buffer).is_empty());
+        assert!(underlined_cells(&buffer).is_empty());
     }
 }

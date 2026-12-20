@@ -275,6 +275,7 @@ pub fn display_width(text: &str) -> usize {
 }
 
 use crate::client::protocol::AgentSnapshot;
+use crate::state::ClickKind;
 
 #[derive(Debug, Clone, Default)]
 pub struct ComposerControlsLayout {
@@ -283,6 +284,7 @@ pub struct ComposerControlsLayout {
     pub mode: Option<Rect>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_composer(
     frame: &mut Frame,
     area: Rect,
@@ -290,23 +292,25 @@ pub fn render_composer(
     active: bool,
     title: &str,
     agent: Option<&AgentSnapshot>,
+    hover_target: Option<&ClickKind>,
 ) -> ComposerControlsLayout {
     let border_style = if active {
         Style::default().fg(Color::Cyan)
     } else {
         Style::default().fg(Color::DarkGray)
     };
+    let mut title_style = if active {
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::Gray)
+    };
+    if hover_target == Some(&ClickKind::Composer) {
+        title_style = title_style.add_modifier(Modifier::UNDERLINED);
+    }
     let mut block = Block::bordered()
-        .title(Span::styled(
-            format!(" {title} "),
-            if active {
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(Color::Gray)
-            },
-        ))
+        .title(Span::styled(format!(" {title} "), title_style))
         .border_style(border_style);
     let controls_layout = if area.width > 4 && area.height >= 2 {
         let (line, layout) = composer_toolbar_line(
@@ -314,6 +318,7 @@ pub fn render_composer(
             area.x + 1,
             area.y + area.height - 1,
             area.width.saturating_sub(2) as usize,
+            hover_target,
         );
         block = block.title_bottom(line);
         layout
@@ -429,6 +434,7 @@ fn composer_toolbar_line(
     start_x: u16,
     bottom_y: u16,
     max_width: usize,
+    hover_target: Option<&ClickKind>,
 ) -> (Line<'static>, ComposerControlsLayout) {
     let mut layout = ComposerControlsLayout::default();
     let Some(agent) = agent else {
@@ -501,6 +507,17 @@ fn composer_toolbar_line(
             ControlSlot::Thinking => layout.thinking = Some(rect),
             ControlSlot::Mode => layout.mode = Some(rect),
         }
+        let hovered = matches!(
+            (slot, hover_target),
+            (ControlSlot::Model, Some(ClickKind::ComposerModel))
+                | (ControlSlot::Thinking, Some(ClickKind::ComposerThinking))
+                | (ControlSlot::Mode, Some(ClickKind::ComposerMode))
+        );
+        let style = if hovered {
+            style.add_modifier(Modifier::UNDERLINED)
+        } else {
+            style
+        };
         used += w;
         spans.push(Span::styled(clipped, style));
     }

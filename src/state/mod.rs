@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use serde_json::{Value, json};
 
 use crate::client::{ClientEvent, LOCAL_HOST_ID};
@@ -284,6 +284,46 @@ pub struct ModalLayout {
     pub prompt_area: Option<Rect>,
 }
 
+/// A clickable region and the action it triggers. Produced by `ui::draw` once
+/// per frame; click dispatch and hover styling both consume this same list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClickKind {
+    SidebarSchedules,
+    SidebarBot,
+    HeaderStatus,
+    OnlineHeader,
+    PendingBadge,
+    PermissionAllow,
+    PermissionDeny,
+    PermissionNext,
+    ComposerModel,
+    ComposerThinking,
+    ComposerMode,
+    Composer,
+    TabNew,
+    TabClose(String),
+    TabSelect(String),
+    SidebarHeader,
+    SidebarGroup(String),
+    SidebarWorkspace(String),
+    TimelineCollapsed { start: usize, end: usize },
+    TimelineEntry { index: usize, is_tool: bool },
+    OnlineChoice(usize),
+    PickerChoice(usize),
+    NewAgentSearchArea,
+    NewAgentSearchRow(usize),
+    NewAgentProviderRow(usize),
+    NewAgentModelRow(usize),
+    NewAgentPrompt,
+    ShareFileConfirm,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClickTarget {
+    pub kind: ClickKind,
+    pub rect: Rect,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct UiLayout {
     pub pending_badge: Option<Rect>,
@@ -315,6 +355,7 @@ pub struct UiLayout {
     pub composer_thinking: Option<Rect>,
     pub composer_mode: Option<Rect>,
     pub modal: Option<ModalLayout>,
+    pub click_targets: Vec<ClickTarget>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1189,6 +1230,10 @@ pub struct AppState {
     pub timeline_subscription_id: Option<String>,
     pub timeline_subscription_agent: Option<String>,
     pub layout: UiLayout,
+    /// Last known mouse position, used to resolve the hovered click target.
+    pub hover_pos: Option<Position>,
+    /// Clickable region currently under the mouse, resolved from `layout.click_targets`.
+    pub hover_target: Option<ClickKind>,
     pub animation_tick: u64,
     pub should_quit: bool,
 }
@@ -1238,9 +1283,44 @@ impl AppState {
             timeline_subscription_id: None,
             timeline_subscription_agent: None,
             layout: UiLayout::default(),
+            hover_pos: None,
+            hover_target: None,
             animation_tick: 0,
             should_quit: false,
         }
+    }
+
+    pub fn is_hovered(&self, kind: &ClickKind) -> bool {
+        if self.hover_target.as_ref() != Some(kind) {
+            return false;
+        }
+        let modal_target = matches!(
+            kind,
+            ClickKind::OnlineChoice(_)
+                | ClickKind::PickerChoice(_)
+                | ClickKind::NewAgentSearchArea
+                | ClickKind::NewAgentSearchRow(_)
+                | ClickKind::NewAgentProviderRow(_)
+                | ClickKind::NewAgentModelRow(_)
+                | ClickKind::NewAgentPrompt
+                | ClickKind::ShareFileConfirm
+        );
+        match &self.modal {
+            None => !modal_target,
+            Some(Modal::Bot(_)) => !modal_target,
+            Some(_) => modal_target,
+        }
+    }
+
+    /// Re-hit-test the last mouse position against the recorded click targets.
+    pub fn refresh_hover_target(&mut self) {
+        self.hover_target = self.hover_pos.and_then(|pos| {
+            self.layout
+                .click_targets
+                .iter()
+                .find(|target| target.rect.contains(pos))
+                .map(|target| target.kind.clone())
+        });
     }
 
     pub fn supports_cached_timeline(&self) -> bool {

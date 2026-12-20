@@ -6,12 +6,13 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 
 use crate::online::Phase as OnlinePhase;
 use crate::state::{
-    AppState, ArchiveWorkspaceModal, Modal, ModalFocus, ModalLayout, NewAgentModal,
+    AppState, ArchiveWorkspaceModal, ClickKind, Modal, ModalFocus, ModalLayout, NewAgentModal,
     NewWorkspaceModal, ONLINE_ENTRY_LABELS, OnlineModal, PickerModal, RenameAgentModal,
     ShareFileModal, WorkspaceField, WorkspaceKind, WorktreeAction, format_file_size,
 };
 use crate::ui::composer::display_width;
 use crate::ui::sidebar::{AGENT_STATUS_LEGEND, fit_text};
+use crate::ui::apply_line_hover_bg;
 
 fn centered_rect(area: Rect, max_width: u16, max_height: u16) -> Rect {
     let width = area
@@ -48,8 +49,12 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> Opti
         Modal::NewAgent(modal) => Some(render_new_agent(frame, area, modal, state)),
         Modal::NewWorkspace(modal) => Some(render_new_workspace(frame, area, modal)),
         Modal::ArchiveWorkspace(modal) => Some(render_archive_workspace(frame, area, modal)),
-        Modal::ShareFile(modal) => Some(render_share_file(frame, area, modal)),
-        Modal::Picker(modal) => Some(render_picker(frame, area, modal)),
+        Modal::ShareFile(modal) => {
+            Some(render_share_file(frame, area, modal, state.hover_target.as_ref()))
+        }
+        Modal::Picker(modal) => {
+            Some(render_picker(frame, area, modal, state.hover_target.as_ref()))
+        }
         Modal::Online(modal) => Some(render_online(frame, area, modal, state)),
         Modal::Usage(_) => None,
         Modal::Schedules(_) => None,
@@ -150,7 +155,12 @@ fn wrap_command(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-fn render_share_file(frame: &mut Frame, area: Rect, modal: &ShareFileModal) -> ModalLayout {
+fn render_share_file(
+    frame: &mut Frame,
+    area: Rect,
+    modal: &ShareFileModal,
+    hover_target: Option<&ClickKind>,
+) -> ModalLayout {
     // Full-page width so the (long) transfer commands stay on one line;
     // height stays centered and capped.
     let height = area.height.min(14);
@@ -242,9 +252,13 @@ fn render_share_file(frame: &mut Frame, area: Rect, modal: &ShareFileModal) -> M
             Style::default().fg(Color::Red),
         )));
     }
+    let mut hint_style = Style::default().fg(Color::DarkGray);
+    if hover_target == Some(&ClickKind::ShareFileConfirm) {
+        hint_style = hint_style.add_modifier(Modifier::UNDERLINED);
+    }
     lines.push(Line::from(Span::styled(
         fit_text("Enter / 点击窗口 确认附加   Esc 关闭", width),
-        Style::default().fg(Color::DarkGray),
+        hint_style,
     )));
     let max_lines = inner.height as usize;
     if lines.len() > max_lines {
@@ -655,7 +669,11 @@ fn render_online(
                 if row_y < inner.y + inner.height {
                     layout.provider_rows.push((row_y, index));
                 }
-                lines.push(Line::from(Span::styled(fit_text(&text, width), style)));
+                let mut line = Line::from(Span::styled(fit_text(&text, width), style));
+                if state.is_hovered(&ClickKind::OnlineChoice(index)) {
+                    apply_line_hover_bg(&mut line, width, false);
+                }
+                lines.push(line);
             }
             if modal.choice == 3 && !modal.custom_url.text().trim().is_empty() {
                 lines.push(Line::from(Span::styled(
@@ -896,7 +914,12 @@ fn render_online(
     layout
 }
 
-fn render_picker(frame: &mut Frame, area: Rect, modal: &PickerModal) -> ModalLayout {
+fn render_picker(
+    frame: &mut Frame,
+    area: Rect,
+    modal: &PickerModal,
+    hover_target: Option<&ClickKind>,
+) -> ModalLayout {
     let rect = centered_rect(area, 72, 20);
     let mut layout = ModalLayout {
         rect,
@@ -983,7 +1006,11 @@ fn render_picker(frame: &mut Frame, area: Rect, modal: &PickerModal) -> ModalLay
                 if row_y < inner.y + inner.height {
                     layout.picker_rows.push((row_y, filtered_pos));
                 }
-                lines.push(Line::from(Span::styled(fit_text(&text, width), style)));
+                let mut line = Line::from(Span::styled(fit_text(&text, width), style));
+                if hover_target == Some(&ClickKind::PickerChoice(filtered_pos)) {
+                    apply_line_hover_bg(&mut line, width, false);
+                }
+                lines.push(line);
             }
         }
     }
@@ -1334,7 +1361,11 @@ fn render_new_agent(
             if row_y < inner.y + inner.height {
                 layout.provider_rows.push((row_y, index));
             }
-            lines.push(Line::from(Span::styled(fit_text(&text, width), style)));
+            let mut line = Line::from(Span::styled(fit_text(&text, width), style));
+            if state.is_hovered(&ClickKind::NewAgentProviderRow(index)) {
+                apply_line_hover_bg(&mut line, width, false);
+            }
+            lines.push(line);
         }
     }
 
@@ -1365,13 +1396,16 @@ fn render_new_agent(
             height: 1,
         });
     }
-    let search_style = if modal.focus == ModalFocus::Search {
+    let mut search_style = if modal.focus == ModalFocus::Search {
         Style::default()
             .fg(Color::Cyan)
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(Color::DarkGray)
     };
+    if state.is_hovered(&ClickKind::NewAgentSearchArea) {
+        search_style = search_style.add_modifier(Modifier::UNDERLINED);
+    }
     let search_text = if modal.focus == ModalFocus::Search {
         format!("  ⌕ {}█", modal.search_filter)
     } else if modal.search_filter.is_empty() {
@@ -1416,7 +1450,11 @@ fn render_new_agent(
                 if row_y < inner.y + inner.height {
                     layout.search_rows.push((row_y, index));
                 }
-                lines.push(Line::from(Span::styled(fit_text(&text, width), style)));
+                let mut line = Line::from(Span::styled(fit_text(&text, width), style));
+                if state.is_hovered(&ClickKind::NewAgentSearchRow(index)) {
+                    apply_line_hover_bg(&mut line, width, false);
+                }
+                lines.push(line);
             }
         }
     } else if let Some(error) = &modal.models_error {
@@ -1463,19 +1501,27 @@ fn render_new_agent(
             if row_y < inner.y + inner.height {
                 layout.model_rows.push((row_y, index));
             }
-            lines.push(Line::from(Span::styled(fit_text(&text, width), style)));
+            let mut line = Line::from(Span::styled(fit_text(&text, width), style));
+            if state.is_hovered(&ClickKind::NewAgentModelRow(index)) {
+                apply_line_hover_bg(&mut line, width, false);
+            }
+            lines.push(line);
         }
     }
 
     // Prompt section
     let prompt_start_y = inner.y + lines.len() as u16;
-    let prompt_label_style = if modal.focus == ModalFocus::Prompt {
+    let prompt_hovered = state.is_hovered(&ClickKind::NewAgentPrompt);
+    let mut prompt_label_style = if modal.focus == ModalFocus::Prompt {
         Style::default()
             .fg(Color::Cyan)
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(Color::Gray)
     };
+    if prompt_hovered {
+        prompt_label_style = prompt_label_style.add_modifier(Modifier::UNDERLINED);
+    }
     lines.push(Line::from(Span::styled(
         "Initial Prompt",
         prompt_label_style,
@@ -1486,6 +1532,10 @@ fn render_new_agent(
         .saturating_sub(lines.len() + 2)
         .clamp(1, 3);
     let start_prompt = lines_of_prompt.len().saturating_sub(available_prompt_lines);
+    let mut prompt_style = Style::default().fg(Color::DarkGray);
+    if prompt_hovered {
+        prompt_style = prompt_style.add_modifier(Modifier::UNDERLINED);
+    }
     if prompt_text.is_empty() {
         lines.push(Line::from(Span::styled(
             if modal.focus == ModalFocus::Prompt {
@@ -1493,7 +1543,7 @@ fn render_new_agent(
             } else {
                 "  › (optional prompt)"
             },
-            Style::default().fg(Color::DarkGray),
+            prompt_style,
         )));
     } else {
         for (offset, line) in lines_of_prompt.iter().skip(start_prompt).enumerate() {
@@ -1513,10 +1563,11 @@ fn render_new_agent(
                 chosen.push(ch);
                 used += w;
             }
-            lines.push(Line::from(Span::styled(
-                format!("{prefix}{chosen}"),
-                Style::default().fg(Color::White),
-            )));
+            let mut style = Style::default().fg(Color::White);
+            if prompt_hovered {
+                style = style.add_modifier(Modifier::UNDERLINED);
+            }
+            lines.push(Line::from(Span::styled(format!("{prefix}{chosen}"), style)));
         }
     }
 

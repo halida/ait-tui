@@ -80,6 +80,8 @@
 | 2026-12-20 | 交互 | 「Bot 按钮 点击 是对应全局bot页面」 | 已实现，工作区未提交（分支 `feat/workspace-bot`）；侧栏顶部 `Bot` 菜单点击改为打开全局 Bot 列表（等同 `B`），`计划` 仍打开 Schedules；文档、测试同步更新 |
 | 2026-12-20 | 交互/草稿 | 「worktree实现：当没有发送消息的时候，消息暂存属于每个单独的agent,而不是切换tab都是同样的暂存。」 | 已实现，工作区未提交（分支 `feat/per-agent-draft`，worktree `.worktree/per-agent-draft`）；`AppState` 新增 `agent_drafts: HashMap<String, AgentDraft>`（暂存文本 + 附件），`select_agent` 切换前把当前草稿暂存到旧 Agent、加载新 Agent 的草稿，Tab 切换（`h`/`l`）与 Workspace 切换都按 Agent 隔离互不串台；Agent 归档/移除、Workspace 归档、Host 断开、列表刷新移除 Agent 时清理对应草稿及附件临时文件；带文件上传失败时把消息与附件恢复到原 Agent 的草稿（即使已切到别的 Tab）；新增按 Agent 隔离、附件清理、失败恢复 3 个测试 |
 
+| 2026-12-20 | 交互/视觉 | 「鼠标悬停可以点击的区域，对应区域要下划线表示可以点击」；随后改为「这种实现方式不是很好，思考一下还有其他更好的展示方式吗？」→「实现看看」 | 已实现，工作区未提交；改为渲染期统一样式 + 共享命中目标：`UiLayout.click_targets: Vec<ClickTarget>`（`ClickKind` + `Rect`）在每帧渲染时生成一次，点击分派（`handle_left_click`）与悬停解析（`AppState.hover_target`）共用同一份目标，不再重复命中逻辑也不再后处理 `Buffer`；展示采用「行/块/按钮暗色背景高亮（`HOVER_BG`）、文字控件下划线」：Header 状态/在线提示与 Composer 标题/model/thinking/mode/New Agent 搜索输入与 Initial Prompt 用下划线，Sidebar 顶部 `计划`/`Bot` 菜单、分组行、Workspace 行、Agent Tab/关闭 `×`/新建 `[+]`、Timeline 条目与折叠行、权限按钮、弹窗可选行（Online 入口/Picker 选项/New Agent 搜索/Provider/Model 行）用整行背景高亮；Bot 右栏保留侧栏菜单与 Workspace 行悬停；弹窗打开时被遮挡的主界面不响应悬停；新增悬停背景/下划线测试 |
+
 ## 维护约定
 
 - 新增或变更需求时，先在表末追加一行（或更新原行状态），保留用户原话/核心意图与对应提交/文件。

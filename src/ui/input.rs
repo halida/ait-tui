@@ -3,8 +3,8 @@ use ratatui::layout::{Position, Rect};
 
 use crate::state::timeline::{Row, TimelineMode, collapsed_segment_key, project_rows};
 use crate::state::{
-    Action, AppState, BotEditorField, BotPane, Focus, InputMode, Modal, ModalFocus, ScheduleField,
-    SchedulesView, WorkspaceField,
+    Action, AppState, BotEditorField, BotPane, ClickKind, Focus, InputMode, Modal, ModalFocus,
+    ScheduleField, SchedulesView, WorkspaceField,
 };
 use crate::ui::composer::Composer;
 use crate::usage::UsageRange;
@@ -1515,6 +1515,8 @@ fn toggle_collapsed_row(state: &mut AppState, start: usize, _end: usize) {
 
 pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
     let pos = Position::new(mouse.column, mouse.row);
+    state.hover_pos = Some(pos);
+    state.refresh_hover_target();
     match mouse.kind {
         MouseEventKind::ScrollUp => {
             if matches!(state.modal, Some(Modal::Usage(_))) {
@@ -1656,248 +1658,208 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
 }
 
 fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
-    // Sidebar top menu row: visible in Normal mode and next to the right-side
-    // Bot pane. Clicking opens Schedules or the global Bot directory.
-    if (state.modal.is_none() || matches!(state.modal, Some(Modal::Bot(_))))
-        && (rect_contains(state.layout.sidebar_schedules, pos)
-            || rect_contains(state.layout.sidebar_bot, pos))
-    {
-        let open_schedules = rect_contains(state.layout.sidebar_schedules, pos);
-        state.modal = None;
-        state.focus = Focus::Sidebar;
-        state.mode = InputMode::Normal;
-        return if open_schedules {
-            state.open_schedules_modal()
-        } else {
-            state.open_bot_directory()
-        };
+    let target = state
+        .layout
+        .click_targets
+        .iter()
+        .find(|target| target.rect.contains(pos))
+        .map(|target| target.kind.clone());
+    if let Some(kind) = target {
+        return execute_click_target(state, kind);
     }
+
     if state.modal.is_some() {
-        let Some(modal_layout) = state.layout.modal.clone() else {
-            return Vec::new();
-        };
-        if !modal_layout.rect.contains(pos) {
-            if matches!(state.modal, Some(Modal::ShareFile(_))) {
-                return state.close_share_file_modal();
-            }
-            if matches!(state.modal, Some(Modal::Bot(_))) {
-                // The Bot pane only covers the right side; clicking a sidebar
-                // workspace switches the Bot pane to that workspace.
-                if let Some((_, workspace_id)) = state
-                    .layout
-                    .sidebar_rows
-                    .iter()
-                    .find(|(y, _)| *y == pos.y)
-                    .cloned()
-                {
-                    state.modal = None;
-                    let mut actions = state.select_workspace(workspace_id);
-                    actions.extend(state.open_bot_modal());
-                    return actions;
-                }
-                return Vec::new();
-            }
-            state.modal = None;
-            return Vec::new();
-        }
         if matches!(state.modal, Some(Modal::Help)) {
             state.modal = None;
             return Vec::new();
         }
-        if matches!(state.modal, Some(Modal::Online(_))) {
-            if !state.online_active
-                && let Some((_, idx)) = modal_layout.provider_rows.iter().find(|(y, _)| *y == pos.y)
-            {
-                let idx = *idx;
-                if let Some(Modal::Online(modal)) = &mut state.modal {
-                    modal.choice = idx;
-                }
-                return state.confirm_online_modal();
-            }
+        let Some(modal_layout) = state.layout.modal.clone() else {
             return Vec::new();
-        }
+        };
         if matches!(state.modal, Some(Modal::ShareFile(_))) {
+            if !modal_layout.rect.contains(pos) {
+                return state.close_share_file_modal();
+            }
             return state.confirm_share_file_modal();
         }
-        if let Some(Modal::Picker(picker)) = &mut state.modal {
-            if let Some((_, filtered_pos)) = modal_layout
-                .picker_rows
-                .iter()
-                .find(|(y, _)| *y == pos.y)
-                .copied()
-            {
-                picker.selected_idx = filtered_pos;
-                return state.confirm_picker_selection();
-            }
+        if matches!(state.modal, Some(Modal::Bot(_))) {
             return Vec::new();
         }
-        if let Some(Modal::NewAgent(modal)) = &mut state.modal {
-            if modal_layout
-                .search_area
-                .is_some_and(|area| area.contains(pos))
-            {
-                modal.focus = ModalFocus::Search;
-                return Vec::new();
-            }
-            if let Some((_, idx)) = modal_layout.search_rows.iter().find(|(y, _)| *y == pos.y) {
-                modal.search_idx = *idx;
-                state.choose_new_agent_search_match();
-                return Vec::new();
-            }
-            if let Some((_, idx)) = modal_layout.provider_rows.iter().find(|(y, _)| *y == pos.y) {
-                return modal
-                    .select_provider(*idx)
-                    .map(|provider| vec![Action::FetchModels { provider }])
-                    .unwrap_or_default();
-            }
-            if let Some((_, idx)) = modal_layout.model_rows.iter().find(|(y, _)| *y == pos.y) {
-                modal.select_model(*idx);
-                return Vec::new();
-            }
-            if rect_contains(modal_layout.prompt_area, pos) {
-                modal.focus = ModalFocus::Prompt;
-                return Vec::new();
-            }
+        if !modal_layout.rect.contains(pos) {
+            state.modal = None;
         }
         return Vec::new();
-    }
-
-    // Header `[Connected …]` segment and the signed-in online row both open
-    // the online service modal (same surface as the `o` key in Normal mode).
-    if rect_contains(state.layout.online_header, pos)
-        || rect_contains(state.layout.header_status, pos)
-    {
-        state.mode = InputMode::Normal;
-        state.open_online_modal();
-        return Vec::new();
-    }
-
-    if rect_contains(state.layout.pending_badge, pos) && state.total_pending_permissions() > 0 {
-        state.mode = InputMode::Normal;
-        return state.select_next_pending();
-    }
-
-    if rect_contains(state.layout.permission_allow, pos) {
-        state.mode = InputMode::Normal;
-        return state.resolve_current_permission(true);
-    }
-    if rect_contains(state.layout.permission_deny, pos) {
-        state.mode = InputMode::Normal;
-        return state.resolve_current_permission(false);
-    }
-    if rect_contains(state.layout.permission_next, pos) {
-        state.mode = InputMode::Normal;
-        return state.select_next_pending();
-    }
-
-    if rect_contains(state.layout.composer_model, pos) {
-        state.mode = InputMode::Normal;
-        return state.open_model_picker();
-    }
-    if rect_contains(state.layout.composer_thinking, pos) {
-        state.mode = InputMode::Normal;
-        return state.open_thinking_picker();
-    }
-    if rect_contains(state.layout.composer_mode, pos) {
-        state.mode = InputMode::Normal;
-        return state.open_mode_picker();
-    }
-
-    if rect_contains(state.layout.composer, pos) {
-        if state.selected_agent.is_some() {
-            state.mode = InputMode::Insert;
-        } else {
-            state.status_message = "No agent selected".to_owned();
-        }
-        return Vec::new();
-    }
-
-    if rect_contains(state.layout.tab_new_button, pos) {
-        state.mode = InputMode::Normal;
-        return state.open_new_agent_modal();
-    }
-
-    if let Some((_, agent_id)) = state
-        .layout
-        .tab_close_buttons
-        .iter()
-        .find(|(rect, _)| rect.contains(pos))
-        .cloned()
-    {
-        state.mode = InputMode::Normal;
-        return state.archive_agent(agent_id);
-    }
-
-    if let Some((_, agent_id)) = state
-        .layout
-        .tab_items
-        .iter()
-        .find(|(rect, _)| rect.contains(pos))
-        .cloned()
-    {
-        state.mode = InputMode::Normal;
-        state.focus = Focus::Timeline;
-        return state.select_agent(agent_id);
     }
 
     if rect_contains(state.layout.sidebar, pos) {
         state.mode = InputMode::Normal;
         state.focus = Focus::Sidebar;
-        if rect_contains(state.layout.sidebar_header, pos) {
-            state.toggle_sidebar_group_mode();
-            return Vec::new();
-        }
-        if let Some((_, group_key)) = state
-            .layout
-            .sidebar_group_rows
-            .iter()
-            .find(|(y, _)| *y == pos.y)
-            .cloned()
-        {
-            state.toggle_sidebar_group(&group_key);
-            return Vec::new();
-        }
-        if let Some((_, workspace_id)) = state
-            .layout
-            .sidebar_rows
-            .iter()
-            .find(|(y, _)| *y == pos.y)
-            .cloned()
-        {
-            return state.select_workspace(workspace_id);
-        }
         return Vec::new();
     }
-
     if rect_contains(state.layout.timeline, pos) {
         state.mode = InputMode::Normal;
         state.focus = Focus::Timeline;
-        if let Some((_, start, end)) = state
-            .layout
-            .timeline_collapsed_rows
-            .iter()
-            .find(|(y, _, _)| *y == pos.y)
-            .copied()
-        {
-            toggle_collapsed_row(state, start, end);
-        } else if let Some((_, entry_idx, is_tool)) = state
-            .layout
-            .timeline_rows
-            .iter()
-            .find(|(y, _, _)| *y == pos.y)
-            .copied()
-        {
-            if is_tool {
-                toggle_timeline_entry(state, entry_idx);
-            } else if let Some(view) = state.current_view_mut() {
-                view.selected_entry = Some(entry_idx);
-                view.selected_collapsed = None;
-            }
-        }
         return Vec::new();
     }
-
     Vec::new()
+}
+
+fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
+    match kind {
+        ClickKind::SidebarSchedules => {
+            state.modal = None;
+            state.focus = Focus::Sidebar;
+            state.mode = InputMode::Normal;
+            state.open_schedules_modal()
+        }
+        ClickKind::SidebarBot => {
+            state.modal = None;
+            state.focus = Focus::Sidebar;
+            state.mode = InputMode::Normal;
+            state.open_bot_directory()
+        }
+        ClickKind::HeaderStatus | ClickKind::OnlineHeader => {
+            state.mode = InputMode::Normal;
+            state.open_online_modal();
+            Vec::new()
+        }
+        ClickKind::PendingBadge | ClickKind::PermissionNext => {
+            state.mode = InputMode::Normal;
+            state.select_next_pending()
+        }
+        ClickKind::PermissionAllow => {
+            state.mode = InputMode::Normal;
+            state.resolve_current_permission(true)
+        }
+        ClickKind::PermissionDeny => {
+            state.mode = InputMode::Normal;
+            state.resolve_current_permission(false)
+        }
+        ClickKind::ComposerModel => {
+            state.mode = InputMode::Normal;
+            state.open_model_picker()
+        }
+        ClickKind::ComposerThinking => {
+            state.mode = InputMode::Normal;
+            state.open_thinking_picker()
+        }
+        ClickKind::ComposerMode => {
+            state.mode = InputMode::Normal;
+            state.open_mode_picker()
+        }
+        ClickKind::Composer => {
+            if state.selected_agent.is_some() {
+                state.mode = InputMode::Insert;
+            } else {
+                state.status_message = "No agent selected".to_owned();
+            }
+            Vec::new()
+        }
+        ClickKind::TabNew => {
+            state.mode = InputMode::Normal;
+            state.open_new_agent_modal()
+        }
+        ClickKind::TabClose(agent_id) => {
+            state.mode = InputMode::Normal;
+            state.archive_agent(agent_id)
+        }
+        ClickKind::TabSelect(agent_id) => {
+            state.mode = InputMode::Normal;
+            state.focus = Focus::Timeline;
+            state.select_agent(agent_id)
+        }
+        ClickKind::SidebarHeader => {
+            state.mode = InputMode::Normal;
+            state.focus = Focus::Sidebar;
+            state.toggle_sidebar_group_mode();
+            Vec::new()
+        }
+        ClickKind::SidebarGroup(group_key) => {
+            state.mode = InputMode::Normal;
+            state.focus = Focus::Sidebar;
+            state.toggle_sidebar_group(&group_key);
+            Vec::new()
+        }
+        ClickKind::SidebarWorkspace(workspace_id) => {
+            if matches!(state.modal, Some(Modal::Bot(_))) {
+                // The Bot pane only covers the right side; clicking a sidebar
+                // workspace switches the Bot pane to that workspace.
+                state.modal = None;
+                let mut actions = state.select_workspace(workspace_id);
+                actions.extend(state.open_bot_modal());
+                actions
+            } else {
+                state.mode = InputMode::Normal;
+                state.focus = Focus::Sidebar;
+                state.select_workspace(workspace_id)
+            }
+        }
+        ClickKind::TimelineCollapsed { start, end } => {
+            state.mode = InputMode::Normal;
+            state.focus = Focus::Timeline;
+            toggle_collapsed_row(state, start, end);
+            Vec::new()
+        }
+        ClickKind::TimelineEntry { index, is_tool } => {
+            state.mode = InputMode::Normal;
+            state.focus = Focus::Timeline;
+            if is_tool {
+                toggle_timeline_entry(state, index);
+            } else if let Some(view) = state.current_view_mut() {
+                view.selected_entry = Some(index);
+                view.selected_collapsed = None;
+            }
+            Vec::new()
+        }
+        ClickKind::OnlineChoice(index) => {
+            if let Some(Modal::Online(modal)) = &mut state.modal {
+                modal.choice = index;
+            }
+            state.confirm_online_modal()
+        }
+        ClickKind::PickerChoice(filtered_pos) => {
+            if let Some(Modal::Picker(picker)) = &mut state.modal {
+                picker.selected_idx = filtered_pos;
+            }
+            state.confirm_picker_selection()
+        }
+        ClickKind::NewAgentSearchArea => {
+            if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+                modal.focus = ModalFocus::Search;
+            }
+            Vec::new()
+        }
+        ClickKind::NewAgentSearchRow(index) => {
+            if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+                modal.search_idx = index;
+            }
+            state.choose_new_agent_search_match();
+            Vec::new()
+        }
+        ClickKind::NewAgentProviderRow(index) => {
+            let selected = if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+                modal.select_provider(index)
+            } else {
+                None
+            };
+            selected
+                .map(|provider| vec![Action::FetchModels { provider }])
+                .unwrap_or_default()
+        }
+        ClickKind::NewAgentModelRow(index) => {
+            if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+                modal.select_model(index);
+            }
+            Vec::new()
+        }
+        ClickKind::NewAgentPrompt => {
+            if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+                modal.focus = ModalFocus::Prompt;
+            }
+            Vec::new()
+        }
+        ClickKind::ShareFileConfirm => state.confirm_share_file_modal(),
+    }
 }
 
 #[cfg(test)]

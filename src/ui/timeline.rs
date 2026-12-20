@@ -6,11 +6,12 @@ use ratatui::widgets::{Block, Paragraph};
 use unicode_width::UnicodeWidthChar;
 
 use crate::client::protocol::{AgentSnapshot, TimelineEntry};
-use crate::state::TimelineView;
 use crate::state::timeline::{
     ItemCategory, Row, Timeline, TimelineMode, collapsed_segment_key, item_category,
     item_role_label, item_text, item_type, tool_detail_lines, tool_summary, truncate_chars,
 };
+use crate::state::{ClickKind, TimelineView};
+use crate::ui::apply_line_hover_bg;
 use crate::ui::sidebar::fit_text;
 
 fn char_width(ch: char) -> usize {
@@ -281,6 +282,7 @@ pub fn render_timeline(
     view: &mut TimelineView,
     focused: bool,
     animation_tick: u64,
+    hover_target: Option<&ClickKind>,
 ) -> TimelineRenderRows {
     let title_style = Style::default()
         .fg(Color::White)
@@ -435,6 +437,29 @@ pub fn render_timeline(
                     line_meta.push(None);
                 }
             }
+        }
+    }
+
+    for (line, meta) in lines.iter_mut().zip(line_meta.iter()) {
+        let hovered = match (meta, hover_target) {
+            (
+                Some(LineTarget::Entry { index, is_tool }),
+                Some(ClickKind::TimelineEntry {
+                    index: hover_index,
+                    is_tool: hover_is_tool,
+                }),
+            ) => index == hover_index && is_tool == hover_is_tool,
+            (
+                Some(LineTarget::Collapsed { start, end }),
+                Some(ClickKind::TimelineCollapsed {
+                    start: hover_start,
+                    end: hover_end,
+                }),
+            ) => start == hover_start && end == hover_end,
+            _ => false,
+        };
+        if hovered {
+            apply_line_hover_bg(line, width, true);
         }
     }
 
