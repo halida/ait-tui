@@ -69,6 +69,8 @@
 | `i` / `a` | 进入 Insert（需已选中 Agent，否则状态栏提示 `No agent selected`） |
 | `n` | 打开新建 Agent 弹窗 |
 | `N` | 打开新建 Workspace 弹窗（Directory / Worktree） |
+| `b` | 打开当前 Workspace 的 Bot 界面（替代主区右栏，保留侧边栏） |
+| `B` | 打开全局 Bot 列表（跨本机与在线主机列出所有 Workspace Bot） |
 | `A` | 打开归档当前 Workspace 的确认弹窗（需已选中真实 Workspace） |
 | `x` | 取消当前运行中的 Agent |
 | `y` / `d` | 允许 / 拒绝当前待审批权限 |
@@ -199,7 +201,36 @@ Normal 下按 `N` 打开。默认类型为 `Directory` 并预填当前 Workspace
 | `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 提交创建 |
 | `Esc` | 取消并关闭弹窗 |
 
-### 3.10 Modal — Usage（用量额度与历史）
+### 3.10 Modal — Bot（Workspace Bot）
+
+Normal 下按 `b` 在主区右栏（原 Agent Tab / Timeline / Composer 区域，保留左侧边栏）打开当前 Workspace 的 Bot 界面，按所属主机路由请求；主机未声明 Bot 核心能力时显示不支持提示。点击侧边栏其他 Workspace 会切换并重新加载该 Workspace 的 Bot。Normal 下按 `B` 打开全局 Bot 列表：跨本机与在线主机遍历全部 Workspace 逐个（每主机同时 1 个）调用 `bot.get.request`，汇总显示所有非 retired 的 Bot（active 在前、暂停在后），`j/k` 选择、`Enter` 选中对应 Workspace 并打开其 Bot 右栏、`r` 刷新、`Esc` 关闭；不支持 Bot 的主机会在列表顶部提示。打开后调用 `bot.get.request`：未设置 Bot 时自动进入 Setup 选择 provider / model 并 `bot.setup.request`；已设置时进入 Chat，加载内置对话（`bot.conversation.open.request` 或暂停时的 `bot.conversation.list.request`）与历史（`bot.history.get.request`），并加载 Channel 列表与记忆。运行中的 Bot Chat 每 ~1s 轮询待处理回合（`bot.turn.get.request`）与新增历史（`bot.history.get.request` `afterSequence`），空闲时每 ~3s 轮询。
+
+| 视图 | 按键 | 动作 |
+|---|---|---|
+| Chat | `i` / `a` | 进入输入模式，输入进入 Bot 消息草稿 |
+| Chat 输入 | `Enter` / `Ctrl+S` | 发送 `bot.message.send.request`（带 `conversationId` + 稳定 `messageId`，失败可用同 id 重试） |
+| Chat 输入 | `Shift+Enter` | 换行 |
+| Chat 输入 | `Esc` | 退出输入模式 |
+| Chat | `j` / `k`、`PgUp` / `PgDn`、`g` / `G` | 滚动对话 / 跳顶 / 跟随底部 |
+| Chat | `x` | 取消当前运行中的 Bot 回合（`bot.turn.cancel.request`） |
+| Chat | `Space` | 暂停 / 恢复 Bot（`bot.pause.request` / `bot.resume.request`） |
+| Chat | `R`、`s`、`c`、`r` | 重置对话确认 / 设置 / 返回对话 / 刷新 |
+| Chat / 设置 | `Esc` / `q` | Chat 下关闭弹窗；设置下返回 Chat |
+| Setup / 编辑模型 | `↑` / `↓`、`j` / `k` | Provider 焦点切换 Provider 并拉取模型；Model 焦点切换模型 |
+| Setup / 编辑模型 | `Tab` / `Shift+Tab` | Provider ↔ Model 切换 |
+| Setup / 编辑模型 | `Enter` | Provider 焦点进入 Model；Model 焦点提交 |
+| Setup / 编辑模型 | `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 提交 `bot.setup.request`（新 Bot）或 `bot.update.request`（编辑模型，保留同 provider 的 mode/thinking） |
+| Setup / 编辑模型 | `Esc` | 编辑模型时返回设置；新建时关闭弹窗 |
+| 设置 | `e` / `m` | 编辑模型 / 编辑记忆（`bot.memory.get.request` / `bot.memory.update.request`，带 revision 防冲突） |
+| 设置 | `Space`、`R`、`d` | 暂停/恢复 / 重置对话确认 / 移除 Bot 确认 |
+| 设置 | `r`、`c`、`s` | 刷新 / 返回对话 / 重新加载 Channel 与记忆 |
+| 记忆编辑 | `Ctrl+S` / `Ctrl+Enter` | 保存记忆（`bot.memory.update.request`），支持粘贴，最长 32 KiB |
+| 记忆编辑 | `Enter` | 换行 |
+| 记忆编辑 | `Esc` | 返回设置 |
+| 确认弹窗 | `Enter` / `y` | 确认移除（`bot.remove.request`）或重置（优先 `bot.context.reset.request`，否则 `bot.conversation.reset.request`） |
+| 确认弹窗 | `Esc` / `n` | 返回设置 |
+
+### 3.11 Modal — Usage（用量额度与历史）
 
 Normal 下按 `u` 打开。打开时分别调用 `provider.usage.list.request`（各 provider 的额度窗口 / 余额 / 明细）和 `provider.usage.ledger.request`（Token 历史，`groupBy: ["provider", "model", "day"]`，默认 7 天）；两者都要求握手 `implemented_capabilities`（或协商 capabilities）里声明对应方法，缺失时不发请求，弹窗内显示不可用提示。`unavailable` 的报告会被隐藏；`error` 报告保留最后一次成功内容并在标题标红。
 
@@ -217,7 +248,7 @@ Normal 下按 `u` 打开。打开时分别调用 `provider.usage.list.request`�
 | `1` / `2` / `3` | 历史周期切到 24h / 7d / 30d |
 | `Tab` / `]`、`Shift+Tab` / `[` | 历史周期向前/向后循环切换 |
 
-### 3.11 Modal — Archive Workspace（归档 Workspace）
+### 3.12 Modal — Archive Workspace（归档 Workspace）
 
 Normal 下按 `A` 打开（任意焦点）；没有选中的真实 Workspace（或选在合成的 `Other Agents` 上）时仅在状态栏提示 `No workspace selected to archive`，不打开弹窗。弹窗显示 Workspace 标题、警告（与桌面版一致：其 Agent 与终端会停止，Ait 可能删除拥有的 worktree 与未提交变更）以及该 Workspace 内的 Agent 数。
 
@@ -229,7 +260,7 @@ Normal 下按 `A` 打开（任意焦点）；没有选中的真实 Workspace（�
 | `Esc` | 取消并关闭弹窗 |
 | 其他 | 忽略（pending 期间忽略全部按键） |
 
-### 3.12 Modal — Share File（分享本地文件到当前对话）
+### 3.13 Modal — Share File（分享本地文件到当前对话）
 
 Normal 下按 `f` 打开。终端 paste 只能传文本、文件本体无法直接粘贴进来，因此弹窗在 ait-tui 所在机器创建一次性投递目录（`$TMPDIR/ait-tui-share/<短id>/`），并生成两条在**本地终端**执行的命令:
 
@@ -247,7 +278,7 @@ Normal 下按 `f` 打开。终端 paste 只能传文本、文件本体无法直�
 
 Insert 模式下另有两处附件快捷键（见 3.3）：`Alt+Backspace` 移除最后一个附件；`Ctrl+U` 清空文本时一并清空全部附件。
 
-### 3.13 Modal — Schedules（计划）
+### 3.14 Modal — Schedules（计划）
 
 Normal 下按 `S` 打开全屏弹窗，对应 ait 桌面/移动端的「计划（Schedules）」页面。打开时对本机与所有在线主机分别发 `schedule.list.request`（按主机路由，校验协商能力，缺失则不发请求并在主机分组提示不可用）；多主机时行内 meta 标注主机名，单主机或已过滤到某主机时不显示。列表按派生状态分为「进行中」（active / paused，按 createdAt 降序）与「已结束」（expired / finished / targetGone，按结束时间降序，默认显示 10 条，`+` 再加载 10 条）。每条三行：标题 + 状态徽标（active 绿，paused/expired/finished 灰，targetGone 红）、目标行（Agent 标题 / 新 Agent 配置目录或项目名，带工作区名前缀）、meta 行（cadence · 创建时间 · 上次运行/尚未运行 · 下次运行）。操作进行中在行上显示 `…` 并禁止重复触发，失败在弹窗底部或表单内显示错误。
 
@@ -276,7 +307,7 @@ Normal 下按 `S` 打开全屏弹窗，对应 ait 桌面/移动端的「计划�
 
 1. **先定层级**：全局动作放进 `handle_key` 顶部 `Ctrl+<key>` 分支；模式内动作放进对应 `handle_*_key`；不要跨层重复绑定同一组合键。
 2. **Ctrl 留给全局与文本编辑**：新全局键统一用 `Ctrl+<小写字母>`，在 Modal 打开时也生效；若像 `Ctrl+W` 这样会破坏/归档上下文的动作，必须加 `state.modal.is_none()` 保护。
-3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u f S n N A x y d p r s m t g k j h l R H L M G v` 以及 `? [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode；`n`/`N`：新建 Agent/Workspace），新键优先复用这组语义。
+3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u f S n N A x y d p r s m t g k j h l R H L M G v b B` 以及 `? [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode；`n`/`N`：新建 Agent/Workspace），新键优先复用这组语义。
 4. **破坏性操作需显式键且不复用 Enter**：取消、归档、拒绝用专门字母（`x`、`d`、`Ctrl+W`），并且未选中对象时走 `status_message` 提示而不是 panic。
 5. **列表交互统一**：上下选择 `j/k` 或 `↑/↓`，确认 `Enter`，多焦点切换 `Tab/Shift+Tab`；主界面 `Tab` 固定用于 Sidebar↔Timeline 焦点切换，Modal 内才用于字段切换。
 6. **文本输入只走 Composer**：所有输入框统一调用 `Composer::apply_edit_key`，不要另写编辑逻辑；输入态 `Esc` 必须能退回 Normal。

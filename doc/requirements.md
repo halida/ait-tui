@@ -67,6 +67,10 @@
 
 | 2026-12-19 | 功能 | 「ait-tui worktree update add agent window, can global search model by name across all the agents.」 | 已实现，工作区未提交（分支 `feat/global-model-search`，独立 worktree `.worktree/global-model-search`）；新建 Agent 弹窗新增全局模型搜索焦点 `ModalFocus::Search`：Provider / Model 加载时预取全部可用 provider 的模型缓存，输入模型名（匹配 provider / id / label，忽略大小写）跨全部 provider 过滤，结果行显示 `[provider] model`，↑/↓、滚轮、点击选择；Enter 或点击结果后自动切换对应 provider + model 并聚焦 Prompt；并发模型响应按 provider 隔离，不互相覆盖选中 provider 的模型列表；支持粘贴与鼠标点击搜索行/结果；New Agent 弹窗打开时默认聚焦 Search；帮助、`doc/keybindings.md`、测试同步更新 |
 
+| 2026-12-19 | 功能 | 「worktree 开发bot相关功能，和ait的功能类似。」 | 已实现，工作区未提交（分支 `feat/workspace-bot`，worktree `.worktree/bot`）；新增 `src/bot.rs` 与 `src/ui/bot.rs`，复刻 ait Workspace Bot 核心：`b` 打开当前 Workspace Bot 弹窗，按主机能力路由并门禁（需握手 Bot 核心方法）；未设置时 Setup 选择 provider/model 创建（`bot.setup.request`），已设置时 Chat 显示内置对话与历史（`bot.conversation.open.request` 或暂停时 `bot.conversation.list.request`，历史 `bot.history.get.request`，轮询 `bot.turn.get` 更新待处理回合），支持发送（稳定 `messageId` 重试）、取消回合、暂停/恢复、重置对话（`bot.context.reset.request` 优先，回退 `bot.conversation.reset.request`）、设置视图改模型（`bot.update.request`）、编辑记忆（`bot.memory.get/update.request` + revision 防冲突）、查看权限预设/工具组与外部 Channel 列表、移除确认；支持多主机 `RequestTo` 路由；帮助、`doc/keybindings.md`、README、单元/渲染/输入测试同步更新 |
+
+| 2026-12-20 | 布局/功能 | 「按B看全局的bots, 列出来所有的bot。b的界面不是全屏，而是替代右方。」 | 已实现，工作区未提交（分支 `feat/workspace-bot`）；`b` 的 Bot 界面改为在主区右栏渲染（保留侧边栏，点击侧栏 Workspace 切换并重新加载 Bot）；新增 `B` 全局 Bot 列表：跨本机与在线主机遍历全部 Workspace，每主机串行调用 `bot.get.request`，汇总非 retired Bot（active 优先，显示 Workspace/主机/状态/provider·model），`j/k` 选择、`Enter` 跳转对应 Workspace 并打开 Bot 右栏、`r` 刷新、`Esc` 关闭；不支持 Bot 的主机在列表提示；帮助、`doc/keybindings.md`、README、状态/输入/渲染测试同步更新 |
+
 ## 维护约定
 
 - 新增或变更需求时，先在表末追加一行（或更新原行状态），保留用户原话/核心意图与对应提交/文件。

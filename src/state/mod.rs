@@ -3,7 +3,7 @@ pub mod timeline;
 mod schedules;
 pub use schedules::*;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -16,6 +16,14 @@ use crate::client::protocol::{
     AgentListResult, AgentSnapshot, LiveEvent, ModelInfo, ModelsResult, PendingPermission,
     ProviderInfo, ProvidersResult, SelectOption, TimelinePage, Workspace, WorkspaceListResult,
     parse_live_event,
+};
+use crate::bot::{
+    BOT_CHANNEL_LIST_METHOD, BOT_CONTEXT_RESET_METHOD, BOT_CONVERSATION_LIST_METHOD,
+    BOT_CONVERSATION_OPEN_METHOD, BOT_CONVERSATION_RESET_METHOD, BOT_CORE_CAPABILITIES,
+    BOT_GET_METHOD, BOT_HISTORY_GET_METHOD, BOT_MEMORY_GET_METHOD, BOT_MEMORY_UPDATE_METHOD,
+    BOT_MESSAGE_SEND_METHOD, BOT_PAUSE_METHOD, BOT_REMOVE_METHOD, BOT_RESUME_METHOD,
+    BOT_SETUP_METHOD, BOT_TURN_CANCEL_METHOD, BOT_TURN_GET_METHOD, BOT_UPDATE_METHOD, BotChannel,
+    BotConversation, BotExecution, BotTurn, BotView,
 };
 use crate::online::{
     Entry as OnlineEntry, Phase as OnlinePhase, Snapshot as OnlineSnapshot,
@@ -882,6 +890,135 @@ pub struct PendingSend {
     pub original: Vec<DraftAttachment>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BotPane {
+    #[default]
+    Chat,
+    Setup,
+    Settings,
+    ConfirmRemove,
+    ConfirmReset,
+    MemoryEdit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BotEditorField {
+    #[default]
+    Provider,
+    Model,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BotEditor {
+    /// True when editing an existing Bot (`bot.update.request`), false for setup.
+    pub editing: bool,
+    pub providers: Vec<ProviderInfo>,
+    pub providers_loading: bool,
+    pub provider_idx: usize,
+    pub desired_provider: String,
+    pub desired_model: String,
+    pub models: Vec<ModelInfo>,
+    pub model_idx: usize,
+    pub models_loading: bool,
+    pub error: Option<String>,
+    pub field: BotEditorField,
+}
+
+impl BotEditor {
+    pub fn selected_provider(&self) -> Option<&ProviderInfo> {
+        self.providers.get(self.provider_idx)
+    }
+
+    pub fn selected_model(&self) -> Option<&ModelInfo> {
+        self.models.get(self.model_idx)
+    }
+
+    fn set_providers(&mut self, providers: Vec<ProviderInfo>) {
+        self.providers = providers;
+        self.providers_loading = false;
+        let available = self
+            .providers
+            .iter()
+            .position(|p| p.available && p.provider == self.desired_provider)
+            .or_else(|| self.providers.iter().position(|p| p.available))
+            .unwrap_or(0);
+        self.provider_idx = available;
+        if let Some(provider) = self.selected_provider()
+            && self.desired_provider != provider.provider
+        {
+            self.desired_provider = provider.provider.clone();
+            self.desired_model.clear();
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BotModal {
+    pub host_id: String,
+    pub workspace_id: String,
+    pub workspace_title: String,
+    pub supported: bool,
+    pub view: BotPane,
+    pub previous_view: BotPane,
+    /// Loading the Bot itself (`bot.get.request` in flight).
+    pub loading: bool,
+    pub loaded: bool,
+    pub bot: Option<BotView>,
+    pub error: Option<String>,
+    pub pending: bool,
+    pub conversation: Option<BotConversation>,
+    pub turns: Vec<BotTurn>,
+    pub history_loaded: bool,
+    pub history_loading: bool,
+    /// Top line of the chat/settings scroll view; ignored while `follow` is true.
+    pub scroll: usize,
+    pub follow: bool,
+    pub typing: bool,
+    pub input: Composer,
+    /// Retry identity for the pending send; kept until the host accepts it.
+    pub message_id: Option<String>,
+    pub pending_send_text: Option<String>,
+    pub editor: Option<BotEditor>,
+    pub channels: Vec<BotChannel>,
+    /// `(text, revision)` loaded via `bot.memory.get.request`.
+    pub memory: Option<(String, String)>,
+    pub memory_draft: Composer,
+    pub last_poll_tick: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct BotDirectoryEntry {
+    pub host_label: String,
+    pub workspace_id: String,
+    pub workspace_title: String,
+    pub bot: BotView,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct BotDirectoryModal {
+    pub rows: Vec<BotDirectoryEntry>,
+    pub selected: usize,
+    pub loading: bool,
+    pub loaded: bool,
+    /// Workspaces waiting to be asked for their Bot, one in flight per host.
+    pub pending: VecDeque<(String, String)>,
+    pub inflight: HashMap<String, String>,
+    pub errors: Vec<String>,
+    pub queried_workspaces: usize,
+}
+
+impl BotModal {
+    fn upsert_turn(&mut self, turn: BotTurn) {
+        self.turns.retain(|existing| existing.id != turn.id);
+        self.turns.push(turn);
+        self.turns.sort_by_key(|turn| turn.sequence);
+    }
+
+    fn active_turn(&self) -> Option<&BotTurn> {
+        self.turns.iter().find(|turn| turn.is_pending())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Modal {
     Help,
@@ -893,6 +1030,8 @@ pub enum Modal {
     Online(OnlineModal),
     Usage(UsageModal),
     Schedules(Box<SchedulesModal>),
+    Bot(Box<BotModal>),
+    BotDirectory(Box<BotDirectoryModal>),
     RenameAgent(RenameAgentModal),
 }
 
@@ -1086,6 +1225,20 @@ impl AppState {
 
     pub fn supports_method(&self, method: &str) -> bool {
         self.server_capabilities.iter().any(|item| item == method)
+    }
+
+    pub fn supports_bot_for_host(&self, host_id: &str) -> bool {
+        let capabilities = if host_id == LOCAL_HOST_ID {
+            &self.server_capabilities
+        } else {
+            match self.host_capabilities.get(host_id) {
+                Some(capabilities) => capabilities,
+                None => return false,
+            }
+        };
+        BOT_CORE_CAPABILITIES
+            .iter()
+            .all(|method| capabilities.iter().any(|item| item == method))
     }
 
     pub fn supports_usage_list(&self) -> bool {
@@ -2288,9 +2441,14 @@ impl AppState {
                 }
                 if method.starts_with("provider.") {
                     self.handle_schedule_provider_error(&text);
+                    self.handle_bot_provider_error(&method, &text);
                 }
                 if SCHEDULE_METHODS.contains(&method.as_str()) {
                     self.handle_schedule_rpc_error(&host_id, &method, &text);
+                }
+                let mut bot_actions = Vec::new();
+                if method.starts_with("bot.") {
+                    bot_actions = self.handle_bot_rpc_error(&host_id, &method, &text);
                 }
                 if method == "agent.update.request"
                     && let Some(Modal::RenameAgent(modal)) = &mut self.modal
@@ -2311,7 +2469,7 @@ impl AppState {
                     modal.pending = false;
                     modal.error = Some(text.clone());
                 }
-                let mut actions = Vec::new();
+                let mut actions = bot_actions;
                 if method == usage::USAGE_LIST_METHOD
                     && let Some(Modal::Usage(modal)) = &mut self.modal
                 {
@@ -2497,6 +2655,7 @@ impl AppState {
                         }
                     }
                 }
+                actions.extend(self.apply_bot_provider_list(&parsed.providers));
                 actions.extend(self.apply_schedule_provider_list(parsed.providers));
                 actions
             }
@@ -2513,6 +2672,7 @@ impl AppState {
                     _ => None,
                 };
                 self.apply_schedule_models_result(&parsed);
+                self.apply_bot_models_result(&parsed);
                 match &mut self.modal {
                     Some(Modal::NewAgent(modal)) => {
                         let is_current = match modal.selected_provider() {
@@ -2878,6 +3038,23 @@ impl AppState {
                 self.handle_schedule_mutation_result(host_id, method, &result);
                 Vec::new()
             }
+            BOT_GET_METHOD
+            | BOT_SETUP_METHOD
+            | BOT_UPDATE_METHOD
+            | BOT_PAUSE_METHOD
+            | BOT_RESUME_METHOD
+            | BOT_REMOVE_METHOD
+            | BOT_CONVERSATION_OPEN_METHOD
+            | BOT_CONVERSATION_LIST_METHOD
+            | BOT_CONVERSATION_RESET_METHOD
+            | BOT_CONTEXT_RESET_METHOD
+            | BOT_MESSAGE_SEND_METHOD
+            | BOT_HISTORY_GET_METHOD
+            | BOT_TURN_GET_METHOD
+            | BOT_TURN_CANCEL_METHOD
+            | BOT_MEMORY_GET_METHOD
+            | BOT_MEMORY_UPDATE_METHOD
+            | BOT_CHANNEL_LIST_METHOD => self.handle_bot_rpc_result(host_id, method, &result),
             _ => Vec::new(),
         }
     }
@@ -4142,6 +4319,1337 @@ impl AppState {
         }
     }
 
+    fn bot_request_action(&self, host_id: &str, method: &str, params: Value) -> Action {
+        if host_id == LOCAL_HOST_ID {
+            Action::Request {
+                method: method.to_owned(),
+                params,
+            }
+        } else {
+            Action::RequestTo {
+                host_id: host_id.to_owned(),
+                method: method.to_owned(),
+                params,
+            }
+        }
+    }
+
+    fn bot_host_supports(&self, host_id: &str, method: &str) -> bool {
+        let capabilities = if host_id == LOCAL_HOST_ID {
+            &self.server_capabilities
+        } else {
+            match self.host_capabilities.get(host_id) {
+                Some(capabilities) => capabilities,
+                None => return false,
+            }
+        };
+        capabilities.iter().any(|item| item == method)
+    }
+
+    pub fn open_bot_modal(&mut self) -> Vec<Action> {
+        if matches!(self.modal, Some(Modal::Bot(_))) {
+            return Vec::new();
+        }
+        let Some(workspace) = self.current_workspace().cloned() else {
+            self.status_message = "No workspace selected".to_owned();
+            return Vec::new();
+        };
+        if workspace.id == OTHER_WORKSPACE_ID {
+            self.status_message = "No workspace selected".to_owned();
+            return Vec::new();
+        }
+        let host_id = effective_host_id(&workspace.host_id).to_owned();
+        let supported = self.supports_bot_for_host(&host_id);
+        let modal = BotModal {
+            host_id: host_id.clone(),
+            workspace_id: workspace.id.clone(),
+            workspace_title: workspace.display_name().to_owned(),
+            supported,
+            loading: supported,
+            follow: true,
+            ..Default::default()
+        };
+        self.modal = Some(Modal::Bot(Box::new(modal)));
+        if !supported {
+            return Vec::new();
+        }
+        vec![self.bot_request_action(
+            &host_id,
+            BOT_GET_METHOD,
+            json!({ "workspaceId": workspace.id }),
+        )]
+    }
+
+    fn host_display_label(&self, host_id: &str) -> String {
+        self.hosts
+            .iter()
+            .find(|host| host.id == host_id)
+            .map(|host| host.label.clone())
+            .unwrap_or_else(|| {
+                if host_id == LOCAL_HOST_ID {
+                    "Local".to_owned()
+                } else {
+                    host_id.to_owned()
+                }
+            })
+    }
+
+    pub fn open_bot_directory(&mut self) -> Vec<Action> {
+        let mut modal = BotDirectoryModal::default();
+        let mut host_order: Vec<String> = vec![LOCAL_HOST_ID.to_owned()];
+        for host in &self.hosts {
+            if !host_order.contains(&host.id) {
+                host_order.push(host.id.clone());
+            }
+        }
+        for workspace in &self.workspaces {
+            if workspace.id == OTHER_WORKSPACE_ID {
+                continue;
+            }
+            let host_id = effective_host_id(&workspace.host_id).to_owned();
+            if !host_order.contains(&host_id) {
+                host_order.push(host_id);
+            }
+        }
+        for host_id in host_order {
+            let workspace_ids: Vec<String> = self
+                .workspaces
+                .iter()
+                .filter(|workspace| {
+                    workspace.id != OTHER_WORKSPACE_ID
+                        && effective_host_id(&workspace.host_id) == host_id
+                })
+                .map(|workspace| workspace.id.clone())
+                .collect();
+            if workspace_ids.is_empty() {
+                continue;
+            }
+            if !self.supports_bot_for_host(&host_id) {
+                modal.errors.push(format!(
+                    "{}: 此主机不支持 Bot（需更新主机或连接支持 Bot 的 Host）",
+                    self.host_display_label(&host_id)
+                ));
+                continue;
+            }
+            modal.queried_workspaces += workspace_ids.len();
+            for workspace_id in workspace_ids {
+                modal.pending.push_back((host_id.clone(), workspace_id));
+            }
+        }
+        modal.loading = !modal.pending.is_empty();
+        modal.loaded = modal.pending.is_empty();
+        self.modal = Some(Modal::BotDirectory(Box::new(modal)));
+        self.bot_directory_next_actions()
+    }
+
+    pub fn refresh_bot_directory(&mut self) -> Vec<Action> {
+        self.open_bot_directory()
+    }
+
+    fn bot_directory_next_actions(&mut self) -> Vec<Action> {
+        let mut actions = Vec::new();
+        if let Some(Modal::BotDirectory(modal)) = &mut self.modal {
+            let mut index = 0;
+            while index < modal.pending.len() {
+                let (host_id, workspace_id) = modal.pending[index].clone();
+                if modal.inflight.contains_key(&host_id) {
+                    index += 1;
+                    continue;
+                }
+                modal.pending.remove(index);
+                modal.inflight.insert(host_id.clone(), workspace_id.clone());
+                let params = json!({ "workspaceId": workspace_id });
+                if host_id == LOCAL_HOST_ID {
+                    actions.push(Action::Request {
+                        method: BOT_GET_METHOD.to_owned(),
+                        params,
+                    });
+                } else {
+                    actions.push(Action::RequestTo {
+                        host_id,
+                        method: BOT_GET_METHOD.to_owned(),
+                        params,
+                    });
+                }
+            }
+            modal.loading = !(modal.pending.is_empty() && modal.inflight.is_empty());
+            modal.loaded = !modal.loading;
+        }
+        actions
+    }
+
+    pub fn move_bot_directory_selection(&mut self, delta: isize) {
+        if let Some(Modal::BotDirectory(modal)) = &mut self.modal {
+            let len = modal.rows.len() as isize;
+            if len == 0 {
+                modal.selected = 0;
+                return;
+            }
+            let next = (modal.selected as isize + delta).clamp(0, len - 1);
+            modal.selected = next as usize;
+        }
+    }
+
+    pub fn bot_directory_home(&mut self) {
+        if let Some(Modal::BotDirectory(modal)) = &mut self.modal {
+            modal.selected = 0;
+        }
+    }
+
+    pub fn bot_directory_end(&mut self) {
+        if let Some(Modal::BotDirectory(modal)) = &mut self.modal {
+            modal.selected = modal.rows.len().saturating_sub(1);
+        }
+    }
+
+    pub fn open_selected_bot_directory_entry(&mut self) -> Vec<Action> {
+        let workspace_id = match &self.modal {
+            Some(Modal::BotDirectory(modal)) => modal
+                .rows
+                .get(modal.selected)
+                .map(|entry| entry.workspace_id.clone()),
+            _ => None,
+        };
+        let Some(workspace_id) = workspace_id else {
+            return Vec::new();
+        };
+        self.modal = None;
+        let mut actions = self.select_workspace(workspace_id);
+        actions.extend(self.open_bot_modal());
+        actions
+    }
+
+    fn handle_bot_directory_get_result(&mut self, host_id: &str, result: &Value) -> Vec<Action> {
+        let workspace_id = match &mut self.modal {
+            Some(Modal::BotDirectory(modal)) => modal.inflight.remove(host_id),
+            _ => None,
+        };
+        let bot = result
+            .get("bot")
+            .filter(|bot| bot.is_object())
+            .and_then(BotView::from_value);
+        let Some(workspace_id) = workspace_id else {
+            return self.bot_directory_next_actions();
+        };
+        let workspace = self
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.id == workspace_id)
+            .cloned();
+        let host_label = self.host_display_label(host_id);
+        let entry = bot.map(|bot| BotDirectoryEntry {
+            host_label,
+            workspace_title: workspace
+                .as_ref()
+                .map(|workspace| workspace.display_name().to_owned())
+                .unwrap_or_else(|| workspace_id.clone()),
+            workspace_id,
+            bot,
+        });
+        if let Some(Modal::BotDirectory(modal)) = &mut self.modal {
+            if let Some(entry) = entry {
+                modal.rows.push(entry);
+                modal.rows.sort_by(|left, right| {
+                    let left_paused = !left.bot.state.is_active();
+                    let right_paused = !right.bot.state.is_active();
+                    left_paused
+                        .cmp(&right_paused)
+                        .then_with(|| left.host_label.cmp(&right.host_label))
+                        .then_with(|| left.workspace_title.cmp(&right.workspace_title))
+                        .then_with(|| left.workspace_id.cmp(&right.workspace_id))
+                });
+                if modal.selected >= modal.rows.len() {
+                    modal.selected = modal.rows.len().saturating_sub(1);
+                }
+            }
+            modal.loading = !(modal.pending.is_empty() && modal.inflight.is_empty());
+            modal.loaded = !modal.loading;
+        }
+        self.bot_directory_next_actions()
+    }
+
+    pub fn refresh_bot_modal(&mut self) -> Vec<Action> {
+        let Some(Modal::Bot(modal)) = &mut self.modal else {
+            return Vec::new();
+        };
+        if !modal.supported {
+            return Vec::new();
+        }
+        modal.error = None;
+        modal.loading = modal.bot.is_none();
+        let host_id = modal.host_id.clone();
+        let workspace_id = modal.workspace_id.clone();
+        vec![self.bot_request_action(
+            &host_id,
+            BOT_GET_METHOD,
+            json!({ "workspaceId": workspace_id }),
+        )]
+    }
+
+    pub fn open_bot_settings(&mut self) -> Vec<Action> {
+        let Some(Modal::Bot(modal)) = &mut self.modal else {
+            return Vec::new();
+        };
+        modal.view = BotPane::Settings;
+        modal.error = None;
+        modal.previous_view = BotPane::Settings;
+        let host_id = modal.host_id.clone();
+        let workspace_id = modal.workspace_id.clone();
+        let bot_exists = modal.bot.is_some();
+        if !bot_exists {
+            return self.open_bot_editor(false);
+        }
+        let mut actions = Vec::new();
+        if self.bot_host_supports(&host_id, BOT_CHANNEL_LIST_METHOD) {
+            actions.push(self.bot_request_action(
+                &host_id,
+                BOT_CHANNEL_LIST_METHOD,
+                json!({ "workspaceId": workspace_id }),
+            ));
+        }
+        if self.bot_host_supports(&host_id, BOT_MEMORY_GET_METHOD) {
+            actions.push(self.bot_request_action(
+                &host_id,
+                BOT_MEMORY_GET_METHOD,
+                json!({ "workspaceId": workspace_id }),
+            ));
+        }
+        actions
+    }
+
+    pub fn open_bot_chat(&mut self) {
+        if let Some(Modal::Bot(modal)) = &mut self.modal {
+            modal.view = BotPane::Chat;
+            modal.error = None;
+        }
+    }
+
+    fn open_bot_editor(&mut self, editing: bool) -> Vec<Action> {
+        let bot_execution = match &self.modal {
+            Some(Modal::Bot(modal)) => modal.bot.as_ref().map(|bot| bot.execution.clone()),
+            _ => None,
+        };
+        let selection = if editing {
+            bot_execution.map(|execution| (execution.provider, execution.model))
+        } else {
+            self.current_agent()
+                .map(|agent| (agent.provider.clone(), agent.model.clone()))
+                .filter(|(provider, _)| !provider.trim().is_empty())
+                .or_else(|| self.last_agent_selection.clone())
+        };
+        let desired_provider = selection
+            .as_ref()
+            .map(|(provider, _)| provider.clone())
+            .unwrap_or_default();
+        let requested_model = selection
+            .and_then(|(_, model)| model)
+            .unwrap_or_default();
+        let cached_models = self
+            .provider_models_cache
+            .get(&desired_provider)
+            .cloned()
+            .unwrap_or_default();
+        let model_idx = cached_models
+            .iter()
+            .position(|model| model.id == requested_model)
+            .unwrap_or(0);
+        let desired_model = cached_models
+            .get(model_idx)
+            .map(|model| model.id.clone())
+            .unwrap_or(requested_model);
+        let models_loading = !desired_provider.is_empty() && cached_models.is_empty();
+        let editor = BotEditor {
+            editing,
+            providers_loading: true,
+            desired_provider: desired_provider.clone(),
+            desired_model,
+            models: cached_models,
+            model_idx,
+            models_loading,
+            ..Default::default()
+        };
+        if let Some(Modal::Bot(modal)) = &mut self.modal {
+            modal.view = BotPane::Setup;
+            modal.previous_view = BotPane::Setup;
+            modal.error = None;
+            modal.editor = Some(editor);
+        }
+        let mut actions = vec![Action::FetchProviders];
+        if models_loading {
+            actions.push(Action::FetchModels {
+                provider: desired_provider,
+            });
+        }
+        actions
+    }
+
+    pub fn open_bot_model_editor(&mut self) -> Vec<Action> {
+        self.open_bot_editor(true)
+    }
+
+    pub fn open_bot_memory_edit(&mut self) -> Vec<Action> {
+        let Some(Modal::Bot(modal)) = &mut self.modal else {
+            return Vec::new();
+        };
+        modal.view = BotPane::MemoryEdit;
+        modal.error = None;
+        modal.pending = false;
+        if let Some((text, _)) = &modal.memory {
+            modal.memory_draft.set_text(text.clone());
+            Vec::new()
+        } else {
+            let host_id = modal.host_id.clone();
+            let workspace_id = modal.workspace_id.clone();
+            if self.bot_host_supports(&host_id, BOT_MEMORY_GET_METHOD) {
+                vec![self.bot_request_action(
+                    &host_id,
+                    BOT_MEMORY_GET_METHOD,
+                    json!({ "workspaceId": workspace_id }),
+                )]
+            } else {
+                Vec::new()
+            }
+        }
+    }
+
+    pub fn save_bot_memory(&mut self) -> Vec<Action> {
+        let Some(Modal::Bot(modal)) = &mut self.modal else {
+            return Vec::new();
+        };
+        if modal.pending {
+            return Vec::new();
+        }
+        let Some((_, revision)) = modal.memory.clone() else {
+            modal.error = Some("记忆尚未加载".to_owned());
+            return Vec::new();
+        };
+        let text = modal.memory_draft.text().to_owned();
+        if text.len() > 32 * 1024 {
+            modal.error = Some("记忆不能超过 32 KiB".to_owned());
+            return Vec::new();
+        }
+        modal.pending = true;
+        modal.error = None;
+        let host_id = modal.host_id.clone();
+        let workspace_id = modal.workspace_id.clone();
+        vec![self.bot_request_action(
+            &host_id,
+            BOT_MEMORY_UPDATE_METHOD,
+            json!({
+                "workspaceId": workspace_id,
+                "text": text,
+                "expected": revision,
+            }),
+        )]
+    }
+
+    pub fn open_bot_confirm_reset(&mut self) {
+        if let Some(Modal::Bot(modal)) = &mut self.modal {
+            modal.previous_view = modal.view;
+            modal.view = BotPane::ConfirmReset;
+            modal.error = None;
+        }
+    }
+
+    pub fn open_bot_confirm_remove(&mut self) {
+        if let Some(Modal::Bot(modal)) = &mut self.modal {
+            modal.previous_view = modal.view;
+            modal.view = BotPane::ConfirmRemove;
+            modal.error = None;
+        }
+    }
+
+    pub fn bot_confirm_back(&mut self) {
+        if let Some(Modal::Bot(modal)) = &mut self.modal {
+            let previous = modal.previous_view;
+            modal.view = match previous {
+                BotPane::ConfirmRemove | BotPane::ConfirmReset => BotPane::Settings,
+                other => other,
+            };
+            modal.error = None;
+        }
+    }
+
+    pub fn confirm_bot_reset(&mut self) -> Vec<Action> {
+        let Some(Modal::Bot(modal)) = &self.modal else {
+            return Vec::new();
+        };
+        if modal.pending {
+            return Vec::new();
+        }
+        if modal.active_turn().is_some() {
+            if let Some(Modal::Bot(modal)) = &mut self.modal {
+                modal.error = Some("Bot 正在运行，无法重置对话".to_owned());
+            }
+            return Vec::new();
+        }
+        let host_id = modal.host_id.clone();
+        let workspace_id = modal.workspace_id.clone();
+        let conversation_id = modal.conversation.as_ref().map(|c| c.id.clone());
+        let params = if self.bot_host_supports(&host_id, BOT_CONTEXT_RESET_METHOD) {
+            (
+                BOT_CONTEXT_RESET_METHOD,
+                json!({ "workspaceId": workspace_id }),
+            )
+        } else if let Some(conversation_id) = conversation_id {
+            (
+                BOT_CONVERSATION_RESET_METHOD,
+                json!({ "workspaceId": workspace_id, "conversationId": conversation_id }),
+            )
+        } else {
+            if let Some(Modal::Bot(modal)) = &mut self.modal {
+                modal.error = Some("没有可重置的 Bot 对话".to_owned());
+            }
+            return Vec::new();
+        };
+        if let Some(Modal::Bot(modal)) = &mut self.modal {
+            modal.pending = true;
+            modal.error = None;
+        }
+        vec![self.bot_request_action(&host_id, params.0, params.1)]
+    }
+
+    pub fn confirm_bot_remove(&mut self) -> Vec<Action> {
+        let Some(Modal::Bot(modal)) = &mut self.modal else {
+            return Vec::new();
+        };
+        if modal.pending {
+            return Vec::new();
+        }
+        modal.pending = true;
+        modal.error = None;
+        let host_id = modal.host_id.clone();
+        let workspace_id = modal.workspace_id.clone();
+        vec![self.bot_request_action(
+            &host_id,
+            BOT_REMOVE_METHOD,
+            json!({ "workspaceId": workspace_id }),
+        )]
+    }
+
+    pub fn toggle_bot_pause(&mut self) -> Vec<Action> {
+        let Some(Modal::Bot(modal)) = &mut self.modal else {
+            return Vec::new();
+        };
+        if modal.pending {
+            return Vec::new();
+        }
+        let Some(bot) = &modal.bot else {
+            return Vec::new();
+        };
+        let method = if bot.state.is_active() {
+            BOT_PAUSE_METHOD
+        } else if bot.state.is_paused() {
+            BOT_RESUME_METHOD
+        } else {
+            return Vec::new();
+        };
+        let host_id = modal.host_id.clone();
+        let workspace_id = modal.workspace_id.clone();
+        modal.pending = true;
+        modal.error = None;
+        vec![self.bot_request_action(
+            &host_id,
+            method,
+            json!({ "workspaceId": workspace_id }),
+        )]
+    }
+
+    pub fn cancel_bot_turn(&mut self) -> Vec<Action> {
+        let Some(Modal::Bot(modal)) = &mut self.modal else {
+            return Vec::new();
+        };
+        let Some(turn_id) = modal.active_turn().map(|turn| turn.id.clone()) else {
+            modal.error = Some("当前没有运行中的 Bot 回合".to_owned());
+            return Vec::new();
+        };
+        let host_id = modal.host_id.clone();
+        let workspace_id = modal.workspace_id.clone();
+        modal.error = None;
+        vec![self.bot_request_action(
+            &host_id,
+            BOT_TURN_CANCEL_METHOD,
+            json!({ "workspaceId": workspace_id, "turnId": turn_id }),
+        )]
+    }
+
+    pub fn send_bot_message(&mut self) -> Vec<Action> {
+        let Some(Modal::Bot(modal)) = &mut self.modal else {
+            return Vec::new();
+        };
+        if modal.pending {
+            return Vec::new();
+        }
+        let Some(bot) = &modal.bot else {
+            modal.error = Some("请先设置 Bot".to_owned());
+            return Vec::new();
+        };
+        if !bot.state.is_active() {
+            modal.error = Some("Bot 已暂停，按 Space 恢复".to_owned());
+            return Vec::new();
+        }
+        let text = modal.input.text().to_owned();
+        if text.trim().is_empty() {
+            return Vec::new();
+        }
+        if text.len() > 16 * 1024 {
+            modal.error = Some("消息不能超过 16 KiB".to_owned());
+            return Vec::new();
+        }
+        let Some(conversation_id) = modal.conversation.as_ref().map(|c| c.id.clone()) else {
+            modal.error = Some("Bot 对话尚未就绪，请稍候".to_owned());
+            return Vec::new();
+        };
+        if modal.message_id.is_none()
+            || modal.pending_send_text.as_deref() != Some(text.as_str())
+        {
+            modal.message_id = Some(uuid::Uuid::new_v4().to_string());
+            modal.pending_send_text = Some(text.clone());
+        }
+        let message_id = modal.message_id.clone().unwrap_or_default();
+        let host_id = modal.host_id.clone();
+        let workspace_id = modal.workspace_id.clone();
+        modal.pending = true;
+        modal.error = None;
+        vec![self.bot_request_action(
+            &host_id,
+            BOT_MESSAGE_SEND_METHOD,
+            json!({
+                "workspaceId": workspace_id,
+                "conversationId": conversation_id,
+                "messageId": message_id,
+                "text": text,
+            }),
+        )]
+    }
+
+    pub fn bot_editor_cycle_field(&mut self) {
+        if let Some(Modal::Bot(modal)) = &mut self.modal
+            && let Some(editor) = &mut modal.editor
+        {
+            editor.field = match editor.field {
+                BotEditorField::Provider => BotEditorField::Model,
+                BotEditorField::Model => BotEditorField::Provider,
+            };
+        }
+    }
+
+    pub fn bot_editor_move_provider(&mut self, delta: isize) -> Vec<Action> {
+        let Some(Modal::Bot(modal)) = &mut self.modal else {
+            return Vec::new();
+        };
+        let Some(editor) = &mut modal.editor else {
+            return Vec::new();
+        };
+        if editor.providers.is_empty() {
+            return Vec::new();
+        }
+        let len = editor.providers.len() as isize;
+        let next = (editor.provider_idx as isize + delta).rem_euclid(len) as usize;
+        if next == editor.provider_idx {
+            return Vec::new();
+        }
+        editor.provider_idx = next;
+        editor.desired_provider = editor
+            .selected_provider()
+            .map(|provider| provider.provider.clone())
+            .unwrap_or_default();
+        editor.desired_model.clear();
+        editor.models.clear();
+        editor.model_idx = 0;
+        editor.error = None;
+        let provider = editor.desired_provider.clone();
+        let available = editor.selected_provider().is_some_and(|p| p.available);
+        if !available {
+            editor.models_loading = false;
+            return Vec::new();
+        }
+        let cached = self
+            .provider_models_cache
+            .get(&provider)
+            .cloned()
+            .unwrap_or_default();
+        if cached.is_empty() {
+            editor.models_loading = true;
+            vec![Action::FetchModels { provider }]
+        } else {
+            editor.models = cached;
+            editor.models_loading = false;
+            editor.model_idx = 0;
+            editor.desired_model = editor
+                .models
+                .first()
+                .map(|model| model.id.clone())
+                .unwrap_or_default();
+            Vec::new()
+        }
+    }
+
+    pub fn bot_editor_move_model(&mut self, delta: isize) {
+        if let Some(Modal::Bot(modal)) = &mut self.modal
+            && let Some(editor) = &mut modal.editor
+            && !editor.models.is_empty()
+        {
+            let len = editor.models.len() as isize;
+            editor.model_idx = (editor.model_idx as isize + delta).rem_euclid(len) as usize;
+            editor.desired_model = editor
+                .selected_model()
+                .map(|model| model.id.clone())
+                .unwrap_or_default();
+            editor.error = None;
+        }
+    }
+
+    pub fn bot_editor_submit(&mut self) -> Vec<Action> {
+        let Some(Modal::Bot(modal)) = &self.modal else {
+            return Vec::new();
+        };
+        if modal.pending {
+            return Vec::new();
+        }
+        let Some(editor) = &modal.editor else {
+            return Vec::new();
+        };
+        if editor.models_loading {
+            if let Some(Modal::Bot(modal)) = &mut self.modal
+                && let Some(editor) = &mut modal.editor
+            {
+                editor.error = Some("模型列表仍在加载…".to_owned());
+            }
+            return Vec::new();
+        }
+        let Some(provider) = editor.selected_provider().filter(|p| p.available) else {
+            if let Some(Modal::Bot(modal)) = &mut self.modal
+                && let Some(editor) = &mut modal.editor
+            {
+                editor.error = Some("请选择可用的 Provider".to_owned());
+            }
+            return Vec::new();
+        };
+        let provider_name = provider.provider.clone();
+        let model = editor.selected_model().map(|model| model.id.clone());
+        let editing = editor.editing;
+        let existing_mode = if editing {
+            modal
+                .bot
+                .as_ref()
+                .filter(|bot| bot.execution.provider == provider_name)
+                .map(|bot| (bot.execution.mode_id.clone(), bot.execution.thinking.clone()))
+        } else {
+            None
+        };
+        let (mode_id, thinking) = existing_mode.unwrap_or((None, None));
+        let execution = BotExecution {
+            provider: provider_name,
+            model,
+            mode_id,
+            thinking,
+        };
+        let host_id = modal.host_id.clone();
+        let workspace_id = modal.workspace_id.clone();
+        if let Some(Modal::Bot(modal)) = &mut self.modal {
+            modal.pending = true;
+            modal.error = None;
+            if let Some(editor) = &mut modal.editor {
+                editor.error = None;
+            }
+        }
+        let (method, params) = if editing {
+            (
+                BOT_UPDATE_METHOD,
+                json!({ "workspaceId": workspace_id, "execution": execution.to_value() }),
+            )
+        } else {
+            (
+                BOT_SETUP_METHOD,
+                json!({ "workspaceId": workspace_id, "execution": execution.to_value() }),
+            )
+        };
+        self.status_message = if editing {
+            "保存 Bot 设置…".to_owned()
+        } else {
+            "创建 Bot…".to_owned()
+        };
+        vec![self.bot_request_action(&host_id, method, params)]
+    }
+
+    pub fn bot_scroll(&mut self, delta: isize) {
+        if let Some(Modal::Bot(modal)) = &mut self.modal {
+            if delta < 0 {
+                modal.follow = false;
+                modal.scroll = modal.scroll.saturating_sub((-delta) as usize);
+            } else if delta > 0 {
+                modal.scroll = modal.scroll.saturating_add(delta as usize);
+            }
+        }
+    }
+
+    pub fn bot_scroll_home(&mut self) {
+        if let Some(Modal::Bot(modal)) = &mut self.modal {
+            modal.follow = false;
+            modal.scroll = 0;
+        }
+    }
+
+    pub fn bot_scroll_end(&mut self) {
+        if let Some(Modal::Bot(modal)) = &mut self.modal {
+            modal.follow = true;
+        }
+    }
+
+    pub fn poll_bot(&mut self) -> Vec<Action> {
+        let Some(Modal::Bot(modal)) = &self.modal else {
+            return Vec::new();
+        };
+        if !modal.supported || modal.loading || modal.pending {
+            return Vec::new();
+        }
+        if !modal.bot.as_ref().is_some_and(|bot| bot.state.is_active()) {
+            return Vec::new();
+        }
+        let Some(conversation_id) = modal.conversation.as_ref().map(|c| c.id.clone()) else {
+            return Vec::new();
+        };
+        let pending_ids: Vec<String> = modal
+            .turns
+            .iter()
+            .filter(|turn| turn.is_pending())
+            .map(|turn| turn.id.clone())
+            .collect();
+        let interval = if pending_ids.is_empty() { 25 } else { 8 };
+        if self.animation_tick.saturating_sub(modal.last_poll_tick) < interval {
+            return Vec::new();
+        }
+        let after_sequence = modal
+            .turns
+            .iter()
+            .map(|turn| turn.sequence)
+            .max()
+            .unwrap_or(0);
+        let host_id = modal.host_id.clone();
+        let workspace_id = modal.workspace_id.clone();
+        if let Some(Modal::Bot(modal)) = &mut self.modal {
+            modal.last_poll_tick = self.animation_tick;
+        }
+        let mut actions = Vec::new();
+        for turn_id in pending_ids {
+            actions.push(self.bot_request_action(
+                &host_id,
+                BOT_TURN_GET_METHOD,
+                json!({ "workspaceId": workspace_id, "turnId": turn_id }),
+            ));
+        }
+        actions.push(self.bot_request_action(
+            &host_id,
+            BOT_HISTORY_GET_METHOD,
+            json!({
+                "workspaceId": workspace_id,
+                "conversationId": conversation_id,
+                "afterSequence": after_sequence,
+                "limit": 50,
+            }),
+        ));
+        actions
+    }
+
+    fn bot_after_loaded(&mut self) -> Vec<Action> {
+        let (host_id, workspace_id, active, has_bot) = match &self.modal {
+            Some(Modal::Bot(modal)) => (
+                modal.host_id.clone(),
+                modal.workspace_id.clone(),
+                modal.bot.as_ref().is_some_and(|bot| bot.state.is_active()),
+                modal.bot.is_some(),
+            ),
+            _ => return Vec::new(),
+        };
+        if !has_bot {
+            return Vec::new();
+        }
+        let mut actions = Vec::new();
+        let mut history_loading = false;
+        if active {
+            history_loading = true;
+            actions.push(self.bot_request_action(
+                &host_id,
+                BOT_CONVERSATION_OPEN_METHOD,
+                json!({ "workspaceId": workspace_id }),
+            ));
+        } else if self.bot_host_supports(&host_id, BOT_CONVERSATION_LIST_METHOD) {
+            history_loading = true;
+            actions.push(self.bot_request_action(
+                &host_id,
+                BOT_CONVERSATION_LIST_METHOD,
+                json!({ "workspaceId": workspace_id }),
+            ));
+        }
+        if self.bot_host_supports(&host_id, BOT_CHANNEL_LIST_METHOD) {
+            actions.push(self.bot_request_action(
+                &host_id,
+                BOT_CHANNEL_LIST_METHOD,
+                json!({ "workspaceId": workspace_id }),
+            ));
+        }
+        if self.bot_host_supports(&host_id, BOT_MEMORY_GET_METHOD) {
+            actions.push(self.bot_request_action(
+                &host_id,
+                BOT_MEMORY_GET_METHOD,
+                json!({ "workspaceId": workspace_id }),
+            ));
+        }
+        if history_loading && let Some(Modal::Bot(modal)) = &mut self.modal {
+            modal.history_loading = true;
+        }
+        actions
+    }
+
+    fn apply_bot_provider_list(&mut self, providers: &[ProviderInfo]) -> Vec<Action> {
+        let Some(Modal::Bot(modal)) = &mut self.modal else {
+            return Vec::new();
+        };
+        let Some(editor) = &mut modal.editor else {
+            return Vec::new();
+        };
+        editor.set_providers(providers.to_vec());
+        let Some(provider) = editor
+            .selected_provider()
+            .filter(|provider| provider.available)
+            .map(|provider| provider.provider.clone())
+        else {
+            editor.models.clear();
+            editor.models_loading = false;
+            return Vec::new();
+        };
+        let cached = self
+            .provider_models_cache
+            .get(&provider)
+            .cloned()
+            .unwrap_or_default();
+        if cached.is_empty() {
+            editor.models.clear();
+            editor.model_idx = 0;
+            editor.models_loading = true;
+            vec![Action::FetchModels { provider }]
+        } else {
+            editor.models = cached;
+            editor.models_loading = false;
+            editor.model_idx = editor
+                .models
+                .iter()
+                .position(|model| model.id == editor.desired_model)
+                .unwrap_or(0);
+            editor.desired_model = editor
+                .models
+                .get(editor.model_idx)
+                .map(|model| model.id.clone())
+                .unwrap_or_default();
+            Vec::new()
+        }
+    }
+
+    fn apply_bot_models_result(&mut self, parsed: &ModelsResult) {
+        let Some(Modal::Bot(modal)) = &mut self.modal else {
+            return;
+        };
+        let Some(editor) = &mut modal.editor else {
+            return;
+        };
+        let current = editor
+            .selected_provider()
+            .map(|provider| provider.provider.clone())
+            .or_else(|| (!editor.desired_provider.is_empty()).then(|| editor.desired_provider.clone()));
+        if current.as_deref() != Some(parsed.provider.as_str()) {
+            return;
+        }
+        editor.models_loading = false;
+        if let Some(error) = &parsed.error {
+            editor.error = Some(error.clone());
+            return;
+        }
+        editor.models = parsed.models.clone();
+        editor.model_idx = editor
+            .models
+            .iter()
+            .position(|model| model.id == editor.desired_model)
+            .unwrap_or(0);
+        editor.desired_model = editor
+            .models
+            .get(editor.model_idx)
+            .map(|model| model.id.clone())
+            .unwrap_or_default();
+    }
+
+    fn handle_bot_provider_error(&mut self, method: &str, text: &str) {
+        let Some(Modal::Bot(modal)) = &mut self.modal else {
+            return;
+        };
+        let Some(editor) = &mut modal.editor else {
+            return;
+        };
+        if method == "provider.available.list.request" {
+            editor.providers_loading = false;
+            editor.error = Some(text.to_owned());
+        } else if method == "provider.models.list.request" {
+            editor.models_loading = false;
+            editor.error = Some(text.to_owned());
+        }
+    }
+
+    fn handle_bot_rpc_error(&mut self, host_id: &str, method: &str, text: &str) -> Vec<Action> {
+        if matches!(self.modal, Some(Modal::BotDirectory(_))) {
+            if method == BOT_GET_METHOD {
+                let workspace_id = match &mut self.modal {
+                    Some(Modal::BotDirectory(modal)) => modal.inflight.remove(host_id),
+                    _ => None,
+                };
+                if let Some(workspace_id) = workspace_id
+                    && let Some(Modal::BotDirectory(modal)) = &mut self.modal
+                {
+                    modal
+                        .errors
+                        .push(format!("{workspace_id}: 加载 Bot 失败（{text}）"));
+                    modal.loading = !(modal.pending.is_empty() && modal.inflight.is_empty());
+                    modal.loaded = !modal.loading;
+                }
+                return self.bot_directory_next_actions();
+            }
+            return Vec::new();
+        }
+        let Some(Modal::Bot(modal)) = &mut self.modal else {
+            return Vec::new();
+        };
+        if modal.host_id != host_id {
+            return Vec::new();
+        }
+        modal.loading = false;
+        modal.pending = false;
+        modal.history_loading = false;
+        modal.error = Some(text.to_owned());
+        if method == BOT_GET_METHOD {
+            modal.loaded = true;
+        }
+        if method.starts_with("provider.") && let Some(editor) = &mut modal.editor {
+            editor.providers_loading = false;
+            editor.models_loading = false;
+            editor.error = Some(text.to_owned());
+        }
+        Vec::new()
+    }
+
+    fn handle_bot_rpc_result(
+        &mut self,
+        host_id: &str,
+        method: &str,
+        result: &Value,
+    ) -> Vec<Action> {
+        if matches!(self.modal, Some(Modal::BotDirectory(_))) {
+            if method == BOT_GET_METHOD {
+                return self.handle_bot_directory_get_result(host_id, result);
+            }
+            return Vec::new();
+        }
+        let Some(Modal::Bot(modal)) = &self.modal else {
+            return Vec::new();
+        };
+        if modal.host_id != host_id {
+            return Vec::new();
+        }
+        let workspace_id = modal.workspace_id.clone();
+        let modal_host = modal.host_id.clone();
+        match method {
+            BOT_GET_METHOD => {
+                let bot = result
+                    .get("bot")
+                    .filter(|bot| bot.is_object())
+                    .and_then(BotView::from_value);
+                let has_bot = bot.is_some();
+                if let Some(Modal::Bot(modal)) = &mut self.modal {
+                    modal.loading = false;
+                    modal.loaded = true;
+                    modal.error = None;
+                    if has_bot {
+                        modal.bot = bot;
+                        modal.view = BotPane::Chat;
+                        modal.scroll = 0;
+                        modal.follow = true;
+                    }
+                }
+                if !has_bot {
+                    return self.open_bot_editor(false);
+                }
+                self.bot_after_loaded()
+            }
+            BOT_SETUP_METHOD | BOT_UPDATE_METHOD => {
+                let bot = result.get("bot").and_then(BotView::from_value);
+                let setup = method == BOT_SETUP_METHOD;
+                if let Some(Modal::Bot(modal)) = &mut self.modal {
+                    modal.pending = false;
+                    modal.error = None;
+                    modal.editor = None;
+                    if let Some(bot) = bot {
+                        modal.bot = Some(bot);
+                    }
+                    modal.view = if setup { BotPane::Chat } else { BotPane::Settings };
+                    if setup {
+                        modal.conversation = None;
+                        modal.turns.clear();
+                        modal.history_loaded = false;
+                    }
+                }
+                self.status_message = if setup {
+                    "Bot 已创建".to_owned()
+                } else {
+                    "Bot 设置已保存".to_owned()
+                };
+                if setup {
+                    self.bot_after_loaded()
+                } else {
+                    Vec::new()
+                }
+            }
+            BOT_PAUSE_METHOD | BOT_RESUME_METHOD => {
+                let bot = result.get("bot").and_then(BotView::from_value);
+                let resume = method == BOT_RESUME_METHOD;
+                let active = bot.as_ref().is_some_and(|b| b.state.is_active());
+                if let Some(Modal::Bot(modal)) = &mut self.modal {
+                    modal.pending = false;
+                    modal.error = None;
+                    if let Some(bot) = bot {
+                        modal.bot = Some(bot);
+                    }
+                }
+                self.status_message = if resume {
+                    "Bot 已恢复".to_owned()
+                } else {
+                    "Bot 已暂停".to_owned()
+                };
+                if resume && active {
+                    self.bot_after_loaded()
+                } else {
+                    Vec::new()
+                }
+            }
+            BOT_REMOVE_METHOD => {
+                if let Some(Modal::Bot(modal)) = &mut self.modal {
+                    modal.pending = false;
+                    modal.error = None;
+                    modal.bot = None;
+                    modal.conversation = None;
+                    modal.turns.clear();
+                    modal.channels.clear();
+                    modal.memory = None;
+                    modal.editor = None;
+                    modal.loaded = true;
+                    modal.loading = false;
+                    modal.view = BotPane::Settings;
+                }
+                self.status_message = "Bot 已移除".to_owned();
+                Vec::new()
+            }
+            BOT_CONVERSATION_OPEN_METHOD
+            | BOT_CONVERSATION_RESET_METHOD
+            | BOT_CONTEXT_RESET_METHOD => {
+                let reset = method != BOT_CONVERSATION_OPEN_METHOD;
+                let conversation = result
+                    .get("conversation")
+                    .and_then(BotConversation::from_value);
+                let conversation_id = conversation.as_ref().map(|c| c.id.clone());
+                if let Some(Modal::Bot(modal)) = &mut self.modal {
+                    modal.pending = false;
+                    modal.error = None;
+                    modal.history_loading = conversation_id.is_some();
+                    modal.history_loaded = conversation_id.is_none();
+                    if reset {
+                        modal.turns.clear();
+                        modal.scroll = 0;
+                        modal.follow = true;
+                        modal.view = BotPane::Chat;
+                    }
+                    if let Some(conversation) = conversation {
+                        modal.conversation = Some(conversation);
+                    }
+                }
+                if reset {
+                    self.status_message = "Bot 对话已重置".to_owned();
+                }
+                conversation_id
+                    .map(|conversation_id| {
+                        vec![self.bot_request_action(
+                            &modal_host,
+                            BOT_HISTORY_GET_METHOD,
+                            json!({
+                                "workspaceId": workspace_id,
+                                "conversationId": conversation_id,
+                                "afterSequence": 0,
+                                "limit": 50,
+                            }),
+                        )]
+                    })
+                    .unwrap_or_default()
+            }
+            BOT_CONVERSATION_LIST_METHOD => {
+                let conversations: Vec<BotConversation> = result
+                    .get("conversations")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(BotConversation::from_value)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let builtin = match &self.modal {
+                    Some(Modal::Bot(modal)) => modal
+                        .bot
+                        .as_ref()
+                        .map(|bot| bot.builtin_channel_id.clone())
+                        .unwrap_or_default(),
+                    _ => String::new(),
+                };
+                let conversation = conversations
+                    .into_iter()
+                    .find(|conversation| conversation.channel_id == builtin);
+                let conversation_id = conversation.as_ref().map(|c| c.id.clone());
+                if let Some(Modal::Bot(modal)) = &mut self.modal {
+                    modal.history_loading = conversation_id.is_some();
+                    modal.history_loaded = conversation_id.is_none();
+                    modal.conversation = conversation;
+                }
+                conversation_id
+                    .map(|conversation_id| {
+                        vec![self.bot_request_action(
+                            &modal_host,
+                            BOT_HISTORY_GET_METHOD,
+                            json!({
+                                "workspaceId": workspace_id,
+                                "conversationId": conversation_id,
+                                "afterSequence": 0,
+                                "limit": 50,
+                            }),
+                        )]
+                    })
+                    .unwrap_or_default()
+            }
+            BOT_HISTORY_GET_METHOD => {
+                let turns = result
+                    .get("turns")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(BotTurn::from_value)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                if let Some(Modal::Bot(modal)) = &mut self.modal {
+                    for turn in turns {
+                        modal.upsert_turn(turn);
+                    }
+                    modal.history_loading = false;
+                    modal.history_loaded = true;
+                    modal.error = None;
+                }
+                Vec::new()
+            }
+            BOT_TURN_GET_METHOD => {
+                if let Some(turn) = result.get("turn").and_then(BotTurn::from_value)
+                    && let Some(Modal::Bot(modal)) = &mut self.modal
+                {
+                    modal.upsert_turn(turn);
+                }
+                Vec::new()
+            }
+            BOT_TURN_CANCEL_METHOD => {
+                if let Some(turn) = result.get("turn").and_then(BotTurn::from_value)
+                    && let Some(Modal::Bot(modal)) = &mut self.modal
+                {
+                    modal.upsert_turn(turn);
+                }
+                self.status_message = "已请求取消 Bot 回合".to_owned();
+                Vec::new()
+            }
+            BOT_MESSAGE_SEND_METHOD => {
+                let accepted = result
+                    .get("accepted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let turn = result.get("turn").and_then(BotTurn::from_value);
+                if let Some(Modal::Bot(modal)) = &mut self.modal {
+                    modal.pending = false;
+                    if !accepted {
+                        modal.error = Some("Bot 未接受消息".to_owned());
+                    } else {
+                        modal.error = None;
+                        if let Some(turn) = turn {
+                            modal.upsert_turn(turn);
+                        }
+                        modal.input.take();
+                        modal.message_id = None;
+                        modal.pending_send_text = None;
+                        modal.follow = true;
+                    }
+                }
+                self.status_message = if accepted {
+                    "消息已发送".to_owned()
+                } else {
+                    "Bot 未接受消息".to_owned()
+                };
+                Vec::new()
+            }
+            BOT_MEMORY_GET_METHOD => {
+                let text = result
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let revision = result
+                    .get("revision")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                if let Some(Modal::Bot(modal)) = &mut self.modal {
+                    modal.memory = Some((text.clone(), revision));
+                    if modal.view == BotPane::MemoryEdit {
+                        modal.memory_draft.set_text(text);
+                    }
+                }
+                Vec::new()
+            }
+            BOT_MEMORY_UPDATE_METHOD => {
+                let revision = result
+                    .get("revision")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                if let Some(Modal::Bot(modal)) = &mut self.modal {
+                    modal.pending = false;
+                    modal.error = None;
+                    let text = modal.memory_draft.text().to_owned();
+                    modal.memory = Some((text, revision));
+                    modal.view = BotPane::Settings;
+                }
+                self.status_message = "Bot 记忆已保存".to_owned();
+                Vec::new()
+            }
+            BOT_CHANNEL_LIST_METHOD => {
+                let channels = result
+                    .get("channels")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(BotChannel::from_value)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if let Some(Modal::Bot(modal)) = &mut self.modal {
+                    modal.channels = channels;
+                }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     pub fn submit_new_agent_modal(&mut self) -> Vec<Action> {
         let Some(Modal::NewAgent(modal)) = &self.modal else {
             return Vec::new();
@@ -5234,4 +6742,487 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn bot_test_state() -> AppState {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces = vec![Workspace {
+            id: "w1".to_owned(),
+            name: "bot-workspace".to_owned(),
+            workspace_directory: "/tmp/bot".to_owned(),
+            ..Default::default()
+        }];
+        state.selected_workspace = Some("w1".to_owned());
+        state.server_capabilities = crate::bot::BOT_CORE_CAPABILITIES
+            .iter()
+            .map(|method| (*method).to_owned())
+            .chain(
+                [
+                    crate::bot::BOT_CONVERSATION_LIST_METHOD,
+                    crate::bot::BOT_CONVERSATION_RESET_METHOD,
+                    crate::bot::BOT_CONTEXT_RESET_METHOD,
+                    crate::bot::BOT_MEMORY_GET_METHOD,
+                    crate::bot::BOT_MEMORY_UPDATE_METHOD,
+                    crate::bot::BOT_CHANNEL_LIST_METHOD,
+                 ]
+                .into_iter()
+                .map(str::to_owned),
+            )
+            .collect();
+        state
+    }
+
+    fn bot_view_json(state: &str) -> Value {
+        json!({
+            "workspaceId": "w1",
+            "execution": {"provider": "codex", "model": "gpt-5", "modeId": "auto", "thinking": "high"},
+            "builtinChannelId": "chan-1",
+            "state": {"kind": state},
+            "permissions": {
+                "groups": ["observe", "create_agents", "manage_agents", "stop", "schedules"],
+                "modes": {}
+            },
+            "wakeScope": "own",
+            "createdAt": "t"
+        })
+    }
+
+    #[test]
+    fn bot_modal_requires_host_support_and_setup_creates_active_bot() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces = vec![Workspace {
+            id: "w1".to_owned(),
+            workspace_directory: "/tmp/bot".to_owned(),
+            ..Default::default()
+        }];
+        state.selected_workspace = Some("w1".to_owned());
+        assert!(state.open_bot_modal().is_empty());
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Bot(modal)) if !modal.supported
+        ));
+        state.modal = None;
+
+        let mut state = bot_test_state();
+        let actions = state.open_bot_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, params }]
+                if method == BOT_GET_METHOD && params["workspaceId"] == "w1"
+        ));
+        assert!(matches!(&state.modal, Some(Modal::Bot(modal)) if modal.loading));
+
+        // No Bot yet: bot.get returns null and opens the setup editor.
+        let actions = state.on_rpc_result(BOT_GET_METHOD, json!({"bot": null}));
+        assert!(matches!(actions.as_slice(), [Action::FetchProviders]));
+        let Some(Modal::Bot(modal)) = &state.modal else {
+            panic!("bot modal");
+        };
+        assert_eq!(modal.view, BotPane::Setup);
+        assert_eq!(modal.editor.as_ref().map(|e| e.editing), Some(false));
+
+        let actions = state.on_rpc_result(
+            "provider.available.list.request",
+            json!({"providers": [
+                {"provider": "codex", "available": true},
+                {"provider": "opencode", "available": true}
+            ]}),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::FetchModels { provider }] if provider == "codex"
+        ));
+        state.on_rpc_result(
+            "provider.models.list.request",
+            json!({"provider": "codex", "models": [
+                {"id": "gpt-5", "label": "GPT-5"},
+                {"id": "gpt-4", "label": "GPT-4"}
+            ]}),
+        );
+        let Some(Modal::Bot(modal)) = &state.modal else {
+            panic!("bot modal");
+        };
+        assert_eq!(modal.editor.as_ref().map(|e| e.models.len()), Some(2));
+
+        // Switch to Model field and submit setup.
+        state.bot_editor_cycle_field();
+        let actions = state.bot_editor_submit();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, params }]
+                if method == BOT_SETUP_METHOD
+                    && params["workspaceId"] == "w1"
+                    && params["execution"]["provider"] == "codex"
+                    && params["execution"]["model"] == "gpt-5"
+                    && params["execution"]["modeId"].is_null()
+        ));
+
+        let actions = state.on_rpc_result(
+            BOT_SETUP_METHOD,
+            json!({"bot": bot_view_json("active"), "created": true}),
+        );
+        assert_eq!(state.status_message, "Bot 已创建");
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Request { method, .. } if method == BOT_CONVERSATION_OPEN_METHOD
+        )));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Request { method, .. } if method == BOT_CHANNEL_LIST_METHOD
+        )));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Request { method, .. } if method == BOT_MEMORY_GET_METHOD
+        )));
+        let Some(Modal::Bot(modal)) = &state.modal else {
+            panic!("bot modal");
+        };
+        assert_eq!(modal.view, BotPane::Chat);
+        assert!(modal.bot.as_ref().is_some_and(|bot| bot.state.is_active()));
+        assert!(!modal.pending);
+    }
+
+    #[test]
+    fn bot_chat_history_send_poll_save_memory_reset_and_remove() {
+        let mut state = bot_test_state();
+        state.open_bot_modal();
+        state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
+        let actions = state.on_rpc_result(
+            BOT_CONVERSATION_OPEN_METHOD,
+            json!({"conversation": {
+                "id": "conv-1", "channelId": "chan-1", "peer": "owner",
+                "sender": "owner", "generation": 0, "nextSequence": 1
+            }}),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, params }]
+                if method == BOT_HISTORY_GET_METHOD && params["conversationId"] == "conv-1"
+        ));
+        state.on_rpc_result(
+            BOT_HISTORY_GET_METHOD,
+            json!({"turns": [{
+                "id": "turn-1", "conversationId": "conv-1", "messageId": "m1",
+                "sequence": 1, "generation": 0, "text": "hi", "reply": "hello",
+                "status": "completed", "delivery": "delivered", "createdAt": "t"
+            }], "nextSequence": 1}),
+        );
+        let Some(Modal::Bot(modal)) = &state.modal else {
+            panic!("bot modal");
+        };
+        assert_eq!(modal.turns.len(), 1);
+        assert_eq!(modal.turns[0].reply.as_deref(), Some("hello"));
+        assert!(modal.history_loaded);
+
+        // Type and send a message; retry identity is kept until accepted.
+        if let Some(Modal::Bot(modal)) = &mut state.modal {
+            modal.input.set_text("next task");
+            modal.typing = true;
+        }
+        let actions = state.send_bot_message();
+        let message_id = match actions.as_slice() {
+            [Action::Request { method, params }]
+                if method == BOT_MESSAGE_SEND_METHOD
+                    && params["workspaceId"] == "w1"
+                    && params["conversationId"] == "conv-1"
+                    && params["text"] == "next task" =>
+            {
+                params["messageId"].as_str().unwrap().to_owned()
+            }
+            other => panic!("unexpected send action: {other:?}"),
+        };
+        assert!(state.send_bot_message().is_empty(), "pending send blocks retry click");
+        state.on_rpc_result(
+            BOT_MESSAGE_SEND_METHOD,
+            json!({"accepted": true, "duplicate": false, "turn": {
+                "id": "turn-2", "conversationId": "conv-1", "messageId": message_id,
+                "sequence": 2, "generation": 0, "text": "next task",
+                "status": "queued", "delivery": "pending", "createdAt": "t"
+            }}),
+        );
+        let Some(Modal::Bot(modal)) = &state.modal else {
+            panic!("bot modal");
+        };
+        assert!(modal.input.is_empty());
+        assert!(modal.message_id.is_none());
+        assert_eq!(modal.turns.len(), 2);
+        assert!(modal.turns[1].is_pending());
+
+        // Polling asks for the pending turn and only newer history.
+        state.animation_tick = 8;
+        let actions = state.poll_bot();
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Request { method, params }
+                if method == BOT_TURN_GET_METHOD && params["turnId"] == "turn-2"
+        )));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Request { method, params }
+                if method == BOT_HISTORY_GET_METHOD && params["afterSequence"] == 2
+        )));
+        state.on_rpc_result(
+            BOT_TURN_GET_METHOD,
+            json!({"turn": {
+                "id": "turn-2", "conversationId": "conv-1", "messageId": "m2",
+                "sequence": 2, "generation": 0, "text": "next task",
+                "messages": [{"id": "a1", "text": "done", "status": "completed"}],
+                "status": "completed", "delivery": "delivered", "createdAt": "t"
+            }}),
+        );
+        let Some(Modal::Bot(modal)) = &state.modal else {
+            panic!("bot modal");
+        };
+        assert!(!modal.turns[1].is_pending());
+        assert_eq!(
+            modal.turns[1].visible_messages()[0].text,
+            "done"
+        );
+
+        // Settings loads channels and memory; memory edits use revision conflict protection.
+        let actions = state.open_bot_settings();
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Request { method, .. } if method == BOT_MEMORY_GET_METHOD
+        )));
+        state.on_rpc_result(
+            BOT_MEMORY_GET_METHOD,
+            json!({"text": "old memory", "revision": "rev-1"}),
+        );
+        state.on_rpc_result(
+            BOT_CHANNEL_LIST_METHOD,
+            json!({"channels": [
+                {"id": "chan-1", "config": {"kind": "builtin"}, "enabled": true},
+                {"id": "chan-2", "config": {"kind": "telegram"}, "enabled": true, "access": "observe"}
+            ]}),
+        );
+        let Some(Modal::Bot(modal)) = &state.modal else {
+            panic!("bot modal");
+        };
+        assert_eq!(modal.channels.len(), 2);
+        assert_eq!(modal.channels[1].access_label(), "只查看");
+        state.open_bot_memory_edit();
+        if let Some(Modal::Bot(modal)) = &mut state.modal {
+            modal.memory_draft.set_text("new memory");
+        }
+        let actions = state.save_bot_memory();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, params }]
+                if method == BOT_MEMORY_UPDATE_METHOD
+                    && params["expected"] == "rev-1"
+                    && params["text"] == "new memory"
+        ));
+        state.on_rpc_result(BOT_MEMORY_UPDATE_METHOD, json!({"revision": "rev-2"}));
+        let Some(Modal::Bot(modal)) = &state.modal else {
+            panic!("bot modal");
+        };
+        assert_eq!(modal.view, BotPane::Settings);
+        assert_eq!(
+            modal.memory.as_ref().map(|(text, rev)| (text.as_str(), rev.as_str())),
+            Some(("new memory", "rev-2"))
+        );
+
+        // Pause / resume and context reset.
+        let actions = state.toggle_bot_pause();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, .. }] if method == BOT_PAUSE_METHOD
+        ));
+        state.on_rpc_result(
+            BOT_PAUSE_METHOD,
+            json!({"bot": bot_view_json("paused")}),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Bot(modal)) if modal.bot.as_ref().is_some_and(|b| b.state.is_paused())
+        ));
+        let actions = state.toggle_bot_pause();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, .. }] if method == BOT_RESUME_METHOD
+        ));
+        let actions = state.on_rpc_result(
+            BOT_RESUME_METHOD,
+            json!({"bot": bot_view_json("active")}),
+        );
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Request { method, .. } if method == BOT_CONVERSATION_OPEN_METHOD
+        )));
+
+        state.open_bot_confirm_reset();
+        let actions = state.confirm_bot_reset();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, params }]
+                if method == BOT_CONTEXT_RESET_METHOD && params["workspaceId"] == "w1"
+        ));
+        let actions = state.on_rpc_result(
+            BOT_CONTEXT_RESET_METHOD,
+            json!({"conversation": {
+                "id": "conv-1", "channelId": "chan-1", "generation": 1, "nextSequence": 1
+            }}),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, .. }] if method == BOT_HISTORY_GET_METHOD
+        ));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Bot(modal)) if modal.turns.is_empty() && modal.view == BotPane::Chat
+        ));
+
+        // Remove flow confirms and clears the Bot.
+        state.open_bot_settings();
+        state.open_bot_confirm_remove();
+        let actions = state.confirm_bot_remove();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, .. }] if method == BOT_REMOVE_METHOD
+        ));
+        state.on_rpc_result(BOT_REMOVE_METHOD, json!({"removed": true}));
+        let Some(Modal::Bot(modal)) = &state.modal else {
+            panic!("bot modal");
+        };
+        assert!(modal.bot.is_none());
+        assert_eq!(state.status_message, "Bot 已移除");
+    }
+
+    #[test]
+    fn bot_model_editor_updates_existing_bot_and_preserves_mode_for_same_provider() {
+        let mut state = bot_test_state();
+        state.provider_models_cache.insert(
+            "codex".to_owned(),
+            vec![ModelInfo {
+                id: "gpt-5-mini".to_owned(),
+                label: "GPT-5 mini".to_owned(),
+                thinking_options: vec![],
+            }],
+        );
+        state.open_bot_modal();
+        state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
+        let actions = state.open_bot_model_editor();
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::FetchProviders
+        )));
+        // Cached models are used immediately while the provider list loads.
+        state.on_rpc_result(
+            "provider.available.list.request",
+            json!({"providers": [{"provider": "codex", "available": true}]}),
+        );
+        let actions = state.bot_editor_submit();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, params }]
+                if method == BOT_UPDATE_METHOD
+                    && params["execution"]["provider"] == "codex"
+                    && params["execution"]["model"] == "gpt-5-mini"
+                    && params["execution"]["modeId"] == "auto"
+                    && params["execution"]["thinking"] == "high"
+        ));
+        state.on_rpc_result(
+            BOT_UPDATE_METHOD,
+            json!({"bot": {
+                "workspaceId": "w1",
+                "execution": {"provider": "codex", "model": "gpt-5-mini", "modeId": "auto", "thinking": "high"},
+                "builtinChannelId": "chan-1",
+                "state": {"kind": "active"},
+                "createdAt": "t"
+            }}),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Bot(modal))
+                if modal.view == BotPane::Settings
+                    && modal.bot.as_ref().unwrap().execution.model.as_deref() == Some("gpt-5-mini")
+        ));
+    }
+
+    #[test]
+    fn bot_directory_queries_all_hosts_lists_bots_and_opens_selected() {
+        let mut state = bot_test_state();
+        state.workspaces.push(Workspace {
+            id: "w2".to_owned(),
+            name: "remote-workspace".to_owned(),
+            host_id: "node-1".to_owned(),
+            workspace_directory: "/tmp/remote".to_owned(),
+            ..Default::default()
+        });
+        state.workspaces.push(Workspace {
+            id: "w3".to_owned(),
+            name: "empty-workspace".to_owned(),
+            workspace_directory: "/tmp/empty".to_owned(),
+            ..Default::default()
+        });
+        state.hosts.push(HostInfo {
+            id: "node-1".to_owned(),
+            label: "Remote".to_owned(),
+            server_id: "srv-remote".to_owned(),
+        });
+        state.host_capabilities.insert(
+            "node-1".to_owned(),
+            crate::bot::BOT_CORE_CAPABILITIES
+                .iter()
+                .map(|method| (*method).to_owned())
+                .collect(),
+        );
+
+        let actions = state.open_bot_directory();
+        assert_eq!(actions.len(), 2, "one in-flight request per host: {actions:?}");
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Request { method, params }
+                if method == BOT_GET_METHOD && params["workspaceId"] == "w1"
+        )));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::RequestTo { host_id, method, params }
+                if host_id == "node-1" && method == BOT_GET_METHOD && params["workspaceId"] == "w2"
+        )));
+        assert!(matches!(&state.modal, Some(Modal::BotDirectory(modal)) if modal.loading));
+
+        // Local active bot response queues the next local workspace.
+        let actions = state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, params }]
+                if method == BOT_GET_METHOD && params["workspaceId"] == "w3"
+        ));
+        // Remote paused bot response.
+        let actions = state.on_rpc_result_for_host(
+            BOT_GET_METHOD,
+            json!({"bot": {
+                "workspaceId": "w2",
+                "execution": {"provider": "opencode", "model": "m1", "modeId": null, "thinking": null},
+                "builtinChannelId": "chan-2",
+                "state": {"kind": "paused", "reason": "user"},
+                "createdAt": "t"
+            }}),
+            "node-1",
+        );
+        assert!(actions.is_empty());
+        // Empty workspace response finishes loading.
+        let actions = state.on_rpc_result(BOT_GET_METHOD, json!({"bot": null}));
+        assert!(actions.is_empty());
+        let Some(Modal::BotDirectory(modal)) = &state.modal else {
+            panic!("directory modal");
+        };
+        assert!(modal.loaded && !modal.loading);
+        assert_eq!(modal.rows.len(), 2);
+        assert_eq!(modal.rows[0].workspace_id, "w1");
+        assert_eq!(modal.rows[0].host_label, "Local");
+        assert_eq!(modal.rows[1].workspace_id, "w2");
+        assert_eq!(modal.rows[1].host_label, "Remote");
+        assert_eq!(modal.rows[1].workspace_title, "remote-workspace");
+        assert!(modal.rows[1].bot.state.is_paused());
+
+        state.move_bot_directory_selection(1);
+        let actions = state.open_selected_bot_directory_entry();
+        assert!(matches!(&state.modal, Some(Modal::Bot(modal)) if modal.workspace_id == "w2"));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::RequestTo { host_id, method, params }
+                if host_id == "node-1" && method == BOT_GET_METHOD && params["workspaceId"] == "w2"
+        )));
+    }
 }

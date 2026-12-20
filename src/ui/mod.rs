@@ -1,3 +1,4 @@
+pub mod bot;
 pub mod composer;
 pub mod input;
 pub mod modal;
@@ -55,6 +56,15 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         state.layout.sidebar_header = Some(sidebar_result.header);
         state.layout.sidebar_group_rows = sidebar_result.group_rows;
         state.layout.sidebar_rows = sidebar_result.workspace_rows;
+    }
+
+    // Workspace Bot replaces the right pane (agent tabs / timeline / composer)
+    // instead of covering the whole screen, so the sidebar stays visible.
+    if matches!(state.modal, Some(crate::state::Modal::Bot(_))) {
+        let layout = bot::render_bot(frame, right_area, state);
+        render_status(frame, status_area, state);
+        state.layout.modal = Some(layout);
+        return;
     }
 
     let current_has_permission = state.current_permission().is_some();
@@ -2780,5 +2790,219 @@ mod tests {
             &state.modal,
             Some(Modal::Schedules(modal)) if modal.view == crate::state::SchedulesView::List
         ));
+    }
+
+    #[test]
+    fn bot_modal_renders_chat_settings_editor_and_confirms() {
+        use crate::bot::{
+            BotChannel, BotConversation, BotExecution, BotPermissions, BotStateKind, BotTurn,
+            BotTurnMessage, BotView,
+        };
+        use crate::state::{BotEditor, BotModal, BotPane};
+
+        fn frame_text(state: &mut AppState, width: u16, height: u16) -> String {
+            let backend = TestBackend::new(width, height);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, state)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut out = String::new();
+            for y in 0..height {
+                for x in 0..width {
+                    out.push_str(buffer[(x, y)].symbol());
+                }
+                out.push('\n');
+            }
+            out
+        }
+        fn squash_ui(text: &str) -> String {
+            text.chars().filter(|ch| !ch.is_whitespace()).collect()
+        }
+
+        let mut state = sample_state();
+        let modal = BotModal {
+            host_id: "local".to_owned(),
+            workspace_id: "wks_1".to_owned(),
+            workspace_title: "bot-workspace".to_owned(),
+            supported: true,
+            loaded: true,
+            view: BotPane::Chat,
+            follow: true,
+            bot: Some(BotView {
+                workspace_id: "wks_1".to_owned(),
+                execution: BotExecution {
+                    provider: "codex".to_owned(),
+                    model: Some("gpt-5".to_owned()),
+                    mode_id: Some("auto".to_owned()),
+                    thinking: Some("high".to_owned()),
+                },
+                builtin_channel_id: "chan-1".to_owned(),
+                state: BotStateKind::Active,
+                permissions: Some(BotPermissions {
+                    groups: vec![
+                        "observe".to_owned(),
+                        "create_agents".to_owned(),
+                        "manage_agents".to_owned(),
+                        "stop".to_owned(),
+                        "schedules".to_owned(),
+                    ],
+                    manage_scope: Some("bot".to_owned()),
+                    modes: vec![("codex".to_owned(), vec!["auto".to_owned()])],
+                    has_agent_configs: false,
+                }),
+                wake_scope: Some("own".to_owned()),
+                created_at: "t".to_owned(),
+            }),
+            conversation: Some(BotConversation {
+                id: "conv-1".to_owned(),
+                channel_id: "chan-1".to_owned(),
+                ..Default::default()
+            }),
+            turns: vec![BotTurn {
+                id: "t1".to_owned(),
+                conversation_id: "conv-1".to_owned(),
+                text: "帮我看看状态".to_owned(),
+                messages: vec![BotTurnMessage {
+                    id: "m1".to_owned(),
+                    text: "一切正常".to_owned(),
+                    status: "completed".to_owned(),
+                }],
+                status: "completed".to_owned(),
+                ..Default::default()
+            }],
+            history_loaded: true,
+            input: {
+                let mut composer = crate::ui::composer::Composer::default();
+                composer.set_text("下一件事");
+                composer
+            },
+            channels: vec![BotChannel {
+                id: "chan-2".to_owned(),
+                kind: "telegram".to_owned(),
+                enabled: true,
+                access: Some("observe".to_owned()),
+            }],
+            memory: Some(("remember this".to_owned(), "rev".to_owned())),
+            ..Default::default()
+        };
+        state.modal = Some(Modal::Bot(Box::new(modal)));
+        for (width, height) in [(120, 36), (80, 24)] {
+            let text = frame_text(&mut state, width, height);
+            let flat = squash_ui(&text);
+            assert!(flat.contains("帮我看看状态"), "{text}");
+            assert!(flat.contains("一切正常"), "{text}");
+            assert!(flat.contains("已启用"), "{text}");
+            assert!(flat.contains("下一件事"), "{text}");
+            // The Bot pane replaces the right side only; the sidebar remains visible.
+            assert!(flat.contains("ait"), "sidebar missing:\n{text}");
+            let rect = state.layout.modal.as_ref().expect("bot layout").rect;
+            assert!(rect.x > 0 && rect.width < width, "bot pane should be right side only");
+        }
+
+        // Settings view shows permissions, memory and channels.
+        if let Some(Modal::Bot(modal)) = &mut state.modal {
+            modal.view = BotPane::Settings;
+        }
+        let text = frame_text(&mut state, 100, 40);
+        let flat = squash_ui(&text);
+        assert!(flat.contains("助手"), "{text}");
+        assert!(flat.contains("rememberthis"), "{text}");
+        assert!(flat.contains("Telegram"), "{text}");
+
+        // Setup editor shows provider/model selectors.
+        if let Some(Modal::Bot(modal)) = &mut state.modal {
+            modal.view = BotPane::Setup;
+            modal.editor = Some(BotEditor {
+                providers: vec![crate::client::protocol::ProviderInfo {
+                    provider: "codex".to_owned(),
+                    available: true,
+                    error: None,
+                }],
+                models: vec![crate::client::protocol::ModelInfo {
+                    id: "gpt-5".to_owned(),
+                    label: "GPT-5".to_owned(),
+                    thinking_options: vec![],
+                }],
+                ..Default::default()
+            });
+        }
+        let text = frame_text(&mut state, 100, 40);
+        let flat = squash_ui(&text);
+        assert!(flat.contains("Provider"), "{text}");
+        assert!(flat.contains("gpt-5"), "{text}");
+
+        // Confirm, memory edit and tiny terminal render without panic.
+        for view in [
+            BotPane::ConfirmRemove,
+            BotPane::ConfirmReset,
+            BotPane::MemoryEdit,
+            BotPane::Chat,
+        ] {
+            if let Some(Modal::Bot(modal)) = &mut state.modal {
+                modal.view = view;
+            }
+            render(&mut state, 80, 24);
+            render(&mut state, 120, 36);
+        }
+    }
+
+    #[test]
+    fn global_bot_directory_renders_all_bots() {
+        use crate::bot::{BotExecution, BotStateKind, BotView};
+        use crate::state::{BotDirectoryEntry, BotDirectoryModal};
+
+        let mut state = sample_state();
+        let entry = |workspace_id: &str, title: &str, host: &str, active: bool| {
+            BotDirectoryEntry {
+                host_label: host.to_owned(),
+                workspace_id: workspace_id.to_owned(),
+                workspace_title: title.to_owned(),
+                bot: BotView {
+                    workspace_id: workspace_id.to_owned(),
+                    execution: BotExecution {
+                        provider: "codex".to_owned(),
+                        model: Some("gpt-5".to_owned()),
+                        ..Default::default()
+                    },
+                    builtin_channel_id: format!("chan-{workspace_id}"),
+                    state: if active {
+                        BotStateKind::Active
+                    } else {
+                        BotStateKind::Paused {
+                            reason: "user".to_owned(),
+                        }
+                    },
+                    ..Default::default()
+                },
+            }
+        };
+        state.modal = Some(Modal::BotDirectory(Box::new(BotDirectoryModal {
+            rows: vec![
+                entry("wks_1", "ait", "Local", true),
+                entry("wks_2", "ait-docs", "Remote", false),
+            ],
+            selected: 1,
+            loading: false,
+            loaded: true,
+            ..Default::default()
+        })));
+        for (width, height) in [(120, 36), (80, 24)] {
+            let backend = TestBackend::new(width, height);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut text = String::new();
+            for y in 0..height {
+                for x in 0..width {
+                    text.push_str(buffer[(x, y)].symbol());
+                }
+                text.push('\n');
+            }
+            let flat: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+            assert!(flat.contains("Bots·全局·2个Bot"), "{text}");
+            assert!(flat.contains("ait-docs"), "{text}");
+            assert!(flat.contains("Remote"), "{text}");
+            assert!(flat.contains("已暂停"), "{text}");
+            assert!(flat.contains("codex·gpt-5"), "{text}");
+        }
     }
 }

@@ -1,3 +1,4 @@
+mod bot;
 mod client;
 mod config;
 mod online;
@@ -260,6 +261,11 @@ async fn tui_loop(
             _ = tick.tick() => {
                 state.animation_tick = state.animation_tick.wrapping_add(1);
                 state.poll_share_file();
+                for action in state.poll_bot() {
+                    if dispatch_action(action, state, client, &remotes, &mut online_account).await {
+                        state.should_quit = true;
+                    }
+                }
             }
         }
     }

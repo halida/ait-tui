@@ -3,8 +3,8 @@ use ratatui::layout::{Position, Rect};
 
 use crate::state::timeline::{Row, TimelineMode, collapsed_segment_key, project_rows};
 use crate::state::{
-    Action, AppState, Focus, InputMode, Modal, ModalFocus, ScheduleField, SchedulesView,
-    WorkspaceField,
+    Action, AppState, BotEditorField, BotPane, Focus, InputMode, Modal, ModalFocus, ScheduleField,
+    SchedulesView, WorkspaceField,
 };
 use crate::ui::composer::Composer;
 use crate::usage::UsageRange;
@@ -97,6 +97,14 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
 
     if matches!(state.modal, Some(Modal::Schedules(_))) {
         return handle_schedules_key(state, key, ctrl, alt);
+    }
+
+    if matches!(state.modal, Some(Modal::BotDirectory(_))) {
+        return handle_bot_directory_key(state, key);
+    }
+
+    if matches!(state.modal, Some(Modal::Bot(_))) {
+        return handle_bot_key(state, key, ctrl, alt);
     }
 
     if matches!(state.modal, Some(Modal::RenameAgent(_))) {
@@ -284,6 +292,293 @@ fn handle_usage_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
         _ => {}
     }
     Vec::new()
+}
+
+fn handle_bot_directory_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => {
+            state.modal = None;
+            Vec::new()
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            state.move_bot_directory_selection(1);
+            Vec::new()
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            state.move_bot_directory_selection(-1);
+            Vec::new()
+        }
+        KeyCode::PageDown => {
+            state.move_bot_directory_selection(10);
+            Vec::new()
+        }
+        KeyCode::PageUp => {
+            state.move_bot_directory_selection(-10);
+            Vec::new()
+        }
+        KeyCode::Home | KeyCode::Char('g') => {
+            state.bot_directory_home();
+            Vec::new()
+        }
+        KeyCode::End | KeyCode::Char('G') => {
+            state.bot_directory_end();
+            Vec::new()
+        }
+        KeyCode::Enter => state.open_selected_bot_directory_entry(),
+        KeyCode::Char('r') => state.refresh_bot_directory(),
+        _ => Vec::new(),
+    }
+}
+
+fn handle_bot_key(
+    state: &mut AppState,
+    key: KeyEvent,
+    ctrl: bool,
+    alt: bool,
+) -> Vec<Action> {
+    let view = match &state.modal {
+        Some(Modal::Bot(modal)) => modal.view,
+        _ => return Vec::new(),
+    };
+    let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    match view {
+        BotPane::Chat => {
+            let typing = matches!(&state.modal, Some(Modal::Bot(modal)) if modal.typing);
+            if typing {
+                match key.code {
+                    KeyCode::Esc => {
+                        if let Some(Modal::Bot(modal)) = &mut state.modal {
+                            modal.typing = false;
+                        }
+                        Vec::new()
+                    }
+                    KeyCode::Enter if ctrl => state.send_bot_message(),
+                    KeyCode::Enter if shift || alt => {
+                        if let Some(Modal::Bot(modal)) = &mut state.modal {
+                            modal.input.insert_char('\n');
+                        }
+                        Vec::new()
+                    }
+                    KeyCode::Enter => state.send_bot_message(),
+                    _ => {
+                        if let Some(Modal::Bot(modal)) = &mut state.modal {
+                            modal.input.apply_edit_key(&key);
+                        }
+                        Vec::new()
+                    }
+                }
+            } else {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') => {
+                        state.modal = None;
+                        Vec::new()
+                    }
+                    KeyCode::Char('i') | KeyCode::Char('a') => {
+                        if let Some(Modal::Bot(modal)) = &mut state.modal {
+                            modal.typing = true;
+                        }
+                        Vec::new()
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        state.bot_scroll(1);
+                        Vec::new()
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        state.bot_scroll(-1);
+                        Vec::new()
+                    }
+                    KeyCode::PageDown => {
+                        state.bot_scroll(10);
+                        Vec::new()
+                    }
+                    KeyCode::PageUp => {
+                        state.bot_scroll(-10);
+                        Vec::new()
+                    }
+                    KeyCode::Home | KeyCode::Char('g') => {
+                        state.bot_scroll_home();
+                        Vec::new()
+                    }
+                    KeyCode::End | KeyCode::Char('G') => {
+                        state.bot_scroll_end();
+                        Vec::new()
+                    }
+                    KeyCode::Char('x') => state.cancel_bot_turn(),
+                    KeyCode::Char(' ') => state.toggle_bot_pause(),
+                    KeyCode::Char('R') => {
+                        state.open_bot_confirm_reset();
+                        Vec::new()
+                    }
+                    KeyCode::Char('s') => state.open_bot_settings(),
+                    KeyCode::Char('r') => state.refresh_bot_modal(),
+                    KeyCode::Char('c') => {
+                        state.open_bot_chat();
+                        Vec::new()
+                    }
+                    _ => Vec::new(),
+                }
+            }
+        }
+        BotPane::Settings => match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                state.open_bot_chat();
+                Vec::new()
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                state.bot_scroll(1);
+                Vec::new()
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                state.bot_scroll(-1);
+                Vec::new()
+            }
+            KeyCode::PageDown => {
+                state.bot_scroll(10);
+                Vec::new()
+            }
+            KeyCode::PageUp => {
+                state.bot_scroll(-10);
+                Vec::new()
+            }
+            KeyCode::Home | KeyCode::Char('g') => {
+                state.bot_scroll_home();
+                Vec::new()
+            }
+            KeyCode::End | KeyCode::Char('G') => {
+                state.bot_scroll_end();
+                Vec::new()
+            }
+            KeyCode::Char('e') => state.open_bot_model_editor(),
+            KeyCode::Char('m') => state.open_bot_memory_edit(),
+            KeyCode::Char(' ') => state.toggle_bot_pause(),
+            KeyCode::Char('R') => {
+                state.open_bot_confirm_reset();
+                Vec::new()
+            }
+            KeyCode::Char('d') => {
+                state.open_bot_confirm_remove();
+                Vec::new()
+            }
+            KeyCode::Char('r') => state.refresh_bot_modal(),
+            KeyCode::Char('s') => state.open_bot_settings(),
+            KeyCode::Char('c') => {
+                state.open_bot_chat();
+                Vec::new()
+            }
+            _ => Vec::new(),
+        },
+        BotPane::Setup => {
+            let (pending, editor) = match &state.modal {
+                Some(Modal::Bot(modal)) => (
+                    modal.pending,
+                    modal
+                        .editor
+                        .as_ref()
+                        .map(|editor| (editor.editing, editor.field)),
+                ),
+                _ => return Vec::new(),
+            };
+            if pending {
+                return Vec::new();
+            }
+            if key.code == KeyCode::Esc {
+                if editor.is_some_and(|(editing, _)| editing) {
+                    if let Some(Modal::Bot(modal)) = &mut state.modal {
+                        modal.view = BotPane::Settings;
+                        modal.editor = None;
+                        modal.error = None;
+                    }
+                } else {
+                    state.modal = None;
+                }
+                return Vec::new();
+            }
+            if (ctrl && matches!(key.code, KeyCode::Char('s') | KeyCode::Enter))
+                || (alt && key.code == KeyCode::Enter)
+            {
+                return state.bot_editor_submit();
+            }
+            match key.code {
+                KeyCode::Tab | KeyCode::BackTab => {
+                    state.bot_editor_cycle_field();
+                    Vec::new()
+                }
+                KeyCode::Up | KeyCode::Char('k') => match editor.map(|(_, field)| field) {
+                    Some(BotEditorField::Provider) => state.bot_editor_move_provider(-1),
+                    Some(BotEditorField::Model) => {
+                        state.bot_editor_move_model(-1);
+                        Vec::new()
+                    }
+                    None => Vec::new(),
+                },
+                KeyCode::Down | KeyCode::Char('j') => match editor.map(|(_, field)| field) {
+                    Some(BotEditorField::Provider) => state.bot_editor_move_provider(1),
+                    Some(BotEditorField::Model) => {
+                        state.bot_editor_move_model(1);
+                        Vec::new()
+                    }
+                    None => Vec::new(),
+                },
+                KeyCode::Enter => match editor.map(|(_, field)| field) {
+                    Some(BotEditorField::Provider) => {
+                        if let Some(Modal::Bot(modal)) = &mut state.modal
+                            && let Some(editor) = &mut modal.editor
+                        {
+                            editor.field = BotEditorField::Model;
+                        }
+                        Vec::new()
+                    }
+                    Some(BotEditorField::Model) => state.bot_editor_submit(),
+                    None => Vec::new(),
+                },
+                _ => Vec::new(),
+            }
+        }
+        BotPane::MemoryEdit => {
+            let pending = matches!(&state.modal, Some(Modal::Bot(modal)) if modal.pending);
+            match key.code {
+                KeyCode::Esc if !pending => {
+                    if let Some(Modal::Bot(modal)) = &mut state.modal {
+                        modal.view = BotPane::Settings;
+                        modal.error = None;
+                    }
+                    Vec::new()
+                }
+                KeyCode::Char('s') if ctrl => state.save_bot_memory(),
+                KeyCode::Enter if ctrl || alt => state.save_bot_memory(),
+                KeyCode::Enter => {
+                    if let Some(Modal::Bot(modal)) = &mut state.modal {
+                        modal.memory_draft.insert_char('\n');
+                    }
+                    Vec::new()
+                }
+                _ => {
+                    if !pending
+                        && let Some(Modal::Bot(modal)) = &mut state.modal
+                    {
+                        modal.memory_draft.apply_edit_key(&key);
+                    }
+                    Vec::new()
+                }
+            }
+        }
+        BotPane::ConfirmRemove => match key.code {
+            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                state.bot_confirm_back();
+                Vec::new()
+            }
+            KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => state.confirm_bot_remove(),
+            _ => Vec::new(),
+        },
+        BotPane::ConfirmReset => match key.code {
+            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                state.bot_confirm_back();
+                Vec::new()
+            }
+            KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => state.confirm_bot_reset(),
+            _ => Vec::new(),
+        },
+    }
 }
 
 fn handle_schedules_key(
@@ -879,6 +1174,14 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
             modal.selected_idx = 0;
         }
         Some(Modal::Schedules(_)) => {}
+        Some(Modal::Bot(modal)) => match modal.view {
+            BotPane::Chat if modal.typing => insert_paste_multiline(&mut modal.input, text),
+            BotPane::MemoryEdit if !modal.pending => {
+                insert_paste_multiline(&mut modal.memory_draft, text);
+            }
+            _ => {}
+        },
+        Some(Modal::BotDirectory(_)) => {}
         // Help / Usage / ArchiveWorkspace / ShareFile have no text field.
         Some(
             Modal::Help
@@ -910,6 +1213,8 @@ fn handle_normal_key(state: &mut AppState, key: KeyEvent, _shift: bool, alt: boo
         }
         KeyCode::Char('u') => state.open_usage_modal(),
         KeyCode::Char('S') if !alt => state.open_schedules_modal(),
+        KeyCode::Char('b') => state.open_bot_modal(),
+        KeyCode::Char('B') => state.open_bot_directory(),
         KeyCode::Char('f') => state.open_share_file_modal(),
         KeyCode::Char('q') => {
             state.should_quit = true;
@@ -1220,6 +1525,14 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                 state.schedules_handle_scroll(-1);
                 return Vec::new();
             }
+            if matches!(state.modal, Some(Modal::BotDirectory(_))) {
+                state.move_bot_directory_selection(-1);
+                return Vec::new();
+            }
+            if matches!(state.modal, Some(Modal::Bot(_))) {
+                state.bot_scroll(-1);
+                return Vec::new();
+            }
             if let Some(Modal::Picker(picker)) = &mut state.modal {
                 picker.move_selection(-1);
             } else if let Some(Modal::NewAgent(modal)) = &mut state.modal {
@@ -1271,6 +1584,14 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             }
             if matches!(state.modal, Some(Modal::Schedules(_))) {
                 state.schedules_handle_scroll(1);
+                return Vec::new();
+            }
+            if matches!(state.modal, Some(Modal::BotDirectory(_))) {
+                state.move_bot_directory_selection(1);
+                return Vec::new();
+            }
+            if matches!(state.modal, Some(Modal::Bot(_))) {
+                state.bot_scroll(1);
                 return Vec::new();
             }
             if let Some(Modal::Picker(picker)) = &mut state.modal {
@@ -1342,6 +1663,23 @@ fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
         if !modal_layout.rect.contains(pos) {
             if matches!(state.modal, Some(Modal::ShareFile(_))) {
                 return state.close_share_file_modal();
+            }
+            if matches!(state.modal, Some(Modal::Bot(_))) {
+                // The Bot pane only covers the right side; clicking a sidebar
+                // workspace switches the Bot pane to that workspace.
+                if let Some((_, workspace_id)) = state
+                    .layout
+                    .sidebar_rows
+                    .iter()
+                    .find(|(y, _)| *y == pos.y)
+                    .cloned()
+                {
+                    state.modal = None;
+                    let mut actions = state.select_workspace(workspace_id);
+                    actions.extend(state.open_bot_modal());
+                    return actions;
+                }
+                return Vec::new();
             }
             state.modal = None;
             return Vec::new();
@@ -1713,5 +2051,259 @@ mod tests {
         };
         assert_eq!(modal.filter, "gpt-5");
         assert_eq!(modal.selected_idx, 0);
+    }
+
+    fn bot_input_state() -> AppState {
+        use crate::bot::{BotConversation, BotExecution, BotStateKind, BotView};
+        use crate::state::{BotModal, BotPane};
+
+        let mut state = AppState::new("ws://example.invalid".to_owned());
+        state.workspaces = vec![crate::client::protocol::Workspace {
+            id: "w1".to_owned(),
+            workspace_directory: "/tmp/bot".to_owned(),
+            ..Default::default()
+        }];
+        state.selected_workspace = Some("w1".to_owned());
+        state.server_capabilities = crate::bot::BOT_CORE_CAPABILITIES
+            .iter()
+            .map(|method| (*method).to_owned())
+            .collect();
+        state.modal = Some(Modal::Bot(Box::new(BotModal {
+            host_id: "local".to_owned(),
+            workspace_id: "w1".to_owned(),
+            workspace_title: "bot".to_owned(),
+            supported: true,
+            loaded: true,
+            view: BotPane::Chat,
+            follow: true,
+            bot: Some(BotView {
+                workspace_id: "w1".to_owned(),
+                execution: BotExecution {
+                    provider: "codex".to_owned(),
+                    model: Some("gpt-5".to_owned()),
+                    ..Default::default()
+                },
+                builtin_channel_id: "chan-1".to_owned(),
+                state: BotStateKind::Active,
+                ..Default::default()
+            }),
+            conversation: Some(BotConversation {
+                id: "conv-1".to_owned(),
+                channel_id: "chan-1".to_owned(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })));
+        state
+    }
+
+    fn bot_key(state: &mut AppState, code: KeyCode) -> Vec<Action> {
+        handle_key(state, KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn b_opens_bot_modal_and_chat_typing_sends_message() {
+        let mut state = AppState::new("ws://example.invalid".to_owned());
+        state.workspaces = vec![crate::client::protocol::Workspace {
+            id: "w1".to_owned(),
+            ..Default::default()
+        }];
+        state.selected_workspace = Some("w1".to_owned());
+        state.server_capabilities = crate::bot::BOT_CORE_CAPABILITIES
+            .iter()
+            .map(|method| (*method).to_owned())
+            .collect();
+        let actions = bot_key(&mut state, KeyCode::Char('b'));
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, params }]
+                if method == crate::bot::BOT_GET_METHOD && params["workspaceId"] == "w1"
+        ));
+        assert!(matches!(&state.modal, Some(Modal::Bot(modal)) if modal.loading));
+
+        let mut state = bot_input_state();
+        bot_key(&mut state, KeyCode::Char('i'));
+        assert!(matches!(&state.modal, Some(Modal::Bot(modal)) if modal.typing));
+        for ch in "hello".chars() {
+            bot_key(&mut state, KeyCode::Char(ch));
+        }
+        let actions = bot_key(&mut state, KeyCode::Enter);
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, .. }] if method == crate::bot::BOT_MESSAGE_SEND_METHOD
+        ));
+        // The next Enter is blocked while the send is pending.
+        let actions = bot_key(&mut state, KeyCode::Enter);
+        assert!(actions.is_empty());
+        let Some(Modal::Bot(modal)) = &state.modal else {
+            panic!("bot modal");
+        };
+        assert_eq!(modal.input.text(), "hello");
+        assert!(modal.pending);
+        assert!(modal.typing);
+        // Pasting inserts text while typing.
+        handle_paste(&mut state, " world");
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Bot(modal)) if modal.input.text() == "hello world"
+        ));
+        bot_key(&mut state, KeyCode::Esc);
+        assert!(matches!(&state.modal, Some(Modal::Bot(modal)) if !modal.typing));
+        bot_key(&mut state, KeyCode::Esc);
+        assert!(state.modal.is_none());
+    }
+
+    #[test]
+    fn bot_settings_controls_trigger_editor_confirm_and_memory_actions() {
+        let mut state = bot_input_state();
+        // Open settings and enter model editor.
+        bot_key(&mut state, KeyCode::Char('s'));
+        let actions = bot_key(&mut state, KeyCode::Char('e'));
+        assert!(actions.iter().any(|action| matches!(action, Action::FetchProviders)));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Bot(modal))
+                if modal.view == BotPane::Setup
+                    && modal.editor.as_ref().is_some_and(|e| e.editing)
+        ));
+        // Esc returns to settings without closing.
+        bot_key(&mut state, KeyCode::Esc);
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Bot(modal)) if modal.view == BotPane::Settings
+        ));
+        // Remove confirmation and cancel/confirm.
+        bot_key(&mut state, KeyCode::Char('d'));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Bot(modal)) if modal.view == BotPane::ConfirmRemove
+        ));
+        bot_key(&mut state, KeyCode::Esc);
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Bot(modal)) if modal.view == BotPane::Settings
+        ));
+        bot_key(&mut state, KeyCode::Char('d'));
+        let actions = bot_key(&mut state, KeyCode::Enter);
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, .. }] if method == crate::bot::BOT_REMOVE_METHOD
+        ));
+        // Reset confirmation.
+        state = bot_input_state();
+        bot_key(&mut state, KeyCode::Char('s'));
+        bot_key(&mut state, KeyCode::Char('R'));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Bot(modal)) if modal.view == BotPane::ConfirmReset
+        ));
+        bot_key(&mut state, KeyCode::Char('n'));
+        // Pause toggles via Space; pending blocks repeat.
+        let actions = bot_key(&mut state, KeyCode::Char(' '));
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, .. }] if method == crate::bot::BOT_PAUSE_METHOD
+        ));
+        // Memory editing with paste and save.
+        if let Some(Modal::Bot(modal)) = &mut state.modal {
+            modal.pending = false;
+            modal.memory = Some(("old".to_owned(), "rev-1".to_owned()));
+        }
+        bot_key(&mut state, KeyCode::Char('m'));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Bot(modal)) if modal.view == BotPane::MemoryEdit
+        ));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Bot(modal)) if modal.memory_draft.text() == "old"
+        ));
+        handle_paste(&mut state, "\n+new");
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, params }]
+                if method == crate::bot::BOT_MEMORY_UPDATE_METHOD
+                    && params["expected"] == "rev-1"
+                    && params["text"] == "old\n+new"
+        ));
+    }
+
+    #[test]
+    fn uppercase_b_opens_global_bot_directory_and_enter_opens_selected_bot() {
+        use crate::bot::{BotExecution, BotStateKind, BotView};
+        use crate::state::{BotDirectoryEntry, BotDirectoryModal};
+
+        let mut state = AppState::new("ws://example.invalid".to_owned());
+        state.workspaces = vec![
+            crate::client::protocol::Workspace {
+                id: "w1".to_owned(),
+                workspace_directory: "/tmp/w1".to_owned(),
+                ..Default::default()
+            },
+            crate::client::protocol::Workspace {
+                id: "w2".to_owned(),
+                workspace_directory: "/tmp/w2".to_owned(),
+                ..Default::default()
+            },
+        ];
+        state.server_capabilities = crate::bot::BOT_CORE_CAPABILITIES
+            .iter()
+            .map(|method| (*method).to_owned())
+            .collect();
+        let bot = |workspace_id: &str| BotView {
+            workspace_id: workspace_id.to_owned(),
+            execution: BotExecution {
+                provider: "codex".to_owned(),
+                model: Some("gpt-5".to_owned()),
+                ..Default::default()
+            },
+            builtin_channel_id: format!("chan-{workspace_id}"),
+            state: BotStateKind::Active,
+            ..Default::default()
+        };
+        state.modal = Some(Modal::BotDirectory(Box::new(BotDirectoryModal {
+            rows: vec![
+                BotDirectoryEntry {
+                    host_label: "Local".to_owned(),
+                    workspace_id: "w1".to_owned(),
+                    workspace_title: "workspace-1".to_owned(),
+                    bot: bot("w1"),
+                },
+                BotDirectoryEntry {
+                    host_label: "Local".to_owned(),
+                    workspace_id: "w2".to_owned(),
+                    workspace_title: "workspace-2".to_owned(),
+                    bot: bot("w2"),
+                },
+            ],
+            selected: 0,
+            loading: false,
+            loaded: true,
+            ..Default::default()
+        })));
+        bot_key(&mut state, KeyCode::Char('j'));
+        let actions = bot_key(&mut state, KeyCode::Enter);
+        assert!(matches!(&state.modal, Some(Modal::Bot(modal)) if modal.workspace_id == "w2"));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Request { method, params }
+                if method == crate::bot::BOT_GET_METHOD && params["workspaceId"] == "w2"
+        )));
+
+        // B from Normal opens the directory and requests bots for every workspace.
+        state.modal = None;
+        let actions = bot_key(&mut state, KeyCode::Char('B'));
+        assert!(matches!(&state.modal, Some(Modal::BotDirectory(_))));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Request { method, params }
+                if method == crate::bot::BOT_GET_METHOD && params["workspaceId"] == "w1"
+        )));
+        bot_key(&mut state, KeyCode::Esc);
+        assert!(state.modal.is_none());
     }
 }
