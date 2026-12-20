@@ -95,6 +95,7 @@ pub enum Action {
         agent_id: String,
         request_id: String,
         behavior: String,
+        selected_action_id: Option<String>,
         requesting_agent_id: Option<String>,
     },
     FetchTimeline {
@@ -4472,6 +4473,62 @@ impl AppState {
         actions
     }
 
+    /// Whether the current Agent Tab is waiting for the user's confirmation
+    /// (a finished turn with no pending permission review).
+    pub fn current_agent_awaiting_confirmation(&self) -> bool {
+        let Some(agent) = self.current_agent() else {
+            return false;
+        };
+        if agent.has_pending_permission() {
+            return false;
+        }
+        !matches!(
+            agent.status.as_str(),
+            "running" | "initializing" | "error" | "failed" | "closed"
+        )
+    }
+
+    /// Quick reply from the Agent Tab Normal mode: `y` sends "yes, continue"
+    /// and `d` sends "no, deny" without entering Insert mode.
+    pub fn quick_reply_current(&mut self, affirmative: bool) -> Vec<Action> {
+        let Some(agent_id) = self.selected_agent.clone() else {
+            self.status_message = "No agent selected".to_owned();
+            return Vec::new();
+        };
+        let Some(agent) = self.agent_by_id(&agent_id) else {
+            self.status_message = "No agent selected".to_owned();
+            return Vec::new();
+        };
+        if agent.has_pending_permission() {
+            return self.resolve_current_permission(affirmative);
+        }
+        if matches!(agent.status.as_str(), "running" | "initializing") {
+            self.status_message = "Agent is still running".to_owned();
+            return Vec::new();
+        }
+        if matches!(agent.status.as_str(), "error" | "failed" | "closed") {
+            self.status_message = "Agent is not waiting for confirmation".to_owned();
+            return Vec::new();
+        }
+        if self.pending_send.is_some() {
+            self.status_message = "Waiting for the previous upload to finish…".to_owned();
+            return Vec::new();
+        }
+        let text = if affirmative {
+            "yes, continue"
+        } else {
+            "no, deny"
+        };
+        self.status_message = "Sending message…".to_owned();
+        vec![Action::SendMessage {
+            agent_id,
+            text: text.to_owned(),
+            active_turn_behavior: None,
+            images: Vec::new(),
+            attachments: Vec::new(),
+        }]
+    }
+
     pub fn resolve_current_permission(&mut self, allow: bool) -> Vec<Action> {
         let Some((agent, permission)) = self.current_permission() else {
             self.status_message = "No pending permission on current agent".to_owned();
@@ -4481,6 +4538,7 @@ impl AppState {
         let request_id = permission.id.clone();
         let requesting_agent_id = permission.requesting_agent_id.clone();
         let behavior = if allow { "allow" } else { "deny" };
+        let selected_action_id = permission.preferred_action(allow).map(|action| action.id);
         self.status_message = format!(
             "{} permission {}",
             if allow { "Allowing" } else { "Denying" },
@@ -4490,6 +4548,7 @@ impl AppState {
             agent_id,
             request_id,
             behavior: behavior.to_owned(),
+            selected_action_id,
             requesting_agent_id,
         }]
     }
@@ -6658,6 +6717,101 @@ mod tests {
         );
         assert_eq!(state.total_pending_permissions(), 0);
         assert!(state.current_permission().is_none());
+    }
+
+    #[test]
+    fn resolve_permission_selects_allow_and_deny_review_actions() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [{
+                    "agent": {"id": "a1", "provider": "codex", "status": "running",
+                              "title": "plan", "pendingPermissions": []}
+                }]
+            }),
+        );
+        state.selected_agent = Some("a1".to_owned());
+        state.on_event(
+            "agent_stream",
+            &json!({
+                "agentId": "a1",
+                "event": {"type": "permission_requested", "request": {
+                    "id": "perm-plan", "provider": "codex", "name": "CodexPlanApproval",
+                    "kind": "plan",
+                    "actions": [
+                        {"id": "dismiss", "label": "Dismiss", "behavior": "deny",
+                         "variant": "danger", "intent": "dismiss"},
+                        {"id": "implement", "label": "Implement", "behavior": "allow",
+                         "variant": "primary", "intent": "implement"}
+                    ]
+                }}
+            }),
+        );
+        let allow = state.resolve_current_permission(true);
+        assert!(matches!(
+            allow.as_slice(),
+            [Action::ResolvePermission { behavior, selected_action_id, .. }]
+                if behavior == "allow" && selected_action_id.as_deref() == Some("implement")
+        ));
+        let deny = state.resolve_current_permission(false);
+        assert!(matches!(
+            deny.as_slice(),
+            [Action::ResolvePermission { behavior, selected_action_id, .. }]
+                if behavior == "deny" && selected_action_id.as_deref() == Some("dismiss")
+        ));
+    }
+
+    #[test]
+    fn quick_reply_sends_yes_continue_and_no_deny_without_touching_draft() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        let mut agent = AgentSnapshot {
+            id: "a1".to_owned(),
+            provider: "codex".to_owned(),
+            status: "idle".to_owned(),
+            ..Default::default()
+        };
+        state.agents.push(agent.clone());
+        state.selected_agent = Some("a1".to_owned());
+        state.composer.set_text("unsent draft");
+        assert!(state.current_agent_awaiting_confirmation());
+
+        let yes = state.quick_reply_current(true);
+        assert!(matches!(
+            yes.as_slice(),
+            [Action::SendMessage { agent_id, text, .. }]
+                if agent_id == "a1" && text == "yes, continue"
+        ));
+        let no = state.quick_reply_current(false);
+        assert!(matches!(
+            no.as_slice(),
+            [Action::SendMessage { agent_id, text, .. }]
+                if agent_id == "a1" && text == "no, deny"
+        ));
+        assert_eq!(state.composer.text(), "unsent draft");
+
+        // Pending permission review still takes precedence in quick_reply_current.
+        agent.pending_permissions.push(PendingPermission::from_value(&json!({
+            "id": "perm-1", "provider": "codex", "name": "bash", "kind": "tool",
+            "actions": [{"id": "allow", "label": "Allow", "behavior": "allow",
+                         "variant": "primary"}]
+        })).expect("permission"));
+        state.agents[0] = agent;
+        assert!(!state.current_agent_awaiting_confirmation());
+        let review = state.quick_reply_current(true);
+        assert!(matches!(
+            review.as_slice(),
+            [Action::ResolvePermission { request_id, behavior, .. }]
+                if request_id == "perm-1" && behavior == "allow"
+        ));
+
+        // Running agents are not waiting for confirmation.
+        state.agents[0].pending_permissions.clear();
+        state.agents[0].status = "running".to_owned();
+        assert!(!state.current_agent_awaiting_confirmation());
+        let running = state.quick_reply_current(true);
+        assert!(running.is_empty());
+        assert_eq!(state.status_message, "Agent is still running");
     }
 
     #[test]

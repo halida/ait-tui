@@ -514,6 +514,28 @@ async fn send_request_to(
     }
 }
 
+fn permission_resolve_params(
+    agent_id: &str,
+    request_id: &str,
+    behavior: &str,
+    selected_action_id: Option<&str>,
+    requesting_agent_id: Option<&str>,
+) -> serde_json::Value {
+    let mut response = serde_json::json!({ "behavior": behavior });
+    if let Some(selected) = selected_action_id {
+        response["selectedActionId"] = serde_json::Value::String(selected.to_owned());
+    }
+    let mut params = serde_json::json!({
+        "agentId": agent_id,
+        "requestId": request_id,
+        "response": response,
+    });
+    if let Some(requesting) = requesting_agent_id {
+        params["requestingAgentId"] = serde_json::Value::String(requesting.to_owned());
+    }
+    params
+}
+
 async fn dispatch_action(
     action: Action,
     state: &mut AppState,
@@ -730,17 +752,17 @@ async fn dispatch_action(
             agent_id,
             request_id,
             behavior,
+            selected_action_id,
             requesting_agent_id,
         } => {
             let host_id = state.host_for_agent(&agent_id);
-            let mut params = serde_json::json!({
-                "agentId": agent_id,
-                "requestId": request_id,
-                "response": { "behavior": behavior },
-            });
-            if let Some(requesting) = requesting_agent_id {
-                params["requestingAgentId"] = serde_json::Value::String(requesting);
-            }
+            let params = permission_resolve_params(
+                &agent_id,
+                &request_id,
+                &behavior,
+                selected_action_id.as_deref(),
+                requesting_agent_id.as_deref(),
+            );
             send_request_to(
                 state,
                 client,
@@ -897,5 +919,23 @@ mod tests {
             mouse(MouseEventKind::Down(MouseButton::Left), 2, 2),
         );
         assert!(redraw);
+    }
+
+    #[test]
+    fn permission_resolve_params_include_selected_action_when_present() {
+        let with_action = permission_resolve_params(
+            "a1",
+            "perm-1",
+            "allow",
+            Some("implement"),
+            Some("child-1"),
+        );
+        assert_eq!(with_action["response"]["behavior"], "allow");
+        assert_eq!(with_action["response"]["selectedActionId"], "implement");
+        assert_eq!(with_action["requestingAgentId"], "child-1");
+
+        let fallback = permission_resolve_params("a1", "perm-2", "deny", None, None);
+        assert_eq!(fallback["response"], serde_json::json!({"behavior": "deny"}));
+        assert!(fallback.get("requestingAgentId").is_none());
     }
 }

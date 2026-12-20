@@ -91,6 +91,8 @@
 | 2026-12-20 | 布局/交互 | 将 Workspace Bot 页面从覆盖右侧的 `Modal::Bot` 改为与 `ait` 一致的 Workspace Tab 展示，快捷键 `b` 仍用于打开并跳转到当前 workspace 的 Bot Tab | 已实现，工作区未提交；`AppState` 新增按 workspace 存储的 `bot_tabs: HashMap<String, BotModal>` 与 `active_bot_workspace: Option<String>`，移除 `Modal::Bot`，每个 workspace 独立单例 Bot Tab（保留聊天/滚动/草稿，切换与 RPC 响应按 workspace/host/conversation 路由）；`b` 打开/跳转，`h/l`、`1-9`、点击 Tab 与 Bot Tab 循环切换，`Ctrl+W`/点击 `×`/中键仅关闭 Bot Tab 视图不发 `bot.remove`；右侧始终保留 Tab 栏并在下方渲染 Bot 或 Timeline；Chat 且未输入时 Bot 专属键与全局/Tab 键并存，输入与子视图按键由 Bot 独占；更新帮助、`doc/keybindings.md` 与测试 |
 | 2026-12-20 | 缺陷 | 「我在 ait 页面上可以看到某条 assistant 消息，但是在 ait-tui 上面却没有看到这个消息，请修复。」 | 已实现，工作区未提交；根因：`Timeline::insert_entry` 与 `append_live` 仅按 `seq_start..=seq_end` 区间包含做去重，后台/长生命周期 `tool_call`（如 `377..=384`）会把中间的 `assistant_message`（`378..=383`）或并行 `tool_call` 误判为重复条目静默丢弃；新增 `covers_entry` 校验同类型与 `callId`/`messageId`/`turn_id` 后才判定覆盖，并补充单测 |
 
+| 2026-12-20 | 交互 | 审核（review）快捷键已有 y/d 保持不动；Agent Tab 中每次 agent 返回内容、等待用户确认是否继续时，目前需按 `i` 进入输入再确认，增加 `y` / `d` 直接快速回复：`y` = 同意/继续（yes, continue），`d` = 拒绝/不继续（no, deny）；避免与文本输入冲突 | 已实现，工作区未提交（分支 `feat/agent-tab-yd-shortcuts`，worktree `.worktree/agent-tab-yd-shortcuts`）；Normal Agent Tab 无待审批且当前 Agent 处于等待确认（非 running/initializing/error/failed/closed）时，`y`/`d` 直接发送 `yes, continue` / `no, deny` 消息且不改动草稿；有待审批权限时仍走原 review 解析（含 `actions` 主动作 `selectedActionId`）；Insert/Modal/Bot Tab 不触发；Composer 标题/状态栏提示、帮助面板、`doc/keybindings.md`、README 与单元测试同步更新 |
+
 ## 维护约定
 
 - 新增或变更需求时，先在表末追加一行（或更新原行状态），保留用户原话/核心意图与对应提交/文件。

@@ -1056,7 +1056,7 @@ fn help_left_rows() -> Vec<HelpRow> {
         HelpRow::Entry("点击菜单", "计划 / Bot"),
         HelpRow::Entry("s / Ctrl+B", "切换分组 / 显隐侧栏"),
         HelpRow::Section("权限审批条（Timeline 下方）"),
-        HelpRow::Entry("y / d / p", "允许/拒绝/下一个审批"),
+        HelpRow::Entry("y / d / p", "同意继续/拒绝/下一个审批"),
     ]
 }
 
@@ -1070,7 +1070,7 @@ fn help_right_rows() -> Vec<HelpRow> {
         HelpRow::Entry("Enter / Space", "展开/收起工具或过程段"),
         HelpRow::Entry("v / r / x", "全部·对话 / 刷新 / 取消"),
         HelpRow::Section("底部 Composer（输入区）"),
-        HelpRow::Entry("i / a", "进入输入"),
+        HelpRow::Entry("i/a · y/d", "输入 / 同意继续·拒绝"),
         HelpRow::Entry("m / t / M / c", "模型/思考/模式/子代理"),
         HelpRow::Entry("Enter / Shift+Enter", "发送 / 换行"),
         HelpRow::Entry("Ctrl+Enter", "暂存消息到下一轮"),

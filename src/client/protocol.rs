@@ -326,6 +326,32 @@ impl WorkspaceListResult {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PermissionAction {
+    pub id: String,
+    pub label: String,
+    pub behavior: String,
+    pub variant: Option<String>,
+    pub intent: Option<String>,
+}
+
+impl PermissionAction {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let id = val_str(value, "id").filter(|id| !id.trim().is_empty())?;
+        let behavior = val_str(value, "behavior")?;
+        if !matches!(behavior.as_str(), "allow" | "deny") {
+            return None;
+        }
+        Some(Self {
+            id,
+            label: val_str(value, "label").unwrap_or_default(),
+            behavior,
+            variant: val_str(value, "variant"),
+            intent: val_str(value, "intent"),
+        })
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PendingPermission {
     pub id: String,
@@ -392,6 +418,59 @@ impl PendingPermission {
 
     pub fn action_agent_id<'a>(&'a self, fallback: &'a str) -> &'a str {
         self.owner_agent_id.as_deref().unwrap_or(fallback)
+    }
+
+    pub fn actions(&self) -> Vec<PermissionAction> {
+        self.raw
+            .get("actions")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(PermissionAction::from_value)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Pick the action for a yes/continue (`allow = true`) or no/deny
+    /// (`allow = false`) decision. The review UI offers provider-specific
+    /// actions (for example a plan's primary `Implement` versus `Dismiss`);
+    /// keyboard shortcuts should resolve to the same action a click would.
+    pub fn preferred_action(&self, allow: bool) -> Option<PermissionAction> {
+        let behavior = if allow { "allow" } else { "deny" };
+        let mut best: Option<(i32, PermissionAction)> = None;
+        for action in self.actions() {
+            if action.behavior != behavior {
+                continue;
+            }
+            let score = if allow {
+                let mut score = 0;
+                if action.variant.as_deref() == Some("primary") {
+                    score += 8;
+                }
+                if matches!(
+                    action.intent.as_deref(),
+                    Some("implement" | "implement_resume")
+                ) {
+                    score += 4;
+                }
+                score
+            } else {
+                let mut score = 0;
+                if action.intent.as_deref() == Some("dismiss") {
+                    score += 8;
+                }
+                if action.variant.as_deref() == Some("danger") {
+                    score += 4;
+                }
+                score
+            };
+            if best.as_ref().is_none_or(|(best_score, _)| score > *best_score) {
+                best = Some((score, action));
+            }
+        }
+        best.map(|(_, action)| action)
     }
 }
 
@@ -1102,5 +1181,58 @@ mod tests {
         }));
         assert_eq!(models.models[0].id, "gpt-5");
         assert_eq!(models.models[0].display(), "GPT-5 (gpt-5)");
+    }
+
+    #[test]
+    fn pending_permission_prefers_review_actions_for_yes_and_no() {
+        let permission = PendingPermission::from_value(&json!({
+            "id": "perm-1",
+            "provider": "codex",
+            "name": "CodexPlanApproval",
+            "kind": "plan",
+            "actions": [
+                {"id": "dismiss", "label": "Dismiss", "behavior": "deny",
+                 "variant": "danger", "intent": "dismiss"},
+                {"id": "implement", "label": "Implement", "behavior": "allow",
+                 "variant": "primary", "intent": "implement"}
+            ]
+        }))
+        .expect("permission");
+        assert_eq!(
+            permission.preferred_action(true).map(|a| a.id),
+            Some("implement".to_owned())
+        );
+        assert_eq!(
+            permission.preferred_action(false).map(|a| a.id),
+            Some("dismiss".to_owned())
+        );
+
+        // Providers without actions fall back to plain behavior; malformed
+        // actions are ignored and never selected.
+        let plain = PendingPermission::from_value(&json!({
+            "id": "perm-2", "provider": "codex", "name": "bash", "kind": "tool"
+        }))
+        .expect("permission");
+        assert!(plain.preferred_action(true).is_none());
+        assert!(plain.preferred_action(false).is_none());
+
+        let misc = PendingPermission::from_value(&json!({
+            "id": "perm-3",
+            "provider": "claude",
+            "name": "bash",
+            "kind": "tool",
+            "actions": [
+                {"id": "always", "label": "Always allow", "behavior": "allow"},
+                {"id": "allow", "label": "Allow once", "behavior": "allow",
+                 "variant": "primary"},
+                {"id": "bogus", "label": "Bogus", "behavior": "maybe"}
+            ]
+        }))
+        .expect("permission");
+        assert_eq!(
+            misc.preferred_action(true).map(|a| a.id),
+            Some("allow".to_owned())
+        );
+        assert!(misc.preferred_action(false).is_none());
     }
 }

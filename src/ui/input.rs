@@ -1359,8 +1359,20 @@ fn handle_normal_key(state: &mut AppState, key: KeyEvent, _shift: bool, alt: boo
         KeyCode::Char('N') => state.open_new_workspace_modal(),
         KeyCode::Char('A') if !alt => state.open_archive_workspace_modal(),
         KeyCode::Char('x') => state.cancel_current(),
-        KeyCode::Char('y') => state.resolve_current_permission(true),
-        KeyCode::Char('d') => state.resolve_current_permission(false),
+        KeyCode::Char('y') => {
+            if state.current_permission().is_some() {
+                state.resolve_current_permission(true)
+            } else {
+                state.quick_reply_current(true)
+            }
+        }
+        KeyCode::Char('d') => {
+            if state.current_permission().is_some() {
+                state.resolve_current_permission(false)
+            } else {
+                state.quick_reply_current(false)
+            }
+        }
         KeyCode::Char('p') => state.select_next_pending(),
         KeyCode::Char('r') => state.refresh_actions(),
         KeyCode::Char('v') => {
@@ -2157,8 +2169,8 @@ mod tests {
         assert_eq!(modal.models.first().map(|m| m.id.as_str()), Some("claude-x"));
     }
 
-    fn input_handle_key(state: &mut AppState, code: KeyCode) {
-        handle_key(state, KeyEvent::new(code, KeyModifiers::NONE));
+    fn input_handle_key(state: &mut AppState, code: KeyCode) -> Vec<Action> {
+        handle_key(state, KeyEvent::new(code, KeyModifiers::NONE))
     }
 
     #[test]
@@ -2639,5 +2651,168 @@ mod tests {
         assert_eq!(state.selected_workspace.as_deref(), Some("w1"));
         assert!(!state.is_bot_tab_active());
         assert!(state.has_bot_tab("w1"));
+    }
+
+    fn state_with_pending_permission() -> AppState {
+        let mut state = AppState::new("ws://example.invalid".to_owned());
+        state.workspaces = vec![crate::client::protocol::Workspace {
+            id: "w1".to_owned(),
+            workspace_directory: "/tmp/w1".to_owned(),
+            ..Default::default()
+        }];
+        state.selected_workspace = Some("w1".to_owned());
+        let mut agent = input_agent("a1", "w1");
+        agent.pending_permissions = vec![crate::client::protocol::PendingPermission::from_value(
+            &serde_json::json!({
+                "id": "perm-1", "provider": "codex", "name": "bash", "kind": "tool",
+                "actions": [
+                    {"id": "deny", "label": "Deny", "behavior": "deny",
+                     "variant": "danger", "intent": "dismiss"},
+                    {"id": "allow", "label": "Allow once", "behavior": "allow",
+                     "variant": "primary"}
+                ]
+            }),
+        )
+        .expect("permission")];
+        state.agents = vec![agent];
+        state.selected_agent = Some("a1".to_owned());
+        state.focus = Focus::Timeline;
+        state
+    }
+
+    #[test]
+    fn agent_tab_y_and_d_resolve_pending_permission_in_normal_mode() {
+        let mut state = state_with_pending_permission();
+        let actions = input_handle_key(&mut state, KeyCode::Char('y'));
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::ResolvePermission { behavior, selected_action_id, .. }]
+                if behavior == "allow" && selected_action_id.as_deref() == Some("allow")
+        ));
+        let actions = input_handle_key(&mut state, KeyCode::Char('d'));
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::ResolvePermission { behavior, selected_action_id, .. }]
+                if behavior == "deny" && selected_action_id.as_deref() == Some("deny")
+        ));
+
+        // Same shortcuts work with focus on the sidebar.
+        state.focus = Focus::Sidebar;
+        let actions = input_handle_key(&mut state, KeyCode::Char('y'));
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::ResolvePermission { behavior, .. }] if behavior == "allow"
+        ));
+    }
+
+    #[test]
+    fn agent_tab_y_and_d_do_not_conflict_with_text_input() {
+        let mut state = state_with_pending_permission();
+        state.mode = InputMode::Insert;
+        let actions = input_handle_key(&mut state, KeyCode::Char('y'));
+        assert!(actions.is_empty());
+        let actions = input_handle_key(&mut state, KeyCode::Char('d'));
+        assert!(actions.is_empty());
+        assert_eq!(state.composer.text(), "yd");
+        assert_eq!(state.total_pending_permissions(), 1);
+
+        // Modal input keeps its own handling; y/d do not resolve behind it.
+        state.mode = InputMode::Normal;
+        state.modal = Some(Modal::RenameAgent(RenameAgentModal::default()));
+        let actions = input_handle_key(&mut state, KeyCode::Char('y'));
+        assert!(actions.is_empty());
+        state.modal = None;
+
+        // y/d do not resolve an Agent Tab permission while the Bot Tab is active.
+        state = state_with_pending_permission();
+        state.server_capabilities = crate::bot::BOT_CORE_CAPABILITIES
+            .iter()
+            .map(|method| (*method).to_owned())
+            .collect();
+        let _ = bot_key(&mut state, KeyCode::Char('b'));
+        assert!(state.is_bot_tab_active());
+        let actions = bot_key(&mut state, KeyCode::Char('y'));
+        assert!(actions.is_empty());
+        let actions = bot_key(&mut state, KeyCode::Char('d'));
+        assert!(actions.is_empty());
+        assert_eq!(state.total_pending_permissions(), 1);
+    }
+
+    fn state_awaiting_confirmation() -> AppState {
+        let mut state = state_with_pending_permission();
+        state.agents[0].pending_permissions.clear();
+        state.agents[0].requires_attention = false;
+        state.agents[0].attention_reason = None;
+        state.agents[0].status = "idle".to_owned();
+        state
+    }
+
+    #[test]
+    fn agent_tab_y_and_d_quick_reply_when_waiting_for_confirmation() {
+        let mut state = state_awaiting_confirmation();
+        state.composer.set_text("draft keeps");
+        assert!(state.current_agent_awaiting_confirmation());
+
+        let actions = input_handle_key(&mut state, KeyCode::Char('y'));
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::SendMessage { agent_id, text, active_turn_behavior, images, attachments }]
+                if agent_id == "a1"
+                    && text == "yes, continue"
+                    && active_turn_behavior.is_none()
+                    && images.is_empty()
+                    && attachments.is_empty()
+        ));
+        assert_eq!(state.composer.text(), "draft keeps");
+        assert_eq!(state.status_message, "Sending message…");
+
+        let actions = input_handle_key(&mut state, KeyCode::Char('d'));
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::SendMessage { agent_id, text, .. }]
+                if agent_id == "a1" && text == "no, deny"
+        ));
+        assert_eq!(state.composer.text(), "draft keeps");
+
+        // Works with sidebar focus too; running agents do not accept quick replies.
+        state.focus = Focus::Sidebar;
+        let actions = input_handle_key(&mut state, KeyCode::Char('y'));
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::SendMessage { text, .. }] if text == "yes, continue"
+        ));
+        state.agents[0].status = "running".to_owned();
+        assert!(!state.current_agent_awaiting_confirmation());
+        let actions = input_handle_key(&mut state, KeyCode::Char('y'));
+        assert!(actions.is_empty());
+        assert_eq!(state.status_message, "Agent is still running");
+    }
+
+    #[test]
+    fn agent_tab_quick_reply_does_not_conflict_with_text_input_or_modals() {
+        let mut state = state_awaiting_confirmation();
+        state.mode = InputMode::Insert;
+        let actions = input_handle_key(&mut state, KeyCode::Char('y'));
+        assert!(actions.is_empty());
+        let actions = input_handle_key(&mut state, KeyCode::Char('d'));
+        assert!(actions.is_empty());
+        assert_eq!(state.composer.text(), "yd");
+
+        state.mode = InputMode::Normal;
+        state.modal = Some(Modal::RenameAgent(RenameAgentModal::default()));
+        let actions = input_handle_key(&mut state, KeyCode::Char('y'));
+        assert!(actions.is_empty());
+        state.modal = None;
+
+        state.server_capabilities = crate::bot::BOT_CORE_CAPABILITIES
+            .iter()
+            .map(|method| (*method).to_owned())
+            .collect();
+        let _ = bot_key(&mut state, KeyCode::Char('b'));
+        assert!(state.is_bot_tab_active());
+        let actions = bot_key(&mut state, KeyCode::Char('y'));
+        assert!(actions.is_empty());
+        let actions = bot_key(&mut state, KeyCode::Char('d'));
+        assert!(actions.is_empty());
     }
 }

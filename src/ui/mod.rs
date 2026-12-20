@@ -101,6 +101,9 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
                 "Composer · Insert (Enter 发送 · Ctrl+Enter 暂存 · Shift+Enter 换行 · Esc 返回)"
                     .to_owned()
             }
+            InputMode::Normal if state.current_agent_awaiting_confirmation() => {
+                "Composer · Normal (按 i/a 或点击输入 · y 同意/继续 · d 拒绝)".to_owned()
+            }
             InputMode::Normal => "Composer · Normal (按 i/a 或点击输入)".to_owned(),
         };
         let composer_title = if state.draft_attachments.is_empty() {
@@ -935,6 +938,9 @@ fn render_status(frame: &mut Frame, area: Rect, state: &AppState) {
         }
         InputMode::Normal if running => {
             " [i]输入 [j/k]工作区 [H/L]切Tab [s]分组 [n]新建 [x/Ctrl+C]停止 [b]侧栏 [r]刷新 [?]帮助 [q]退出 "
+        }
+        InputMode::Normal if state.current_agent_awaiting_confirmation() => {
+            " [y]同意/继续 [d]拒绝 [i]输入 [j/k]工作区 [H/L]切Tab [s]分组 [n]新建 [x]取消/停止 [b]侧栏 [r]刷新 [?]帮助 [q]退出 "
         }
         InputMode::Normal => {
             " [i]输入 [j/k]工作区 [H/L]切Tab [s]分组 [n]新建 [x]取消/停止 [b]侧栏 [r]刷新 [?]帮助 [q]退出 "

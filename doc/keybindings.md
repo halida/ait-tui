@@ -77,7 +77,7 @@
 | `B` | 打开全局 Bot 列表（跨本机与在线主机列出所有 Workspace Bot）；`Enter` 切到对应 Workspace 并打开其 Bot Tab |
 | `A` | 打开归档当前 Workspace 的确认弹窗（需已选中真实 Workspace） |
 | `x` | 取消当前运行中的 Agent |
-| `y` / `d` | 允许 / 拒绝当前待审批权限 |
+| `y` / `d` | 有待审批权限时：同意/继续（允许）/ 拒绝当前审批（按权限 `actions` 选动作，回退仅 `behavior`）；否则 Agent 等待用户确认（非 running/initializing/error/failed/closed）时：直接快速回复 `yes, continue` / `no, deny`，无需按 `i` 进入输入且不改动草稿；Insert、Modal、Bot Tab 不触发 |
 | `p` | 跳到下一个有待审批的 Agent |
 | `r` | 刷新列表与当前 Timeline |
 | `v` | 切换 Timeline 视图：`全部`（默认）/ `对话`（只显示对话与关键事件，过程条目折叠为一行占位）；当前模式显示在 Timeline 标题 |
