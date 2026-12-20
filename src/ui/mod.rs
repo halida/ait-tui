@@ -10,7 +10,7 @@ pub mod timeline;
 pub mod usage;
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
@@ -267,6 +267,7 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
     push(ClickKind::SidebarBot, layout.sidebar_bot);
     push(ClickKind::HeaderStatus, layout.header_status);
     push(ClickKind::OnlineHeader, layout.online_header);
+    push(ClickKind::StatusUsageBadge, layout.status_usage_badge);
     if state.total_pending_permissions() > 0 {
         push(ClickKind::PendingBadge, layout.pending_badge);
     }
@@ -860,7 +861,7 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
     }
 }
 
-fn render_status(frame: &mut Frame, area: Rect, state: &AppState) {
+fn render_status(frame: &mut Frame, area: Rect, state: &mut AppState) {
     let running = state.current_agent_running();
     let hints = match state.mode {
         InputMode::Insert if running => {
@@ -884,6 +885,34 @@ fn render_status(frame: &mut Frame, area: Rect, state: &AppState) {
         InputMode::Insert => "INSERT",
     };
     let width = area.width as usize;
+    // Keep the bottom hint row intact on narrow terminals or with many pins:
+    // hide the badge below 72 columns, drop window labels below 90 columns,
+    // and fall back to hiding/compact if the reserved hints would not fit.
+    const MIN_STATUS_HINTS_WIDTH: usize = 36;
+    let fits = |badge_width: usize| {
+        badge_width > 0 && badge_width + 1 + MIN_STATUS_HINTS_WIDTH <= width
+    };
+    let compact_badge = || {
+        usage::status_badge_spans(state, false).filter(|(_, badge_width)| fits(*badge_width))
+    };
+    let badge = if width >= 90 {
+        let full = usage::status_badge_spans(state, true);
+        if full
+            .as_ref()
+            .is_some_and(|(_, badge_width)| fits(*badge_width))
+        {
+            full
+        } else {
+            compact_badge()
+        }
+    } else if width >= 72 {
+        compact_badge()
+    } else {
+        None
+    };
+    let badge_width = badge.as_ref().map(|(_, badge_width)| *badge_width).unwrap_or(0);
+    let gap = usize::from(badge_width > 0 && width > badge_width);
+    let hints_width = width.saturating_sub(badge_width + gap);
     let text = if width > 70 {
         hints.to_owned()
     } else {
@@ -891,11 +920,34 @@ fn render_status(frame: &mut Frame, area: Rect, state: &AppState) {
     };
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            fit_text(&text, width),
+            fit_text(&text, hints_width),
             Style::default().fg(Color::Gray),
         ))),
-        area,
+        Rect::new(
+            area.x,
+            area.y,
+            hints_width as u16,
+            area.height.min(1),
+        ),
     );
+    if let Some((spans, badge_width)) = badge {
+        let badge_area = Rect::new(
+            area.x
+                .saturating_add(area.width.saturating_sub(badge_width as u16)),
+            area.y,
+            badge_width as u16,
+            1,
+        );
+        let mut line = Line::from(spans);
+        if state.is_hovered(&ClickKind::StatusUsageBadge) {
+            apply_line_hover_bg(&mut line, badge_width, true);
+        }
+        frame.render_widget(
+            Paragraph::new(line).alignment(Alignment::Right),
+            badge_area,
+        );
+        state.layout.status_usage_badge = Some(badge_area);
+    }
 }
 
 trait FocusLabel {
@@ -2160,31 +2212,31 @@ mod tests {
         );
         assert_eq!(actions.len(), 2);
         assert!(matches!(state.modal, Some(Modal::Usage(_))));
+        state.usage.list = Some(UsageListResult::from_value(&json!({
+            "fetchedAt": "2026-12-19T11:34:42Z",
+            "providers": [{
+                "providerId": "antigravity",
+                "displayName": "Antigravity",
+                "status": "available",
+                "planLabel": "Pro",
+                "accountLabel": "me@example.test",
+                "sourceLabel": "Antigravity CLI /usage",
+                "windows": [{
+                    "id": "gemini-5h", "label": "Gemini Models · 5 hours",
+                    "shortLabel": "5h", "usedPct": 27.7, "remainingPct": 72.3,
+                    "resetsAt": "2099-12-19T12:06:36Z", "tone": "ok"
+                }],
+                "balances": [{
+                    "id": "credits", "label": "Credits", "remaining": 400, "unit": "credits"
+                }],
+                "details": [{
+                    "id": "api", "label": "API", "value": "Balance available"
+                }]
+            }]
+        })));
         state.modal = Some(Modal::Usage(UsageModal {
             supports_list: true,
             supports_ledger: true,
-            list: Some(UsageListResult::from_value(&json!({
-                "fetchedAt": "2026-12-19T11:34:42Z",
-                "providers": [{
-                    "providerId": "antigravity",
-                    "displayName": "Antigravity",
-                    "status": "available",
-                    "planLabel": "Pro",
-                    "accountLabel": "me@example.test",
-                    "sourceLabel": "Antigravity CLI /usage",
-                    "windows": [{
-                        "id": "gemini-5h", "label": "Gemini Models · 5 hours",
-                        "shortLabel": "5h", "usedPct": 27.7, "remainingPct": 72.3,
-                        "resetsAt": "2099-12-19T12:06:36Z", "tone": "ok"
-                    }],
-                    "balances": [{
-                        "id": "credits", "label": "Credits", "remaining": 400, "unit": "credits"
-                    }],
-                    "details": [{
-                        "id": "api", "label": "API", "value": "Balance available"
-                    }]
-                }]
-            }))),
             ledger: Some(UsageLedgerSummary::from_value(
                 &json!({
                     "rows": [{
@@ -2261,7 +2313,7 @@ mod tests {
                         == UsageRange::Hours24.duration_ms()
         ));
 
-        // Scroll keys move the modal scroll offset; `j` increases it.
+        // PgDn scrolls the content; j/k now move the usage-window selection.
         let before = match &state.modal {
             Some(Modal::Usage(modal)) => modal.scroll,
             _ => 0,
@@ -2269,7 +2321,7 @@ mod tests {
         input::handle_key(
             &mut state,
             crossterm::event::KeyEvent::new(
-                crossterm::event::KeyCode::Char('j'),
+                crossterm::event::KeyCode::PageDown,
                 crossterm::event::KeyModifiers::NONE,
             ),
         );
@@ -2277,7 +2329,7 @@ mod tests {
             Some(Modal::Usage(modal)) => modal.scroll,
             _ => 0,
         };
-        assert!(after >= before);
+        assert!(after > before);
 
         // Narrow terminal also renders without panic; Esc closes.
         let _ = frame_text(&mut state, 80, 24);
@@ -2319,6 +2371,237 @@ mod tests {
         state.selected_agent = Some("agent-2".to_owned());
         state.animation_tick = 0;
         assert!(!frame_text(&mut state).contains("正在工作"));
+    }
+
+    #[test]
+    fn status_bar_usage_badge_renders_compactly_and_degrades_by_width() {
+        fn footer(state: &mut AppState, width: u16) -> String {
+            let backend = TestBackend::new(width, 24);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, state)).unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..width)
+                .map(|x| buffer[(x, 23)].symbol())
+                .collect::<String>()
+        }
+        fn state_with_usage() -> AppState {
+            let mut state = sample_state();
+            state.server_capabilities = vec!["provider.usage.list.request".to_owned()];
+            state.usage.list = Some(crate::usage::UsageListResult::from_value(&json!({
+                "fetchedAt": "2026-12-19T11:34:42Z",
+                "providers": [{
+                    "providerId": "codex", "displayName": "Codex", "status": "available",
+                    "windows": [
+                        {"id": "5h", "label": "5-hour", "shortLabel": "5h", "usedPct": 27.7},
+                        {"id": "wk", "label": "Weekly", "shortLabel": "wk", "usedPct": 80.0}
+                    ]
+                }]
+            })));
+            state
+        }
+
+        let squash = |text: &str| -> String {
+            text.chars().filter(|ch| !ch.is_whitespace()).collect()
+        };
+
+        // Wide: account tag + one-cell braille percentage + period, right-aligned.
+        let mut state = state_with_usage();
+        let wide = footer(&mut state, 120);
+        let wide_flat = squash(&wide);
+        assert!(wide_flat.contains("[i]输入"), "hints missing: {wide}");
+        assert!(wide_flat.contains("[q]退出"), "hints truncated by badge: {wide}");
+        assert!(wide.trim_end().ends_with("CO ⠃ 5h"), "badge: {wide:?}");
+        assert!(!wide.contains('%'), "percent text should be one glyph: {wide:?}");
+
+        // Medium: drops the period to save space.
+        let compact = footer(&mut state, 80);
+        assert!(squash(&compact).contains("[i]输入"), "hints missing: {compact}");
+        assert!(compact.trim_end().ends_with("CO ⠃"), "badge: {compact:?}");
+        assert!(!compact.contains("⠃ 5h"));
+
+        // Remaining preference mirrors ait's `t` toggle.
+        state.usage.display_as = crate::usage::UsageDisplayAs::Remaining;
+        let remaining = footer(&mut state, 120);
+        assert!(remaining.trim_end().ends_with("CO ⠿ 5h"), "badge: {remaining:?}");
+        state.usage.display_as = crate::usage::UsageDisplayAs::Used;
+
+        // Different accounts keep distinct short abbreviations.
+        let mut multi_account = state_with_usage();
+        multi_account.usage.list = Some(crate::usage::UsageListResult::from_value(&json!({
+            "fetchedAt": "2026-12-19T11:34:42Z",
+            "providers": [{
+                "providerId": "codex", "displayName": "Codex", "status": "available",
+                "windows": [{"id": "5h", "label": "5h", "shortLabel": "5h", "usedPct": 27.7}]
+            }, {
+                "providerId": "deepseek-harness", "displayName": "DeepSeek Harness",
+                "status": "available",
+                "windows": [{"id": "5h", "label": "5h", "shortLabel": "5h", "usedPct": 43.0}]
+            }]
+        })));
+        let accounts = footer(&mut multi_account, 120);
+        assert!(
+            accounts.trim_end().ends_with("CO ⠃ 5h  DH ⠇ 5h"),
+            "multi-account badge: {accounts:?}"
+        );
+
+        // Narrow terminal hides the badge so the hint row is not covered.
+        let narrow = footer(&mut state, 60);
+        assert!(squash(&narrow).contains("[i]输入"), "hints missing: {narrow}");
+        assert!(!narrow.contains('⠃') && !narrow.contains("CO "), "badge visible: {narrow:?}");
+
+        // No data, unsupported capability, error-only report, or disconnected: hidden.
+        let mut empty = sample_state();
+        empty.server_capabilities = vec!["provider.usage.list.request".to_owned()];
+        let row = footer(&mut empty, 120);
+        assert!(!row.contains('⠃') && !row.contains("CO "), "badge visible: {row:?}");
+
+        let mut unsupported = state_with_usage();
+        unsupported.server_capabilities.clear();
+        let row = footer(&mut unsupported, 120);
+        assert!(!row.contains('⠃') && !row.contains("CO "), "badge visible: {row:?}");
+
+        let mut errored = state_with_usage();
+        errored.usage.list = Some(crate::usage::UsageListResult::from_value(&json!({
+            "providers": [{
+                "providerId": "codex", "displayName": "Codex", "status": "error",
+                "error": "offline",
+                "lastSuccessful": {
+                    "fetchedAt": "2026-12-19T10:00:00Z",
+                    "report": {
+                        "status": "available",
+                        "windows": [{"id": "5h", "label": "5h", "shortLabel": "5h", "usedPct": 27.7}]
+                    }
+                }
+            }]
+        })));
+        let row = footer(&mut errored, 120);
+        assert!(!row.contains('⠃') && !row.contains("CO "), "retained error badge shown: {row:?}");
+
+        let mut disconnected = state_with_usage();
+        disconnected.connection = ConnectionStatus::Disconnected {
+            reason: "gone".to_owned(),
+        };
+        let row = footer(&mut disconnected, 120);
+        assert!(!row.contains('⠃') && !row.contains("CO "), "disconnected badge shown: {row:?}");
+    }
+
+    #[test]
+    fn clicking_status_usage_badge_opens_usage_modal() {
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        let mut state = sample_state();
+        state.server_capabilities = vec!["provider.usage.list.request".to_owned()];
+        state.usage.list = Some(crate::usage::UsageListResult::from_value(&json!({
+            "fetchedAt": "2026-12-19T11:34:42Z",
+            "providers": [{
+                "providerId": "codex", "displayName": "Codex", "status": "available",
+                "windows": [{"id": "5h", "label": "5h", "shortLabel": "5h", "usedPct": 27.7}]
+            }]
+        })));
+        render(&mut state, 120, 36);
+        let rect = state
+            .layout
+            .status_usage_badge
+            .expect("clickable usage badge rect");
+        assert_eq!(rect.y, 35);
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x + 1,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        let actions = input::handle_mouse(&mut state, click);
+        assert!(matches!(state.modal, Some(Modal::Usage(_))));
+        assert!(!actions.is_empty(), "opening usage should kick off requests");
+    }
+
+    #[test]
+    fn usage_modal_pin_selection_space_toggles_markers_and_badge() {
+        fn render_buffers(
+            state: &mut AppState,
+        ) -> (String, String, ratatui::buffer::Buffer) {
+            let backend = TestBackend::new(120, 36);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, state)).unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            let modal_text: String = (1..35)
+                .flat_map(|y| (1..119).map(move |x| (x, y)))
+                .map(|(x, y)| buffer[(x, y)].symbol())
+                .collect();
+            let footer: String = (0..120).map(|x| buffer[(x, 35)].symbol()).collect();
+            (modal_text, footer, buffer)
+        }
+
+        let mut state = sample_state();
+        state.server_capabilities = vec![
+            "provider.usage.list.request".to_owned(),
+            "provider.usage.ledger.request".to_owned(),
+        ];
+        state.usage.list = Some(crate::usage::UsageListResult::from_value(&json!({
+            "fetchedAt": "2026-12-19T11:34:42Z",
+            "providers": [{
+                "providerId": "codex", "displayName": "Codex", "status": "available",
+                "windows": [
+                    {"id": "5h", "label": "5-hour", "shortLabel": "5h", "usedPct": 27.7},
+                    {"id": "weekly", "label": "Weekly", "shortLabel": "wk",
+                     "usedPct": 43.0, "summary": true}
+                ]
+            }]
+        })));
+        input::handle_key(
+            &mut state,
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('u'),
+                crossterm::event::KeyModifiers::NONE,
+            ),
+        );
+        let key = |code| {
+            crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE)
+        };
+
+        // Default pin follows summary=true (weekly), first window is selected.
+        let (text, footer, buffer) = render_buffers(&mut state);
+        assert_eq!(text.matches('★').count(), 1, "pin marker: {text}");
+        assert_eq!(text.matches('❯').count(), 1, "selection marker: {text}");
+        let cursor_cell = buffer
+            .content()
+            .iter()
+            .find(|cell| cell.symbol() == "❯")
+            .expect("selected cursor cell");
+        assert_eq!(
+            cursor_cell.bg, HOVER_BG,
+            "selected row should have a clear highlight"
+        );
+        assert!(text.contains("Space pin"), "pin hint missing: {text}");
+        assert!(footer.trim_end().ends_with("CO ⠇ wk"), "badge: {footer:?}");
+
+        // Move selection to weekly, unpin it: explicit empty pins hide the badge.
+        input::handle_key(&mut state, key(crossterm::event::KeyCode::Down));
+        input::handle_key(&mut state, key(crossterm::event::KeyCode::Char(' ')));
+        let (text, footer, buffer) = render_buffers(&mut state);
+        assert_eq!(text.matches('★').count(), 0, "pin marker: {text}");
+        let cursor_cell = buffer
+            .content()
+            .iter()
+            .find(|cell| cell.symbol() == "❯")
+            .expect("selected cursor cell");
+        assert_eq!(cursor_cell.bg, HOVER_BG);
+        let footer_flat: String = footer.chars().filter(|ch| !ch.is_whitespace()).collect();
+        assert!(footer_flat.contains("[q]退出"), "hints: {footer:?}");
+        assert!(!footer.contains('⠇') && !footer.contains("CO "), "badge: {footer:?}");
+
+        // Pin weekly again, then add 5h: both indicators appear in pin order.
+        input::handle_key(&mut state, key(crossterm::event::KeyCode::Char(' ')));
+        input::handle_key(&mut state, key(crossterm::event::KeyCode::Up));
+        input::handle_key(&mut state, key(crossterm::event::KeyCode::Char(' ')));
+        let (text, footer, _) = render_buffers(&mut state);
+        assert_eq!(text.matches('★').count(), 2, "pin markers: {text}");
+        assert!(
+            footer
+                .trim_end()
+                .ends_with("CO ⠇ wk  CO ⠃ 5h"),
+            "multi-pin badge: {footer:?}"
+        );
     }
 
     #[test]

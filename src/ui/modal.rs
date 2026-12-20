@@ -1095,6 +1095,10 @@ fn help_right_rows() -> Vec<HelpRow> {
         HelpRow::Entry("↑/↓ Tab", "选择 / 切焦点"),
         HelpRow::Entry("Enter / Esc", "下一步 / 取消"),
         HelpRow::Entry("Ctrl+S / 搜索", "创建 / 打字全局搜模型"),
+        HelpRow::Section("弹窗：Usage（u）"),
+        HelpRow::Entry("↑/↓ j/k  Space", "选额度窗口 / toggle pin"),
+        HelpRow::Entry("r / t / PgUp PgDn", "刷新 / 已用剩余 / 翻页"),
+        HelpRow::Entry("点击底栏用度角标", "打开 Usage 详情"),
     ]
 }
 

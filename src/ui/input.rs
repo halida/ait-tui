@@ -270,12 +270,13 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
 fn handle_usage_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') => state.modal = None,
-        KeyCode::Up | KeyCode::Char('k') => state.scroll_usage(-1),
-        KeyCode::Down | KeyCode::Char('j') => state.scroll_usage(1),
+        KeyCode::Up | KeyCode::Char('k') => state.move_usage_selection(-1),
+        KeyCode::Down | KeyCode::Char('j') => state.move_usage_selection(1),
         KeyCode::PageUp => state.scroll_usage(-10),
         KeyCode::PageDown => state.scroll_usage(10),
         KeyCode::Home | KeyCode::Char('g') => state.usage_scroll_home(),
         KeyCode::End | KeyCode::Char('G') => state.usage_scroll_end(),
+        KeyCode::Char(' ') => state.toggle_usage_pin(),
         KeyCode::Char('r') => return state.refresh_usage_modal(),
         KeyCode::Char('t') => state.toggle_usage_display(),
         KeyCode::Tab | KeyCode::Char(']') => return state.cycle_usage_range(true),
@@ -1790,6 +1791,10 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.mode = InputMode::Normal;
             state.open_online_modal();
             Vec::new()
+        }
+        ClickKind::StatusUsageBadge => {
+            state.mode = InputMode::Normal;
+            state.open_usage_modal()
         }
         ClickKind::PendingBadge | ClickKind::PermissionNext => {
             state.mode = InputMode::Normal;

@@ -310,7 +310,8 @@ async fn tui_loop(
                         ev_tx,
                         logger,
                     );
-                    let actions = state.poll_bot();
+                    let mut actions = state.poll_bot();
+                    actions.extend(state.poll_usage());
                     let mut online_changed = false;
                     let quit = run_actions(
                         actions,

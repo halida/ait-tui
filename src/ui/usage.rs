@@ -9,7 +9,8 @@ use crate::state::{AppState, Modal, ModalLayout, UsageModal};
 use crate::ui::composer::display_width;
 use crate::ui::sidebar::fit_text;
 use crate::usage::{
-    self, UsageContent, UsageHistory, UsageLedgerRow, UsageRange, UsageReport, UsageTone,
+    self, UsageContent, UsageDisplayAs, UsageHistory, UsageLedgerRow, UsageRange, UsageReport,
+    UsageTone,
 };
 
 fn usage_rect(area: Rect) -> Rect {
@@ -33,7 +34,7 @@ fn usage_rect(area: Rect) -> Rect {
     }
 }
 
-fn tone_color(tone: UsageTone) -> Color {
+pub(crate) fn tone_color(tone: UsageTone) -> Color {
     match tone {
         UsageTone::Default => Color::Gray,
         UsageTone::Ok => Color::Green,
@@ -49,6 +50,58 @@ fn progress_bar(percent: f64, width: usize) -> String {
         bar.push(if index < filled { '█' } else { '░' });
     }
     bar
+}
+
+/// Compact bottom-right status indicators: each pinned window as a unique
+/// account tag, one-cell braille percentage glyph, and (when space allows)
+/// the window's short label, e.g. `CO ⠇ wk`.
+pub fn status_badge_spans(
+    state: &AppState,
+    show_period: bool,
+) -> Option<(Vec<Span<'static>>, usize)> {
+    if !state.connection.is_connected() || !state.supports_usage_list() {
+        return None;
+    }
+    let list = state.usage.list.as_ref()?;
+    let badges = usage::resolve_usage_badges(
+        list,
+        state.usage.display_as,
+        state.usage.pins.as_deref(),
+    );
+    if badges.is_empty() {
+        return None;
+    }
+    let mut spans = Vec::new();
+    for (index, badge) in badges.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::raw("  "));
+        }
+        let color = tone_color(badge.tone);
+        spans.push(Span::styled(
+            format!("{} ", badge.account),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(
+            usage::percent_glyph(badge.percent).to_string(),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ));
+        if show_period
+            && let Some(period) = badge.period.as_deref()
+        {
+            let period = fit_text(period, 4);
+            if !period.is_empty() {
+                spans.push(Span::raw(" "));
+                spans.push(Span::styled(period, Style::default().fg(Color::DarkGray)));
+            }
+        }
+    }
+    let width = spans
+        .iter()
+        .map(|span| display_width(&span.content))
+        .sum::<usize>();
+    Some((spans, width))
 }
 
 fn section_line(title: &str) -> Line<'static> {
@@ -91,6 +144,12 @@ fn two_column(
     ])
 }
 
+fn highlight_selected_line(line: &mut Line<'static>) {
+    for span in &mut line.spans {
+        span.style.bg = Some(crate::ui::HOVER_BG);
+    }
+}
+
 fn wrap_parts(prefix: &str, parts: &[String], width: usize) -> Vec<String> {
     let prefix_width = display_width(prefix);
     let mut lines = Vec::new();
@@ -119,24 +178,29 @@ fn wrap_parts(prefix: &str, parts: &[String], width: usize) -> Vec<String> {
     lines
 }
 
+struct UsageContentCtx<'a> {
+    list_fetched_at: &'a str,
+    display_as: UsageDisplayAs,
+    pins: &'a [usage::UsagePin],
+    selected: Option<&'a usage::UsagePin>,
+    width: usize,
+    now: DateTime<Utc>,
+}
+
 fn push_report(
     lines: &mut Vec<Line<'static>>,
     report: &UsageReport,
-    list_fetched_at: &str,
-    modal: &UsageModal,
-    width: usize,
-    now: DateTime<Utc>,
+    ctx: &UsageContentCtx<'_>,
+    selected_line: &mut Option<usize>,
 ) {
     let content = report.content();
     let retained = report.retained();
-    let mut header = vec![
-        Span::styled(
-            format!("  {}", report.display_name),
-            Style::default()
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
-        ),
-    ];
+    let mut header = vec![Span::styled(
+        format!("  {}", report.display_name),
+        Style::default()
+            .fg(Color::White)
+            .add_modifier(Modifier::BOLD),
+    )];
     if let Some(plan) = content.plan_label.as_deref() {
         header.push(Span::styled(
             format!("  [{plan}]"),
@@ -167,38 +231,62 @@ fn push_report(
         meta.push(source.to_owned());
     }
     let freshness = usage::format_freshness(
-        report.resolved_successful_at(list_fetched_at),
-        report.fetched_at.as_deref().or(Some(list_fetched_at)),
+        report.resolved_successful_at(ctx.list_fetched_at),
+        report
+            .fetched_at
+            .as_deref()
+            .or(Some(ctx.list_fetched_at)),
         retained,
-        now,
+        ctx.now,
     );
     meta.push(freshness);
     lines.push(dim_line(fit_text(
         &format!("    {}", meta.join(" · ")),
-        width,
+        ctx.width,
     )));
 
-    for message in report.messages(now) {
-        lines.push(error_line(fit_text(&format!("    ! {message}"), width)));
+    for message in report.messages(ctx.now) {
+        lines.push(error_line(fit_text(
+            &format!("    ! {message}"),
+            ctx.width,
+        )));
     }
 
-    push_content(lines, &content, retained, modal, width, now);
+    push_content(
+        lines,
+        &report.provider_id,
+        &content,
+        retained,
+        ctx,
+        selected_line,
+    );
 }
 
 fn push_content(
     lines: &mut Vec<Line<'static>>,
+    provider_id: &str,
     content: &UsageContent,
     retained: bool,
-    modal: &UsageModal,
-    width: usize,
-    now: DateTime<Utc>,
+    ctx: &UsageContentCtx<'_>,
+    selected_line: &mut Option<usize>,
 ) {
+    let width = ctx.width;
+    let now = ctx.now;
     for window in &content.windows {
+        let pin = usage::UsagePin {
+            provider_id: provider_id.to_owned(),
+            window_id: window.id.clone(),
+        };
+        let is_selected = ctx.selected == Some(&pin);
+        let is_pinned = ctx.pins.contains(&pin);
+        if is_selected && selected_line.is_none() {
+            *selected_line = Some(lines.len());
+        }
         let tone = window.tone();
         let color = tone_color(tone);
         let value = window
-            .display_percent(modal.display_as)
-            .map(|value| usage::format_display_pct(value, modal.display_as))
+            .display_percent(ctx.display_as)
+            .map(|value| usage::format_display_pct(value, ctx.display_as))
             .unwrap_or_else(|| "—".to_owned());
         let reset = usage::format_reset_label(
             window.resets_at.as_deref(),
@@ -211,13 +299,28 @@ fn push_content(
         } else {
             reset
         };
-        lines.push(two_column(
-            format!("    {}", window.label),
+        let cursor = if is_selected { '❯' } else { ' ' };
+        let star = if is_pinned { '★' } else { ' ' };
+        let label_style = if is_selected {
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Gray)
+        };
+        let mut label_line = two_column(
+            format!("  {cursor}{star} {}", window.label),
             value,
             width,
-            Style::default().fg(Color::Gray),
-            Style::default().fg(color).add_modifier(Modifier::BOLD),
-        ));
+            label_style,
+            Style::default()
+                .fg(color)
+                .add_modifier(Modifier::BOLD),
+        );
+        if is_selected {
+            highlight_selected_line(&mut label_line);
+        }
+        lines.push(label_line);
         let bar = progress_bar(window.used_percent().unwrap_or(0.0), 14);
         let mut spans = vec![
             Span::raw("    "),
@@ -230,7 +333,11 @@ fn push_content(
                 Style::default().fg(Color::DarkGray),
             ));
         }
-        lines.push(Line::from(spans));
+        let mut bar_line = Line::from(spans);
+        if is_selected {
+            highlight_selected_line(&mut bar_line);
+        }
+        lines.push(bar_line);
     }
 
     for balance in &content.balances {
@@ -251,10 +358,7 @@ fn push_content(
         if let Some(percent) = used_pct {
             lines.push(Line::from(vec![
                 Span::raw("    "),
-                Span::styled(
-                    progress_bar(percent, 14),
-                    Style::default().fg(color),
-                ),
+                Span::styled(progress_bar(percent, 14), Style::default().fg(color)),
             ]));
         }
     }
@@ -465,50 +569,65 @@ fn push_history(lines: &mut Vec<Line<'static>>, modal: &UsageModal, width: usize
     );
 }
 
-fn build_lines(state: &AppState, width: usize, now: DateTime<Utc>) -> Vec<Line<'static>> {
+fn build_lines(
+    state: &AppState,
+    width: usize,
+    now: DateTime<Utc>,
+) -> (Vec<Line<'static>>, Option<usize>) {
     let mut lines = Vec::new();
+    let mut selected_line = None;
     let Some(Modal::Usage(modal)) = state.modal.as_ref() else {
-        return lines;
+        return (lines, selected_line);
     };
     lines.push(section_line("Plan Usage"));
 
     if !state.connection.is_connected() {
-        lines.push(dim_line(
-            "  Connect to the host to view usage.".to_owned(),
-        ));
-        return lines;
+        lines.push(dim_line("  Connect to the host to view usage.".to_owned()));
+        return (lines, selected_line);
     }
     if !modal.supports_list {
-        lines.push(dim_line(
-            "  Update the host to view usage.".to_owned(),
-        ));
-        return lines;
+        lines.push(dim_line("  Update the host to view usage.".to_owned()));
+        return (lines, selected_line);
     }
 
-    if let Some(error) = modal.list_error.as_deref() {
+    let usage_state = &state.usage;
+    if let Some(error) = usage_state.list_error.as_deref() {
         lines.push(error_line(fit_text(
             &format!("  ! Cannot load usage: {error}"),
             width,
         )));
     }
-    match modal.list.as_ref() {
+    match usage_state.list.as_ref() {
         Some(list) if !list.reports.is_empty() => {
+            let pins = usage::effective_usage_pins(
+                list,
+                usage_state.pins.as_deref(),
+                usage_state.display_as,
+            );
+            let ctx = UsageContentCtx {
+                list_fetched_at: &list.fetched_at,
+                display_as: usage_state.display_as,
+                pins: &pins,
+                selected: usage_state.selected_window.as_ref(),
+                width,
+                now,
+            };
             for (index, report) in list.reports.iter().enumerate() {
                 if index > 0 {
                     lines.push(Line::from(""));
                 }
-                push_report(&mut lines, report, &list.fetched_at, modal, width, now);
+                push_report(&mut lines, report, &ctx, &mut selected_line);
             }
         }
         Some(_) => {
-            if !modal.list_loading && !modal.list_refreshing {
+            if !usage_state.list_loading && !usage_state.list_refreshing {
                 lines.push(dim_line("  No usage data.".to_owned()));
             }
         }
-        None if modal.list_loading || modal.list_refreshing => {
+        None if usage_state.list_loading || usage_state.list_refreshing => {
             lines.push(dim_line("  Loading usage…".to_owned()));
         }
-        None if modal.list_error.is_none() => {
+        None if usage_state.list_error.is_none() => {
             lines.push(dim_line("  No usage data.".to_owned()));
         }
         None => {}
@@ -518,7 +637,7 @@ fn build_lines(state: &AppState, width: usize, now: DateTime<Utc>) -> Vec<Line<'
         lines.push(Line::from(""));
         push_history(&mut lines, modal, width);
     }
-    lines
+    (lines, selected_line)
 }
 
 pub fn render_usage(
@@ -535,7 +654,7 @@ pub fn render_usage(
     let busy = matches!(
         state.modal.as_ref(),
         Some(Modal::Usage(modal))
-            if modal.list_refreshing || modal.ledger_loading
+            if state.usage.list_refreshing || modal.ledger_loading
     );
     let mut title = String::from(" Usage ");
     if busy {
@@ -555,13 +674,23 @@ pub fn render_usage(
         return layout;
     }
     let width = inner.width as usize;
-    let mut lines = build_lines(state, width, Utc::now());
+    let (mut lines, selected_line) = build_lines(state, width, Utc::now());
     let total_lines = lines.len();
     let height = inner.height as usize;
     let max_scroll = total_lines.saturating_sub(height);
     let scroll = match &mut state.modal {
         Some(Modal::Usage(modal)) => {
-            let clamped = (modal.scroll as usize).min(max_scroll);
+            let mut clamped = (modal.scroll as usize).min(max_scroll);
+            if modal.follow_selection
+                && let Some(line) = selected_line
+            {
+                if line < clamped {
+                    clamped = line;
+                } else if line >= clamped + height {
+                    clamped = (line + 1).saturating_sub(height).min(max_scroll);
+                }
+                modal.follow_selection = false;
+            }
             modal.scroll = clamped as u16;
             clamped
         }
@@ -569,13 +698,13 @@ pub fn render_usage(
     };
     let hint = if max_scroll > 0 {
         format!(
-            " {}-{} / {} · Esc 关闭 · j/k 滚动 · r 刷新 · t 已用/剩余 · 1/2/3 周期 ",
+            " {}-{} / {} · Esc 关闭 · ↑↓/j/k 选择 · Space pin · PgUp/PgDn 翻页 · r 刷新 · t 已用/剩余 · 1/2/3 周期 ",
             scroll + 1,
             (scroll + height).min(total_lines),
             total_lines
         )
     } else {
-        " Esc 关闭 · r 刷新 · t 已用/剩余 · 1/2/3 周期 ".to_owned()
+        " Esc 关闭 · ↑↓/j/k 选择 · Space pin · r 刷新 · t 已用/剩余 · 1/2/3 周期 ".to_owned()
     };
     let block = base.title_bottom(
         Line::from(Span::styled(

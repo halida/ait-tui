@@ -108,6 +108,7 @@ pub fn ledger_params(range: UsageRange, now_ms: i64) -> Value {
 
 #[derive(Debug, Clone, Default)]
 pub struct UsageWindow {
+    pub id: String,
     pub label: String,
     pub short_label: Option<String>,
     pub used_pct: Option<f64>,
@@ -116,18 +117,21 @@ pub struct UsageWindow {
     pub runs_out_at: Option<String>,
     pub shortfall_pct: Option<f64>,
     pub tone: Option<UsageTone>,
+    pub summary: bool,
 }
 
 impl UsageWindow {
     fn from_value(value: &Value) -> Option<Self> {
         let id = value.get("id").and_then(Value::as_str)?.to_owned();
+        let label = value
+            .get("label")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&id)
+            .to_owned();
         Some(Self {
-            label: value
-                .get("label")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&id)
-                .to_owned(),
+            id,
+            label,
             short_label: str_at(value, "shortLabel"),
             used_pct: f64_at(value, "usedPct"),
             remaining_pct: f64_at(value, "remainingPct"),
@@ -135,6 +139,10 @@ impl UsageWindow {
             runs_out_at: str_at(value, "runsOutAt"),
             shortfall_pct: f64_at(value, "shortfallPct"),
             tone: UsageTone::parse(value.get("tone")),
+            summary: value
+                .get("summary")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         })
     }
 
@@ -317,6 +325,7 @@ impl UsageLastSuccessful {
 
 #[derive(Debug, Clone, Default)]
 pub struct UsageReport {
+    pub provider_id: String,
     pub display_name: String,
     pub status: String,
     pub plan_label: Option<String>,
@@ -347,6 +356,7 @@ impl UsageReport {
             .unwrap_or("unavailable")
             .to_owned();
         Some(Self {
+            provider_id,
             display_name,
             status,
             plan_label: str_at(value, "planLabel").filter(|s| !s.is_empty()),
@@ -485,6 +495,231 @@ impl UsageListResult {
             reports,
         }
     }
+}
+
+/// Stable identity of one quota window, used by usage-page pin toggles.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UsagePin {
+    pub provider_id: String,
+    pub window_id: String,
+}
+
+/// One quota window shown in the compact bottom-right status indicator.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsageBadge {
+    /// Unique short account tag (e.g. `CO`, `DH`) so pinned quotas are distinguishable.
+    pub account: String,
+    pub percent: f64,
+    pub tone: UsageTone,
+    pub period: Option<String>,
+}
+
+/// Single-cell progress glyph for a percentage. Unicode braille has eight dots
+/// in one cell, giving nine monotonic states (0..=8/8) with width 1.
+pub fn percent_glyph(percent: f64) -> char {
+    const LEVELS: [char; 9] = ['·', '⠁', '⠃', '⠇', '⠏', '⠟', '⠿', '⡿', '⣿'];
+    let index = ((clamp_pct(percent) / 100.0) * 8.0).round() as usize;
+    LEVELS[index.min(LEVELS.len() - 1)]
+}
+
+fn account_label(report: &UsageReport) -> &str {
+    let display = report.display_name.trim();
+    if !display.is_empty() {
+        display
+    } else if !report.provider_id.trim().is_empty() {
+        report.provider_id.trim()
+    } else {
+        report.account_label.as_deref().unwrap_or("?").trim()
+    }
+}
+
+fn compact_acronym(label: &str) -> String {
+    let words: Vec<&str> = label
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.len() >= 2 {
+        words
+            .iter()
+            .filter_map(|word| word.chars().next())
+            .take(3)
+            .collect::<String>()
+            .to_uppercase()
+    } else {
+        let word = words.first().copied().unwrap_or("?");
+        word.chars().take(2).collect::<String>().to_uppercase()
+    }
+}
+
+fn unique_account_tags(reports: &[UsageReport]) -> Vec<String> {
+    let mut used: Vec<String> = Vec::new();
+    let mut tags = Vec::with_capacity(reports.len());
+    for report in reports {
+        let name = account_label(report);
+        let base = compact_acronym(name);
+        let mut tag = if !used.contains(&base) && !base.is_empty() {
+            base.clone()
+        } else if let Some(account) = report.account_label.as_deref() {
+            let alias = compact_acronym(account);
+            if !alias.is_empty() && !used.contains(&alias) {
+                alias
+            } else {
+                let compact = name
+                    .chars()
+                    .filter(|ch| ch.is_alphanumeric())
+                    .take(3)
+                    .collect::<String>()
+                    .to_uppercase();
+                if !compact.is_empty() && !used.contains(&compact) {
+                    compact
+                } else {
+                    String::new()
+                }
+            }
+        } else {
+            let compact = name
+                .chars()
+                .filter(|ch| ch.is_alphanumeric())
+                .take(3)
+                .collect::<String>()
+                .to_uppercase();
+            if !compact.is_empty() && !used.contains(&compact) {
+                compact
+            } else {
+                String::new()
+            }
+        };
+        if tag.is_empty() {
+            let stem = if base.is_empty() { "?" } else { base.as_str() };
+            let mut suffix = 2;
+            loop {
+                let candidate = format!("{stem}{suffix}");
+                if !used.contains(&candidate) {
+                    tag = candidate;
+                    break;
+                }
+                suffix += 1;
+            }
+        }
+        used.push(tag.clone());
+        tags.push(tag);
+    }
+    tags
+}
+
+/// All selectable usage windows in display order (provider order, then window order).
+pub fn usage_items(list: &UsageListResult) -> Vec<UsagePin> {
+    list.reports
+        .iter()
+        .flat_map(|report| {
+            report.windows.iter().map(|window| UsagePin {
+                provider_id: report.provider_id.clone(),
+                window_id: window.id.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Mirrors ait's default pins: per available report, windows marked `summary`
+/// when any exist, otherwise its first window with a displayable percentage.
+pub fn default_usage_pins(
+    list: &UsageListResult,
+    display_as: UsageDisplayAs,
+) -> Vec<UsagePin> {
+    let mut pins = Vec::new();
+    for report in list.reports.iter().filter(|report| report.available()) {
+        let windows: Vec<&UsageWindow> = report
+            .windows
+            .iter()
+            .filter(|window| window.display_percent(display_as).is_some())
+            .collect();
+        let marked: Vec<UsagePin> = windows
+            .iter()
+            .filter(|window| window.summary)
+            .map(|window| UsagePin {
+                provider_id: report.provider_id.clone(),
+                window_id: window.id.clone(),
+            })
+            .collect();
+        let chosen = if marked.is_empty() {
+            windows
+                .first()
+                .map(|window| UsagePin {
+                    provider_id: report.provider_id.clone(),
+                    window_id: window.id.clone(),
+                })
+                .into_iter()
+                .collect()
+        } else {
+            marked
+        };
+        for pin in chosen {
+            if !pins.contains(&pin) {
+                pins.push(pin);
+            }
+        }
+    }
+    pins
+}
+
+/// `None` follows source defaults (ait compatibility); `Some` is the user's
+/// explicit pin selection, including an empty list that hides the indicator.
+pub fn effective_usage_pins(
+    list: &UsageListResult,
+    pins: Option<&[UsagePin]>,
+    display_as: UsageDisplayAs,
+) -> Vec<UsagePin> {
+    match pins {
+        Some(pins) => pins.to_vec(),
+        None => default_usage_pins(list, display_as),
+    }
+}
+
+/// Resolve pinned windows to indicators in pin order, skipping unavailable,
+/// missing, or percentage-less windows so error/retained data stays hidden.
+pub fn resolve_usage_badges(
+    list: &UsageListResult,
+    display_as: UsageDisplayAs,
+    pins: Option<&[UsagePin]>,
+) -> Vec<UsageBadge> {
+    let tags = unique_account_tags(&list.reports);
+    let mut badges = Vec::new();
+    let mut seen = Vec::new();
+    for pin in effective_usage_pins(list, pins, display_as) {
+        if seen.contains(&pin) {
+            continue;
+        }
+        let Some((report_index, report)) = list.reports.iter().enumerate().find(|(_, report)| {
+            report.provider_id == pin.provider_id && report.available()
+        }) else {
+            continue;
+        };
+        let Some(window) = report
+            .windows
+            .iter()
+            .find(|window| window.id == pin.window_id)
+        else {
+            continue;
+        };
+        let Some(percent) = window.display_percent(display_as) else {
+            continue;
+        };
+        let percent = clamp_pct(percent);
+        let period = window
+            .short_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|label| !label.is_empty())
+            .map(str::to_owned);
+        seen.push(pin);
+        badges.push(UsageBadge {
+            account: tags.get(report_index).cloned().unwrap_or_default(),
+            percent,
+            tone: window.tone(),
+            period,
+        });
+    }
+    badges
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -1044,6 +1279,135 @@ mod tests {
             history.totals.reported_cost().as_deref(),
             Some("$0.75")
         );
+    }
+
+    #[test]
+    fn usage_badges_follow_pins_and_skip_unavailable_reports() {
+        let value = json!({
+            "fetchedAt": "2026-12-19T11:34:42Z",
+            "providers": [{
+                "providerId": "broken", "displayName": "Broken", "status": "error",
+                "error": "unavailable", "windows": [{"id": "5h", "label": "5h", "usedPct": 80}],
+                "lastSuccessful": {
+                    "fetchedAt": "2026-12-19T10:00:00Z",
+                    "report": {
+                        "status": "available",
+                        "windows": [{"id": "5h", "label": "5h", "usedPct": 80}]
+                    }
+                }
+            }, {
+                "providerId": "codex", "displayName": "Codex", "status": "available",
+                "windows": [
+                    {"id": "5h", "label": "5-hour", "shortLabel": "5h", "usedPct": 27.7},
+                    {"id": "weekly", "label": "Weekly", "shortLabel": "wk",
+                     "usedPct": 43.0, "summary": true}
+                ]
+            }]
+        });
+        let list = UsageListResult::from_value(&value);
+        assert_eq!(list.reports[1].provider_id, "codex");
+        assert_eq!(list.reports[1].windows[0].id, "5h");
+        assert_eq!(
+            usage_items(&list),
+            vec![
+                UsagePin {
+                    provider_id: "broken".to_owned(),
+                    window_id: "5h".to_owned(),
+                },
+                UsagePin {
+                    provider_id: "codex".to_owned(),
+                    window_id: "5h".to_owned(),
+                },
+                UsagePin {
+                    provider_id: "codex".to_owned(),
+                    window_id: "weekly".to_owned(),
+                },
+            ]
+        );
+
+        // Default pins mirror ait: summary window when marked, otherwise first window.
+        let default_pins = default_usage_pins(&list, UsageDisplayAs::Used);
+        assert_eq!(
+            default_pins,
+            vec![UsagePin {
+                provider_id: "codex".to_owned(),
+                window_id: "weekly".to_owned(),
+            }]
+        );
+        let badges = resolve_usage_badges(&list, UsageDisplayAs::Used, None);
+        assert_eq!(badges.len(), 1);
+        assert_eq!(badges[0].percent, 43.0);
+        assert_eq!(badges[0].period.as_deref(), Some("wk"));
+        assert_eq!(badges[0].tone, UsageTone::Default);
+
+        assert_eq!(badges[0].account, "CO");
+        let remaining = resolve_usage_badges(&list, UsageDisplayAs::Remaining, None);
+        assert_eq!(remaining[0].percent, 57.0);
+
+        // Explicit pins can select multiple windows (and kept order); empty hides all.
+        let pins = vec![
+            UsagePin {
+                provider_id: "codex".to_owned(),
+                window_id: "5h".to_owned(),
+            },
+            UsagePin {
+                provider_id: "codex".to_owned(),
+                window_id: "weekly".to_owned(),
+            },
+            UsagePin {
+                provider_id: "broken".to_owned(),
+                window_id: "5h".to_owned(),
+            },
+        ];
+        let explicit = resolve_usage_badges(&list, UsageDisplayAs::Used, Some(&pins));
+        assert_eq!(explicit.len(), 2);
+        assert_eq!(explicit[0].percent, 27.7);
+        assert_eq!(explicit[0].period.as_deref(), Some("5h"));
+        assert_eq!(explicit[1].percent, 43.0);
+        assert!(resolve_usage_badges(&list, UsageDisplayAs::Used, Some(&[])).is_empty());
+
+        let empty = UsageListResult::from_value(&json!({"providers": []}));
+        assert!(resolve_usage_badges(&empty, UsageDisplayAs::Used, None).is_empty());
+    }
+
+    #[test]
+    fn percent_glyph_is_single_cell_and_monotonic() {
+        let glyphs: Vec<char> = [0.0, 12.5, 25.0, 37.5, 50.0, 62.5, 75.0, 87.5, 100.0]
+            .into_iter()
+            .map(percent_glyph)
+            .collect();
+        assert_eq!(glyphs, vec!['·', '⠁', '⠃', '⠇', '⠏', '⠟', '⠿', '⡿', '⣿']);
+        assert_eq!(percent_glyph(27.7), '⠃');
+        assert_eq!(percent_glyph(72.3), '⠿');
+        assert_eq!(percent_glyph(-5.0), '·');
+        assert_eq!(percent_glyph(250.0), '⣿');
+        assert!(glyphs.iter().all(|glyph| glyph.to_string().chars().count() == 1));
+    }
+
+    #[test]
+    fn account_tags_are_short_and_unique_across_reports() {
+        let value = json!({
+            "providers": [
+                {"providerId": "p1", "displayName": "DeepSeek Harness", "status": "available",
+                 "windows": [{"id": "5h", "label": "5h", "usedPct": 10}]},
+                {"providerId": "p2", "displayName": "Codex", "accountLabel": "work",
+                 "status": "available",
+                 "windows": [{"id": "5h", "label": "5h", "usedPct": 20}]},
+                {"providerId": "p3", "displayName": "Codex", "accountLabel": "personal",
+                 "status": "available",
+                 "windows": [{"id": "5h", "label": "5h", "usedPct": 30}]},
+                {"providerId": "p4", "displayName": "Codex", "accountLabel": "team",
+                 "status": "available",
+                 "windows": [{"id": "5h", "label": "5h", "usedPct": 40}]}
+            ]
+        });
+        let list = UsageListResult::from_value(&value);
+        let pins: Vec<UsagePin> = usage_items(&list);
+        let badges = resolve_usage_badges(&list, UsageDisplayAs::Used, Some(&pins));
+        let tags: Vec<&str> = badges.iter().map(|badge| badge.account.as_str()).collect();
+        assert_eq!(tags, vec!["DH", "CO", "PE", "TE"]);
+        let unique: std::collections::HashSet<&str> = tags.iter().copied().collect();
+        assert_eq!(unique.len(), tags.len());
     }
 
     #[test]

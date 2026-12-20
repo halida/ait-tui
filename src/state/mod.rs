@@ -38,7 +38,7 @@ use crate::schedules::{
     SCHEDULE_RESUME_METHOD, SCHEDULE_RUN_ONCE_METHOD, SCHEDULE_UPDATE_METHOD,
 };
 use crate::usage::{
-    self, UsageDisplayAs, UsageLedgerSummary, UsageListResult, UsageRange,
+    self, UsageDisplayAs, UsageLedgerSummary, UsageListResult, UsagePin, UsageRange,
 };
 
 use self::timeline::{ProjectionCache, Timeline, TimelineMode};
@@ -315,6 +315,7 @@ pub enum ClickKind {
     SidebarBot,
     HeaderStatus,
     OnlineHeader,
+    StatusUsageBadge,
     PendingBadge,
     PermissionAllow,
     PermissionDeny,
@@ -366,6 +367,8 @@ pub struct UiLayout {
     pub header_status: Option<Rect>,
     /// Top online-service row (only present while signed in); clicking opens the same modal.
     pub online_header: Option<Rect>,
+    /// Bottom-right usage badge; clicking opens the Usage modal.
+    pub status_usage_badge: Option<Rect>,
     pub sidebar: Option<Rect>,
     pub sidebar_header: Option<Rect>,
     /// Sidebar top menu buttons: click opens History / Schedules / global Bot.
@@ -729,18 +732,31 @@ pub struct OnlineModal {
 pub struct UsageModal {
     pub supports_list: bool,
     pub supports_ledger: bool,
-    pub list: Option<UsageListResult>,
-    pub list_loading: bool,
-    pub list_refreshing: bool,
-    pub list_error: Option<String>,
     pub range: UsageRange,
     pub ledger: Option<UsageLedgerSummary>,
     pub ledger_loading: bool,
     pub ledger_error: Option<String>,
     pub ledger_inflight: Option<UsageRange>,
     pub ledger_from: Option<i64>,
-    pub display_as: UsageDisplayAs,
     pub scroll: u16,
+    pub follow_selection: bool,
+}
+
+/// Shared provider quota snapshot and refresh state for both the Usage modal
+/// and the compact status-bar indicator (one request path, no duplicate fetch).
+#[derive(Debug, Clone, Default)]
+pub struct UsageState {
+    pub list: Option<UsageListResult>,
+    pub list_loading: bool,
+    pub list_refreshing: bool,
+    pub list_error: Option<String>,
+    pub list_inflight: bool,
+    pub last_request_tick: Option<u64>,
+    pub display_as: UsageDisplayAs,
+    /// Explicit user pin selection; `None` follows ait defaults.
+    pub pins: Option<Vec<UsagePin>>,
+    /// Selected usage window for pin toggling in the Usage modal.
+    pub selected_window: Option<UsagePin>,
 }
 
 
@@ -1307,6 +1323,8 @@ pub struct AppState {
     /// Server id of the directly connected local daemon, once known; used
     /// to dedupe its online-list twin.
     pub local_server_id: String,
+    /// Cached provider quota data shared by the Usage modal and status badge.
+    pub usage: UsageState,
     pub modal: Option<Modal>,
     /// Files attached to the current composer draft (sent with the next message).
     pub draft_attachments: Vec<DraftAttachment>,
@@ -1366,6 +1384,7 @@ impl AppState {
                 server_id: String::new(),
             }],
             local_server_id: String::new(),
+            usage: UsageState::default(),
             modal: None,
             draft_attachments: Vec::new(),
             pending_send: None,
@@ -1463,17 +1482,16 @@ impl AppState {
         let modal = UsageModal {
             supports_list,
             supports_ledger,
-            list_loading: supports_list,
             ledger_loading: supports_ledger,
             ..Default::default()
         };
         self.modal = Some(Modal::Usage(modal));
+        self.sync_usage_selection();
         let mut actions = Vec::new();
         if supports_list {
-            actions.push(Action::Request {
-                method: usage::USAGE_LIST_METHOD.to_owned(),
-                params: json!({}),
-            });
+            if let Some(action) = self.request_usage_list(false) {
+                actions.push(action);
+            }
             if supports_ledger {
                 actions.extend(self.request_usage_ledger_action());
             }
@@ -1492,18 +1510,60 @@ impl AppState {
         if !supported {
             return Vec::new();
         }
-        if let Some(Modal::Usage(modal)) = &mut self.modal {
-            modal.list_refreshing = true;
-            modal.list_error = None;
+        let mut actions = Vec::new();
+        if let Some(action) = self.request_usage_list(true) {
+            actions.push(action);
         }
-        let mut actions = vec![Action::Request {
-            method: usage::USAGE_LIST_METHOD.to_owned(),
-            params: json!({ "forceRefresh": true }),
-        }];
         if ledger_available {
             actions.extend(self.request_usage_ledger_action());
         }
         actions
+    }
+
+    /// Single shared path for requesting the provider quota list. Concurrent
+    /// callers (badge poll, modal open, modal refresh) share one in-flight request.
+    pub fn request_usage_list(&mut self, force: bool) -> Option<Action> {
+        if !self.connection.is_connected() || !self.supports_usage_list() {
+            return None;
+        }
+        if self.usage.list_inflight && !force {
+            return None;
+        }
+        self.usage.list_inflight = true;
+        self.usage.last_request_tick = Some(self.animation_tick);
+        self.usage.list_error = None;
+        if self.usage.list.is_some() {
+            self.usage.list_refreshing = true;
+        } else {
+            self.usage.list_loading = true;
+        }
+        Some(Action::Request {
+            method: usage::USAGE_LIST_METHOD.to_owned(),
+            params: if force {
+                json!({ "forceRefresh": true })
+            } else {
+                json!({})
+            },
+        })
+    }
+
+    /// Periodic refresh on the UI tick, matching ait's 60s usage stale window.
+    pub fn poll_usage(&mut self) -> Vec<Action> {
+        const REFRESH_TICKS: u64 = 500;
+        if !self.connection.is_connected()
+            || !self.supports_usage_list()
+            || self.usage.list_inflight
+        {
+            return Vec::new();
+        }
+        if self
+            .usage
+            .last_request_tick
+            .is_some_and(|tick| self.animation_tick.saturating_sub(tick) < REFRESH_TICKS)
+        {
+            return Vec::new();
+        }
+        self.request_usage_list(false).into_iter().collect()
     }
 
     pub fn set_usage_range(&mut self, range: UsageRange) -> Vec<Action> {
@@ -1548,13 +1608,87 @@ impl AppState {
     }
 
     pub fn toggle_usage_display(&mut self) {
+        if matches!(self.modal, Some(Modal::Usage(_))) {
+            self.usage.display_as = self.usage.display_as.toggled();
+        }
+    }
+
+    pub fn usage_items(&self) -> Vec<UsagePin> {
+        self.usage
+            .list
+            .as_ref()
+            .map(usage::usage_items)
+            .unwrap_or_default()
+    }
+
+    fn sync_usage_selection(&mut self) {
+        let items = self.usage_items();
+        if self
+            .usage
+            .selected_window
+            .as_ref()
+            .is_some_and(|selected| items.contains(selected))
+        {
+            return;
+        }
+        self.usage.selected_window = items.first().cloned();
+    }
+
+    pub fn move_usage_selection(&mut self, delta: isize) {
+        if !matches!(self.modal, Some(Modal::Usage(_))) {
+            return;
+        }
+        let items = self.usage_items();
+        if items.is_empty() {
+            self.usage.selected_window = None;
+            return;
+        }
+        let current = self
+            .usage
+            .selected_window
+            .as_ref()
+            .and_then(|selected| items.iter().position(|item| item == selected));
+        let next = match current {
+            Some(index) => (index as isize + delta).clamp(0, items.len() as isize - 1) as usize,
+            None if delta >= 0 => 0,
+            None => items.len() - 1,
+        };
+        self.usage.selected_window = Some(items[next].clone());
         if let Some(Modal::Usage(modal)) = &mut self.modal {
-            modal.display_as = modal.display_as.toggled();
+            modal.follow_selection = true;
+        }
+    }
+
+    pub fn toggle_usage_pin(&mut self) {
+        if !matches!(self.modal, Some(Modal::Usage(_))) {
+            return;
+        }
+        self.sync_usage_selection();
+        let Some(selected) = self.usage.selected_window.clone() else {
+            return;
+        };
+        let Some(list) = self.usage.list.as_ref() else {
+            return;
+        };
+        let mut pins = usage::effective_usage_pins(
+            list,
+            self.usage.pins.as_deref(),
+            self.usage.display_as,
+        );
+        if let Some(index) = pins.iter().position(|pin| pin == &selected) {
+            pins.remove(index);
+        } else {
+            pins.push(selected);
+        }
+        self.usage.pins = Some(pins);
+        if let Some(Modal::Usage(modal)) = &mut self.modal {
+            modal.follow_selection = true;
         }
     }
 
     pub fn scroll_usage(&mut self, delta: isize) {
         if let Some(Modal::Usage(modal)) = &mut self.modal {
+            modal.follow_selection = false;
             modal.scroll = if delta < 0 {
                 modal.scroll.saturating_sub(delta.unsigned_abs().min(u16::MAX as usize) as u16)
             } else {
@@ -1567,12 +1701,14 @@ impl AppState {
 
     pub fn usage_scroll_home(&mut self) {
         if let Some(Modal::Usage(modal)) = &mut self.modal {
+            modal.follow_selection = false;
             modal.scroll = 0;
         }
     }
 
     pub fn usage_scroll_end(&mut self) {
         if let Some(Modal::Usage(modal)) = &mut self.modal {
+            modal.follow_selection = false;
             modal.scroll = u16::MAX;
         }
     }
@@ -2957,6 +3093,14 @@ impl AppState {
                         params: json!({ "scope": "active", "subscribe": {} }),
                     },
                 ];
+                // Seed the shared quota snapshot for the status-bar indicator.
+                self.usage.list_inflight = false;
+                self.usage.list_loading = false;
+                self.usage.list_refreshing = false;
+                self.usage.last_request_tick = None;
+                if let Some(action) = self.request_usage_list(false) {
+                    actions.push(action);
+                }
                 if let Some(agent_id) = self.selected_agent.clone() {
                     actions.push(self.fetch_timeline_action(agent_id.clone()));
                     actions.push(Action::SubscribeTimeline { agent_id });
@@ -2980,6 +3124,11 @@ impl AppState {
                 self.timeline_subscription_id = None;
                 self.timeline_subscription_agent = None;
                 self.server_capabilities.clear();
+                let display_as = self.usage.display_as;
+                self.usage = UsageState {
+                    display_as,
+                    ..Default::default()
+                };
                 self.clear_schedule_host_state(LOCAL_HOST_ID);
                 self.prune_history_host(LOCAL_HOST_ID);
                 if self.pending_send.is_some() {
@@ -3046,12 +3195,11 @@ impl AppState {
                     modal.error = Some(text.clone());
                 }
                 let mut actions = bot_actions;
-                if method == usage::USAGE_LIST_METHOD
-                    && let Some(Modal::Usage(modal)) = &mut self.modal
-                {
-                    modal.list_loading = false;
-                    modal.list_refreshing = false;
-                    modal.list_error = Some(text.clone());
+                if method == usage::USAGE_LIST_METHOD {
+                    self.usage.list_loading = false;
+                    self.usage.list_refreshing = false;
+                    self.usage.list_inflight = false;
+                    self.usage.list_error = Some(text.clone());
                 }
                 let mut rerequest_ledger = false;
                 if method == usage::USAGE_LEDGER_METHOD
@@ -3592,11 +3740,13 @@ impl AppState {
                 }
             }
             usage::USAGE_LIST_METHOD => {
-                if let Some(Modal::Usage(modal)) = &mut self.modal {
-                    modal.list = Some(UsageListResult::from_value(&result));
-                    modal.list_loading = false;
-                    modal.list_refreshing = false;
-                    modal.list_error = None;
+                self.usage.list = Some(UsageListResult::from_value(&result));
+                self.usage.list_loading = false;
+                self.usage.list_refreshing = false;
+                self.usage.list_inflight = false;
+                self.usage.list_error = None;
+                if matches!(self.modal, Some(Modal::Usage(_))) {
+                    self.sync_usage_selection();
                 }
                 Vec::new()
             }
@@ -8235,7 +8385,7 @@ mod tests {
     #[test]
     fn usage_modal_requests_quota_and_ledger_and_handles_results() {
         let mut state = AppState::new("ws://test/v1/ws".to_owned());
-        state.on_client_event(ClientEvent::Connected {
+        let connected = state.on_client_event(ClientEvent::Connected {
             host_id: LOCAL_HOST_ID.to_owned(),
             url: "ws://test/v1/ws".to_owned(),
             server_info: json!({
@@ -8251,6 +8401,42 @@ mod tests {
         });
         assert!(state.supports_usage_list());
         assert!(state.supports_usage_ledger());
+        // Connect seeds the shared quota snapshot for the status badge.
+        assert!(connected.iter().any(|action| matches!(
+            action,
+            Action::Request { method, params }
+                if method == "provider.usage.list.request" && params == &json!({})
+        )));
+        assert!(state.usage.list_inflight);
+        assert!(state.usage.list_loading);
+        // Concurrent badge/modal requests share the in-flight list fetch;
+        // explicit force refresh still goes out.
+        assert!(state.request_usage_list(false).is_none());
+        assert!(matches!(
+            state.request_usage_list(true),
+            Some(Action::Request { method, params })
+                if method == "provider.usage.list.request"
+                    && params == json!({ "forceRefresh": true })
+        ));
+        assert!(state.poll_usage().is_empty());
+        state.on_rpc_result(
+            "provider.usage.list.request",
+            json!({
+                "fetchedAt": "2026-12-19T11:34:42Z",
+                "providers": [{
+                    "providerId": "minimax-code",
+                    "displayName": "MiniMax Code",
+                    "status": "available",
+                    "planLabel": "Go",
+                    "windows": [{
+                        "id": "five_hour", "label": "5 hours", "shortLabel": "5h",
+                        "usedPct": 27.7
+                    }]
+                }]
+            }),
+        );
+        assert!(!state.usage.list_loading);
+        assert_eq!(state.usage.list.as_ref().unwrap().reports.len(), 1);
 
         let actions = state.open_usage_modal();
         assert_eq!(actions.len(), 2);
@@ -8287,11 +8473,12 @@ mod tests {
                 }]
             }),
         );
+        assert!(!state.usage.list_loading);
+        assert_eq!(state.usage.list.as_ref().unwrap().reports.len(), 1);
         let Some(Modal::Usage(modal)) = &state.modal else {
             panic!("usage modal closed");
         };
-        assert!(!modal.list_loading);
-        assert_eq!(modal.list.as_ref().unwrap().reports.len(), 1);
+        assert!(modal.ledger_loading);
 
         // Switching range while the default request is still in flight is deferred: no second
         // request goes out until the in-flight one is answered.
@@ -8356,6 +8543,159 @@ mod tests {
         ));
         assert!(state.refresh_usage_modal().is_empty());
         assert!(state.set_usage_range(UsageRange::Days30).is_empty());
+    }
+
+    #[test]
+    fn usage_badge_refreshes_on_tick_without_duplicate_requests() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        let connected = state.on_client_event(ClientEvent::Connected {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            url: "ws://test/v1/ws".to_owned(),
+            server_info: json!({
+                "version": "0.3.21",
+                "implemented_capabilities": ["provider.usage.list.request"]
+            }),
+            connection_id: "conn-1".to_owned(),
+            negotiated_capabilities: vec![],
+        });
+        assert_eq!(
+            connected
+                .iter()
+                .filter(|action| matches!(
+                    action,
+                    Action::Request { method, .. } if method == "provider.usage.list.request"
+                ))
+                .count(),
+            1
+        );
+        state.on_rpc_result(
+            "provider.usage.list.request",
+            json!({
+                "fetchedAt": "2026-12-19T11:34:42Z",
+                "providers": [{
+                    "providerId": "codex", "displayName": "Codex", "status": "available",
+                    "windows": [{"id": "5h", "label": "5h", "shortLabel": "5h", "usedPct": 10.0}]
+                }]
+            }),
+        );
+        assert!(!state.usage.list_inflight);
+
+        state.animation_tick = 499;
+        assert!(state.poll_usage().is_empty());
+        state.animation_tick = 500;
+        let actions = state.poll_usage();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, params }]
+                if method == "provider.usage.list.request" && params == &json!({})
+        ));
+        assert!(state.poll_usage().is_empty(), "no duplicate while in flight");
+
+        // A failed refresh keeps the last good snapshot for the indicator.
+        state.on_client_event(ClientEvent::RpcError {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: "provider.usage.list.request".to_owned(),
+            request_id: Some("req-1".to_owned()),
+            code: "unavailable".to_owned(),
+            message: "offline".to_owned(),
+        });
+        assert!(!state.usage.list_inflight);
+        assert!(state.usage.list_error.is_some());
+        assert_eq!(state.usage.list.as_ref().unwrap().reports.len(), 1);
+    }
+
+    #[test]
+    fn usage_pin_selection_space_toggles_and_feeds_badge_order() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_client_event(ClientEvent::Connected {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            url: "ws://test/v1/ws".to_owned(),
+            server_info: json!({
+                "version": "0.3.21",
+                "implemented_capabilities": ["provider.usage.list.request"]
+            }),
+            connection_id: "conn-1".to_owned(),
+            negotiated_capabilities: vec![],
+        });
+        state.on_rpc_result(
+            "provider.usage.list.request",
+            json!({
+                "fetchedAt": "2026-12-19T11:34:42Z",
+                "providers": [{
+                    "providerId": "codex", "displayName": "Codex", "status": "available",
+                    "windows": [
+                        {"id": "5h", "label": "5-hour", "shortLabel": "5h", "usedPct": 27.7},
+                        {"id": "weekly", "label": "Weekly", "shortLabel": "wk",
+                         "usedPct": 43.0, "summary": true}
+                    ]
+                }]
+            }),
+        );
+        state.open_usage_modal();
+        let five_hour = UsagePin {
+            provider_id: "codex".to_owned(),
+            window_id: "5h".to_owned(),
+        };
+        let weekly = UsagePin {
+            provider_id: "codex".to_owned(),
+            window_id: "weekly".to_owned(),
+        };
+        assert_eq!(state.usage.selected_window.as_ref(), Some(&five_hour));
+        assert!(state.usage.pins.is_none());
+        let default_badges = usage::resolve_usage_badges(
+            state.usage.list.as_ref().unwrap(),
+            state.usage.display_as,
+            state.usage.pins.as_deref(),
+        );
+        assert_eq!(default_badges.len(), 1);
+        assert_eq!(default_badges[0].percent, 43.0);
+
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        crate::ui::input::handle_key(&mut state, key(KeyCode::Char('j')));
+        assert_eq!(state.usage.selected_window.as_ref(), Some(&weekly));
+        crate::ui::input::handle_key(&mut state, key(KeyCode::Char('k')));
+        assert_eq!(state.usage.selected_window.as_ref(), Some(&five_hour));
+        crate::ui::input::handle_key(&mut state, key(KeyCode::Up));
+        assert_eq!(state.usage.selected_window.as_ref(), Some(&five_hour));
+        crate::ui::input::handle_key(&mut state, key(KeyCode::Down));
+        assert_eq!(state.usage.selected_window.as_ref(), Some(&weekly));
+
+        // First toggle snapshots the default pin and removes the selected one.
+        crate::ui::input::handle_key(&mut state, key(KeyCode::Char(' ')));
+        assert_eq!(state.usage.pins, Some(vec![]));
+        assert!(usage::resolve_usage_badges(
+            state.usage.list.as_ref().unwrap(),
+            state.usage.display_as,
+            state.usage.pins.as_deref(),
+        )
+        .is_empty());
+
+        // Toggling again pins it explicitly; pinning 5h keeps selection order.
+        crate::ui::input::handle_key(&mut state, key(KeyCode::Char(' ')));
+        assert_eq!(state.usage.pins, Some(vec![weekly.clone()]));
+        crate::ui::input::handle_key(&mut state, key(KeyCode::Up));
+        crate::ui::input::handle_key(&mut state, key(KeyCode::Char(' ')));
+        assert_eq!(state.usage.pins, Some(vec![weekly.clone(), five_hour.clone()]));
+        let badges = usage::resolve_usage_badges(
+            state.usage.list.as_ref().unwrap(),
+            state.usage.display_as,
+            state.usage.pins.as_deref(),
+        );
+        assert_eq!(
+            badges
+                .iter()
+                .map(|badge| (badge.percent, badge.period.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![(43.0, Some("wk")), (27.7, Some("5h"))]
+        );
+
+        // Closing/reopening the modal keeps the explicit pins and selection.
+        state.modal = None;
+        state.open_usage_modal();
+        assert_eq!(state.usage.pins, Some(vec![weekly, five_hour.clone()]));
+        assert_eq!(state.usage.selected_window.as_ref(), Some(&five_hour));
     }
 
     #[test]
