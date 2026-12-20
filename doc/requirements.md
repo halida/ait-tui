@@ -82,6 +82,8 @@
 
 | 2026-12-20 | 交互/视觉 | 「鼠标悬停可以点击的区域，对应区域要下划线表示可以点击」；随后改为「这种实现方式不是很好，思考一下还有其他更好的展示方式吗？」→「实现看看」 | 已实现，工作区未提交；改为渲染期统一样式 + 共享命中目标：`UiLayout.click_targets: Vec<ClickTarget>`（`ClickKind` + `Rect`）在每帧渲染时生成一次，点击分派（`handle_left_click`）与悬停解析（`AppState.hover_target`）共用同一份目标，不再重复命中逻辑也不再后处理 `Buffer`；展示采用「行/块/按钮暗色背景高亮（`HOVER_BG`）、文字控件下划线」：Header 状态/在线提示与 Composer 标题/model/thinking/mode/New Agent 搜索输入与 Initial Prompt 用下划线，Sidebar 顶部 `计划`/`Bot` 菜单、分组行、Workspace 行、Agent Tab/关闭 `×`/新建 `[+]`、Timeline 条目与折叠行、权限按钮、弹窗可选行（Online 入口/Picker 选项/New Agent 搜索/Provider/Model 行）用整行背景高亮；Bot 右栏保留侧栏菜单与 Workspace 行悬停；弹窗打开时被遮挡的主界面不响应悬停；新增悬停背景/下划线测试 |
 
+| 2026-12-20 | 功能/体验 | 「new agent页面，agent和模型列表都要缓存起来，不然每次都要等刷新。后台刷新后才替代当前缓存的项目。」 | 已实现，工作区未提交；`AppState` 新增 `provider_list_cache: Option<Vec<ProviderInfo>>`（与已有 `provider_models_cache` 按 provider 缓存模型列表），打开 New Agent 弹窗时立即用缓存填充 Provider / Model 列表与全局模型搜索（不再进入加载态等待），同时发 `provider.available.list.request` 后台刷新；provider 响应到达后替换 provider 缓存与弹窗列表并保留选中 provider/模型，再对全部可用 provider 后台发 `provider.models.list.request`；模型响应成功后才替换对应 provider 缓存及当前模型列表（按模型 id 保持选中），失败时保留已有缓存与列表不显示错误；弹窗内切换 Provider 立即显示该 provider 的缓存模型并后台刷新（`new_agent_move_provider` / `new_agent_select_provider`）；新增缓存秒开与后台刷新替换、切换 provider 缓存等测试 |
+
 ## 维护约定
 
 - 新增或变更需求时，先在表末追加一行（或更新原行状态），保留用户原话/核心意图与对应提交/文件。

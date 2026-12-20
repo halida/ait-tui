@@ -190,32 +190,17 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
         _ => return Vec::new(),
     };
     match focus {
-        ModalFocus::Provider => {
-            let action = match key.code {
-                KeyCode::Up | KeyCode::Char('k') => {
-                    let provider = match &mut state.modal {
-                        Some(Modal::NewAgent(modal)) => modal.move_provider(-1),
-                        _ => None,
-                    };
-                    provider.map(|provider| Action::FetchModels { provider })
+        ModalFocus::Provider => match key.code {
+            KeyCode::Up | KeyCode::Char('k') => state.new_agent_move_provider(-1),
+            KeyCode::Down | KeyCode::Char('j') => state.new_agent_move_provider(1),
+            KeyCode::Enter => {
+                if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+                    modal.focus = ModalFocus::Model;
                 }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    let provider = match &mut state.modal {
-                        Some(Modal::NewAgent(modal)) => modal.move_provider(1),
-                        _ => None,
-                    };
-                    provider.map(|provider| Action::FetchModels { provider })
-                }
-                KeyCode::Enter => {
-                    if let Some(Modal::NewAgent(modal)) = &mut state.modal {
-                        modal.focus = ModalFocus::Model;
-                    }
-                    None
-                }
-                _ => None,
-            };
-            action.into_iter().collect()
-        }
+                Vec::new()
+            }
+            _ => Vec::new(),
+        },
         ModalFocus::Model => {
             match key.code {
                 KeyCode::Up | KeyCode::Char('k') => {
@@ -1537,36 +1522,47 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             }
             if let Some(Modal::Picker(picker)) = &mut state.modal {
                 picker.move_selection(-1);
-            } else if let Some(Modal::NewAgent(modal)) = &mut state.modal {
-                let target_focus = if let Some(layout) = &state.layout.modal {
-                    let on_search = layout
-                        .search_area
-                        .is_some_and(|area| mouse.row >= area.y && mouse.row < area.y + area.height)
-                        || layout.search_rows.iter().any(|(y, _)| *y == mouse.row);
-                    if on_search {
-                        ModalFocus::Search
-                    } else if layout.provider_rows.iter().any(|(y, _)| *y == mouse.row) {
-                        ModalFocus::Provider
-                    } else if layout.model_rows.iter().any(|(y, _)| *y == mouse.row) {
-                        ModalFocus::Model
+            } else if matches!(state.modal, Some(Modal::NewAgent(_))) {
+                let target_focus = if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+                    let target_focus = if let Some(layout) = &state.layout.modal {
+                        let on_search = layout
+                            .search_area
+                            .is_some_and(|area| mouse.row >= area.y && mouse.row < area.y + area.height)
+                            || layout.search_rows.iter().any(|(y, _)| *y == mouse.row);
+                        if on_search {
+                            ModalFocus::Search
+                        } else if layout.provider_rows.iter().any(|(y, _)| *y == mouse.row) {
+                            ModalFocus::Provider
+                        } else if layout.model_rows.iter().any(|(y, _)| *y == mouse.row) {
+                            ModalFocus::Model
+                        } else {
+                            modal.focus
+                        }
                     } else {
                         modal.focus
-                    }
+                    };
+                    modal.focus = target_focus;
+                    target_focus
                 } else {
-                    modal.focus
+                    ModalFocus::Search
                 };
-                modal.focus = target_focus;
                 match target_focus {
-                    ModalFocus::Provider => {
-                        let provider = modal.move_provider(-1);
-                        return provider
-                            .map(|provider| vec![Action::FetchModels { provider }])
-                            .unwrap_or_default();
+                    ModalFocus::Provider => return state.new_agent_move_provider(-1),
+                    ModalFocus::Model => {
+                        if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+                            modal.move_model(-1);
+                        }
                     }
-                    ModalFocus::Model => modal.move_model(-1),
                     ModalFocus::Search => {
-                        let count = modal.global_matches(&state.provider_models_cache).len();
-                        modal.move_search(-1, count);
+                        let count = match &state.modal {
+                            Some(Modal::NewAgent(modal)) => {
+                                modal.global_matches(&state.provider_models_cache).len()
+                            }
+                            _ => 0,
+                        };
+                        if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+                            modal.move_search(-1, count);
+                        }
                     }
                     ModalFocus::Prompt => {}
                 }
@@ -1598,36 +1594,47 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             }
             if let Some(Modal::Picker(picker)) = &mut state.modal {
                 picker.move_selection(1);
-            } else if let Some(Modal::NewAgent(modal)) = &mut state.modal {
-                let target_focus = if let Some(layout) = &state.layout.modal {
-                    let on_search = layout
-                        .search_area
-                        .is_some_and(|area| mouse.row >= area.y && mouse.row < area.y + area.height)
-                        || layout.search_rows.iter().any(|(y, _)| *y == mouse.row);
-                    if on_search {
-                        ModalFocus::Search
-                    } else if layout.provider_rows.iter().any(|(y, _)| *y == mouse.row) {
-                        ModalFocus::Provider
-                    } else if layout.model_rows.iter().any(|(y, _)| *y == mouse.row) {
-                        ModalFocus::Model
+            } else if matches!(state.modal, Some(Modal::NewAgent(_))) {
+                let target_focus = if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+                    let target_focus = if let Some(layout) = &state.layout.modal {
+                        let on_search = layout
+                            .search_area
+                            .is_some_and(|area| mouse.row >= area.y && mouse.row < area.y + area.height)
+                            || layout.search_rows.iter().any(|(y, _)| *y == mouse.row);
+                        if on_search {
+                            ModalFocus::Search
+                        } else if layout.provider_rows.iter().any(|(y, _)| *y == mouse.row) {
+                            ModalFocus::Provider
+                        } else if layout.model_rows.iter().any(|(y, _)| *y == mouse.row) {
+                            ModalFocus::Model
+                        } else {
+                            modal.focus
+                        }
                     } else {
                         modal.focus
-                    }
+                    };
+                    modal.focus = target_focus;
+                    target_focus
                 } else {
-                    modal.focus
+                    ModalFocus::Search
                 };
-                modal.focus = target_focus;
                 match target_focus {
-                    ModalFocus::Provider => {
-                        let provider = modal.move_provider(1);
-                        return provider
-                            .map(|provider| vec![Action::FetchModels { provider }])
-                            .unwrap_or_default();
+                    ModalFocus::Provider => return state.new_agent_move_provider(1),
+                    ModalFocus::Model => {
+                        if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+                            modal.move_model(1);
+                        }
                     }
-                    ModalFocus::Model => modal.move_model(1),
                     ModalFocus::Search => {
-                        let count = modal.global_matches(&state.provider_models_cache).len();
-                        modal.move_search(1, count);
+                        let count = match &state.modal {
+                            Some(Modal::NewAgent(modal)) => {
+                                modal.global_matches(&state.provider_models_cache).len()
+                            }
+                            _ => 0,
+                        };
+                        if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+                            modal.move_search(1, count);
+                        }
                     }
                     ModalFocus::Prompt => {}
                 }
@@ -1836,16 +1843,7 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.choose_new_agent_search_match();
             Vec::new()
         }
-        ClickKind::NewAgentProviderRow(index) => {
-            let selected = if let Some(Modal::NewAgent(modal)) = &mut state.modal {
-                modal.select_provider(index)
-            } else {
-                None
-            };
-            selected
-                .map(|provider| vec![Action::FetchModels { provider }])
-                .unwrap_or_default()
-        }
+        ClickKind::NewAgentProviderRow(index) => state.new_agent_select_provider(index),
         ClickKind::NewAgentModelRow(index) => {
             if let Some(Modal::NewAgent(modal)) = &mut state.modal {
                 modal.select_model(index);
