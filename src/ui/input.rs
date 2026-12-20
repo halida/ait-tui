@@ -3,8 +3,8 @@ use ratatui::layout::{Position, Rect};
 
 use crate::state::timeline::{Row, TimelineMode, collapsed_segment_key, project_rows};
 use crate::state::{
-    Action, AppState, BotEditorField, BotPane, ClickKind, Focus, InputMode, Modal, ModalFocus,
-    ScheduleField, SchedulesView, WorkspaceField,
+    Action, AppState, BotEditorField, BotPane, ClickKind, Focus, HistoryFocus, InputMode, Modal,
+    ModalFocus, ScheduleField, SchedulesView, WorkspaceField,
 };
 use crate::ui::composer::Composer;
 use crate::usage::UsageRange;
@@ -106,6 +106,10 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
 
     if matches!(state.modal, Some(Modal::Schedules(_))) {
         return handle_schedules_key(state, key, ctrl, alt);
+    }
+
+    if matches!(state.modal, Some(Modal::History(_))) {
+        return handle_history_key(state, key);
     }
 
     if matches!(state.modal, Some(Modal::BotDirectory(_))) {
@@ -316,6 +320,87 @@ fn handle_bot_directory_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> 
         }
         KeyCode::Enter => state.open_selected_bot_directory_entry(),
         KeyCode::Char('r') => state.refresh_bot_directory(),
+        _ => Vec::new(),
+    }
+}
+
+fn handle_history_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
+    let (focus, confirming) = match &state.modal {
+        Some(Modal::History(modal)) => (modal.focus, modal.confirm_archive.is_some()),
+        _ => return Vec::new(),
+    };
+    if confirming {
+        return match key.code {
+            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                state.cancel_history_archive();
+                Vec::new()
+            }
+            KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
+                state.confirm_history_archive()
+            }
+            _ => Vec::new(),
+        };
+    }
+    if focus == HistoryFocus::Search {
+        return match key.code {
+            KeyCode::Esc => {
+                if let Some(Modal::History(modal)) = &mut state.modal {
+                    modal.focus = HistoryFocus::List;
+                    modal.error = None;
+                }
+                Vec::new()
+            }
+            KeyCode::Enter => state.submit_history_search(),
+            _ => {
+                if let Some(Modal::History(modal)) = &mut state.modal {
+                    modal.search.apply_edit_key(&key);
+                    modal.error = None;
+                }
+                Vec::new()
+            }
+        };
+    }
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => {
+            state.modal = None;
+            Vec::new()
+        }
+        KeyCode::Char('j') | KeyCode::Down => {
+            state.move_history_selection(1);
+            Vec::new()
+        }
+        KeyCode::Char('k') | KeyCode::Up => {
+            state.move_history_selection(-1);
+            Vec::new()
+        }
+        KeyCode::PageDown => {
+            state.move_history_selection(10);
+            Vec::new()
+        }
+        KeyCode::PageUp => {
+            state.move_history_selection(-10);
+            Vec::new()
+        }
+        KeyCode::Char('g') | KeyCode::Home => {
+            state.history_selection_home();
+            Vec::new()
+        }
+        KeyCode::Char('G') | KeyCode::End => {
+            state.history_selection_end();
+            Vec::new()
+        }
+        KeyCode::Enter => state.open_selected_history_entry(),
+        KeyCode::Char('/') => {
+            state.focus_history_search();
+            Vec::new()
+        }
+        KeyCode::Tab => state.cycle_history_host_filter(true),
+        KeyCode::BackTab => state.cycle_history_host_filter(false),
+        KeyCode::Char('r') => state.refresh_history_modal(),
+        KeyCode::Char('+') | KeyCode::Char('=') => state.load_more_history(),
+        KeyCode::Char('a') => state.request_archive_selected_history(),
+        KeyCode::Char('u') => state.request_unarchive_selected_history(),
+        KeyCode::Char('x') => state.clear_history_search(),
         _ => Vec::new(),
     }
 }
@@ -1041,6 +1126,10 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
         state.schedule_form_paste(text);
         return Vec::new();
     }
+    if matches!(state.modal, Some(Modal::History(_))) {
+        state.history_search_paste(text);
+        return Vec::new();
+    }
     let awaiting = state.online_active && state.online.awaiting_callback;
     let logged_out = !state.online_active;
     match &mut state.modal {
@@ -1092,6 +1181,7 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
             modal.selected_idx = 0;
         }
         Some(Modal::Schedules(_)) => {}
+        Some(Modal::History(_)) => {}
         Some(Modal::BotDirectory(_)) => {}
         // Help / Usage / ArchiveWorkspace / ShareFile have no text field.
         Some(
@@ -1466,6 +1556,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                 state.schedules_handle_scroll(-1);
                 return Vec::new();
             }
+            if matches!(state.modal, Some(Modal::History(_))) {
+                state.move_history_selection(-1);
+                return Vec::new();
+            }
             if matches!(state.modal, Some(Modal::BotDirectory(_))) {
                 state.move_bot_directory_selection(-1);
                 return Vec::new();
@@ -1532,6 +1626,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             }
             if matches!(state.modal, Some(Modal::Schedules(_))) {
                 state.schedules_handle_scroll(1);
+                return Vec::new();
+            }
+            if matches!(state.modal, Some(Modal::History(_))) {
+                state.move_history_selection(1);
                 return Vec::new();
             }
             if matches!(state.modal, Some(Modal::BotDirectory(_))) {
@@ -1656,6 +1754,26 @@ fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
 
 fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
     match kind {
+        ClickKind::SidebarHistory => {
+            state.modal = None;
+            state.focus = Focus::Sidebar;
+            state.mode = InputMode::Normal;
+            state.open_history_modal()
+        }
+        ClickKind::HistorySearch => {
+            state.mode = InputMode::Normal;
+            state.focus_history_search();
+            Vec::new()
+        }
+        ClickKind::HistoryRow(index) => {
+            state.mode = InputMode::Normal;
+            if let Some(Modal::History(modal)) = &mut state.modal
+                && index < modal.entries.len()
+            {
+                modal.selected = index;
+            }
+            state.open_selected_history_entry()
+        }
         ClickKind::SidebarSchedules => {
             state.modal = None;
             state.focus = Focus::Sidebar;

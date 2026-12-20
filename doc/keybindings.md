@@ -60,7 +60,7 @@
 
 ### 3.1.1 左侧栏顶部菜单行
 
-左侧 Sidebar 顶部固定一行菜单：`计划`、`Bot`（同一行，青色高亮），鼠标点击分别打开 Schedules 弹窗与全局 Bot 列表（等同 `B`）；在 Bot Tab 打开时同样可点击打开全局 Bot 列表。菜单始终固定在侧栏内容区第一行，不随 Workspace 列表滚动。
+左侧 Sidebar 顶部固定一行菜单：`历史`、`计划`、`Bot`（同一行，青色高亮），鼠标点击分别打开 History 弹窗、Schedules 弹窗与全局 Bot 列表（等同 `B`）；在 Bot Tab 打开时同样可点击打开全局 Bot 列表。菜单始终固定在侧栏内容区第一行，不随 Workspace 列表滚动。
 
 ### 3.2 Normal 模式
 
@@ -323,6 +323,25 @@ Normal 下按 `S` 打开全屏弹窗，对应 ait 桌面/移动端的「计划�
 | 鼠标滚轮 | 列表移动选择，详情滚动内容 |
 
 计划表单字段：Host（新建时）、Workspace、Name、Prompt、触发方式（单次执行 `YYYY-MM-DD HH:MM` / 固定间隔 `30m`、`2h`、`1d` / 日历 Cron 表达式 + IANA 时区，默认 `Asia/Shanghai`）、执行 Agent（每次新建 Agent 的 Provider / Model / cwd，或已有 Agent）、最多运行次数、截止时间、Run on create。编辑时预填，new-agent 配置走 `newAgentConfig`。
+
+### 3.15 Modal — History（历史）
+
+点击侧栏顶部菜单 `历史` 打开全屏弹窗，对应 ait 桌面/移动端的「历史」页面。查询 `agent.history.get.request`（跨本机与在线主机，每主机独立分页，`sort: [{key: "updated_at", direction: "desc"}]`、`page.limit: 200`；主机支持 `agent.subagents.list.request` 时附带 `includeObserved: true`）。列表包含已归档会话，按最近活动倒序并按「今天 / 昨天 / 本周 / 本月 / 更早」分组；每条两行：状态符号 + Workspace › 标题 + `[已归档]` / `[待处理 N]` 徽标，以及 项目 · 主机 · 分支 · 最近活动。所有目标主机都支持 `agent.history.get.request` 时才提供搜索框（与 ait 的 `agentHistorySearch` 门禁一致），搜索词交给 daemon 做容错匹配，结果仍按时间倒序与日期分组；不满足时点击 `/` 给出提示。`Enter` 打开选中会话（子 Agent 复用子 Agent Tab 逻辑）；已归档会话需按 `u` 经 `agent.refresh.request` 取消归档后打开（与 ait 归档会话页的「取消归档」一致）；`a` 归档选中会话，运行中的会话先弹出确认（与 ait 长按归档确认一致）。主机断开时清理该主机条目；`r` 重新加载全部目标主机。
+
+| 按键 | 动作 |
+|---|---|
+| `Esc` / `q` | 关闭弹窗；搜索焦点下 `Esc` 先返回列表 |
+| `j` / `k`、`↑` / `↓`、`PgDn` / `PgUp`、`g` / `G`、`Home` / `End` | 移动选择 / 首尾 |
+| `Enter` | 打开选中会话；已归档会话提示按 `u` 取消归档 |
+| `/` | 聚焦搜索框（仅目标主机都支持历史查询时可用） |
+| 搜索焦点：字符 / 粘贴 / 编辑键 | 编辑搜索词（统一走 `Composer::apply_edit_key`，单行）；`Enter` 应用并重新查询 |
+| `x` | 清除搜索并重新加载 |
+| `Tab` / `Shift+Tab` | 循环主机过滤（全部 / 各主机；单主机时不切换） |
+| `r` | 刷新历史列表 |
+| `+` / `=` | 按各主机自己的 cursor 加载下一页并合并去重 |
+| `a` | 归档选中会话（运行中先确认：`Enter`/`y` 确认，`Esc`/`n` 取消）；成功后保留在历史列表并标 `[已归档]` |
+| `u` | 对已归档选中会话发 `agent.refresh.request` 取消归档并打开 |
+| 鼠标 | 点击搜索框聚焦、点击会话行打开、滚轮移动选择 |
 
 ## 4. 新增/修改按键的规范
 

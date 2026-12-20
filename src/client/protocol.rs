@@ -10,9 +10,11 @@ pub const CAPABILITIES: &[&str] = &[
     "workspace.create.request",
     "workspace.archive.request",
     "agent.list.request",
+    "agent.history.get.request",
     "agent.get.request",
     "agent.create.request",
     "agent.update.request",
+    "agent.refresh.request",
     "agent.message.send.request",
     "agent.cancel.request",
     "agent.archive.request",
@@ -523,6 +525,8 @@ pub struct AgentSnapshot {
     pub host_id: String,
     /// Parent agent id for subagents (top-level `parentAgentId`, with label fallbacks).
     pub parent_agent_id: Option<String>,
+    /// Archived timestamp; history still lists archived Agents with this set.
+    pub archived_at: Option<String>,
 }
 
 impl AgentSnapshot {
@@ -588,7 +592,14 @@ impl AgentSnapshot {
             active_turn: value.get("activeTurn").cloned().filter(|v| !v.is_null()),
             host_id: String::new(),
             parent_agent_id,
+            archived_at: val_str(value, "archivedAt").filter(|value| !value.trim().is_empty()),
         })
+    }
+
+    pub fn is_archived(&self) -> bool {
+        self.archived_at
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
     }
 
     pub fn display_title(&self) -> String {

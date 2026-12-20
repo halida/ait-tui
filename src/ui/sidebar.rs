@@ -14,6 +14,7 @@ pub struct SidebarRenderResult {
     pub header: Rect,
     pub group_rows: Vec<(u16, String)>,
     pub workspace_rows: Vec<(u16, String)>,
+    pub history_button: Option<Rect>,
     pub schedules_button: Option<Rect>,
     pub bot_button: Option<Rect>,
 }
@@ -128,10 +129,14 @@ pub fn render_sidebar(
         };
     }
 
-    // Fixed top menu row: clicking opens Schedules / Bot directly.
+    // Fixed top menu row: clicking opens History / Schedules / global Bot directly.
     let menu_style = Style::default()
         .fg(Color::Cyan)
         .add_modifier(Modifier::BOLD);
+    let mut history_style = menu_style;
+    if state.is_hovered(&ClickKind::SidebarHistory) {
+        history_style.bg = Some(HOVER_BG);
+    }
     let mut schedules_style = menu_style;
     if state.is_hovered(&ClickKind::SidebarSchedules) {
         schedules_style.bg = Some(HOVER_BG);
@@ -140,11 +145,15 @@ pub fn render_sidebar(
     if state.is_hovered(&ClickKind::SidebarBot) {
         bot_style.bg = Some(HOVER_BG);
     }
+    let history_label = " 历史 ";
     let schedules_label = " 计划 ";
     let bot_label = " Bot ";
+    let history_width = history_label.chars().map(char_width).sum::<usize>();
     let schedules_width = schedules_label.chars().map(char_width).sum::<usize>();
     let bot_width = bot_label.chars().map(char_width).sum::<usize>();
     let menu_line = Line::from(vec![
+        Span::styled(history_label, history_style),
+        Span::raw(" "),
         Span::styled(schedules_label, schedules_style),
         Span::raw(" "),
         Span::styled(bot_label, bot_style),
@@ -158,20 +167,30 @@ pub fn render_sidebar(
             height: 1,
         },
     );
+    let mut history_button = None;
     let mut schedules_button = None;
     let mut bot_button = None;
     let inner_width = inner.width as usize;
     if inner_width > 0 {
-        let sw = schedules_width.min(inner_width);
-        schedules_button = Some(Rect::new(inner.x, inner.y, sw as u16, 1));
-        let bot_x = inner.x as usize + schedules_width + 1;
-        if bot_x < inner.x as usize + inner_width {
-            let remaining = inner.x as usize + inner_width - bot_x;
-            bot_button = Some(Rect::new(bot_x as u16, inner.y, bot_width.min(remaining) as u16, 1));
-        }
+        let end = inner.x as usize + inner_width;
+        let mut x = inner.x as usize;
+        let mut allocate = |label_width: usize| -> Option<Rect> {
+            if x >= end {
+                x = x.saturating_add(label_width + 1);
+                return None;
+            }
+            let visible = label_width.min(end - x) as u16;
+            let rect = Rect::new(x as u16, inner.y, visible, 1);
+            x = x.saturating_add(label_width + 1);
+            Some(rect)
+        };
+        history_button = allocate(history_width);
+        schedules_button = allocate(schedules_width);
+        bot_button = allocate(bot_width);
     }
     let mut result = SidebarRenderResult {
         header,
+        history_button,
         schedules_button,
         bot_button,
         ..Default::default()

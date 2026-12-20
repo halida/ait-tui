@@ -1,6 +1,8 @@
 pub mod timeline;
 
+mod history;
 mod schedules;
+pub use history::*;
 pub use schedules::*;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -299,6 +301,8 @@ pub struct ModalLayout {
     /// Visible global model search result rows: `(y, match_idx)`.
     pub search_rows: Vec<(u16, usize)>,
     pub picker_rows: Vec<(u16, usize)>,
+    /// Visible History modal rows: `(y, entry_index)`.
+    pub history_rows: Vec<(u16, usize)>,
     pub prompt_area: Option<Rect>,
 }
 
@@ -306,6 +310,7 @@ pub struct ModalLayout {
 /// per frame; click dispatch and hover styling both consume this same list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClickKind {
+    SidebarHistory,
     SidebarSchedules,
     SidebarBot,
     HeaderStatus,
@@ -329,6 +334,8 @@ pub enum ClickKind {
     TimelineEntry { index: usize, is_tool: bool },
     OnlineChoice(usize),
     PickerChoice(usize),
+    HistoryRow(usize),
+    HistorySearch,
     NewAgentSearchArea,
     NewAgentSearchRow(usize),
     NewAgentProviderRow(usize),
@@ -361,7 +368,8 @@ pub struct UiLayout {
     pub online_header: Option<Rect>,
     pub sidebar: Option<Rect>,
     pub sidebar_header: Option<Rect>,
-    /// Sidebar top menu buttons: click opens Schedules / workspace Bot.
+    /// Sidebar top menu buttons: click opens History / Schedules / global Bot.
+    pub sidebar_history: Option<Rect>,
     pub sidebar_schedules: Option<Rect>,
     pub sidebar_bot: Option<Rect>,
     pub sidebar_group_rows: Vec<(u16, String)>,
@@ -1157,6 +1165,7 @@ pub enum Modal {
     Picker(PickerModal),
     Online(OnlineModal),
     Usage(UsageModal),
+    History(Box<HistoryModal>),
     Schedules(Box<SchedulesModal>),
     BotDirectory(Box<BotDirectoryModal>),
     RenameAgent(RenameAgentModal),
@@ -1380,6 +1389,8 @@ impl AppState {
             kind,
             ClickKind::OnlineChoice(_)
                 | ClickKind::PickerChoice(_)
+                | ClickKind::HistoryRow(_)
+                | ClickKind::HistorySearch
                 | ClickKind::NewAgentSearchArea
                 | ClickKind::NewAgentSearchRow(_)
                 | ClickKind::NewAgentProviderRow(_)
@@ -1748,6 +1759,7 @@ impl AppState {
         });
         self.sync_synthetic_agents();
         self.clear_schedule_host_state(host_id);
+        self.prune_history_host(host_id);
         if self
             .selected_agent
             .as_deref()
@@ -2968,6 +2980,7 @@ impl AppState {
                 self.timeline_subscription_agent = None;
                 self.server_capabilities.clear();
                 self.clear_schedule_host_state(LOCAL_HOST_ID);
+                self.prune_history_host(LOCAL_HOST_ID);
                 if self.pending_send.is_some() {
                     // The upload will never be answered; put the draft back.
                     self.fail_pending_send("Disconnected during upload; draft restored".to_owned());
@@ -3007,6 +3020,7 @@ impl AppState {
                 if SCHEDULE_METHODS.contains(&method.as_str()) {
                     self.handle_schedule_rpc_error(&host_id, &method, &text);
                 }
+                self.handle_history_rpc_error(&host_id, &method, &text);
                 let mut bot_actions = Vec::new();
                 if method.starts_with("bot.") {
                     bot_actions = self.handle_bot_rpc_error(&host_id, &method, &text);
@@ -3513,6 +3527,9 @@ impl AppState {
                 Vec::new()
             }
             "agent.archive.request" => {
+                if let Some(actions) = self.handle_history_archive_result(host_id, &result) {
+                    return actions;
+                }
                 let mut actions = Vec::new();
                 if let Some(agent_id) = result.get("agentId").and_then(Value::as_str) {
                     actions.extend(self.remove_agent_and_reselect(agent_id));
@@ -3602,6 +3619,13 @@ impl AppState {
                     return self.request_usage_ledger_action().into_iter().collect();
                 }
                 Vec::new()
+            }
+            crate::history::AGENT_HISTORY_METHOD => {
+                self.handle_history_result(host_id, &result);
+                Vec::new()
+            }
+            crate::history::AGENT_REFRESH_METHOD => {
+                self.handle_agent_refresh_result(host_id, &result)
             }
             SCHEDULE_LIST_METHOD => {
                 self.handle_schedule_list_result(host_id, &result);

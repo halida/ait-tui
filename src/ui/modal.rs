@@ -37,6 +37,9 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> Opti
     if matches!(state.modal, Some(Modal::Usage(_))) {
         return Some(crate::ui::usage::render_usage(frame, area, state));
     }
+    if matches!(state.modal, Some(Modal::History(_))) {
+        return Some(crate::ui::history::render_history(frame, area, state));
+    }
     if matches!(state.modal, Some(Modal::Schedules(_))) {
         return Some(crate::ui::schedules::render_schedules(frame, area, state));
     }
@@ -57,6 +60,7 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> Opti
         }
         Modal::Online(modal) => Some(render_online(frame, area, modal, state)),
         Modal::Usage(_) => None,
+        Modal::History(_) => None,
         Modal::Schedules(_) => None,
         Modal::BotDirectory(_) => None,
         Modal::RenameAgent(modal) => Some(render_rename(frame, area, modal)),
@@ -1062,7 +1066,7 @@ fn help_left_rows() -> Vec<HelpRow> {
         HelpRow::Section("左侧 Sidebar"),
         HelpRow::Entry("j / k", "移动选中（↑/↓）"),
         HelpRow::Entry("Enter", "聚焦 Timeline"),
-        HelpRow::Entry("点击菜单", "计划 / Bot"),
+        HelpRow::Entry("点击菜单", "历史 / 计划 / Bot"),
         HelpRow::Entry("s / Ctrl+B", "切换分组 / 显隐侧栏"),
         HelpRow::Section("权限审批条（Timeline 下方）"),
         HelpRow::Entry("y / d / p", "同意继续/拒绝/下一个审批"),

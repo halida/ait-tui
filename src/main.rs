@@ -1,6 +1,7 @@
 mod bot;
 mod client;
 mod config;
+mod history;
 mod online;
 mod schedules;
 mod state;

@@ -1,5 +1,6 @@
 pub mod bot;
 pub mod composer;
+pub mod history;
 pub mod input;
 pub mod modal;
 pub mod schedules;
@@ -58,6 +59,7 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
             sidebar::render_sidebar(frame, sidebar_area, state, state.focus == Focus::Sidebar);
         state.layout.sidebar = Some(sidebar_area);
         state.layout.sidebar_header = Some(sidebar_result.header);
+        state.layout.sidebar_history = sidebar_result.history_button;
         state.layout.sidebar_schedules = sidebar_result.schedules_button;
         state.layout.sidebar_bot = sidebar_result.bot_button;
         state.layout.sidebar_group_rows = sidebar_result.group_rows;
@@ -243,6 +245,15 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
             Modal::ShareFile(_) => {
                 push(ClickKind::ShareFileConfirm, Some(modal_layout.rect));
             }
+            Modal::History(modal) if modal.confirm_archive.is_none() => {
+                push(ClickKind::HistorySearch, modal_layout.search_area);
+                for (y, index) in &modal_layout.history_rows {
+                    push(
+                        ClickKind::HistoryRow(*index),
+                        Some(modal_row_rect(modal_layout, *y)),
+                    );
+                }
+            }
             _ => {}
         }
         return targets;
@@ -250,6 +261,7 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
 
     // Priority matches click dispatch: smaller controls before the areas
     // that contain them (close × before tab, composer controls before body).
+    push(ClickKind::SidebarHistory, layout.sidebar_history);
     push(ClickKind::SidebarSchedules, layout.sidebar_schedules);
     push(ClickKind::SidebarBot, layout.sidebar_bot);
     push(ClickKind::HeaderStatus, layout.header_status);
@@ -996,6 +1008,7 @@ mod tests {
                 active_turn: None,
                 host_id: String::new(),
                 parent_agent_id: None,
+                archived_at: None,
             },
             AgentSnapshot {
                 id: "agent-2".to_owned(),
@@ -1017,6 +1030,7 @@ mod tests {
                 active_turn: None,
                 host_id: String::new(),
                 parent_agent_id: None,
+                archived_at: None,
             },
             AgentSnapshot {
                 id: "agent-3".to_owned(),
@@ -1038,6 +1052,7 @@ mod tests {
                 active_turn: None,
                 host_id: String::new(),
                 parent_agent_id: None,
+                archived_at: None,
             },
         ];
         state.selected_workspace = Some("wks_1".to_owned());
@@ -2081,6 +2096,7 @@ mod tests {
             "新建 Workspace",
             "归档当前 Workspace",
             "分享",
+            "历史",
             "计划",
             "Ctrl+S",
             "Tab / Shift+Tab",
@@ -3600,15 +3616,34 @@ mod tests {
         state.server_capabilities = crate::bot::BOT_CORE_CAPABILITIES
             .iter()
             .map(|method| (*method).to_owned())
+            .chain(["agent.history.get.request".to_owned()])
             .collect();
         render(&mut state, 120, 36);
+        let history = state
+            .layout
+            .sidebar_history
+            .expect("sidebar history menu rect");
         let schedules = state
             .layout
             .sidebar_schedules
             .expect("sidebar schedules menu rect");
         let bot = state.layout.sidebar_bot.expect("sidebar bot menu rect");
-        assert!(schedules.y == bot.y, "menu items share one row");
-        assert!(schedules.x < bot.x);
+        assert!(
+            history.y == schedules.y && schedules.y == bot.y,
+            "menu items share one row"
+        );
+        assert!(history.x < schedules.x && schedules.x < bot.x);
+
+        // Click History -> global History modal.
+        let actions = input::handle_mouse(&mut state, left_click(history.x + 1, history.y));
+        assert!(matches!(&state.modal, Some(Modal::History(_))));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            crate::state::Action::Request { method, params }
+                if method == "agent.history.get.request"
+                    && params["sort"][0]["key"] == "updated_at"
+        )));
+        state.modal = None;
 
         // Click Bot -> global Bot directory page.
         let actions = input::handle_mouse(&mut state, left_click(bot.x + 1, bot.y));
@@ -3654,8 +3689,185 @@ mod tests {
             out
         };
         let flat: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+        assert!(flat.contains("历史"), "{text}");
         assert!(flat.contains("计划"), "{text}");
         assert!(flat.contains("Bot"), "{text}");
+    }
+
+    #[test]
+    fn history_modal_renders_search_groups_and_archive_controls() {
+        use chrono::{Duration, Local};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        fn click(column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }
+        }
+        fn key(code: KeyCode) -> KeyEvent {
+            KeyEvent::new(code, KeyModifiers::NONE)
+        }
+        fn entry(id: &str, title: &str, updated: &str, archived: bool) -> serde_json::Value {
+            json!({
+                "agent": {
+                    "id": id,
+                    "provider": "codex",
+                    "status": if archived { "closed" } else { "idle" },
+                    "title": title,
+                    "cwd": "/tmp/ait",
+                    "workspaceId": "wks_1",
+                    "updatedAt": updated,
+                    "archivedAt": if archived { json!("2026-12-19T09:00:00Z") } else { serde_json::Value::Null }
+                },
+                "project": {
+                    "projectKey": "/tmp/ait",
+                    "projectName": "ait",
+                    "workspaceName": "ait",
+                    "checkout": {"cwd": "/tmp/ait", "currentBranch": "main"}
+                }
+            })
+        }
+
+        let mut state = sample_state();
+        state.server_capabilities = vec![
+            "agent.history.get.request".to_owned(),
+            "agent.archive.request".to_owned(),
+            "agent.refresh.request".to_owned(),
+        ];
+        state.host_capabilities.insert(
+            crate::client::LOCAL_HOST_ID.to_owned(),
+            state.server_capabilities.clone(),
+        );
+        render(&mut state, 120, 40);
+        let history_rect = state.layout.sidebar_history.expect("history menu rect");
+        input::handle_mouse(&mut state, click(history_rect.x + 1, history_rect.y));
+        assert!(matches!(state.modal, Some(Modal::History(_))));
+        render(&mut state, 80, 24);
+        let now = Local::now();
+        let today = now.to_rfc3339();
+        let yesterday = (now - Duration::days(1)).to_rfc3339();
+        state.on_rpc_result(
+            "agent.history.get.request",
+            json!({
+                "entries": [
+                    entry("agent-1", "fix-login", &today, false),
+                    entry("agent-old", "archived-task", &yesterday, true)
+                ],
+                "pageInfo": {"nextCursor": "cursor-2", "hasMore": true}
+            }),
+        );
+        let text = {
+            let backend = TestBackend::new(120, 40);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut out = String::new();
+            for y in 0..40 {
+                for x in 0..120 {
+                    out.push_str(buffer[(x, y)].symbol());
+                }
+                out.push('\n');
+            }
+            out
+        };
+        let flat = squash_ui(&text);
+        for expected in [
+            "历史",
+            "搜索",
+            "今天",
+            "昨天",
+            "fix-login",
+            "archived-task",
+            "[已归档]",
+            "归档",
+            "取消归档",
+            "加载更多",
+        ] {
+            assert!(flat.contains(&squash_ui(expected)), "missing {expected}:\n{text}");
+        }
+        assert!(!state.layout.modal.as_ref().unwrap().history_rows.is_empty());
+
+        // Clicking the search field focuses search; typing and Enter queries the daemon.
+        let search_rect = state.layout.modal.as_ref().unwrap().search_area.unwrap();
+        input::handle_mouse(&mut state, click(search_rect.x + 2, search_rect.y));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::History(modal)) if modal.focus == crate::state::HistoryFocus::Search
+        ));
+        input::handle_key(&mut state, key(KeyCode::Char('f')));
+        input::handle_key(&mut state, key(KeyCode::Char('i')));
+        let actions = input::handle_key(&mut state, key(KeyCode::Enter));
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::Request { method, params }]
+                if method == "agent.history.get.request" && params["search"] == "fi"
+        ));
+        let actions = input::handle_key(&mut state, key(KeyCode::Char('x')));
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::Request { params, .. }]
+                if params.get("search").is_none()
+        ));
+
+        // Clicking a running row opens archive confirmation, then y sends the archive.
+        state.on_rpc_result(
+            "agent.history.get.request",
+            json!({
+                "entries": [{
+                    "agent": {
+                        "id": "agent-running",
+                        "provider": "codex",
+                        "status": "running",
+                        "title": "running-task",
+                        "cwd": "/tmp/ait",
+                        "workspaceId": "wks_1",
+                        "updatedAt": Local::now().to_rfc3339()
+                    },
+                    "project": {"projectKey": "/tmp/ait", "projectName": "ait", "workspaceName": "ait", "checkout": {"cwd": "/tmp/ait"}}
+                }],
+                "pageInfo": {"hasMore": false, "nextCursor": null}
+            }),
+        );
+        render(&mut state, 120, 40);
+        assert!(!state.layout.modal.as_ref().unwrap().history_rows.is_empty());
+        let actions = input::handle_key(&mut state, key(KeyCode::Char('a')));
+        assert!(actions.is_empty());
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::History(modal)) if modal.confirm_archive.is_some()
+        ));
+        render(&mut state, 120, 40);
+        let actions = input::handle_key(&mut state, key(KeyCode::Char('y')));
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::Request { method, params }]
+                if method == "agent.archive.request" && params["agentId"] == "agent-running"
+        ));
+        state.on_rpc_result(
+            "agent.archive.request",
+            json!({"agentId": "agent-running", "archivedAt": "2026-12-20T10:00:00Z"}),
+        );
+        let text = {
+            let backend = TestBackend::new(120, 40);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut out = String::new();
+            for y in 0..40 {
+                for x in 0..120 {
+                    out.push_str(buffer[(x, y)].symbol());
+                }
+                out.push('\n');
+            }
+            out
+        };
+        assert!(squash_ui(&text).contains(&squash_ui("已归档")));
+        // Esc closes the modal.
+        input::handle_key(&mut state, key(KeyCode::Esc));
+        assert!(state.modal.is_none());
     }
 
     #[test]
