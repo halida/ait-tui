@@ -13,6 +13,8 @@ pub struct SidebarRenderResult {
     pub header: Rect,
     pub group_rows: Vec<(u16, String)>,
     pub workspace_rows: Vec<(u16, String)>,
+    pub schedules_button: Option<Rect>,
+    pub bot_button: Option<Rect>,
 }
 
 fn char_width(ch: char) -> usize {
@@ -124,6 +126,56 @@ pub fn render_sidebar(
         };
     }
 
+    // Fixed top menu row: clicking opens Schedules / Bot directly.
+    let menu_style = Style::default()
+        .fg(Color::Cyan)
+        .add_modifier(Modifier::BOLD);
+    let schedules_label = " 计划 ";
+    let bot_label = " Bot ";
+    let schedules_width = schedules_label.chars().map(char_width).sum::<usize>();
+    let bot_width = bot_label.chars().map(char_width).sum::<usize>();
+    let menu_line = Line::from(vec![
+        Span::styled(schedules_label, menu_style),
+        Span::raw(" "),
+        Span::styled(bot_label, menu_style),
+    ]);
+    frame.render_widget(
+        Paragraph::new(menu_line),
+        Rect {
+            x: inner.x,
+            y: inner.y,
+            width: inner.width,
+            height: 1,
+        },
+    );
+    let mut schedules_button = None;
+    let mut bot_button = None;
+    let inner_width = inner.width as usize;
+    if inner_width > 0 {
+        let sw = schedules_width.min(inner_width);
+        schedules_button = Some(Rect::new(inner.x, inner.y, sw as u16, 1));
+        let bot_x = inner.x as usize + schedules_width + 1;
+        if bot_x < inner.x as usize + inner_width {
+            let remaining = inner.x as usize + inner_width - bot_x;
+            bot_button = Some(Rect::new(bot_x as u16, inner.y, bot_width.min(remaining) as u16, 1));
+        }
+    }
+    let mut result = SidebarRenderResult {
+        header,
+        schedules_button,
+        bot_button,
+        ..Default::default()
+    };
+    if inner.height <= 1 {
+        return result;
+    }
+    let list_area = Rect {
+        x: inner.x,
+        y: inner.y + 1,
+        width: inner.width,
+        height: inner.height - 1,
+    };
+
     let width = inner.width as usize;
     let groups = state.sidebar_groups();
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -163,19 +215,19 @@ pub fn render_sidebar(
         row_kinds.push(SidebarRowKind::Empty);
     }
 
-    let height = inner.height as usize;
+    let height = list_area.height as usize;
     let start = match selected_line {
         Some(index) if index >= height => index + 1 - height,
         _ => 0,
     };
     let end = (start + height).min(lines.len());
     let visible = lines[start..end].to_vec();
-    frame.render_widget(Paragraph::new(visible), inner);
+    frame.render_widget(Paragraph::new(visible), list_area);
 
     let mut group_rows = Vec::new();
     let mut workspace_rows = Vec::new();
     for (offset, kind) in row_kinds[start..end].iter().enumerate() {
-        let y = inner.y + offset as u16;
+        let y = list_area.y + offset as u16;
         match kind {
             SidebarRowKind::Group(key) => group_rows.push((y, key.clone())),
             SidebarRowKind::Workspace(id) => workspace_rows.push((y, id.clone())),
@@ -183,11 +235,9 @@ pub fn render_sidebar(
         }
     }
 
-    SidebarRenderResult {
-        header,
-        group_rows,
-        workspace_rows,
-    }
+    result.group_rows = group_rows;
+    result.workspace_rows = workspace_rows;
+    result
 }
 
 fn workspace_line(item: &SidebarWorkspaceItem, width: usize, selected: bool) -> Line<'static> {

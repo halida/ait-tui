@@ -54,6 +54,8 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
             sidebar::render_sidebar(frame, sidebar_area, state, state.focus == Focus::Sidebar);
         state.layout.sidebar = Some(sidebar_area);
         state.layout.sidebar_header = Some(sidebar_result.header);
+        state.layout.sidebar_schedules = sidebar_result.schedules_button;
+        state.layout.sidebar_bot = sidebar_result.bot_button;
         state.layout.sidebar_group_rows = sidebar_result.group_rows;
         state.layout.sidebar_rows = sidebar_result.workspace_rows;
     }
@@ -2943,6 +2945,81 @@ mod tests {
             render(&mut state, 80, 24);
             render(&mut state, 120, 36);
         }
+    }
+
+    #[test]
+    fn sidebar_menu_row_opens_schedules_and_bot_by_click() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+        fn left_click(column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            }
+        }
+
+        let mut state = sample_state();
+        state.server_capabilities = crate::bot::BOT_CORE_CAPABILITIES
+            .iter()
+            .map(|method| (*method).to_owned())
+            .collect();
+        render(&mut state, 120, 36);
+        let schedules = state
+            .layout
+            .sidebar_schedules
+            .expect("sidebar schedules menu rect");
+        let bot = state.layout.sidebar_bot.expect("sidebar bot menu rect");
+        assert!(schedules.y == bot.y, "menu items share one row");
+        assert!(schedules.x < bot.x);
+
+        // Click Bot -> global Bot directory page.
+        let actions = input::handle_mouse(&mut state, left_click(bot.x + 1, bot.y));
+        assert!(matches!(&state.modal, Some(Modal::BotDirectory(_))));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            crate::state::Action::Request { method, params }
+                if method == crate::bot::BOT_GET_METHOD && params["workspaceId"] == "wks_1"
+        )));
+
+        // Workspace Bot pane (b) keeps the sidebar; clicking Schedules switches to Schedules.
+        state.modal = None;
+        input::handle_key(
+            &mut state,
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('b'),
+                crossterm::event::KeyModifiers::NONE,
+            ),
+        );
+        render(&mut state, 120, 36);
+        assert!(state.layout.sidebar_bot.is_some());
+        let schedules = state
+            .layout
+            .sidebar_schedules
+            .expect("sidebar schedules menu rect");
+        input::handle_mouse(&mut state, left_click(schedules.x + 1, schedules.y));
+        assert!(matches!(state.modal, Some(Modal::Schedules(_))));
+
+        state.modal = None;
+        render(&mut state, 120, 36);
+        let text: String = {
+            let backend = TestBackend::new(120, 36);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut out = String::new();
+            for y in 0..36 {
+                for x in 0..120 {
+                    out.push_str(buffer[(x, y)].symbol());
+                }
+                out.push('\n');
+            }
+            out
+        };
+        let flat: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+        assert!(flat.contains("计划"), "{text}");
+        assert!(flat.contains("Bot"), "{text}");
     }
 
     #[test]

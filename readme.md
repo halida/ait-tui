@@ -53,13 +53,13 @@ ait-tui --probe
 
 ## 功能
 
-- **Workspace 侧边栏**：按 Status（Needs input / Failed / Ready to review / Working / Done）或 Project 分组，支持折叠、置顶与待审批角标。
+- **Workspace 侧边栏**：顶部一行菜单 `计划`（Schedules） / `Bot`（全局 Bot 列表）；下方按 Status（Needs input / Failed / Ready to review / Working / Done）或 Project 分组，支持折叠、置顶与待审批角标。
 - **Agent Tab 栏**：顶部多 Tab 切换，状态符号带颜色；支持移动顺序、重命名、归档关闭（`Ctrl+W` 或点击 `×`）。
 - **实时对话 Timeline**：用户/助手消息、Thinking 摘要、工具调用折叠与展开、中文宽字符折行、流式更新与滚动；运行中的 Agent 在 Timeline 框左下角显示旋转的 `正在工作…` 提示。
 - **权限审批**：底部审批条展示待审批命令，`y` 允许、`d` 拒绝、`p` 跳到下一个待审批 Agent。
 - **Composer**：多行输入与发送；底边框显示当前 `provider · model`、`Thinking`、`Mode`，可点击或用快捷键打开选择器切换。
 - **新建 Agent**（`n`）：选择 provider / model 并填写初始 Prompt，默认沿用上次选择；支持在 Search 焦点按模型名跨全部 provider 全局搜索并自动切换 provider/model。
-- **Workspace Bot**（`b`）：复刻 ait 的工作区 Bot，替代主区右栏显示（保留侧边栏）：首次打开选择 provider / model 创建 Bot，Chat 视图查看并续写对话（发送 / 取消回合 / 重置对话），支持暂停 / 恢复 / 移除、模型修改、记忆编辑、权限摘要与外部 Channel 列表查看；运行中自动轮询更新。按 `B` 打开全局 Bot 列表，汇总本机与在线主机所有 Workspace 的 Bot，选中后直接进入对应 Workspace 的 Bot 视图。
+- **Workspace Bot**：复刻 ait 的工作区 Bot，替代主区右栏显示（保留侧边栏）：首次打开选择 provider / model 创建 Bot，Chat 视图查看并续写对话（发送 / 取消回合 / 重置对话），支持暂停 / 恢复 / 移除、模型修改、记忆编辑、权限摘要与外部 Channel 列表查看；运行中自动轮询更新。按 `b` 打开当前 Workspace 的 Bot 右栏；按 `B` 或点击侧栏顶部 `Bot` 菜单打开全局 Bot 列表，汇总本机与在线主机所有 Workspace 的 Bot，选中后直接进入对应 Workspace 的 Bot 视图。
 - **在线服务登录**（`o`）：浏览器 PKCE 登录或 SSH/远程回调，登录后展示在线主机列表；支持退出登录与自动重连（远程会话中继尚未接入）。
 - **计划 Schedules**（`S`）：跨主机查看计划列表与运行记录，支持暂停/恢复、立即运行、二次确认删除，以及新建/编辑表单（单次/固定间隔/Cron、新 Agent 或已有 Agent 目标）。
 - **鼠标操作与 `?` 帮助面板**：点击侧边栏/Tab/Timeline/Composer/按钮，滚轮滚动；帮助面板按界面区域分组并附带状态与 Tab 颜色图例。

@@ -293,6 +293,9 @@ pub struct UiLayout {
     pub online_header: Option<Rect>,
     pub sidebar: Option<Rect>,
     pub sidebar_header: Option<Rect>,
+    /// Sidebar top menu buttons: click opens Schedules / workspace Bot.
+    pub sidebar_schedules: Option<Rect>,
+    pub sidebar_bot: Option<Rect>,
     pub sidebar_group_rows: Vec<(u16, String)>,
     pub sidebar_rows: Vec<(u16, String)>,
     pub tab_bar: Option<Rect>,

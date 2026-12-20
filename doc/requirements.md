@@ -71,6 +71,14 @@
 
 | 2026-12-20 | 布局/功能 | 「按B看全局的bots, 列出来所有的bot。b的界面不是全屏，而是替代右方。」 | 已实现，工作区未提交（分支 `feat/workspace-bot`）；`b` 的 Bot 界面改为在主区右栏渲染（保留侧边栏，点击侧栏 Workspace 切换并重新加载 Bot）；新增 `B` 全局 Bot 列表：跨本机与在线主机遍历全部 Workspace，每主机串行调用 `bot.get.request`，汇总非 retired Bot（active 优先，显示 Workspace/主机/状态/provider·model），`j/k` 选择、`Enter` 跳转对应 Workspace 并打开 Bot 右栏、`r` 刷新、`Esc` 关闭；不支持 Bot 的主机在列表提示；帮助、`doc/keybindings.md`、README、状态/输入/渲染测试同步更新 |
 
+| 2026-12-20 | 布局/交互 | 「commit, 然后左方增加一行菜单，包括计划，bot，点击可以开启对应界面。」 | 已实现，工作区未提交（分支 `feat/workspace-bot`，已先提交 Bot 功能 `ce2d3b7`）；左侧 Sidebar 内容区顶部固定一行菜单 `计划` / `Bot`（`SidebarRenderResult` 记录按钮矩形，写入 `UiLayout.sidebar_schedules` / `sidebar_bot`），鼠标点击分别打开 Schedules 弹窗与当前 Workspace Bot 右栏（Bot 右栏打开时同样可点菜单切换），不随 Workspace 列表滚动；帮助、`doc/keybindings.md`、README、测试同步更新 |
+
+| 2026-12-20 | 交互 | 「bot按键对应全局bot」 | 已实现，工作区未提交（分支 `feat/workspace-bot`）；Normal 下 `b`（`B` 同）改为打开全局 Bot 列表，Workspace Bot 右栏通过全局列表 `Enter` 或侧栏顶部 `Bot` 菜单打开；帮助、`doc/keybindings.md`、README 与输入测试同步更新 |
+
+| 2026-12-20 | 交互 | 「改回： B全局，b当前workspace」 | 已实现，工作区未提交（分支 `feat/workspace-bot`）；Normal 下 `B` 打开全局 Bot 列表，`b` 打开当前 Workspace 的 Bot 右栏（侧栏 `Bot` 菜单与全局列表 `Enter` 保留）；帮助、`doc/keybindings.md`、README 与输入测试同步更新 |
+
+| 2026-12-20 | 交互 | 「Bot 按钮 点击 是对应全局bot页面」 | 已实现，工作区未提交（分支 `feat/workspace-bot`）；侧栏顶部 `Bot` 菜单点击改为打开全局 Bot 列表（等同 `B`），`计划` 仍打开 Schedules；文档、测试同步更新 |
+
 ## 维护约定
 
 - 新增或变更需求时，先在表末追加一行（或更新原行状态），保留用户原话/核心意图与对应提交/文件。

@@ -58,6 +58,10 @@
 | `Ctrl+B` | 折叠/展开侧边栏 |
 | `Ctrl+W`（无弹窗时） | 归档当前 Agent Tab |
 
+### 3.1.1 左侧栏顶部菜单行
+
+左侧 Sidebar 顶部固定一行菜单：`计划`、`Bot`（同一行，青色高亮），鼠标点击分别打开 Schedules 弹窗与全局 Bot 列表（等同 `B`）；在 Bot 右栏打开时同样可点击切换。菜单始终固定在侧栏内容区第一行，不随 Workspace 列表滚动。
+
 ### 3.2 Normal 模式
 
 与焦点无关的键（先匹配）：
@@ -69,8 +73,8 @@
 | `i` / `a` | 进入 Insert（需已选中 Agent，否则状态栏提示 `No agent selected`） |
 | `n` | 打开新建 Agent 弹窗 |
 | `N` | 打开新建 Workspace 弹窗（Directory / Worktree） |
-| `b` | 打开当前 Workspace 的 Bot 界面（替代主区右栏，保留侧边栏） |
-| `B` | 打开全局 Bot 列表（跨本机与在线主机列出所有 Workspace Bot） |
+| `b` | 打开当前 Workspace 的 Bot 右栏（替代主区右方，保留侧边栏） |
+| `B` | 打开全局 Bot 列表（跨本机与在线主机列出所有 Workspace Bot）；`Enter` 进入对应 Workspace 的 Bot 右栏 |
 | `A` | 打开归档当前 Workspace 的确认弹窗（需已选中真实 Workspace） |
 | `x` | 取消当前运行中的 Agent |
 | `y` / `d` | 允许 / 拒绝当前待审批权限 |
@@ -203,7 +207,7 @@ Normal 下按 `N` 打开。默认类型为 `Directory` 并预填当前 Workspace
 
 ### 3.10 Modal — Bot（Workspace Bot）
 
-Normal 下按 `b` 在主区右栏（原 Agent Tab / Timeline / Composer 区域，保留左侧边栏）打开当前 Workspace 的 Bot 界面，按所属主机路由请求；主机未声明 Bot 核心能力时显示不支持提示。点击侧边栏其他 Workspace 会切换并重新加载该 Workspace 的 Bot。Normal 下按 `B` 打开全局 Bot 列表：跨本机与在线主机遍历全部 Workspace 逐个（每主机同时 1 个）调用 `bot.get.request`，汇总显示所有非 retired 的 Bot（active 在前、暂停在后），`j/k` 选择、`Enter` 选中对应 Workspace 并打开其 Bot 右栏、`r` 刷新、`Esc` 关闭；不支持 Bot 的主机会在列表顶部提示。打开后调用 `bot.get.request`：未设置 Bot 时自动进入 Setup 选择 provider / model 并 `bot.setup.request`；已设置时进入 Chat，加载内置对话（`bot.conversation.open.request` 或暂停时的 `bot.conversation.list.request`）与历史（`bot.history.get.request`），并加载 Channel 列表与记忆。运行中的 Bot Chat 每 ~1s 轮询待处理回合（`bot.turn.get.request`）与新增历史（`bot.history.get.request` `afterSequence`），空闲时每 ~3s 轮询。
+Normal 下按 `b` 在主区右栏（原 Agent Tab / Timeline / Composer 区域，保留左侧边栏）打开当前 Workspace 的 Bot 界面，按所属主机路由请求；主机未声明 Bot 核心能力时显示不支持提示。点击侧边栏其他 Workspace 会切换并重新加载该 Workspace 的 Bot。全局列表 `Enter` 也可打开对应 Workspace 的 Bot。Normal 下按 `B` 打开全局 Bot 列表：跨本机与在线主机遍历全部 Workspace 逐个（每主机同时 1 个）调用 `bot.get.request`，汇总显示所有非 retired 的 Bot（active 在前、暂停在后），`j/k` 选择、`Enter` 选中对应 Workspace 并打开其 Bot 右栏、`r` 刷新、`Esc` 关闭；不支持 Bot 的主机会在列表顶部提示。打开后调用 `bot.get.request`：未设置 Bot 时自动进入 Setup 选择 provider / model 并 `bot.setup.request`；已设置时进入 Chat，加载内置对话（`bot.conversation.open.request` 或暂停时的 `bot.conversation.list.request`）与历史（`bot.history.get.request`），并加载 Channel 列表与记忆。运行中的 Bot Chat 每 ~1s 轮询待处理回合（`bot.turn.get.request`）与新增历史（`bot.history.get.request` `afterSequence`），空闲时每 ~3s 轮询。
 
 | 视图 | 按键 | 动作 |
 |---|---|---|

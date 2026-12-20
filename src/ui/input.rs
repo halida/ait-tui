@@ -1656,6 +1656,22 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
 }
 
 fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
+    // Sidebar top menu row: visible in Normal mode and next to the right-side
+    // Bot pane. Clicking opens Schedules or the global Bot directory.
+    if (state.modal.is_none() || matches!(state.modal, Some(Modal::Bot(_))))
+        && (rect_contains(state.layout.sidebar_schedules, pos)
+            || rect_contains(state.layout.sidebar_bot, pos))
+    {
+        let open_schedules = rect_contains(state.layout.sidebar_schedules, pos);
+        state.modal = None;
+        state.focus = Focus::Sidebar;
+        state.mode = InputMode::Normal;
+        return if open_schedules {
+            state.open_schedules_modal()
+        } else {
+            state.open_bot_directory()
+        };
+    }
     if state.modal.is_some() {
         let Some(modal_layout) = state.layout.modal.clone() else {
             return Vec::new();
@@ -2102,7 +2118,7 @@ mod tests {
     }
 
     #[test]
-    fn b_opens_bot_modal_and_chat_typing_sends_message() {
+    fn b_opens_current_workspace_bot_and_chat_typing_sends_message() {
         let mut state = AppState::new("ws://example.invalid".to_owned());
         state.workspaces = vec![crate::client::protocol::Workspace {
             id: "w1".to_owned(),
