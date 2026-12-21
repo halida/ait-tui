@@ -53,7 +53,7 @@ ait-tui --probe
 
 ## 功能
 
-- **Workspace 侧边栏**：顶部一行菜单 `搜索`（Command Center） / `历史`（History） / `计划`（Schedules） / `Bot`（切换左栏全局 Bot 目录）；下方按 Status（Needs input / Failed / Ready to review / Working / Done）或 Project 分组，支持折叠、置顶与待审批角标。
+- **Workspace 侧边栏**：顶部一行菜单 `搜索`（Command Center 弹窗） / `历史`（左栏切换 History） / `计划`（左栏切换 Schedules） / `Bot`（左栏切换全局 Bot 目录），当前激活项反色高亮且右侧对话始终可见；下方按 Status（Needs input / Failed / Ready to review / Working / Done）或 Project 分组，支持折叠、置顶与待审批角标。
 - **全局搜索与命令面板（Command Center）**（`Ctrl+K` / Normal `/` / 点击侧栏 `搜索`）：统一搜索 Workspace、Agent（含子 Agent）、常用动作与当前工作区文件（`directory.suggestions.request`，防抖 `limit 100`，按主机能力自动降级）；分组展示与最近使用本地持久化，`↑/↓` 或 `Alt+j/k` 选择、`Tab` 切 `[全部]`/`[文件]`、`Enter` 切换/执行或向 Composer 插入 `@路径`。
 - **Agent Tab 栏**：顶部多 Tab 切换，状态符号带颜色；支持移动顺序、重命名、归档关闭（`Ctrl+W` 或点击 `×`）。
 - **实时对话 Timeline**：用户/助手消息（Markdown 格式化，复用 tui-markdown：标题、粗体/斜体、列表/任务列表、引用/提示块、行内代码、代码块、链接、表格与分隔线；长代码行按宽度截断、宽表格自动换行）、Thinking 摘要、工具调用折叠与展开、中文宽字符折行、流式更新与滚动；运行中的 Agent 在 Timeline 框左下角显示旋转的 `正在工作…` 提示。
@@ -63,8 +63,8 @@ ait-tui --probe
 - **新建 Agent**（`n`）：选择 provider / model 并填写初始 Prompt，默认沿用上次选择；支持在 Search 焦点按模型名跨全部 provider 全局搜索并自动切换 provider/model。
 - **Workspace Bot**：复刻 ait 的工作区 Bot，与普通 Agent Tab 共用同一套 Tab、会话框（标题/焦点边框/运行中提示/最近用户输入/角色横线）、Composer、子 Agent 与快捷键实现（Bot 只保留对话/设置数据适配层）：首次打开选择 provider / model 创建 Bot，Chat 视图查看并续写对话（统一 Composer 发送 / 草稿隔离 / `y`、`d` 快速回复 / 取消回合 / 重置对话），会话框右上角提供可点击的 `[设置]` 按钮（与 `s` 共用入口，支持 hover 高亮）打开设置、模型修改、记忆编辑、权限摘要与外部 Channel 列表查看，支持暂停 / 恢复 / 移除，并复用普通 Agent Tab 的 Composer 底栏、Model 控件与子 Agent 控件/列表查看 Bot 会话的子 Agent；运行中自动轮询更新。按 `b` 打开当前 Workspace 的 Bot Tab；按 `B` 或点击侧栏顶部 `Bot` 菜单在左侧栏切换全局 Bot 目录（替换 Workspace 列表而不覆盖右侧对话，再按 `B`/`Esc` 返回），汇总本机与在线主机所有 Workspace 的 Bot，选中或点击后直接在右侧打开对应 Workspace 的 Bot Tab。
 - **在线服务登录**（`o`）：浏览器 PKCE 登录或 SSH/远程回调，登录后展示在线主机列表；支持退出登录与自动重连（远程会话中继尚未接入）。
-- **历史 History**（点击侧栏顶部 `历史` 菜单）：与 ait 一致的会话历史，跨主机通过 `agent.history.get.request` 分页展示所有会话（含已归档），按最近活动倒序与今天/昨天/本周/本月/更早分组；支持 daemon 容错搜索（`/` 聚焦、`Enter` 应用、`x` 清除）、`Tab` 主机过滤、`+` 加载更多、`r` 刷新；`Enter` 打开会话，`a` 归档（运行中二次确认），已归档会话 `u` 取消归档并打开。
-- **计划 Schedules**（`S`）：跨主机查看计划列表与运行记录，支持暂停/恢复、立即运行、二次确认删除，以及新建/编辑表单（单次/固定间隔/Cron、新 Agent 或已有 Agent 目标）。
+- **历史 History**（点击侧栏顶部 `历史` 菜单在左栏切换，不覆盖右侧对话）：与 ait 一致的会话历史，跨主机通过 `agent.history.get.request` 分页展示所有会话（含已归档），按最近活动倒序与今天/昨天/本周/本月/更早分组；支持 daemon 容错搜索（`/` 聚焦、`Enter` 应用、`x` 清除）、`Tab` 主机过滤、`+` 加载更多、`r` 刷新；`Enter`/点击在右侧打开会话，`a` 归档（运行中左栏内二次确认），已归档会话 `u` 取消归档并打开，`Esc`/再次点击返回工作区列表。
+- **计划 Schedules**（`S` 或点击侧栏顶部 `计划` 菜单在左栏切换，不覆盖右侧对话）：跨主机在左栏查看计划列表、详情与运行记录（详情/表单自动适度加宽并折行滚动），支持点击打开详情/关联 Agent、暂停/恢复、立即运行、左栏内二次确认删除，以及新建/编辑表单（单次/固定间隔/Cron、新 Agent 或已有 Agent 目标）。
 - **用量状态角标**：底部状态栏右侧显示 Usage 页面中 pin 的额度窗口（唯一账户缩写 + 单字符盲文进度符号 + 短标签，如 `CO ⠇ wk`，多个 pin 依次排列；盲文 9 级 `·/⠁/⠃/⠇/⠏/⠟/⠿/⡿/⣿` 以 1 字符表示 0–100%；不同账户自动生成不冲突的 2–3 字符缩写；默认按 ait 规则选 `summary` 或首个窗口，全部取消 pin 后隐藏，默认「已用」，弹窗内按 `t` 后同步为「剩余」）；鼠标点击角标（hover 高亮）打开 Usage 详情；Usage 弹窗内用 `↑/↓` 或 `j/k` 移动选中窗口、`Space` 切换 pin（`❯` 选中、`★` 已 pin）；连接后自动获取并每 60 秒静默刷新，与 Usage 弹窗共用同一份数据与请求；宽度不足时先隐藏周期标签再隐藏角标，无数据/未登录/断连/仅错误报告时隐藏，不遮挡左侧按键 hints。
 - **鼠标操作与 `?` 帮助面板**：点击侧边栏/Tab/Timeline/Composer/按钮，滚轮滚动；帮助面板按界面区域分组并附带状态与 Tab 颜色图例。
 
@@ -173,7 +173,7 @@ ait-tui --probe
 
 ## 功能
 
-- **Workspace 侧边栏**：顶部一行菜单 `搜索`（Command Center） / `历史`（History） / `计划`（Schedules） / `Bot`（切换左栏全局 Bot 目录）；下方按 Status（Needs input / Failed / Ready to review / Working / Done）或 Project 分组，支持折叠、置顶与待审批角标。
+- **Workspace 侧边栏**：顶部一行菜单 `搜索`（Command Center 弹窗） / `历史`（左栏切换 History） / `计划`（左栏切换 Schedules） / `Bot`（左栏切换全局 Bot 目录），当前激活项反色高亮且右侧对话始终可见；下方按 Status（Needs input / Failed / Ready to review / Working / Done）或 Project 分组，支持折叠、置顶与待审批角标。
 - **全局搜索与命令面板（Command Center）**（`Ctrl+K` / Normal `/` / 点击侧栏 `搜索`）：统一搜索 Workspace、Agent（含子 Agent）、常用动作与当前工作区文件（`directory.suggestions.request`，防抖 `limit 100`，按主机能力自动降级）；分组展示与最近使用本地持久化，`↑/↓` 或 `Alt+j/k` 选择、`Tab` 切 `[全部]`/`[文件]`、`Enter` 切换/执行或向 Composer 插入 `@路径`。
 - **Agent Tab 栏**：顶部多 Tab 切换，状态符号带颜色；支持移动顺序、重命名、归档关闭（`Ctrl+W` 或点击 `×`）。
 - **实时对话 Timeline**：用户/助手消息（Markdown 格式化，复用 tui-markdown：标题、粗体/斜体、列表/任务列表、引用/提示块、行内代码、代码块、链接、表格与分隔线；长代码行按宽度截断、宽表格自动换行）、Thinking 摘要、工具调用折叠与展开、中文宽字符折行、流式更新与滚动；运行中的 Agent 在 Timeline 框左下角显示旋转的 `正在工作…` 提示。
@@ -183,8 +183,8 @@ ait-tui --probe
 - **新建 Agent**（`n`）：选择 provider / model 并填写初始 Prompt，默认沿用上次选择；支持在 Search 焦点按模型名跨全部 provider 全局搜索并自动切换 provider/model。
 - **Workspace Bot**：复刻 ait 的工作区 Bot，与普通 Agent Tab 共用同一套 Tab、会话框（标题/焦点边框/运行中提示/最近用户输入/角色横线）、Composer、子 Agent 与快捷键实现（Bot 只保留对话/设置数据适配层）：首次打开选择 provider / model 创建 Bot，Chat 视图查看并续写对话（统一 Composer 发送 / 草稿隔离 / `y`、`d` 快速回复 / 取消回合 / 重置对话），会话框右上角提供可点击的 `[设置]` 按钮（与 `s` 共用入口，支持 hover 高亮）打开设置、模型修改、记忆编辑、权限摘要与外部 Channel 列表查看，支持暂停 / 恢复 / 移除，并复用普通 Agent Tab 的 Composer 底栏、Model 控件与子 Agent 控件/列表查看 Bot 会话的子 Agent；运行中自动轮询更新。按 `b` 打开当前 Workspace 的 Bot Tab；按 `B` 或点击侧栏顶部 `Bot` 菜单在左侧栏切换全局 Bot 目录（替换 Workspace 列表而不覆盖右侧对话，再按 `B`/`Esc` 返回），汇总本机与在线主机所有 Workspace 的 Bot，选中或点击后直接在右侧打开对应 Workspace 的 Bot Tab。
 - **在线服务登录**（`o`）：浏览器 PKCE 登录或 SSH/远程回调，登录后展示在线主机列表；支持退出登录与自动重连（远程会话中继尚未接入）。
-- **历史 History**（点击侧栏顶部 `历史` 菜单）：与 ait 一致的会话历史，跨主机通过 `agent.history.get.request` 分页展示所有会话（含已归档），按最近活动倒序与今天/昨天/本周/本月/更早分组；支持 daemon 容错搜索（`/` 聚焦、`Enter` 应用、`x` 清除）、`Tab` 主机过滤、`+` 加载更多、`r` 刷新；`Enter` 打开会话，`a` 归档（运行中二次确认），已归档会话 `u` 取消归档并打开。
-- **计划 Schedules**（`S`）：跨主机查看计划列表与运行记录，支持暂停/恢复、立即运行、二次确认删除，以及新建/编辑表单（单次/固定间隔/Cron、新 Agent 或已有 Agent 目标）。
+- **历史 History**（点击侧栏顶部 `历史` 菜单在左栏切换，不覆盖右侧对话）：与 ait 一致的会话历史，跨主机通过 `agent.history.get.request` 分页展示所有会话（含已归档），按最近活动倒序与今天/昨天/本周/本月/更早分组；支持 daemon 容错搜索（`/` 聚焦、`Enter` 应用、`x` 清除）、`Tab` 主机过滤、`+` 加载更多、`r` 刷新；`Enter`/点击在右侧打开会话，`a` 归档（运行中左栏内二次确认），已归档会话 `u` 取消归档并打开，`Esc`/再次点击返回工作区列表。
+- **计划 Schedules**（`S` 或点击侧栏顶部 `计划` 菜单在左栏切换，不覆盖右侧对话）：跨主机在左栏查看计划列表、详情与运行记录（详情/表单自动适度加宽并折行滚动），支持点击打开详情/关联 Agent、暂停/恢复、立即运行、左栏内二次确认删除，以及新建/编辑表单（单次/固定间隔/Cron、新 Agent 或已有 Agent 目标）。
 - **用量状态角标**：底部状态栏右侧显示 Usage 页面中 pin 的额度窗口（唯一账户缩写 + 单字符盲文进度符号 + 短标签，如 `CO ⠇ wk`，多个 pin 依次排列；盲文 9 级 `·/⠁/⠃/⠇/⠏/⠟/⠿/⡿/⣿` 以 1 字符表示 0–100%；不同账户自动生成不冲突的 2–3 字符缩写；默认按 ait 规则选 `summary` 或首个窗口，全部取消 pin 后隐藏，默认「已用」，弹窗内按 `t` 后同步为「剩余」）；鼠标点击角标（hover 高亮）打开 Usage 详情；Usage 弹窗内用 `↑/↓` 或 `j/k` 移动选中窗口、`Space` 切换 pin（`❯` 选中、`★` 已 pin）；连接后自动获取并每 60 秒静默刷新，与 Usage 弹窗共用同一份数据与请求；宽度不足时先隐藏周期标签再隐藏角标，无数据/未登录/断连/仅错误报告时隐藏，不遮挡左侧按键 hints。
 - **鼠标操作与 `?` 帮助面板**：点击侧边栏/Tab/Timeline/Composer/按钮，滚轮滚动；帮助面板按界面区域分组并附带状态与 Tab 颜色图例。
 
@@ -246,7 +246,7 @@ ait-tui --url ws://127.0.0.1:7316/v1/ws --token "$AIT_SERVER_TOKEN"
 | `b` / `B` | 打开当前 Workspace 的 Bot Tab / 在左侧栏切换全局 Bot 目录（`B`/`Esc` 返回） |
 | `o` | 打开在线服务登录与在线主机列表 |
 | `u` | 查看用量额度与 Token 历史（`r` 刷新、`t` 切换已用/剩余、`1/2/3` 切换周期） |
-| `S` | 打开计划列表（`r` 刷新、`Tab` 主机过滤、`n` 新建、`e` 编辑、`Space` 暂停/恢复、`R` 立即运行、`d` 删除） |
+| `S` | 在左侧栏打开/切换计划列表（`r` 刷新、`Tab` 主机过滤、`n` 新建、`e` 编辑、`Space` 暂停/恢复、`R` 立即运行、`d` 删除、`Esc` 返回） |
 | `f` | 分享本地文件到当前对话（弹窗给出本地终端命令，文件到达后确认附加，发送时一并上传；图片内联、其余文件经 `file.upload.request` 上传） |
 | `x` | 取消当前运行中的 Agent |
 | `r` | 刷新列表与当前 Timeline |

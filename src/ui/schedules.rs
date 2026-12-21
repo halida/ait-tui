@@ -8,11 +8,12 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::schedules::{self, ScheduleDerivedState, ScheduleRun, ScheduleSummary, ScheduleTarget};
 use crate::state::{
-    AppState, Modal, ModalLayout, ScheduleDetailState, ScheduleField, ScheduleFormState,
-    SchedulesModal, SchedulesView,
+    AppState, ClickKind, ScheduleDetailState, ScheduleField, ScheduleFormState, SchedulesModal,
+    SchedulesView,
 };
+use crate::ui::apply_line_hover_bg;
 use crate::ui::composer::display_width;
-use crate::ui::sidebar::fit_text;
+use crate::ui::sidebar::{SidebarRenderResult, fit_text, render_top_menu};
 
 fn state_color(state: ScheduleDerivedState) -> Color {
     match state {
@@ -32,16 +33,14 @@ fn modal_title(modal: &SchedulesModal) -> String {
                 .as_ref()
                 .is_some_and(|form| form.editing.is_some())
             {
-                " Schedules · 编辑计划 ".to_owned()
+                " 计划 · 编辑 ".to_owned()
             } else {
-                " Schedules · 新建计划 ".to_owned()
+                " 计划 · 新建 ".to_owned()
             }
         }
-        SchedulesView::Detail => format!(
-            " Schedules · 详情 · 主机: {} ",
-            modal_detail_host_label(modal)
-        ),
-        _ => format!(" Schedules · 主机: {} ", modal_host_filter_label(modal)),
+        SchedulesView::Detail => format!(" 计划 · 详情 ({}) ", modal_detail_host_label(modal)),
+        _ if modal.hosts.len() > 1 => format!(" 计划 · {} ", modal_host_filter_label(modal)),
+        _ => " 计划 ".to_owned(),
     }
 }
 
@@ -65,23 +64,37 @@ fn modal_detail_host_label(modal: &SchedulesModal) -> String {
         .unwrap_or_else(|| modal_host_filter_label(modal))
 }
 
-fn hints_for(view: SchedulesView, modal: &SchedulesModal) -> Vec<&'static str> {
+fn hints_for(view: SchedulesView, modal: &SchedulesModal, compact: bool) -> Vec<&'static str> {
     match view {
-        SchedulesView::List | SchedulesView::ConfirmDelete => vec![
-            "j/k 选择  Enter 详情  Space 暂停/恢复  R 立即运行  d 删除",
-            "n 新建  e 编辑  Tab 主机  r 刷新  Esc 关闭  + 加载更多",
-        ],
-        SchedulesView::Detail => vec![
-            "↑/↓ 选择运行记录  Enter 打开关联 Agent  PgUp/PgDn 滚动",
-            "Space 暂停/恢复  R 立即运行  e 编辑  d 删除  r 刷新  Esc 返回列表",
-        ],
+        SchedulesView::List | SchedulesView::ConfirmDelete => {
+            if compact {
+                vec!["Enter详情 Space停/启 n新建 Esc返回"]
+            } else {
+                vec![
+                    "Enter详情 Space停/启 R运行 d删",
+                    "n新建 e编辑 Tab主机 r刷新 Esc返回",
+                ]
+            }
+        }
+        SchedulesView::Detail => {
+            if compact {
+                vec!["Enter打开 Space停/启 e编 Esc返回"]
+            } else {
+                vec![
+                    "↑/↓选记录 Enter打开 PgUp/Dn滚动",
+                    "Space停/启 R运行 e编 d删 r刷 Esc返回",
+                ]
+            }
+        }
         SchedulesView::Form => {
             if modal.form.as_ref().is_some_and(|form| form.pending) {
                 vec!["正在提交，请稍候…"]
+            } else if compact {
+                vec!["Tab切字段 ^S提交 Esc取消"]
             } else {
                 vec![
-                    "Tab/Shift+Tab 切字段  ←/→ ↑/↓ 选择/移动  Ctrl+S 提交  Esc 取消",
-                    "提示词：Enter 换行；其他输入框 Enter 下一字段；支持粘贴",
+                    "Tab切字段 ←/→选择 ^S提交 Esc取消",
+                    "Prompt按Enter换行 其他Enter下项",
                 ]
             }
         }
@@ -117,61 +130,121 @@ fn wrap_text_lines(text: &str, width: usize) -> Vec<String> {
     out
 }
 
+fn pad_selected_line(line: &mut Line<'static>, width: usize) {
+    let used: usize = line
+        .spans
+        .iter()
+        .map(|span| display_width(&span.content))
+        .sum();
+    if used < width {
+        line.spans.push(Span::styled(
+            " ".repeat(width - used),
+            Style::default().bg(Color::DarkGray),
+        ));
+    }
+}
+
 fn push_row(
     lines: &mut Vec<Line<'static>>,
     row: &crate::state::ResolvedScheduleRow,
     selected: bool,
+    width: usize,
+    hovered: bool,
 ) -> usize {
     let start = lines.len();
-    let cursor_style = Style::default()
+    let selected_bg = selected.then_some(Color::DarkGray);
+    let mut cursor_style = Style::default()
         .fg(Color::Cyan)
         .add_modifier(Modifier::BOLD);
-    let title_style = if selected {
+    let mut pending_style = Style::default()
+        .fg(Color::Yellow)
+        .add_modifier(Modifier::BOLD);
+    let mut symbol_style = Style::default().fg(state_color(row.state));
+    let mut title_style = if selected {
         Style::default()
             .fg(Color::White)
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(Color::White)
     };
-    let mut title_spans = vec![Span::styled(
-        if selected { "▶ " } else { "  " },
-        cursor_style,
-    )];
-    if row.pending.is_some() {
+    let mut badge_style = Style::default()
+        .fg(state_color(row.state))
+        .add_modifier(Modifier::BOLD);
+    if let Some(bg) = selected_bg {
+        cursor_style.bg = Some(bg);
+        pending_style.bg = Some(bg);
+        symbol_style.bg = Some(bg);
+        title_style.bg = Some(bg);
+        badge_style.bg = Some(bg);
+    }
+
+    let prefix = if selected { "▶ " } else { "  " };
+    let pending_text = if row.pending.is_some() { "… " } else { "" };
+    let symbol_text = format!("{} ", row.state.symbol());
+    let badge_text = format!(" [{}]", row.state.label());
+    let fixed_w =
+        display_width(prefix) + display_width(pending_text) + display_width(&symbol_text);
+    let badge_w = display_width(&badge_text);
+
+    let mut title_spans = vec![Span::styled(prefix, cursor_style)];
+    if !pending_text.is_empty() {
+        title_spans.push(Span::styled(pending_text, pending_style));
+    }
+    title_spans.push(Span::styled(symbol_text, symbol_style));
+    let title_budget = width.saturating_sub(fixed_w + badge_w);
+    if title_budget > 0 {
+        title_spans.push(Span::styled(fit_text(&row.title, title_budget), title_style));
+        title_spans.push(Span::styled(badge_text, badge_style));
+    } else {
+        let rest_budget = width.saturating_sub(fixed_w);
         title_spans.push(Span::styled(
-            "… ",
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
+            fit_text(&format!("{}{badge_text}", row.title), rest_budget),
+            title_style,
         ));
     }
-    title_spans.push(Span::styled(
-        format!("{} ", row.state.symbol()),
-        Style::default().fg(state_color(row.state)),
-    ));
-    title_spans.push(Span::styled(row.title.clone(), title_style));
-    title_spans.push(Span::raw(" "));
-    title_spans.push(Span::styled(
-        format!("[{}]", row.state.label()),
-        Style::default()
-            .fg(state_color(row.state))
-            .add_modifier(Modifier::BOLD),
-    ));
-    lines.push(Line::from(title_spans));
+    let mut first = Line::from(title_spans);
 
     let mut target = row.target_label.clone();
     if let Some(provider) = row.provider.as_deref().filter(|p| !p.trim().is_empty()) {
         target.push_str(" · ");
         target.push_str(provider);
     }
-    lines.push(Line::from(Span::styled(
-        format!("    {target}"),
-        Style::default().fg(Color::Gray),
-    )));
-    lines.push(Line::from(Span::styled(
-        format!("    {}", row.meta),
-        Style::default().fg(Color::DarkGray),
-    )));
+    let mut target_style = Style::default().fg(if selected {
+        Color::White
+    } else {
+        Color::Gray
+    });
+    let mut meta_style = Style::default().fg(if selected {
+        Color::Gray
+    } else {
+        Color::DarkGray
+    });
+    if let Some(bg) = selected_bg {
+        target_style.bg = Some(bg);
+        meta_style.bg = Some(bg);
+    }
+    let mut second = Line::from(Span::styled(
+        fit_text(&format!("  {target}"), width),
+        target_style,
+    ));
+    let mut third = Line::from(Span::styled(
+        fit_text(&format!("  {}", row.meta), width),
+        meta_style,
+    ));
+
+    if hovered {
+        apply_line_hover_bg(&mut first, width, false);
+        apply_line_hover_bg(&mut second, width, false);
+        apply_line_hover_bg(&mut third, width, false);
+    } else if selected {
+        pad_selected_line(&mut first, width);
+        pad_selected_line(&mut second, width);
+        pad_selected_line(&mut third, width);
+    }
+
+    lines.push(first);
+    lines.push(second);
+    lines.push(third);
     start
 }
 
@@ -179,17 +252,18 @@ fn build_list_lines(
     state: &AppState,
     now_ms: i64,
     width: usize,
-) -> (Vec<Line<'static>>, Option<usize>) {
+) -> (Vec<Line<'static>>, Option<usize>, Vec<(usize, usize)>) {
     let mut lines = Vec::new();
-    let Some(Modal::Schedules(modal)) = &state.modal else {
-        return (lines, None);
+    let mut row_positions = Vec::new();
+    let Some(modal) = state.schedules_panel.as_deref() else {
+        return (lines, None, row_positions);
     };
     for host in &modal.hosts {
         let host_state = modal.host_states.get(&host.id).cloned().unwrap_or_default();
         if host.id == crate::client::LOCAL_HOST_ID && !state.connection.is_connected() {
             lines.push(Line::from(Span::styled(
                 fit_text(
-                    &format!("  ! {}: 未连接到主机，无法加载计划", host.label),
+                    &format!(" ! {}: 未连接到主机，无法加载计划", host.label),
                     width,
                 ),
                 Style::default().fg(Color::Yellow),
@@ -199,7 +273,7 @@ fn build_list_lines(
         if !host_state.supported && !host_state.loaded {
             lines.push(Line::from(Span::styled(
                 fit_text(
-                    &format!("  ! {}: 此主机不支持计划（需更新主机）", host.label),
+                    &format!(" ! {}: 此主机不支持计划（需更新主机）", host.label),
                     width,
                 ),
                 Style::default().fg(Color::DarkGray),
@@ -208,13 +282,13 @@ fn build_list_lines(
         }
         if host_state.loading && !host_state.loaded {
             lines.push(Line::from(Span::styled(
-                fit_text(&format!("  {}: 加载中…", host.label), width),
+                fit_text(&format!(" {}: 加载中…", host.label), width),
                 Style::default().fg(Color::DarkGray),
             )));
         }
         if let Some(error) = host_state.error.as_deref() {
             lines.push(Line::from(Span::styled(
-                fit_text(&format!("  ! {}: 无法加载计划：{error}", host.label), width),
+                fit_text(&format!(" ! {}: 无法加载计划：{error}", host.label), width),
                 Style::default().fg(Color::Red),
             )));
         }
@@ -232,7 +306,7 @@ fn build_list_lines(
             .all(|host| host.loaded && host.error.is_none())
     {
         lines.push(Line::from(Span::styled(
-            "  暂无计划，按 n 新建计划".to_owned(),
+            fit_text("  暂无计划，按 n 新建计划", width),
             Style::default().fg(Color::Gray),
         )));
         lines.push(Line::from(""));
@@ -240,19 +314,23 @@ fn build_list_lines(
 
     let mut selected_line = None;
     lines.push(Line::from(Span::styled(
-        format!("  进行中 ({})", runnable.len()),
+        fit_text(&format!("▍进行中 ({})", runnable.len()), width),
         Style::default()
             .fg(Color::Yellow)
             .add_modifier(Modifier::BOLD),
     )));
     if runnable.is_empty() {
         lines.push(Line::from(Span::styled(
-            "    暂无未结束的计划".to_owned(),
+            fit_text("  暂无未结束的计划", width),
             Style::default().fg(Color::DarkGray),
         )));
     } else {
         for (index, row) in runnable.iter().enumerate() {
-            let line = push_row(&mut lines, row, index == selected);
+            let hovered = state.is_hovered(&ClickKind::ScheduleRow(index));
+            let line = push_row(&mut lines, row, index == selected, width, hovered);
+            for offset in 0..3 {
+                row_positions.push((line + offset, index));
+            }
             if index == selected {
                 selected_line = Some(line);
             }
@@ -260,32 +338,39 @@ fn build_list_lines(
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        format!("  已结束 ({})", ended.len()),
+        fit_text(&format!("▍已结束 ({})", ended.len()), width),
         Style::default()
             .fg(Color::Yellow)
             .add_modifier(Modifier::BOLD),
     )));
     if ended.is_empty() {
         lines.push(Line::from(Span::styled(
-            "    暂无已结束的计划".to_owned(),
+            fit_text("  暂无已结束的计划", width),
             Style::default().fg(Color::DarkGray),
         )));
     } else {
         for (offset, row) in shown_ended.iter().enumerate() {
             let index = runnable.len() + offset;
-            let line = push_row(&mut lines, row, index == selected);
+            let hovered = state.is_hovered(&ClickKind::ScheduleRow(index));
+            let line = push_row(&mut lines, row, index == selected, width, hovered);
+            for line_offset in 0..3 {
+                row_positions.push((line + line_offset, index));
+            }
             if index == selected {
                 selected_line = Some(line);
             }
         }
         if ended.len() > shown_ended.len() {
             lines.push(Line::from(Span::styled(
-                format!("    … 再显示 {} 条 (+)", ended.len() - shown_ended.len()),
+                fit_text(
+                    &format!("  … 再显示 {} 条 (+)", ended.len() - shown_ended.len()),
+                    width,
+                ),
                 Style::default().fg(Color::DarkGray),
             )));
         }
     }
-    (lines, selected_line)
+    (lines, selected_line, row_positions)
 }
 
 fn describe_target_detail(schedule: &ScheduleSummary) -> Vec<String> {
@@ -319,34 +404,54 @@ fn describe_target_detail(schedule: &ScheduleSummary) -> Vec<String> {
     }
 }
 
+fn push_wrapped_styled(
+    lines: &mut Vec<Line<'static>>,
+    prefix: &str,
+    text: &str,
+    width: usize,
+    style: Style,
+) {
+    let prefix_w = display_width(prefix);
+    let cont_prefix = " ".repeat(prefix_w);
+    let content_w = width.saturating_sub(prefix_w).max(1);
+    for (idx, chunk) in wrap_text_lines(text, content_w).into_iter().enumerate() {
+        let p = if idx == 0 { prefix } else { &cont_prefix };
+        lines.push(Line::from(Span::styled(format!("{p}{chunk}"), style)));
+    }
+}
+
 fn build_detail_lines(
     state: &AppState,
     detail: &ScheduleDetailState,
     now_ms: i64,
     width: usize,
-) -> (Vec<Line<'static>>, Vec<usize>) {
+) -> (Vec<Line<'static>>, Vec<usize>, Vec<(usize, usize)>) {
     let mut lines = Vec::new();
     let mut run_lines = Vec::new();
+    let mut run_row_positions = Vec::new();
     if detail.loading && detail.stored.is_none() {
         lines.push(Line::from(Span::styled(
-            "  加载计划详情…".to_owned(),
+            fit_text(" 加载计划详情…", width),
             Style::default().fg(Color::DarkGray),
         )));
     }
     if let Some(error) = detail.error.as_deref() {
-        lines.push(Line::from(Span::styled(
-            fit_text(&format!("  ! {error}"), width),
+        push_wrapped_styled(
+            &mut lines,
+            " ! ",
+            error,
+            width,
             Style::default().fg(Color::Red),
-        )));
+        );
     }
     let Some(schedule) = detail.stored.as_ref() else {
         if detail.loading {
             lines.push(Line::from(Span::styled(
-                "  加载中…".to_owned(),
+                fit_text(" 加载中…", width),
                 Style::default().fg(Color::DarkGray),
             )));
         }
-        return (lines, run_lines);
+        return (lines, run_lines, run_row_positions);
     };
     let row = state.schedule_row_for_key(&detail.host_id, &detail.schedule_id, now_ms);
     let (title, derived, target_label, provider, meta) = match &row {
@@ -365,35 +470,42 @@ fn build_detail_lines(
             String::new(),
         ),
     };
+    let badge = format!(" [{}]", derived.label());
+    let title_budget = width.saturating_sub(1 + display_width(&badge)).max(1);
     lines.push(Line::from(vec![
-        Span::raw("  "),
+        Span::raw(" "),
         Span::styled(
-            title,
+            fit_text(&title, title_budget),
             Style::default()
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::raw(" "),
         Span::styled(
-            format!("[{}]", derived.label()),
+            badge,
             Style::default()
                 .fg(state_color(derived))
                 .add_modifier(Modifier::BOLD),
         ),
     ]));
     if !meta.is_empty() {
-        lines.push(Line::from(Span::styled(
-            fit_text(&format!("  {meta}"), width),
+        push_wrapped_styled(
+            &mut lines,
+            " ",
+            &meta,
+            width,
             Style::default().fg(Color::DarkGray),
-        )));
+        );
     }
     lines.push(Line::from(""));
 
     let host_label = state.host_label(&detail.host_id);
-    lines.push(Line::from(Span::styled(
-        fit_text(&format!("  主机: {host_label}"), width),
+    push_wrapped_styled(
+        &mut lines,
+        " ",
+        &format!("主机: {host_label}"),
+        width,
         Style::default().fg(Color::Gray),
-    )));
+    );
     if let Some(workspace_id) = schedule.workspace_id.as_deref() {
         let workspace_name = state
             .workspaces
@@ -403,45 +515,54 @@ fn build_detail_lines(
                     && crate::state::effective_host_id(&workspace.host_id) == detail.host_id
             })
             .map(|workspace| workspace.display_name().to_owned());
-        lines.push(Line::from(Span::styled(
-            fit_text(
-                &format!(
-                    "  工作区: {}",
-                    workspace_name.unwrap_or_else(|| workspace_id.to_owned())
-                ),
-                width,
+        push_wrapped_styled(
+            &mut lines,
+            " ",
+            &format!(
+                "工作区: {}",
+                workspace_name.unwrap_or_else(|| workspace_id.to_owned())
             ),
+            width,
             Style::default().fg(Color::Gray),
-        )));
+        );
     }
-    let mut target_line = format!("  目标: {target_label}");
+    let mut target_line = format!("目标: {target_label}");
     if let Some(provider) = provider.as_deref() {
         target_line.push_str(" · ");
         target_line.push_str(provider);
     }
-    lines.push(Line::from(Span::styled(
-        fit_text(&target_line, width),
+    push_wrapped_styled(
+        &mut lines,
+        " ",
+        &target_line,
+        width,
         Style::default().fg(Color::Gray),
-    )));
+    );
     for line in describe_target_detail(schedule) {
-        lines.push(Line::from(Span::styled(
-            fit_text(&format!("    {line}"), width),
-            Style::default().fg(Color::DarkGray),
-        )));
-    }
-    lines.push(Line::from(Span::styled(
-        fit_text(
-            &format!("  触发: {}", schedules::format_cadence(&schedule.cadence)),
+        push_wrapped_styled(
+            &mut lines,
+            "   ",
+            &line,
             width,
-        ),
+            Style::default().fg(Color::DarkGray),
+        );
+    }
+    push_wrapped_styled(
+        &mut lines,
+        " ",
+        &format!("触发: {}", schedules::format_cadence(&schedule.cadence)),
+        width,
         Style::default().fg(Color::Gray),
-    )));
+    );
     let start_at = schedules::format_local_datetime(schedule.start_at.as_deref());
     if !start_at.is_empty() {
-        lines.push(Line::from(Span::styled(
-            fit_text(&format!("  首次触发: {start_at}"), width),
+        push_wrapped_styled(
+            &mut lines,
+            " ",
+            &format!("首次触发: {start_at}"),
+            width,
             Style::default().fg(Color::Gray),
-        )));
+        );
     }
     let max_runs = schedule
         .max_runs
@@ -449,70 +570,85 @@ fn build_detail_lines(
         .unwrap_or_else(|| "不限".to_owned());
     let expires = schedules::format_local_datetime(schedule.expires_at.as_deref());
     let expires = if expires.is_empty() { "无" } else { &expires };
-    lines.push(Line::from(Span::styled(
-        fit_text(
-            &format!("  最多运行: {max_runs} · 截止时间: {expires}"),
-            width,
-        ),
+    push_wrapped_styled(
+        &mut lines,
+        " ",
+        &format!("最多运行: {max_runs} · 截止时间: {expires}"),
+        width,
         Style::default().fg(Color::Gray),
-    )));
+    );
     if let Some(next) = schedule.next_run_at.as_deref() {
         let next_text = schedules::format_local_datetime(Some(next));
         let relative = schedules::format_next_run(Some(next), now_ms);
-        lines.push(Line::from(Span::styled(
-            fit_text(&format!("  下次运行: {next_text}（{relative}）"), width),
-            Style::default().fg(Color::Green),
-        )));
-    }
-    lines.push(Line::from(Span::styled(
-        fit_text(
-            &format!(
-                "  创建于{} · 更新于{}",
-                schedules::format_time_ago(&schedule.created_at, now_ms),
-                schedules::format_time_ago(&schedule.updated_at, now_ms)
-            ),
+        push_wrapped_styled(
+            &mut lines,
+            " ",
+            &format!("下次运行: {next_text}（{relative}）"),
             width,
+            Style::default().fg(Color::Green),
+        );
+    }
+    push_wrapped_styled(
+        &mut lines,
+        " ",
+        &format!(
+            "创建于{} · 更新于{}",
+            schedules::format_time_ago(&schedule.created_at, now_ms),
+            schedules::format_time_ago(&schedule.updated_at, now_ms)
         ),
+        width,
         Style::default().fg(Color::DarkGray),
-    )));
+    );
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        "  Prompt",
+        " Prompt",
         Style::default()
             .fg(Color::Yellow)
             .add_modifier(Modifier::BOLD),
     )));
-    let prompt_width = width.saturating_sub(4).max(1);
+    let prompt_width = width.saturating_sub(2).max(1);
     for line in wrap_text_lines(&schedule.prompt, prompt_width) {
         lines.push(Line::from(Span::styled(
-            format!("    {line}"),
+            format!("  {line}"),
             Style::default().fg(Color::White),
         )));
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
-        format!("  运行记录 ({})", schedule.runs.len()),
+        fit_text(&format!(" 运行记录 ({})", schedule.runs.len()), width),
         Style::default()
             .fg(Color::Yellow)
             .add_modifier(Modifier::BOLD),
     )));
     if schedule.runs.is_empty() {
         lines.push(Line::from(Span::styled(
-            "    此计划尚未运行".to_owned(),
+            fit_text("  此计划尚未运行", width),
             Style::default().fg(Color::DarkGray),
         )));
     } else {
         for (index, run) in schedule.runs.iter().enumerate() {
             let selected = index == detail.selected_run;
-            run_lines.push(lines.len());
-            push_run_lines(&mut lines, run, selected, width);
+            let hovered = state.is_hovered(&ClickKind::ScheduleRunRow(index));
+            let start = lines.len();
+            run_lines.push(start);
+            push_run_lines(&mut lines, run, selected, hovered, width);
+            for line_idx in start..lines.len() {
+                run_row_positions.push((line_idx, index));
+            }
         }
     }
-    (lines, run_lines)
+    (lines, run_lines, run_row_positions)
 }
 
-fn push_run_lines(lines: &mut Vec<Line<'static>>, run: &ScheduleRun, selected: bool, width: usize) {
-    let style = if selected {
+fn push_run_lines(
+    lines: &mut Vec<Line<'static>>,
+    run: &ScheduleRun,
+    selected: bool,
+    hovered: bool,
+    width: usize,
+) {
+    let selected_bg = selected.then_some(Color::DarkGray);
+    let mut style = if selected {
         Style::default()
             .fg(Color::White)
             .add_modifier(Modifier::BOLD)
@@ -525,21 +661,42 @@ fn push_run_lines(lines: &mut Vec<Line<'static>>, run: &ScheduleRun, selected: b
         "failed" => Color::Red,
         _ => Color::Gray,
     };
-    let mut first = vec![
-        Span::raw("    "),
+    let mut cursor_style = Style::default().fg(Color::Cyan);
+    let mut status_style = Style::default()
+        .fg(status_color)
+        .add_modifier(Modifier::BOLD);
+    let mut meta_style = Style::default().fg(if selected {
+        Color::Gray
+    } else {
+        Color::DarkGray
+    });
+    if let Some(bg) = selected_bg {
+        style.bg = Some(bg);
+        cursor_style.bg = Some(bg);
+        status_style.bg = Some(bg);
+        meta_style.bg = Some(bg);
+    }
+
+    let prefix = if selected { " ❯ " } else { "   " };
+    let status_badge = format!(" [{}]", run.status);
+    let time_budget = width
+        .saturating_sub(display_width(prefix) + display_width(&status_badge))
+        .max(1);
+    let mut first = Line::from(vec![
+        Span::styled(prefix, cursor_style),
         Span::styled(
-            if selected { "❯ " } else { "  " },
-            Style::default().fg(Color::Cyan),
+            fit_text(&schedules::format_run_time(&run.scheduled_for), time_budget),
+            style,
         ),
-        Span::styled(schedules::format_run_time(&run.scheduled_for), style),
-        Span::raw(" "),
-        Span::styled(
-            format!("[{}]", run.status),
-            Style::default()
-                .fg(status_color)
-                .add_modifier(Modifier::BOLD),
-        ),
-    ];
+        Span::styled(status_badge, status_style),
+    ]);
+    if hovered {
+        apply_line_hover_bg(&mut first, width, false);
+    } else if selected {
+        pad_selected_line(&mut first, width);
+    }
+    lines.push(first);
+
     let mut rest = Vec::new();
     if let Some(duration) = run.duration_ms() {
         rest.push(schedules::format_duration_ms(duration));
@@ -548,31 +705,36 @@ fn push_run_lines(lines: &mut Vec<Line<'static>>, run: &ScheduleRun, selected: b
         rest.push(format!("agent {}", schedules::short_id(agent_id)));
     }
     if !rest.is_empty() {
-        first.push(Span::styled(
-            format!(" · {}", rest.join(" · ")),
-            Style::default().fg(Color::DarkGray),
+        let mut second = Line::from(Span::styled(
+            fit_text(&format!("   {}", rest.join(" · ")), width),
+            meta_style,
         ));
+        if hovered {
+            apply_line_hover_bg(&mut second, width, false);
+        } else if selected {
+            pad_selected_line(&mut second, width);
+        }
+        lines.push(second);
     }
-    lines.push(Line::from(first));
     if let Some(error) = run.error.as_deref() {
-        lines.push(Line::from(Span::styled(
-            fit_text(
-                &format!("      error: {}", schedules::summarize_text(error, 160)),
-                width,
-            ),
+        push_wrapped_styled(
+            lines,
+            "   err: ",
+            &schedules::summarize_text(error, 160),
+            width,
             Style::default().fg(Color::Red),
-        )));
+        );
     } else if let Some(output) = run.output.as_deref() {
-        lines.push(Line::from(Span::styled(
-            fit_text(
-                &format!("      output: {}", schedules::summarize_text(output, 160)),
-                width,
-            ),
+        push_wrapped_styled(
+            lines,
+            "   out: ",
+            &schedules::summarize_text(output, 160),
+            width,
             Style::default().fg(Color::DarkGray),
-        )));
+        );
     } else if run.status == "running" {
         lines.push(Line::from(Span::styled(
-            "      运行中…".to_owned(),
+            fit_text("   运行中…", width),
             Style::default().fg(Color::Yellow),
         )));
     }
@@ -615,19 +777,17 @@ fn push_field_error(
     width: usize,
 ) {
     if let Some(error) = form.errors.get(&field) {
-        lines.push(Line::from(Span::styled(
-            fit_text(&format!("    ! {error}"), width),
-            Style::default().fg(Color::Red),
-        )));
+        push_wrapped_styled(lines, "  ! ", error, width, Style::default().fg(Color::Red));
     }
 }
 
-fn selector_line(
+fn push_selector_field(
+    lines: &mut Vec<Line<'static>>,
     form: &ScheduleFormState,
     field: ScheduleField,
     value: String,
     width: usize,
-) -> Line<'static> {
+) {
     let focused = form.field == field;
     let label_style = if focused {
         Style::default()
@@ -644,12 +804,27 @@ fn selector_line(
         Style::default().fg(Color::White)
     };
     let prefix = format!("{} {}  ", if focused { "❯" } else { " " }, field.label());
-    let budget = width.saturating_sub(display_width(&prefix) + 4);
-    let fitted = fit_text(&value, budget.max(1));
-    Line::from(vec![
-        Span::styled(prefix, label_style),
-        Span::styled(format!("◀ {fitted} ▶"), value_style),
-    ])
+    let single_line_needed = display_width(&prefix) + display_width(&value) + 4;
+    if single_line_needed <= width {
+        lines.push(Line::from(vec![
+            Span::styled(prefix, label_style),
+            Span::styled(format!("◀ {value} ▶"), value_style),
+        ]));
+    } else {
+        lines.push(Line::from(Span::styled(
+            fit_text(
+                &format!("{} {}", if focused { "❯" } else { " " }, field.label()),
+                width,
+            ),
+            label_style,
+        )));
+        let value_budget = width.saturating_sub(6).max(1);
+        let fitted = fit_text(&value, value_budget);
+        lines.push(Line::from(Span::styled(
+            format!("  ◀ {fitted} ▶"),
+            value_style,
+        )));
+    }
 }
 
 fn push_text_field(
@@ -668,7 +843,10 @@ fn push_text_field(
         Style::default().fg(Color::Gray)
     };
     lines.push(Line::from(Span::styled(
-        format!("{} {}", if focused { "❯" } else { " " }, field.label()),
+        fit_text(
+            &format!("{} {}", if focused { "❯" } else { " " }, field.label()),
+            width,
+        ),
         label_style,
     )));
     let values = composer_lines(form, field);
@@ -677,12 +855,12 @@ fn push_text_field(
         .is_some_and(|composer| composer.is_empty());
     if empty && !focused {
         lines.push(Line::from(Span::styled(
-            fit_text(&format!("    › {placeholder}"), width),
+            fit_text(&format!("  › {placeholder}"), width),
             Style::default().fg(Color::DarkGray),
         )));
     } else {
         for (index, value) in values.iter().enumerate() {
-            let prefix = if index == 0 { "    › " } else { "      " };
+            let prefix = if index == 0 { "  › " } else { "    " };
             let budget = width.saturating_sub(display_width(prefix)).max(1);
             let text = if value.is_empty() {
                 String::new()
@@ -727,12 +905,7 @@ fn build_form_lines(
         let start = lines.len();
         match field {
             ScheduleField::Host => {
-                lines.push(selector_line(
-                    form,
-                    field,
-                    form.selected_host_label(),
-                    width,
-                ));
+                push_selector_field(&mut lines, form, field, form.selected_host_label(), width);
             }
             ScheduleField::Workspace => {
                 let value = workspaces
@@ -745,7 +918,7 @@ fn build_form_lines(
                         )
                     })
                     .unwrap_or_else(|| "(无可用工作区)".to_owned());
-                lines.push(selector_line(form, field, value, width));
+                push_selector_field(&mut lines, form, field, value, width);
             }
             ScheduleField::Name => {
                 push_text_field(&mut lines, form, field, "(可选)", width);
@@ -760,12 +933,13 @@ fn build_form_lines(
                 );
             }
             ScheduleField::CadenceType => {
-                lines.push(selector_line(
+                push_selector_field(
+                    &mut lines,
                     form,
                     field,
                     form.cadence_kind.label().to_owned(),
                     width,
-                ));
+                );
             }
             ScheduleField::OnceAt => {
                 push_text_field(&mut lines, form, field, "YYYY-MM-DD HH:MM", width);
@@ -780,12 +954,13 @@ fn build_form_lines(
                 push_text_field(&mut lines, form, field, "Asia/Shanghai", width);
             }
             ScheduleField::TargetKind => {
-                lines.push(selector_line(
+                push_selector_field(
+                    &mut lines,
                     form,
                     field,
                     form.target_kind.label().to_owned(),
                     width,
-                ));
+                );
             }
             ScheduleField::Agent => {
                 let value = if agents.is_empty() {
@@ -794,7 +969,7 @@ fn build_form_lines(
                     let index = form.agent_idx.min(agents.len() - 1);
                     agents[index].1.clone()
                 };
-                lines.push(selector_line(form, field, value, width));
+                push_selector_field(&mut lines, form, field, value, width);
             }
             ScheduleField::Provider => {
                 let mut value = state
@@ -803,7 +978,7 @@ fn build_form_lines(
                 if form.providers_loading {
                     value.push_str(" · 加载中…");
                 }
-                lines.push(selector_line(form, field, value, width));
+                push_selector_field(&mut lines, form, field, value, width);
             }
             ScheduleField::Model => {
                 let mut value = form
@@ -821,12 +996,15 @@ fn build_form_lines(
                 if form.models_loading {
                     value.push_str(" · 加载中…");
                 }
-                lines.push(selector_line(form, field, value, width));
+                push_selector_field(&mut lines, form, field, value, width);
                 if let Some(error) = form.models_error.as_deref() {
-                    lines.push(Line::from(Span::styled(
-                        fit_text(&format!("    ! 模型列表加载失败：{error}"), width),
+                    push_wrapped_styled(
+                        &mut lines,
+                        "  ! ",
+                        &format!("模型列表加载失败：{error}"),
+                        width,
                         Style::default().fg(Color::Red),
-                    )));
+                    );
                 }
             }
             ScheduleField::Cwd => {
@@ -848,16 +1026,17 @@ fn build_form_lines(
                 } else {
                     Style::default().fg(Color::Gray)
                 };
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        format!("{} {}  ", if focused { "❯" } else { " " }, field.label()),
-                        label_style,
+                lines.push(Line::from(Span::styled(
+                    fit_text(
+                        &format!(
+                            "{} {checked} {}",
+                            if focused { "❯" } else { " " },
+                            field.label()
+                        ),
+                        width,
                     ),
-                    Span::styled(
-                        format!("{checked} 创建后立即运行"),
-                        Style::default().fg(Color::White),
-                    ),
-                ]));
+                    label_style,
+                )));
             }
         }
         if form.field == field {
@@ -879,10 +1058,7 @@ fn build_form_lines(
         lines.push(Line::from(""));
     }
     if let Some(error) = form.error.as_deref() {
-        lines.push(Line::from(Span::styled(
-            fit_text(&format!("  ! {error}"), width),
-            Style::default().fg(Color::Red),
-        )));
+        push_wrapped_styled(&mut lines, " ! ", error, width, Style::default().fg(Color::Red));
     }
     (lines, focus_range)
 }
@@ -891,20 +1067,10 @@ fn render_delete_confirm(frame: &mut Frame, area: Rect, modal: &SchedulesModal) 
     let Some(confirm) = &modal.confirm else {
         return;
     };
-    let width = area
-        .width
-        .saturating_sub(4)
-        .min(64)
-        .max(10.min(area.width))
-        .min(area.width);
-    let height = area
-        .height
-        .saturating_sub(4)
-        .min(9)
-        .max(6.min(area.height))
-        .min(area.height);
+    let width = area.width.max(1);
+    let height = area.height.min(11).max(6.min(area.height));
     let rect = Rect {
-        x: area.x + area.width.saturating_sub(width) / 2,
+        x: area.x,
         y: area.y + area.height.saturating_sub(height) / 2,
         width,
         height,
@@ -912,7 +1078,7 @@ fn render_delete_confirm(frame: &mut Frame, area: Rect, modal: &SchedulesModal) 
     frame.render_widget(Clear, rect);
     let block = Block::bordered()
         .title(Span::styled(
-            " 删除计划 ",
+            fit_text(" 删除计划 ", width.saturating_sub(2) as usize),
             Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
         ))
         .border_style(Style::default().fg(Color::Red));
@@ -921,53 +1087,61 @@ fn render_delete_confirm(frame: &mut Frame, area: Rect, modal: &SchedulesModal) 
     if inner.width == 0 || inner.height == 0 {
         return;
     }
-    let width = inner.width as usize;
-    let mut lines = vec![
-        Line::from(Span::styled(
-            fit_text(
-                &format!("删除计划“{}”？此操作无法撤销。", confirm.title),
-                width,
-            ),
+    let w = inner.width as usize;
+    let mut lines = Vec::new();
+    for line in wrap_text_lines(
+        &format!("删除计划“{}”？此操作无法撤销。", confirm.title),
+        w,
+    ) {
+        lines.push(Line::from(Span::styled(
+            line,
             Style::default()
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
-        )),
-        Line::from(""),
-    ];
+        )));
+    }
+    lines.push(Line::from(""));
     let pending = modal
         .pending_for(&confirm.host_id, &confirm.schedule_id)
         .is_some();
     if let Some(error) = modal.error.as_deref() {
-        lines.push(Line::from(Span::styled(
-            fit_text(&format!("! {error}"), width),
-            Style::default().fg(Color::Red),
-        )));
+        push_wrapped_styled(&mut lines, "! ", error, w, Style::default().fg(Color::Red));
     }
     let hint = if pending {
         "正在删除…"
     } else {
-        "y / Enter 确认删除   Esc / n 取消"
+        "y/Enter 确认删除  Esc/n 取消"
     };
-    lines.push(Line::from(Span::styled(
-        fit_text(hint, width),
-        Style::default().fg(Color::DarkGray),
-    )));
+    for line in wrap_text_lines(hint, w) {
+        lines.push(Line::from(Span::styled(
+            line,
+            Style::default().fg(Color::DarkGray),
+        )));
+    }
     lines.truncate(inner.height as usize);
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-pub fn render_schedules(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalLayout {
-    let layout = ModalLayout {
-        rect: area,
-        ..Default::default()
+pub fn render_schedules_sidebar(
+    frame: &mut Frame,
+    area: Rect,
+    state: &mut AppState,
+    focused: bool,
+) -> SidebarRenderResult {
+    let header = Rect::new(area.x, area.y, area.width, 1.min(area.height));
+    let Some(modal) = state.schedules_panel.as_deref() else {
+        return SidebarRenderResult {
+            header,
+            ..Default::default()
+        };
     };
-    let Some(Modal::Schedules(modal)) = state.modal.as_ref() else {
-        return layout;
+    let border_style = if focused {
+        Style::default().fg(Color::Cyan)
+    } else {
+        Style::default().fg(Color::DarkGray)
     };
-    let title = modal_title(modal);
+    let title = fit_text(&modal_title(modal), area.width.saturating_sub(2) as usize);
     let view = modal.view;
-    let hints = hints_for(view, modal);
-    frame.render_widget(Clear, area);
     let block = Block::bordered()
         .title(Span::styled(
             title,
@@ -975,34 +1149,63 @@ pub fn render_schedules(frame: &mut Frame, area: Rect, state: &mut AppState) -> 
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         ))
-        .border_style(Style::default().fg(Color::Cyan));
+        .border_style(border_style);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height == 0 {
-        return layout;
+        return SidebarRenderResult {
+            header,
+            ..Default::default()
+        };
     }
-    let width = inner.width as usize;
-    let hint_height = (hints.len() as u16).min(inner.height.saturating_sub(1));
-    let content_height = inner.height.saturating_sub(hint_height);
+
+    let (search_button, history_button, schedules_button, bot_button) =
+        render_top_menu(frame, inner, state);
+    let mut result = SidebarRenderResult {
+        header,
+        search_button,
+        history_button,
+        schedules_button,
+        bot_button,
+        ..Default::default()
+    };
+    if inner.height <= 1 {
+        return result;
+    }
+
+    let body_area = Rect {
+        x: inner.x,
+        y: inner.y + 1,
+        width: inner.width,
+        height: inner.height - 1,
+    };
+    let compact_hints = body_area.height < 8;
+    let hints = match state.schedules_panel.as_deref() {
+        Some(modal) => hints_for(view, modal, compact_hints),
+        None => return result,
+    };
+    let width = body_area.width as usize;
+    let hint_height = (hints.len() as u16).min(body_area.height.saturating_sub(1));
+    let content_height = body_area.height.saturating_sub(hint_height);
     let content_area = Rect {
         height: content_height,
-        ..inner
+        ..body_area
     };
     let hint_area = Rect {
-        y: inner.y + content_height,
+        y: body_area.y + content_height,
         height: hint_height,
-        ..inner
+        ..body_area
     };
     let now_ms = Utc::now().timestamp_millis();
 
     match view {
         SchedulesView::List | SchedulesView::ConfirmDelete => {
-            let (mut lines, selected_line) = build_list_lines(state, now_ms, width);
+            let (mut lines, selected_line, row_positions) = build_list_lines(state, now_ms, width);
             let total = lines.len();
             let height = content_area.height as usize;
             let max_scroll = total.saturating_sub(height);
-            let scroll = match &mut state.modal {
-                Some(Modal::Schedules(modal)) => {
+            let scroll = match state.schedules_panel.as_mut() {
+                Some(modal) => {
                     let mut scroll = (modal.scroll as usize).min(max_scroll);
                     if let Some(line) = selected_line {
                         if line < scroll {
@@ -1014,28 +1217,38 @@ pub fn render_schedules(frame: &mut Frame, area: Rect, state: &mut AppState) -> 
                     modal.scroll = scroll as u16;
                     scroll
                 }
-                _ => 0,
+                None => 0,
             };
             let visible: Vec<Line<'static>> = lines.drain(scroll..).take(height).collect();
             frame.render_widget(Paragraph::new(visible), content_area);
+            if height > 0 && view == SchedulesView::List {
+                for (line_index, row_index) in row_positions {
+                    if line_index >= scroll && line_index < scroll + height {
+                        let y = content_area.y + (line_index - scroll) as u16;
+                        if y < content_area.y + content_area.height {
+                            result.schedule_rows.push((y, row_index));
+                        }
+                    }
+                }
+            }
         }
         SchedulesView::Detail => {
-            let detail = match &state.modal {
-                Some(Modal::Schedules(modal)) => modal.detail.clone(),
-                _ => None,
-            };
+            let detail = state
+                .schedules_panel
+                .as_ref()
+                .and_then(|modal| modal.detail.clone());
             let Some(detail) = detail else {
-                return layout;
+                return result;
             };
-            let (mut lines, run_lines) = build_detail_lines(state, &detail, now_ms, width);
+            let (mut lines, run_lines, run_row_positions) =
+                build_detail_lines(state, &detail, now_ms, width);
             let total = lines.len();
             let height = content_area.height as usize;
             let max_scroll = total.saturating_sub(height);
-            let scroll = match &mut state.modal {
-                Some(Modal::Schedules(modal)) => {
-                    let detail = modal.detail.as_mut();
-                    let Some(detail) = detail else {
-                        return layout;
+            let scroll = match state.schedules_panel.as_mut() {
+                Some(modal) => {
+                    let Some(detail) = modal.detail.as_mut() else {
+                        return result;
                     };
                     let mut scroll = (detail.scroll as usize).min(max_scroll);
                     if let Some(&line) = run_lines.get(detail.selected_run) {
@@ -1053,27 +1266,37 @@ pub fn render_schedules(frame: &mut Frame, area: Rect, state: &mut AppState) -> 
                     detail.scroll = scroll as u16;
                     scroll
                 }
-                _ => 0,
+                None => 0,
             };
             let visible: Vec<Line<'static>> = lines.drain(scroll..).take(height).collect();
             frame.render_widget(Paragraph::new(visible), content_area);
+            if height > 0 {
+                for (line_index, run_index) in run_row_positions {
+                    if line_index >= scroll && line_index < scroll + height {
+                        let y = content_area.y + (line_index - scroll) as u16;
+                        if y < content_area.y + content_area.height {
+                            result.schedule_run_rows.push((y, run_index));
+                        }
+                    }
+                }
+            }
         }
         SchedulesView::Form => {
-            let form = match &state.modal {
-                Some(Modal::Schedules(modal)) => modal.form.clone(),
-                _ => None,
-            };
+            let form = state
+                .schedules_panel
+                .as_ref()
+                .and_then(|modal| modal.form.clone());
             let Some(form) = form else {
-                return layout;
+                return result;
             };
             let (mut lines, focus_range) = build_form_lines(state, &form, width);
             let total = lines.len();
             let height = content_area.height as usize;
             let max_scroll = total.saturating_sub(height);
-            let scroll = match &mut state.modal {
-                Some(Modal::Schedules(modal)) => {
-                    let Some(form) = &mut modal.form else {
-                        return layout;
+            let scroll = match state.schedules_panel.as_mut() {
+                Some(modal) => {
+                    let Some(form) = modal.form.as_mut() else {
+                        return result;
                     };
                     let mut scroll = (form.scroll as usize).min(max_scroll);
                     if let Some((start, end)) = focus_range {
@@ -1086,7 +1309,7 @@ pub fn render_schedules(frame: &mut Frame, area: Rect, state: &mut AppState) -> 
                     form.scroll = scroll as u16;
                     scroll
                 }
-                _ => 0,
+                None => 0,
             };
             let visible: Vec<Line<'static>> = lines.drain(scroll..).take(height).collect();
             frame.render_widget(Paragraph::new(visible), content_area);
@@ -1105,9 +1328,11 @@ pub fn render_schedules(frame: &mut Frame, area: Rect, state: &mut AppState) -> 
     frame.render_widget(Paragraph::new(hint_lines), hint_area);
 
     if view == SchedulesView::ConfirmDelete
-        && let Some(Modal::Schedules(modal)) = &state.modal
+        && let Some(modal) = state.schedules_panel.as_deref()
     {
-        render_delete_confirm(frame, area, modal);
+        render_delete_confirm(frame, body_area, modal);
+        result.schedule_rows.clear();
+        result.schedule_run_rows.clear();
     }
-    layout
+    result
 }

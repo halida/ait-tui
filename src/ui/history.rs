@@ -4,35 +4,44 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
+use unicode_width::UnicodeWidthChar;
 
 use crate::history::{HistoryDateBucket, HistoryEntry};
-use crate::state::{AppState, ClickKind, HistoryConfirmArchive, HistoryFocus, Modal, ModalLayout};
+use crate::state::{AppState, ClickKind, HistoryConfirmArchive, HistoryFocus};
 use crate::ui::apply_line_hover_bg;
 use crate::ui::composer::{cursor_line_spans, display_width};
-use crate::ui::sidebar::{fit_text, status_symbol};
+use crate::ui::sidebar::{SidebarRenderResult, fit_text, render_top_menu, status_symbol};
 
-pub fn render_history(frame: &mut Frame, area: Rect, state: &AppState) -> ModalLayout {
-    let mut layout = ModalLayout {
-        rect: area,
-        ..Default::default()
+pub fn render_history_sidebar(
+    frame: &mut Frame,
+    area: Rect,
+    state: &AppState,
+    focused: bool,
+) -> SidebarRenderResult {
+    let header = Rect::new(area.x, area.y, area.width, 1.min(area.height));
+    let Some(modal) = state.history_panel.as_deref() else {
+        return SidebarRenderResult {
+            header,
+            ..Default::default()
+        };
     };
-    let Some(Modal::History(modal)) = state.modal.as_ref() else {
-        return layout;
-    };
-    let title = if modal.loading && modal.entries.is_empty() {
-        " 历史 · 加载中… ".to_owned()
+    let border_style = if focused {
+        Style::default().fg(Color::Cyan)
     } else {
-        let mut title = format!(
-            " 历史 · {} 个会话 · 主机: {} ",
+        Style::default().fg(Color::DarkGray)
+    };
+    let raw_title = if modal.loading && modal.entries.is_empty() {
+        " 历史 · 加载中… ".to_owned()
+    } else if modal.hosts.len() > 1 {
+        format!(
+            " 历史 ({}) · {} ",
             modal.entries.len(),
             modal.host_filter_label()
-        );
-        if modal.search_supported && !modal.applied_search.trim().is_empty() {
-            title.push_str(&format!("· 搜索: {} ", modal.applied_search.trim()));
-        }
-        title
+        )
+    } else {
+        format!(" 历史 ({}) ", modal.entries.len())
     };
-    frame.render_widget(Clear, area);
+    let title = fit_text(&raw_title, area.width.saturating_sub(2) as usize);
     let block = Block::bordered()
         .title(Span::styled(
             title,
@@ -40,28 +49,55 @@ pub fn render_history(frame: &mut Frame, area: Rect, state: &AppState) -> ModalL
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         ))
-        .border_style(Style::default().fg(Color::Cyan));
+        .border_style(border_style);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height == 0 {
-        return layout;
+        return SidebarRenderResult {
+            header,
+            ..Default::default()
+        };
     }
-    let width = inner.width as usize;
+
+    let (search_button, history_button, schedules_button, bot_button) =
+        render_top_menu(frame, inner, state);
+    let mut result = SidebarRenderResult {
+        header,
+        search_button,
+        history_button,
+        schedules_button,
+        bot_button,
+        ..Default::default()
+    };
+    if inner.height <= 1 {
+        return result;
+    }
+
+    let body_area = Rect {
+        x: inner.x,
+        y: inner.y + 1,
+        width: inner.width,
+        height: inner.height - 1,
+    };
+    let width = body_area.width as usize;
 
     let hints: Vec<&'static str> = match modal.focus {
-        HistoryFocus::Search => vec![
-            " 输入搜索  Enter 应用  Esc 返回列表  Ctrl+U 清空",
-            " 支持粘贴 · ←/→ Home/End 移动光标",
-        ],
-        HistoryFocus::List => vec![
-            " j/k 选择  Enter 打开  / 搜索  Tab 主机  r 刷新  + 加载更多",
-            " a 归档  u 取消归档  x 清除搜索  Esc 关闭",
-        ],
+        HistoryFocus::Search => vec!["Enter应用 Esc返回 ^U清空"],
+        HistoryFocus::List => {
+            if body_area.height >= 8 {
+                vec![
+                    "Enter打开 /搜索 Tab主机 r刷新",
+                    "a归档 u恢复 +更多 Esc返回",
+                ]
+            } else {
+                vec!["Enter打开 /搜索 a归档 Esc返回"]
+            }
+        }
     };
     let mut footer_lines: Vec<Line<'static>> = Vec::new();
     if let Some(error) = modal.error.as_deref() {
         footer_lines.push(Line::from(Span::styled(
-            fit_text(&format!(" ! {error}"), width),
+            fit_text(&format!("! {error}"), width),
             Style::default().fg(Color::Red),
         )));
     }
@@ -71,25 +107,25 @@ pub fn render_history(frame: &mut Frame, area: Rect, state: &AppState) -> ModalL
             Style::default().fg(Color::DarkGray),
         )));
     }
-    let footer_height = (footer_lines.len() as u16).min(inner.height.saturating_sub(1));
+    let footer_height = (footer_lines.len() as u16).min(body_area.height.saturating_sub(1));
     let footer_area = Rect {
-        x: inner.x,
-        y: inner.y + inner.height.saturating_sub(footer_height),
-        width: inner.width,
+        x: body_area.x,
+        y: body_area.y + body_area.height.saturating_sub(footer_height),
+        width: body_area.width,
         height: footer_height,
     };
-    let mut content_top = inner.y;
-    let mut content_height = inner.height.saturating_sub(footer_height);
+    let mut content_top = body_area.y;
+    let mut content_height = body_area.height.saturating_sub(footer_height);
 
     if modal.search_supported && content_height > 0 {
         let search_area = Rect {
-            x: inner.x,
+            x: body_area.x,
             y: content_top,
-            width: inner.width,
+            width: body_area.width,
             height: 1,
         };
-        layout.search_area = Some(search_area);
-        let prefix = " 搜索: ";
+        result.history_search = Some(search_area);
+        let prefix = "搜索: ";
         let mut spans = vec![Span::styled(
             prefix,
             Style::default()
@@ -106,7 +142,7 @@ pub fn render_history(frame: &mut Frame, area: Rect, state: &AppState) -> ModalL
             ));
         } else if modal.search.is_empty() {
             spans.push(Span::styled(
-                fit_text("搜索历史（按 / 编辑）", budget),
+                fit_text("按 / 搜索历史", budget),
                 Style::default().fg(Color::DarkGray),
             ));
         } else {
@@ -125,9 +161,9 @@ pub fn render_history(frame: &mut Frame, area: Rect, state: &AppState) -> ModalL
     }
 
     let content_area = Rect {
-        x: inner.x,
+        x: body_area.x,
         y: content_top,
-        width: inner.width,
+        width: body_area.width,
         height: content_height,
     };
     let now = Local::now();
@@ -139,7 +175,7 @@ pub fn render_history(frame: &mut Frame, area: Rect, state: &AppState) -> ModalL
     if modal.entries.is_empty() {
         if modal.loading {
             lines.push(Line::from(Span::styled(
-                "  加载历史中…",
+                fit_text("  加载历史中…", width),
                 Style::default().fg(Color::Gray),
             )));
         } else {
@@ -151,17 +187,17 @@ pub fn render_history(frame: &mut Frame, area: Rect, state: &AppState) -> ModalL
                 "还没有会话"
             };
             lines.push(Line::from(Span::styled(
-                format!("  {empty_text}"),
+                fit_text(&format!("  {empty_text}"), width),
                 Style::default().fg(Color::Gray),
             )));
             if search_active {
                 lines.push(Line::from(Span::styled(
-                    "  按 x 清除搜索，或按 / 修改搜索词",
+                    fit_text("  按 x 清除搜索，或按 / 修改", width),
                     Style::default().fg(Color::DarkGray),
                 )));
             } else {
                 lines.push(Line::from(Span::styled(
-                    "  按 r 刷新",
+                    fit_text("  按 r 刷新", width),
                     Style::default().fg(Color::DarkGray),
                 )));
             }
@@ -207,17 +243,17 @@ pub fn render_history(frame: &mut Frame, area: Rect, state: &AppState) -> ModalL
         }
         if search_active && modal.any_search_truncated() {
             lines.push(Line::from(Span::styled(
-                "  匹配过多 — 请缩小搜索范围",
+                fit_text("  匹配过多 — 请缩小搜索范围", width),
                 Style::default().fg(Color::Yellow),
             )));
         } else if modal.loading_more() {
             lines.push(Line::from(Span::styled(
-                "  加载更多中…",
+                fit_text("  加载更多中…", width),
                 Style::default().fg(Color::Gray),
             )));
         } else if modal.any_has_more() {
             lines.push(Line::from(Span::styled(
-                "  + 加载更多（按 + 或 =）",
+                fit_text("  + 加载更多（按 + 或 =）", width),
                 Style::default().fg(Color::DarkGray),
             )));
         }
@@ -236,16 +272,32 @@ pub fn render_history(frame: &mut Frame, area: Rect, state: &AppState) -> ModalL
             if line_index >= start && line_index < start + height {
                 let y = content_area.y + (line_index - start) as u16;
                 if y < content_area.y + content_area.height {
-                    layout.history_rows.push((y, entry_index));
+                    result.history_rows.push((y, entry_index));
                 }
             }
         }
     }
     frame.render_widget(Paragraph::new(footer_lines), footer_area);
     if let Some(confirm) = &modal.confirm_archive {
-        render_confirm_archive(frame, area, confirm);
+        render_confirm_archive(frame, body_area, confirm);
+        result.history_search = None;
+        result.history_rows.clear();
     }
-    layout
+    result
+}
+
+fn pad_selected_line(line: &mut Line<'static>, width: usize) {
+    let used: usize = line
+        .spans
+        .iter()
+        .map(|span| display_width(&span.content))
+        .sum();
+    if used < width {
+        line.spans.push(Span::styled(
+            " ".repeat(width - used),
+            Style::default().bg(Color::DarkGray),
+        ));
+    }
 }
 
 fn push_entry_lines(
@@ -258,69 +310,131 @@ fn push_entry_lines(
     hovered: bool,
 ) {
     let (symbol, symbol_color) = status_symbol(&entry.agent);
-    let title_style = if selected {
+    let selected_bg = selected.then_some(Color::DarkGray);
+    let mut prefix_style = Style::default()
+        .fg(Color::Cyan)
+        .add_modifier(Modifier::BOLD);
+    let mut symbol_style = Style::default().fg(symbol_color);
+    let mut title_style = if selected {
         Style::default()
             .fg(Color::White)
             .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(Color::Gray)
+        Style::default().fg(Color::White)
     };
-    let mut first = vec![
-        Span::styled(
-            if selected { "▶ " } else { "  " },
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(format!("{symbol} "), Style::default().fg(symbol_color)),
-        Span::styled(entry.workspace_label(), Style::default().fg(Color::White)),
-        Span::styled(" › ", Style::default().fg(Color::DarkGray)),
-        Span::styled(entry.title(), title_style),
-    ];
+    let mut badge_style = Style::default().fg(Color::Yellow);
+    if let Some(bg) = selected_bg {
+        prefix_style.bg = Some(bg);
+        symbol_style.bg = Some(bg);
+        title_style.bg = Some(bg);
+        badge_style.bg = Some(bg);
+    }
+
+    let prefix = if selected { "▶ " } else { "  " };
+    let symbol_text = format!("{symbol} ");
+    let mut badges = String::new();
     if entry.is_archived() {
-        first.push(Span::styled(
-            " [已归档]",
-            Style::default().fg(Color::Yellow),
-        ));
+        badges.push_str(" [已归档]");
     }
     let pending = entry.agent.pending_count();
     if pending > 0 {
+        badges.push_str(&format!(" [待处理 {pending}]"));
+    }
+
+    let fixed_w = display_width(prefix) + display_width(&symbol_text);
+    let badge_w = display_width(&badges);
+    let title_budget = width.saturating_sub(fixed_w + badge_w);
+    let mut first = vec![
+        Span::styled(prefix, prefix_style),
+        Span::styled(symbol_text, symbol_style),
+    ];
+    if title_budget > 0 {
         first.push(Span::styled(
-            format!(" [待处理 {pending}]"),
-            Style::default().fg(Color::Yellow),
+            fit_text(&entry.title(), title_budget),
+            title_style,
+        ));
+        if !badges.is_empty() {
+            first.push(Span::styled(badges, badge_style));
+        }
+    } else {
+        let rest_budget = width.saturating_sub(fixed_w);
+        first.push(Span::styled(
+            fit_text(&format!("{}{badges}", entry.title()), rest_budget),
+            title_style,
         ));
     }
     let mut title_line = Line::from(first);
     if hovered {
         apply_line_hover_bg(&mut title_line, width, false);
+    } else if selected {
+        pad_selected_line(&mut title_line, width);
     }
     lines.push(title_line);
 
-    let mut meta = vec![entry.project_label(), host_label.to_owned()];
+    let mut meta = vec![entry.workspace_label()];
+    let project = entry.project_label();
+    if project != entry.workspace_label() {
+        meta.push(project);
+    }
+    meta.push(host_label.to_owned());
     if let Some(branch) = entry.branch_label() {
         meta.push(branch.to_owned());
     }
     meta.push(entry.updated_at_display(now));
+    let mut meta_style = Style::default().fg(if selected {
+        Color::Gray
+    } else {
+        Color::DarkGray
+    });
+    if let Some(bg) = selected_bg {
+        meta_style.bg = Some(bg);
+    }
     let mut meta_line = Line::from(Span::styled(
-        fit_text(&format!("    {}", meta.join(" · ")), width),
-        Style::default().fg(Color::DarkGray),
+        fit_text(&format!("  {}", meta.join(" · ")), width),
+        meta_style,
     ));
     if hovered {
         apply_line_hover_bg(&mut meta_line, width, false);
+    } else if selected {
+        pad_selected_line(&mut meta_line, width);
     }
     lines.push(meta_line);
 }
 
+fn wrap_narrow_lines(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut out = Vec::new();
+    for raw in text.split('\n') {
+        if raw.is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        let mut current = String::new();
+        let mut used = 0usize;
+        for ch in raw.chars() {
+            let w = UnicodeWidthChar::width(ch).unwrap_or(0);
+            if !current.is_empty() && used + w > width {
+                out.push(std::mem::take(&mut current));
+                used = 0;
+            }
+            current.push(ch);
+            used += w;
+        }
+        if !current.is_empty() {
+            out.push(current);
+        }
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
 fn render_confirm_archive(frame: &mut Frame, area: Rect, confirm: &HistoryConfirmArchive) {
-    let width = area
-        .width
-        .saturating_sub(4)
-        .min(64)
-        .max(10.min(area.width))
-        .min(area.width);
-    let height = 9.min(area.height).max(6.min(area.height));
+    let width = area.width.max(1);
+    let height = area.height.min(11).max(6.min(area.height));
     let rect = Rect {
-        x: area.x + area.width.saturating_sub(width) / 2,
+        x: area.x,
         y: area.y + area.height.saturating_sub(height) / 2,
         width,
         height,
@@ -328,7 +442,7 @@ fn render_confirm_archive(frame: &mut Frame, area: Rect, confirm: &HistoryConfir
     frame.render_widget(Clear, rect);
     let block = Block::bordered()
         .title(Span::styled(
-            " 归档会话 ",
+            fit_text(" 归档会话 ", width.saturating_sub(2) as usize),
             Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
         ))
         .border_style(Style::default().fg(Color::Red));
@@ -337,27 +451,33 @@ fn render_confirm_archive(frame: &mut Frame, area: Rect, confirm: &HistoryConfir
     if inner.width == 0 || inner.height == 0 {
         return;
     }
-    let width = inner.width as usize;
-    let lines = vec![
-        Line::from(Span::styled(
-            fit_text(&format!("“{}”仍在运行", confirm.title), width),
+    let w = inner.width as usize;
+    let mut lines = Vec::new();
+    for line in wrap_narrow_lines(&format!("“{}”仍在运行", confirm.title), w) {
+        lines.push(Line::from(Span::styled(
+            line,
             Style::default()
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
-        )),
-        Line::from(Span::styled(
-            fit_text("归档会停止该 Agent。", width),
+        )));
+    }
+    for line in wrap_narrow_lines("归档会停止该 Agent。", w) {
+        lines.push(Line::from(Span::styled(
+            line,
             Style::default().fg(Color::Yellow),
-        )),
-        Line::from(Span::styled(
-            fit_text(&format!("主机: {}", confirm.host_label), width),
-            Style::default().fg(Color::Gray),
-        )),
-        Line::from(""),
-        Line::from(Span::styled(
-            fit_text("Enter / y 确认归档  Esc / n 取消", width),
+        )));
+    }
+    lines.push(Line::from(Span::styled(
+        fit_text(&format!("主机: {}", confirm.host_label), w),
+        Style::default().fg(Color::Gray),
+    )));
+    lines.push(Line::from(""));
+    for line in wrap_narrow_lines("Enter/y 确认  Esc/n 取消", w) {
+        lines.push(Line::from(Span::styled(
+            line,
             Style::default().fg(Color::DarkGray),
-        )),
-    ];
+        )));
+    }
+    lines.truncate(inner.height as usize);
     frame.render_widget(Paragraph::new(lines), inner);
 }

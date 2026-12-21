@@ -10,7 +10,7 @@ use crate::history::{
 };
 use crate::ui::composer::Composer;
 
-use super::{Action, AppState, HostInfo, InputMode, Modal, effective_host_id};
+use super::{Action, AppState, Focus, HostInfo, InputMode, effective_host_id};
 
 pub const AGENT_ARCHIVE_METHOD: &str = "agent.archive.request";
 pub const OBSERVED_SUBAGENTS_METHOD: &str = "agent.subagents.list.request";
@@ -173,22 +173,35 @@ impl AppState {
         hosts
     }
 
+    pub fn toggle_history_panel(&mut self) -> Vec<Action> {
+        if self.history_panel.is_some() {
+            self.close_history_panel();
+            Vec::new()
+        } else {
+            self.open_history_modal()
+        }
+    }
+
     pub fn open_history_modal(&mut self) -> Vec<Action> {
-        if matches!(self.modal, Some(Modal::History(_))) {
+        self.bot_directory = None;
+        self.schedules_panel = None;
+        self.sidebar_visible = true;
+        self.focus = Focus::Sidebar;
+        self.mode = InputMode::Normal;
+        if self.history_panel.is_some() {
             return Vec::new();
         }
-        self.modal = Some(Modal::History(Box::new(HistoryModal {
+        self.history_panel = Some(Box::new(HistoryModal {
             hosts: self.history_hosts_snapshot(),
             host_filter: 0,
             focus: HistoryFocus::List,
             ..Default::default()
-        })));
-        self.mode = InputMode::Normal;
+        }));
         self.refresh_history_modal()
     }
 
     pub fn refresh_history_modal(&mut self) -> Vec<Action> {
-        let Some(Modal::History(modal)) = &self.modal else {
+        let Some(modal) = self.history_panel.as_ref() else {
             return Vec::new();
         };
         let previous_host = if modal.host_filter == 0 {
@@ -257,7 +270,7 @@ impl AppState {
             states.insert(host_id.clone(), state);
         }
 
-        if let Some(Modal::History(modal)) = &mut self.modal {
+        if let Some(modal) = self.history_panel.as_mut() {
             modal.hosts = hosts;
             modal.host_filter = host_filter;
             modal.host_states = states;
@@ -273,7 +286,7 @@ impl AppState {
     }
 
     pub fn load_more_history(&mut self) -> Vec<Action> {
-        let Some(Modal::History(modal)) = &self.modal else {
+        let Some(modal) = self.history_panel.as_ref() else {
             return Vec::new();
         };
         let target_ids = modal.target_host_ids();
@@ -303,7 +316,7 @@ impl AppState {
         if requests_spec.is_empty() {
             return Vec::new();
         }
-        let Some(Modal::History(modal)) = &mut self.modal else {
+        let Some(modal) = self.history_panel.as_mut() else {
             return Vec::new();
         };
         let mut actions = Vec::with_capacity(requests_spec.len());
@@ -321,7 +334,7 @@ impl AppState {
     }
 
     pub fn cycle_history_host_filter(&mut self, forward: bool) -> Vec<Action> {
-        let Some(Modal::History(modal)) = &mut self.modal else {
+        let Some(modal) = self.history_panel.as_mut() else {
             return Vec::new();
         };
         if modal.hosts.len() <= 1 {
@@ -340,7 +353,7 @@ impl AppState {
     }
 
     pub fn move_history_selection(&mut self, delta: isize) {
-        let Some(Modal::History(modal)) = &mut self.modal else {
+        let Some(modal) = self.history_panel.as_mut() else {
             return;
         };
         let len = modal.entries.len() as isize;
@@ -352,19 +365,19 @@ impl AppState {
     }
 
     pub fn history_selection_home(&mut self) {
-        if let Some(Modal::History(modal)) = &mut self.modal {
+        if let Some(modal) = self.history_panel.as_mut() {
             modal.selected = 0;
         }
     }
 
     pub fn history_selection_end(&mut self) {
-        if let Some(Modal::History(modal)) = &mut self.modal {
+        if let Some(modal) = self.history_panel.as_mut() {
             modal.selected = modal.entries.len().saturating_sub(1);
         }
     }
 
     pub fn focus_history_search(&mut self) {
-        let Some(Modal::History(modal)) = &mut self.modal else {
+        let Some(modal) = self.history_panel.as_mut() else {
             return;
         };
         if !modal.search_supported {
@@ -376,7 +389,7 @@ impl AppState {
     }
 
     pub fn history_search_paste(&mut self, text: &str) {
-        let Some(Modal::History(modal)) = &mut self.modal else {
+        let Some(modal) = self.history_panel.as_mut() else {
             return;
         };
         if modal.focus != HistoryFocus::Search || modal.confirm_archive.is_some() {
@@ -388,21 +401,21 @@ impl AppState {
     }
 
     pub fn submit_history_search(&mut self) -> Vec<Action> {
-        let query = match &mut self.modal {
-            Some(Modal::History(modal)) => {
+        let query = match self.history_panel.as_mut() {
+            Some(modal) => {
                 modal.focus = HistoryFocus::List;
                 modal.search.text().trim().to_owned()
             }
             _ => return Vec::new(),
         };
-        let changed = match &self.modal {
-            Some(Modal::History(modal)) => modal.applied_search != query,
+        let changed = match self.history_panel.as_ref() {
+            Some(modal) => modal.applied_search != query,
             _ => false,
         };
         if !changed {
             return Vec::new();
         }
-        if let Some(Modal::History(modal)) = &mut self.modal {
+        if let Some(modal) = self.history_panel.as_mut() {
             modal.applied_search = query;
             modal.selected = 0;
             modal.error = None;
@@ -411,8 +424,8 @@ impl AppState {
     }
 
     pub fn clear_history_search(&mut self) -> Vec<Action> {
-        let should_refresh = match &mut self.modal {
-            Some(Modal::History(modal)) => {
+        let should_refresh = match self.history_panel.as_mut() {
+            Some(modal) => {
                 let had_search =
                     !modal.applied_search.trim().is_empty() || !modal.search.is_empty();
                 modal.search = Composer::default();
@@ -432,19 +445,18 @@ impl AppState {
     }
 
     pub fn open_selected_history_entry(&mut self) -> Vec<Action> {
-        let Some(entry) = self.modal.as_ref().and_then(|modal| match modal {
-            Modal::History(modal) => modal.selected_entry().cloned(),
-            _ => None,
-        }) else {
+        let Some(entry) = self.history_panel.as_ref().and_then(|modal| modal.selected_entry().cloned()) else {
             return Vec::new();
         };
         if entry.is_archived() {
-            if let Some(Modal::History(modal)) = &mut self.modal {
+            if let Some(modal) = self.history_panel.as_mut() {
                 modal.error = Some("该会话已归档，按 u 取消归档并打开".to_owned());
             }
             return Vec::new();
         }
-        self.modal = None;
+        if let Some(modal) = self.history_panel.as_mut() {
+            modal.error = None;
+        }
         self.mode = InputMode::Normal;
         let actions =
             self.open_history_agent(&entry.host_id, entry.agent.clone(), entry.placement.clone());
@@ -511,28 +523,25 @@ impl AppState {
     }
 
     pub fn request_archive_selected_history(&mut self) -> Vec<Action> {
-        let Some(entry) = self.modal.as_ref().and_then(|modal| match modal {
-            Modal::History(modal) => modal.selected_entry().cloned(),
-            _ => None,
-        }) else {
+        let Some(entry) = self.history_panel.as_ref().and_then(|modal| modal.selected_entry().cloned()) else {
             return Vec::new();
         };
         let host_id = effective_host_id(&entry.host_id).to_owned();
         let host_label = self.host_label(&entry.host_id);
         if !self.host_reachable(&host_id) {
-            if let Some(Modal::History(modal)) = &mut self.modal {
+            if let Some(modal) = self.history_panel.as_mut() {
                 modal.error = Some(format!("{host_label} 离线"));
             }
             return Vec::new();
         }
         if entry.is_archived() {
-            if let Some(Modal::History(modal)) = &mut self.modal {
+            if let Some(modal) = self.history_panel.as_mut() {
                 modal.error = Some("该会话已归档".to_owned());
             }
             return Vec::new();
         }
         if entry.agent.status == "running" {
-            if let Some(Modal::History(modal)) = &mut self.modal {
+            if let Some(modal) = self.history_panel.as_mut() {
                 modal.error = None;
                 modal.confirm_archive = Some(HistoryConfirmArchive {
                     host_id,
@@ -544,7 +553,7 @@ impl AppState {
             return Vec::new();
         }
         let agent_id = entry.agent.id.clone();
-        if let Some(Modal::History(modal)) = &mut self.modal {
+        if let Some(modal) = self.history_panel.as_mut() {
             modal.confirm_archive = None;
             modal.archive_pending = Some(HistoryAgentRef {
                 host_id: host_id.clone(),
@@ -561,20 +570,20 @@ impl AppState {
     }
 
     pub fn confirm_history_archive(&mut self) -> Vec<Action> {
-        let Some(confirm) = (match &mut self.modal {
-            Some(Modal::History(modal)) => modal.confirm_archive.take(),
+        let Some(confirm) = (match self.history_panel.as_mut() {
+            Some(modal) => modal.confirm_archive.take(),
             _ => None,
         }) else {
             return Vec::new();
         };
         if !self.host_reachable(&confirm.host_id) {
-            if let Some(Modal::History(modal)) = &mut self.modal {
+            if let Some(modal) = self.history_panel.as_mut() {
                 modal.error = Some(format!("{} 离线", confirm.host_label));
             }
             return Vec::new();
         }
         let agent_id = confirm.agent_id.clone();
-        if let Some(Modal::History(modal)) = &mut self.modal {
+        if let Some(modal) = self.history_panel.as_mut() {
             modal.archive_pending = Some(HistoryAgentRef {
                 host_id: confirm.host_id.clone(),
                 agent_id: agent_id.clone(),
@@ -590,21 +599,18 @@ impl AppState {
     }
 
     pub fn cancel_history_archive(&mut self) {
-        if let Some(Modal::History(modal)) = &mut self.modal {
+        if let Some(modal) = self.history_panel.as_mut() {
             modal.confirm_archive = None;
             modal.error = None;
         }
     }
 
     pub fn request_unarchive_selected_history(&mut self) -> Vec<Action> {
-        let Some(entry) = self.modal.as_ref().and_then(|modal| match modal {
-            Modal::History(modal) => modal.selected_entry().cloned(),
-            _ => None,
-        }) else {
+        let Some(entry) = self.history_panel.as_ref().and_then(|modal| modal.selected_entry().cloned()) else {
             return Vec::new();
         };
         if !entry.is_archived() {
-            if let Some(Modal::History(modal)) = &mut self.modal {
+            if let Some(modal) = self.history_panel.as_mut() {
                 modal.error = Some("该会话未归档".to_owned());
             }
             return Vec::new();
@@ -612,19 +618,19 @@ impl AppState {
         let host_id = effective_host_id(&entry.host_id).to_owned();
         let host_label = self.host_label(&entry.host_id);
         if !self.host_reachable(&host_id) {
-            if let Some(Modal::History(modal)) = &mut self.modal {
+            if let Some(modal) = self.history_panel.as_mut() {
                 modal.error = Some(format!("{host_label} 离线"));
             }
             return Vec::new();
         }
         if !self.supports_method_for_host(&host_id, AGENT_REFRESH_METHOD) {
-            if let Some(Modal::History(modal)) = &mut self.modal {
+            if let Some(modal) = self.history_panel.as_mut() {
                 modal.error = Some("当前主机不支持取消归档（需更新主机）".to_owned());
             }
             return Vec::new();
         }
         let agent_id = entry.agent.id.clone();
-        if let Some(Modal::History(modal)) = &mut self.modal {
+        if let Some(modal) = self.history_panel.as_mut() {
             modal.unarchive_pending = Some(HistoryAgentRef {
                 host_id: host_id.clone(),
                 agent_id: agent_id.clone(),
@@ -641,8 +647,8 @@ impl AppState {
 
     pub(super) fn handle_history_result(&mut self, host_id: &str, result: &Value) {
         let page = HistoryPage::from_value(host_id, result);
-        let search_active = match &self.modal {
-            Some(Modal::History(modal)) => {
+        let search_active = match self.history_panel.as_ref() {
+            Some(modal) => {
                 modal.search_supported && !modal.applied_search.trim().is_empty()
             }
             _ => false,
@@ -661,7 +667,7 @@ impl AppState {
                 )
             })
             .collect();
-        let Some(Modal::History(modal)) = &mut self.modal else {
+        let Some(modal) = self.history_panel.as_mut() else {
             return;
         };
         if !modal.host_states.contains_key(host_id) {
@@ -718,7 +724,7 @@ impl AppState {
     pub(super) fn handle_history_rpc_error(&mut self, host_id: &str, method: &str, error: &str) {
         match method {
             AGENT_HISTORY_METHOD => {
-                if let Some(Modal::History(modal)) = &mut self.modal {
+                if let Some(modal) = self.history_panel.as_mut() {
                     if let Some(state) = modal.host_states.get_mut(host_id) {
                         state.loading = false;
                         state.loading_more = false;
@@ -729,14 +735,14 @@ impl AppState {
                 }
             }
             AGENT_ARCHIVE_METHOD => {
-                if let Some(Modal::History(modal)) = &mut self.modal {
+                if let Some(modal) = self.history_panel.as_mut() {
                     modal.archive_pending = None;
                     modal.confirm_archive = None;
                     modal.error = Some(format!("归档失败：{error}"));
                 }
             }
             AGENT_REFRESH_METHOD => {
-                if let Some(Modal::History(modal)) = &mut self.modal {
+                if let Some(modal) = self.history_panel.as_mut() {
                     modal.unarchive_pending = None;
                     modal.error = Some(format!("取消归档失败：{error}"));
                 }
@@ -751,8 +757,8 @@ impl AppState {
         result: &Value,
     ) -> Option<Vec<Action>> {
         let host_id = effective_host_id(host_id).to_owned();
-        let pending = match &self.modal {
-            Some(Modal::History(modal)) => modal.archive_pending.clone(),
+        let pending = match self.history_panel.as_ref() {
+            Some(modal) => modal.archive_pending.clone(),
             _ => None,
         };
         let result_agent_id = result
@@ -774,7 +780,7 @@ impl AppState {
             .filter(|value| !value.trim().is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
-        if let Some(Modal::History(modal)) = &mut self.modal {
+        if let Some(modal) = self.history_panel.as_mut() {
             modal.archive_pending = None;
             modal.confirm_archive = None;
             modal.error = None;
@@ -795,8 +801,8 @@ impl AppState {
         host_id: &str,
         result: &Value,
     ) -> Vec<Action> {
-        let pending = match &self.modal {
-            Some(Modal::History(modal)) => modal.unarchive_pending.clone(),
+        let pending = match self.history_panel.as_ref() {
+            Some(modal) => modal.unarchive_pending.clone(),
             _ => None,
         };
         let parsed_agent = result.get("agent").and_then(AgentSnapshot::from_value);
@@ -813,7 +819,7 @@ impl AppState {
             return Vec::new();
         }
         let Some(mut agent) = parsed_agent else {
-            if let Some(Modal::History(modal)) = &mut self.modal {
+            if let Some(modal) = self.history_panel.as_mut() {
                 modal.unarchive_pending = None;
                 modal.error = Some("取消归档未返回会话".to_owned());
             }
@@ -821,8 +827,8 @@ impl AppState {
         };
         agent.host_id = host_id.to_owned();
         agent.archived_at = None;
-        let placement = match &self.modal {
-            Some(Modal::History(modal)) => modal
+        let placement = match self.history_panel.as_ref() {
+            Some(modal) => modal
                 .entries
                 .iter()
                 .find(|entry| {
@@ -833,7 +839,17 @@ impl AppState {
                 .unwrap_or_default(),
             _ => HistoryPlacement::default(),
         };
-        self.modal = None;
+        if let Some(modal) = self.history_panel.as_mut() {
+            modal.unarchive_pending = None;
+            modal.error = None;
+            if let Some(entry) = modal.entries.iter_mut().find(|entry| {
+                effective_host_id(&entry.host_id) == pending.host_id
+                    && entry.agent.id == pending.agent_id
+            }) {
+                entry.agent.archived_at = None;
+                entry.agent.status = agent.status.clone();
+            }
+        }
         self.mode = InputMode::Normal;
         let actions = self.open_history_agent(&pending.host_id, agent, placement);
         self.focus = super::Focus::Timeline;
@@ -843,7 +859,7 @@ impl AppState {
 
     pub(super) fn prune_history_host(&mut self, host_id: &str) {
         let effective = effective_host_id(host_id).to_owned();
-        let Some(Modal::History(modal)) = &mut self.modal else {
+        let Some(modal) = self.history_panel.as_mut() else {
             return;
         };
         modal.host_states.remove(&effective);
@@ -873,7 +889,7 @@ impl AppState {
 mod tests {
     use super::*;
     use crate::client::ClientEvent;
-    use crate::state::{ConnectionStatus, Modal};
+    use crate::state::ConnectionStatus;
     use serde_json::json;
 
     fn history_state() -> AppState {
@@ -964,7 +980,8 @@ mod tests {
             .host_capabilities
             .insert("node-1".to_owned(), vec![AGENT_HISTORY_METHOD.to_owned()]);
         let actions = state.open_history_modal();
-        assert!(matches!(state.modal, Some(Modal::History(_))));
+        assert!(state.is_history_open());
+        assert!(state.modal.is_none());
         assert_eq!(actions.len(), 2);
         assert!(matches!(
             &actions[0],
@@ -1009,7 +1026,7 @@ mod tests {
             ),
             "node-1",
         );
-        let Some(Modal::History(modal)) = &state.modal else {
+        let Some(modal) = state.history_panel.as_ref() else {
             panic!("history modal expected");
         };
         let ids: Vec<&str> = modal
@@ -1028,13 +1045,14 @@ mod tests {
     #[test]
     fn search_and_pagination_use_daemon_query_and_per_host_cursors() {
         let mut state = history_state();
+        state.close_history_panel();
         state.open_history_modal();
         state.on_rpc_result(
             AGENT_HISTORY_METHOD,
             history_page(vec![], true, Some("cursor-1")),
         );
         state.focus_history_search();
-        if let Some(Modal::History(modal)) = &mut state.modal {
+        if let Some(modal) = state.history_panel.as_mut() {
             modal.search.insert_str("trmnl");
         }
         let actions = state.submit_history_search();
@@ -1051,7 +1069,7 @@ mod tests {
                 "searchTruncated": true
             }),
         );
-        if let Some(Modal::History(modal)) = &mut state.modal {
+        if let Some(modal) = state.history_panel.as_mut() {
             assert!(modal.any_search_truncated());
             assert_eq!(modal.applied_search, "trmnl");
         }
@@ -1090,7 +1108,7 @@ mod tests {
                 None,
             ),
         );
-        let Some(Modal::History(modal)) = &state.modal else {
+        let Some(modal) = state.history_panel.as_ref() else {
             panic!("history modal expected");
         };
         assert_eq!(modal.entries.len(), 2);
@@ -1111,13 +1129,13 @@ mod tests {
         );
         let actions = state.open_history_modal();
         assert_eq!(actions.len(), 1);
-        let Some(Modal::History(modal)) = &state.modal else {
+        let Some(modal) = state.history_panel.as_ref() else {
             panic!("history modal expected");
         };
         assert!(!modal.search_supported);
         assert_eq!(modal.search, Composer::default());
         state.focus_history_search();
-        let Some(Modal::History(modal)) = &state.modal else {
+        let Some(modal) = state.history_panel.as_ref() else {
             panic!("history modal expected");
         };
         assert_eq!(modal.focus, HistoryFocus::List);
@@ -1127,6 +1145,7 @@ mod tests {
     #[test]
     fn active_entry_opens_archived_entry_requires_unarchive() {
         let mut state = history_state();
+        state.close_history_panel();
         state.open_history_modal();
         state.on_rpc_result(
             AGENT_HISTORY_METHOD,
@@ -1146,6 +1165,8 @@ mod tests {
         );
         let actions = state.open_selected_history_entry();
         assert!(state.modal.is_none());
+        assert!(state.is_history_open());
+        assert_eq!(state.focus, Focus::Timeline);
         assert_eq!(state.selected_agent.as_deref(), Some("agent_active"));
         assert_eq!(state.selected_workspace.as_deref(), Some("wks_1"));
         assert!(actions.iter().any(|action| matches!(
@@ -1153,6 +1174,7 @@ mod tests {
             Action::FetchTimeline { agent_id, .. } if agent_id == "agent_active"
         )));
 
+        state.close_history_panel();
         state.open_history_modal();
         state.on_rpc_result(
             AGENT_HISTORY_METHOD,
@@ -1169,7 +1191,7 @@ mod tests {
         );
         let actions = state.open_selected_history_entry();
         assert!(actions.is_empty());
-        let Some(Modal::History(modal)) = &state.modal else {
+        let Some(modal) = state.history_panel.as_ref() else {
             panic!("archived session keeps history open with hint");
         };
         assert!(modal.error.as_deref().unwrap_or("").contains("已归档"));
@@ -1213,6 +1235,7 @@ mod tests {
     #[test]
     fn archive_confirms_running_sessions_and_updates_history_entries() {
         let mut state = history_state();
+        state.close_history_panel();
         state.open_history_modal();
         state.on_rpc_result(
             AGENT_HISTORY_METHOD,
@@ -1237,7 +1260,7 @@ mod tests {
         // Running entry asks for confirmation first.
         let actions = state.request_archive_selected_history();
         assert!(actions.is_empty());
-        let Some(Modal::History(modal)) = &state.modal else {
+        let Some(modal) = state.history_panel.as_ref() else {
             panic!("history modal expected");
         };
         assert!(modal.confirm_archive.is_some());
@@ -1252,7 +1275,7 @@ mod tests {
             json!({"agentId": "agent_running", "archivedAt": "2026-12-20T10:00:00Z"}),
         );
         assert!(actions.is_empty());
-        let Some(Modal::History(modal)) = &state.modal else {
+        let Some(modal) = state.history_panel.as_ref() else {
             panic!("history stays open after archive");
         };
         let entry = modal
@@ -1290,6 +1313,7 @@ mod tests {
         state
             .host_capabilities
             .insert("node-1".to_owned(), vec![AGENT_HISTORY_METHOD.to_owned()]);
+        state.close_history_panel();
         state.open_history_modal();
         state.on_rpc_result_for_host(
             AGENT_HISTORY_METHOD,
@@ -1303,7 +1327,7 @@ mod tests {
             "node-1",
         );
         state.remove_host_records("node-1");
-        let Some(Modal::History(modal)) = &state.modal else {
+        let Some(modal) = state.history_panel.as_ref() else {
             panic!("history modal expected");
         };
         assert!(modal.entries.is_empty());
@@ -1316,7 +1340,7 @@ mod tests {
             code: "agent_io".to_owned(),
             message: "boom".to_owned(),
         });
-        let Some(Modal::History(modal)) = &state.modal else {
+        let Some(modal) = state.history_panel.as_ref() else {
             panic!("history modal expected");
         };
         assert!(!modal.loading);

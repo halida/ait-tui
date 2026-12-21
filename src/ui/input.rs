@@ -4,7 +4,8 @@ use ratatui::layout::{Position, Rect};
 use crate::state::timeline::{Row, TimelineMode, collapsed_segment_key, project_rows};
 use crate::state::{
     Action, AppState, BotEditorField, BotPane, ClickKind, CommandCenterScope, Focus, HistoryFocus,
-    InputMode, Modal, ModalFocus, QuestionFocus, ScheduleField, SchedulesView, WorkspaceField,
+    InputMode, Modal, ModalFocus, QuestionFocus, ScheduleField, SchedulesView, SidebarPanelKind,
+    WorkspaceField,
 };
 use crate::ui::composer::Composer;
 use crate::usage::UsageRange;
@@ -54,7 +55,17 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
 
     match state.mode {
         InputMode::Insert => handle_insert_key(state, key, ctrl, shift, alt),
-        InputMode::Normal => handle_normal_key(state, key, shift, alt),
+        InputMode::Normal => {
+            if state.sidebar_visible && state.focus == Focus::Sidebar {
+                if state.is_history_open() {
+                    return handle_history_key(state, key);
+                }
+                if state.is_schedules_open() {
+                    return handle_schedules_key(state, key, ctrl, alt);
+                }
+            }
+            handle_normal_key(state, key, shift, alt)
+        }
     }
 }
 
@@ -108,14 +119,6 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
 
     if matches!(state.modal, Some(Modal::Usage(_))) {
         return handle_usage_key(state, key);
-    }
-
-    if matches!(state.modal, Some(Modal::Schedules(_))) {
-        return handle_schedules_key(state, key, ctrl, alt);
-    }
-
-    if matches!(state.modal, Some(Modal::History(_))) {
-        return handle_history_key(state, key);
     }
 
     if matches!(state.modal, Some(Modal::CommandCenter(_))) {
@@ -387,9 +390,9 @@ fn handle_command_center_key(
 }
 
 fn handle_history_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
-    let (focus, confirming) = match &state.modal {
-        Some(Modal::History(modal)) => (modal.focus, modal.confirm_archive.is_some()),
-        _ => return Vec::new(),
+    let (focus, confirming) = match state.history_panel.as_deref() {
+        Some(modal) => (modal.focus, modal.confirm_archive.is_some()),
+        None => return Vec::new(),
     };
     if confirming {
         return match key.code {
@@ -406,7 +409,7 @@ fn handle_history_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
     if focus == HistoryFocus::Search {
         return match key.code {
             KeyCode::Esc => {
-                if let Some(Modal::History(modal)) = &mut state.modal {
+                if let Some(modal) = state.history_panel.as_mut() {
                     modal.focus = HistoryFocus::List;
                     modal.error = None;
                 }
@@ -414,7 +417,7 @@ fn handle_history_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
             }
             KeyCode::Enter => state.submit_history_search(),
             _ => {
-                if let Some(Modal::History(modal)) = &mut state.modal {
+                if let Some(modal) = state.history_panel.as_mut() {
                     modal.search.apply_edit_key(&key);
                     modal.error = None;
                 }
@@ -424,7 +427,7 @@ fn handle_history_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
     }
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') => {
-            state.modal = None;
+            state.close_history_panel();
             Vec::new()
         }
         KeyCode::Char('j') | KeyCode::Down => {
@@ -642,9 +645,9 @@ fn handle_schedules_key(
     ctrl: bool,
     alt: bool,
 ) -> Vec<Action> {
-    let view = match &state.modal {
-        Some(Modal::Schedules(modal)) => modal.view,
-        _ => return Vec::new(),
+    let view = match state.schedules_panel.as_deref() {
+        Some(modal) => modal.view,
+        None => return Vec::new(),
     };
     match view {
         SchedulesView::List => handle_schedules_list_key(state, key),
@@ -656,8 +659,8 @@ fn handle_schedules_key(
 
 fn handle_schedules_list_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
     match key.code {
-        KeyCode::Esc | KeyCode::Char('q') => {
-            state.modal = None;
+        KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('S') => {
+            state.close_schedules_panel();
             Vec::new()
         }
         KeyCode::Char('j') | KeyCode::Down => {
@@ -708,7 +711,7 @@ fn handle_schedules_detail_key(state: &mut AppState, key: KeyEvent) -> Vec<Actio
             Vec::new()
         }
         KeyCode::Char('q') => {
-            state.modal = None;
+            state.close_schedules_panel();
             Vec::new()
         }
         KeyCode::Char('j') | KeyCode::Down => {
@@ -728,7 +731,7 @@ fn handle_schedules_detail_key(state: &mut AppState, key: KeyEvent) -> Vec<Actio
             Vec::new()
         }
         KeyCode::Char('g') | KeyCode::Home => {
-            if let Some(Modal::Schedules(modal)) = &mut state.modal
+            if let Some(modal) = state.schedules_panel.as_mut()
                 && let Some(detail) = &mut modal.detail
             {
                 detail.scroll = 0;
@@ -736,7 +739,7 @@ fn handle_schedules_detail_key(state: &mut AppState, key: KeyEvent) -> Vec<Actio
             Vec::new()
         }
         KeyCode::Char('G') | KeyCode::End => {
-            if let Some(Modal::Schedules(modal)) = &mut state.modal
+            if let Some(modal) = state.schedules_panel.as_mut()
                 && let Some(detail) = &mut modal.detail
             {
                 detail.scroll = u16::MAX;
@@ -754,15 +757,13 @@ fn handle_schedules_detail_key(state: &mut AppState, key: KeyEvent) -> Vec<Actio
 }
 
 fn handle_schedules_confirm_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
-    let pending = matches!(
-        &state.modal,
-        Some(Modal::Schedules(modal))
-            if modal.confirm.as_ref().is_some_and(|confirm| {
-                modal
-                    .pending_for(&confirm.host_id, &confirm.schedule_id)
-                    .is_some()
-            })
-    );
+    let pending = state.schedules_panel.as_deref().is_some_and(|modal| {
+        modal.confirm.as_ref().is_some_and(|confirm| {
+            modal
+                .pending_for(&confirm.host_id, &confirm.schedule_id)
+                .is_some()
+        })
+    });
     if pending {
         return Vec::new();
     }
@@ -782,16 +783,16 @@ fn handle_schedules_form_key(
     ctrl: bool,
     alt: bool,
 ) -> Vec<Action> {
-    let pending = matches!(
-        &state.modal,
-        Some(Modal::Schedules(modal)) if modal.form.as_ref().is_some_and(|form| form.pending)
-    );
+    let pending = state
+        .schedules_panel
+        .as_deref()
+        .is_some_and(|modal| modal.form.as_ref().is_some_and(|form| form.pending));
     if pending {
         return Vec::new();
     }
     match key.code {
         KeyCode::Esc => {
-            if let Some(Modal::Schedules(modal)) = &mut state.modal {
+            if let Some(modal) = state.schedules_panel.as_mut() {
                 let from_detail = modal.form.take().is_some_and(|form| form.from_detail);
                 modal.error = None;
                 if from_detail && modal.detail.is_some() {
@@ -815,12 +816,12 @@ fn handle_schedules_form_key(
         }
         _ => {}
     }
-    let field = match &state.modal {
-        Some(Modal::Schedules(modal)) => match &modal.form {
+    let field = match state.schedules_panel.as_deref() {
+        Some(modal) => match &modal.form {
             Some(form) => form.field,
             None => return Vec::new(),
         },
-        _ => return Vec::new(),
+        None => return Vec::new(),
     };
     match field {
         ScheduleField::Host => match key.code {
@@ -902,7 +903,7 @@ fn handle_schedules_form_key(
         },
         _ => {
             if field == ScheduleField::Prompt && key.code == KeyCode::Enter && !ctrl && !alt {
-                if let Some(Modal::Schedules(modal)) = &mut state.modal
+                if let Some(modal) = state.schedules_panel.as_mut()
                     && let Some(form) = &mut modal.form
                 {
                     form.prompt.insert_char('\n');
@@ -916,7 +917,7 @@ fn handle_schedules_form_key(
                 return Vec::new();
             }
             let mut handled = false;
-            if let Some(Modal::Schedules(modal)) = &mut state.modal
+            if let Some(modal) = state.schedules_panel.as_mut()
                 && let Some(form) = &mut modal.form
                 && let Some(composer) = form.active_composer_mut()
             {
@@ -1441,6 +1442,19 @@ fn insert_paste_multiline(composer: &mut Composer, text: &str) {
 /// main composer and the New Agent prompt, pasting there was silently dropped.
 pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
     if state.modal.is_none() {
+        if state.mode == InputMode::Normal
+            && state.sidebar_visible
+            && state.focus == Focus::Sidebar
+        {
+            if state.is_schedules_open() {
+                state.schedule_form_paste(text);
+                return Vec::new();
+            }
+            if state.is_history_open() {
+                state.history_search_paste(text);
+                return Vec::new();
+            }
+        }
         if let Some(modal) = state.active_bot_mut() {
             match modal.view {
                 BotPane::MemoryEdit if !modal.pending => {
@@ -1456,14 +1470,6 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
         } else {
             state.status_message = "按 i 进入输入后粘贴".to_owned();
         }
-        return Vec::new();
-    }
-    if matches!(state.modal, Some(Modal::Schedules(_))) {
-        state.schedule_form_paste(text);
-        return Vec::new();
-    }
-    if matches!(state.modal, Some(Modal::History(_))) {
-        state.history_search_paste(text);
         return Vec::new();
     }
     let awaiting = state.online_active && state.online.awaiting_callback;
@@ -1539,8 +1545,6 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
                 }
             }
         }
-        Some(Modal::Schedules(_)) => {}
-        Some(Modal::History(_)) => {}
         Some(Modal::CommandCenter(modal)) => {
             let before = modal.query.text().to_owned();
             insert_paste_single_line(&mut modal.query, text);
@@ -1584,6 +1588,24 @@ fn handle_normal_key(state: &mut AppState, key: KeyEvent, _shift: bool, alt: boo
         KeyCode::Char('B') => state.toggle_bot_directory(),
         KeyCode::Esc if state.is_bot_directory_open() => {
             state.close_bot_directory();
+            Vec::new()
+        }
+        KeyCode::Esc
+            if state
+                .history_panel
+                .as_deref()
+                .is_some_and(|modal| modal.confirm_archive.is_none()) =>
+        {
+            state.close_history_panel();
+            Vec::new()
+        }
+        KeyCode::Esc
+            if state
+                .schedules_panel
+                .as_deref()
+                .is_some_and(|modal| modal.view == SchedulesView::List) =>
+        {
+            state.close_schedules_panel();
             Vec::new()
         }
         KeyCode::Char('f') => state.open_share_file_modal(),
@@ -1959,14 +1981,6 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                 state.scroll_usage(-3);
                 return Vec::new();
             }
-            if matches!(state.modal, Some(Modal::Schedules(_))) {
-                state.schedules_handle_scroll(-1);
-                return Vec::new();
-            }
-            if matches!(state.modal, Some(Modal::History(_))) {
-                state.move_history_selection(-1);
-                return Vec::new();
-            }
             if let Some(Modal::Question(modal)) = &mut state.modal {
                 modal.scroll = modal.scroll.saturating_sub(3);
                 return Vec::new();
@@ -2024,11 +2038,27 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             } else if rect_contains(state.layout.tab_bar, pos) {
                 return state.move_agent_tab(-1);
             } else if rect_contains(state.layout.sidebar, pos) {
-                if state.is_bot_directory_open() {
-                    state.move_bot_directory_selection(-1);
-                    return Vec::new();
+                match state.active_sidebar_panel() {
+                    SidebarPanelKind::BotDirectory => {
+                        state.move_bot_directory_selection(-1);
+                        return Vec::new();
+                    }
+                    SidebarPanelKind::History => {
+                        if state
+                            .history_panel
+                            .as_deref()
+                            .is_some_and(|modal| modal.confirm_archive.is_none())
+                        {
+                            state.move_history_selection(-1);
+                        }
+                        return Vec::new();
+                    }
+                    SidebarPanelKind::Schedules => {
+                        state.schedules_handle_scroll(-1);
+                        return Vec::new();
+                    }
+                    SidebarPanelKind::Workspaces => return state.move_selection(-1),
                 }
-                return state.move_selection(-1);
             } else {
                 state.scroll_current_up(3);
             }
@@ -2041,14 +2071,6 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             }
             if let Some(Modal::Question(modal)) = &mut state.modal {
                 modal.scroll = modal.scroll.saturating_add(3);
-                return Vec::new();
-            }
-            if matches!(state.modal, Some(Modal::Schedules(_))) {
-                state.schedules_handle_scroll(1);
-                return Vec::new();
-            }
-            if matches!(state.modal, Some(Modal::History(_))) {
-                state.move_history_selection(1);
                 return Vec::new();
             }
             if matches!(state.modal, Some(Modal::CommandCenter(_))) {
@@ -2104,11 +2126,27 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             } else if rect_contains(state.layout.tab_bar, pos) {
                 return state.move_agent_tab(1);
             } else if rect_contains(state.layout.sidebar, pos) {
-                if state.is_bot_directory_open() {
-                    state.move_bot_directory_selection(1);
-                    return Vec::new();
+                match state.active_sidebar_panel() {
+                    SidebarPanelKind::BotDirectory => {
+                        state.move_bot_directory_selection(1);
+                        return Vec::new();
+                    }
+                    SidebarPanelKind::History => {
+                        if state
+                            .history_panel
+                            .as_deref()
+                            .is_some_and(|modal| modal.confirm_archive.is_none())
+                        {
+                            state.move_history_selection(1);
+                        }
+                        return Vec::new();
+                    }
+                    SidebarPanelKind::Schedules => {
+                        state.schedules_handle_scroll(1);
+                        return Vec::new();
+                    }
+                    SidebarPanelKind::Workspaces => return state.move_selection(1),
                 }
-                return state.move_selection(1);
             } else {
                 state.scroll_current_down(3);
             }
@@ -2206,16 +2244,17 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.modal = None;
             state.focus = Focus::Sidebar;
             state.mode = InputMode::Normal;
-            state.open_history_modal()
+            state.toggle_history_panel()
         }
         ClickKind::HistorySearch => {
             state.mode = InputMode::Normal;
+            state.focus = Focus::Sidebar;
             state.focus_history_search();
             Vec::new()
         }
         ClickKind::HistoryRow(index) => {
             state.mode = InputMode::Normal;
-            if let Some(Modal::History(modal)) = &mut state.modal
+            if let Some(modal) = state.history_panel.as_mut()
                 && index < modal.entries.len()
             {
                 modal.selected = index;
@@ -2226,7 +2265,24 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.modal = None;
             state.focus = Focus::Sidebar;
             state.mode = InputMode::Normal;
-            state.open_schedules_modal()
+            state.toggle_schedules_panel()
+        }
+        ClickKind::ScheduleRow(index) => {
+            state.mode = InputMode::Normal;
+            state.focus = Focus::Sidebar;
+            if let Some(modal) = state.schedules_panel.as_mut() {
+                modal.selected = index;
+            }
+            state.open_schedule_detail()
+        }
+        ClickKind::ScheduleRunRow(index) => {
+            state.mode = InputMode::Normal;
+            if let Some(modal) = state.schedules_panel.as_mut()
+                && let Some(detail) = modal.detail.as_mut()
+            {
+                detail.selected_run = index;
+            }
+            state.activate_selected_schedule_run()
         }
         ClickKind::SidebarBot => {
             state.modal = None;

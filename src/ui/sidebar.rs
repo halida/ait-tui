@@ -7,7 +7,8 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::client::protocol::AgentSnapshot;
 use crate::state::{
-    AppState, BotDirectoryEntry, BotDirectoryState, ClickKind, SidebarWorkspaceItem, StatusBucket,
+    AppState, BotDirectoryEntry, BotDirectoryState, ClickKind, SidebarPanelKind,
+    SidebarWorkspaceItem, StatusBucket,
 };
 use crate::ui::{HOVER_BG, apply_line_hover_bg};
 
@@ -17,6 +18,10 @@ pub struct SidebarRenderResult {
     pub group_rows: Vec<(u16, String)>,
     pub workspace_rows: Vec<(u16, String)>,
     pub bot_rows: Vec<(u16, usize)>,
+    pub history_search: Option<Rect>,
+    pub history_rows: Vec<(u16, usize)>,
+    pub schedule_rows: Vec<(u16, usize)>,
+    pub schedule_run_rows: Vec<(u16, usize)>,
     pub search_button: Option<Rect>,
     pub history_button: Option<Rect>,
     pub schedules_button: Option<Rect>,
@@ -102,41 +107,42 @@ enum SidebarRowKind {
     Empty,
 }
 
-fn render_top_menu(
+pub(crate) fn render_top_menu(
     frame: &mut Frame,
     inner: Rect,
     state: &AppState,
-    bot_active: bool,
 ) -> (Option<Rect>, Option<Rect>, Option<Rect>, Option<Rect>) {
+    let active_panel = state.active_sidebar_panel();
     let menu_style = Style::default()
         .fg(Color::Cyan)
         .add_modifier(Modifier::BOLD);
-    let mut search_style = menu_style;
-    if state.is_hovered(&ClickKind::SidebarSearch) {
-        search_style.bg = Some(HOVER_BG);
-    }
-    let mut history_style = menu_style;
-    if state.is_hovered(&ClickKind::SidebarHistory) {
-        history_style.bg = Some(HOVER_BG);
-    }
-    let mut schedules_style = menu_style;
-    if state.is_hovered(&ClickKind::SidebarSchedules) {
-        schedules_style.bg = Some(HOVER_BG);
-    }
-    let mut bot_style = if bot_active {
-        Style::default()
-            .fg(Color::Black)
-            .bg(Color::Cyan)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        menu_style
-    };
-    if state.is_hovered(&ClickKind::SidebarBot) {
-        bot_style.bg = Some(HOVER_BG);
-        if bot_active {
-            bot_style.fg = Some(Color::White);
+    let active_style = Style::default()
+        .fg(Color::Black)
+        .bg(Color::Cyan)
+        .add_modifier(Modifier::BOLD);
+    let button_style = |active: bool, click: &ClickKind| {
+        let mut style = if active { active_style } else { menu_style };
+        if state.is_hovered(click) {
+            style.bg = Some(HOVER_BG);
+            if active {
+                style.fg = Some(Color::White);
+            }
         }
-    }
+        style
+    };
+    let search_style = button_style(false, &ClickKind::SidebarSearch);
+    let history_style = button_style(
+        active_panel == SidebarPanelKind::History,
+        &ClickKind::SidebarHistory,
+    );
+    let schedules_style = button_style(
+        active_panel == SidebarPanelKind::Schedules,
+        &ClickKind::SidebarSchedules,
+    );
+    let bot_style = button_style(
+        active_panel == SidebarPanelKind::BotDirectory,
+        &ClickKind::SidebarBot,
+    );
     let compact_menu = (inner.width as usize) < 26;
     let (search_label, history_label, schedules_label, bot_label) = if compact_menu {
         ("搜索", "历史", "计划", "Bot")
@@ -194,11 +200,22 @@ fn render_top_menu(
 pub fn render_sidebar(
     frame: &mut Frame,
     area: Rect,
-    state: &AppState,
+    state: &mut AppState,
     focused: bool,
 ) -> SidebarRenderResult {
-    if let Some(dir) = state.bot_directory.as_ref() {
-        return render_bot_directory_sidebar(frame, area, state, dir, focused);
+    match state.active_sidebar_panel() {
+        SidebarPanelKind::BotDirectory => {
+            if let Some(dir) = state.bot_directory.as_ref() {
+                return render_bot_directory_sidebar(frame, area, state, dir, focused);
+            }
+        }
+        SidebarPanelKind::History => {
+            return crate::ui::history::render_history_sidebar(frame, area, state, focused);
+        }
+        SidebarPanelKind::Schedules => {
+            return crate::ui::schedules::render_schedules_sidebar(frame, area, state, focused);
+        }
+        SidebarPanelKind::Workspaces => {}
     }
 
     let header = Rect::new(area.x, area.y, area.width, 1.min(area.height));
@@ -228,7 +245,7 @@ pub fn render_sidebar(
 
     // Fixed top menu row: clicking opens Search / History / Schedules / global Bot directly.
     let (search_button, history_button, schedules_button, bot_button) =
-        render_top_menu(frame, inner, state, false);
+        render_top_menu(frame, inner, state);
     let mut result = SidebarRenderResult {
         header,
         search_button,
@@ -353,7 +370,7 @@ fn render_bot_directory_sidebar(
     }
 
     let (search_button, history_button, schedules_button, bot_button) =
-        render_top_menu(frame, inner, state, true);
+        render_top_menu(frame, inner, state);
     let mut result = SidebarRenderResult {
         header,
         search_button,

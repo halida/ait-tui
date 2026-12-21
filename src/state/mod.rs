@@ -307,8 +307,6 @@ pub struct ModalLayout {
     /// Visible global model search result rows: `(y, match_idx)`.
     pub search_rows: Vec<(u16, usize)>,
     pub picker_rows: Vec<(u16, usize)>,
-    /// Visible History modal rows: `(y, entry_index)`.
-    pub history_rows: Vec<(u16, usize)>,
     /// Visible Command Center rows: `(y, flat_item_index)`.
     pub command_center_rows: Vec<(u16, usize)>,
     pub command_center_scope: Option<Rect>,
@@ -350,12 +348,14 @@ pub enum ClickKind {
     SidebarGroup(String),
     SidebarWorkspace(String),
     SidebarBotEntry(usize),
+    HistoryRow(usize),
+    HistorySearch,
+    ScheduleRow(usize),
+    ScheduleRunRow(usize),
     TimelineCollapsed { start: usize, end: usize },
     TimelineEntry { index: usize, is_tool: bool },
     OnlineChoice(usize),
     PickerChoice(usize),
-    HistoryRow(usize),
-    HistorySearch,
     CommandCenterSearch,
     CommandCenterScope,
     CommandCenterRow(usize),
@@ -406,6 +406,10 @@ pub struct UiLayout {
     pub sidebar_group_rows: Vec<(u16, String)>,
     pub sidebar_rows: Vec<(u16, String)>,
     pub sidebar_bot_rows: Vec<(u16, usize)>,
+    pub sidebar_history_search: Option<Rect>,
+    pub sidebar_history_rows: Vec<(u16, usize)>,
+    pub sidebar_schedule_rows: Vec<(u16, usize)>,
+    pub sidebar_schedule_run_rows: Vec<(u16, usize)>,
     pub tab_bar: Option<Rect>,
     pub tab_items: Vec<(Rect, String)>,
     pub tab_close_buttons: Vec<(Rect, String)>,
@@ -1204,6 +1208,14 @@ impl BotModal {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarPanelKind {
+    Workspaces,
+    History,
+    Schedules,
+    BotDirectory,
+}
+
 #[derive(Debug, Clone)]
 pub enum Modal {
     Help,
@@ -1214,8 +1226,6 @@ pub enum Modal {
     Picker(PickerModal),
     Online(OnlineModal),
     Usage(UsageModal),
-    History(Box<HistoryModal>),
-    Schedules(Box<SchedulesModal>),
     CommandCenter(Box<CommandCenterModal>),
     RenameAgent(RenameAgentModal),
     Question(Box<QuestionModal>),
@@ -1364,6 +1374,10 @@ pub struct AppState {
     pub usage: UsageState,
     /// Global Bot directory shown in the left sidebar when toggled via `B` or the sidebar `Bot` button.
     pub bot_directory: Option<BotDirectoryState>,
+    /// History panel shown in the left sidebar when toggled via the sidebar `历史` button or Command Center.
+    pub history_panel: Option<Box<HistoryModal>>,
+    /// Schedules panel shown in the left sidebar when toggled via `S` or the sidebar `计划` button.
+    pub schedules_panel: Option<Box<SchedulesModal>>,
     /// Recently selected Command Center items (persisted locally without secrets).
     pub command_center_recent: crate::command_center::RecentHistory,
     pub modal: Option<Modal>,
@@ -1429,6 +1443,8 @@ impl AppState {
             local_server_id: String::new(),
             usage: UsageState::default(),
             bot_directory: None,
+            history_panel: None,
+            schedules_panel: None,
             command_center_recent: crate::command_center::RecentHistory::default(),
             modal: None,
             draft_attachments: Vec::new(),
@@ -1454,8 +1470,6 @@ impl AppState {
             kind,
             ClickKind::OnlineChoice(_)
                 | ClickKind::PickerChoice(_)
-                | ClickKind::HistoryRow(_)
-                | ClickKind::HistorySearch
                 | ClickKind::NewAgentSearchArea
                 | ClickKind::NewAgentSearchRow(_)
                 | ClickKind::NewAgentProviderRow(_)
@@ -5864,12 +5878,40 @@ impl AppState {
             })
     }
 
+    pub fn active_sidebar_panel(&self) -> SidebarPanelKind {
+        if self.bot_directory.is_some() {
+            SidebarPanelKind::BotDirectory
+        } else if self.history_panel.is_some() {
+            SidebarPanelKind::History
+        } else if self.schedules_panel.is_some() {
+            SidebarPanelKind::Schedules
+        } else {
+            SidebarPanelKind::Workspaces
+        }
+    }
+
     pub fn is_bot_directory_open(&self) -> bool {
         self.bot_directory.is_some()
     }
 
+    pub fn is_history_open(&self) -> bool {
+        self.history_panel.is_some()
+    }
+
+    pub fn is_schedules_open(&self) -> bool {
+        self.schedules_panel.is_some()
+    }
+
     pub fn close_bot_directory(&mut self) {
         self.bot_directory = None;
+    }
+
+    pub fn close_history_panel(&mut self) {
+        self.history_panel = None;
+    }
+
+    pub fn close_schedules_panel(&mut self) {
+        self.schedules_panel = None;
     }
 
     pub fn toggle_bot_directory(&mut self) -> Vec<Action> {
@@ -5882,6 +5924,8 @@ impl AppState {
     }
 
     pub fn open_bot_directory(&mut self) -> Vec<Action> {
+        self.history_panel = None;
+        self.schedules_panel = None;
         let mut dir = BotDirectoryState::default();
         let mut host_order: Vec<String> = vec![LOCAL_HOST_ID.to_owned()];
         for host in &self.hosts {

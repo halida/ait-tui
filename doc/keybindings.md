@@ -62,7 +62,7 @@
 
 ### 3.1.1 左侧栏顶部菜单行
 
-左侧 Sidebar 顶部固定一行菜单：`搜索`、`历史`、`计划`、`Bot`（同一行，青色高亮，侧栏较窄时自动切换为紧凑间距），鼠标点击分别打开 Command Center、History 弹窗、Schedules 弹窗与切换左侧栏全局 Bot 目录（等同 `B`，再次点击恢复 Workspace 列表）；在 Bot Tab 打开时同样可点击切换。菜单始终固定在侧栏内容区第一行，不随列表滚动。
+左侧 Sidebar 顶部固定一行菜单：`搜索`、`历史`、`计划`、`Bot`（同一行，青色高亮，当前激活的左栏面板按钮反色高亮，侧栏较窄时自动切换为紧凑间距），鼠标点击分别打开 Command Center 弹窗，或在左侧栏切换 History、Schedules、全局 Bot 目录（再次点击或按 `Esc` 恢复 Workspace 列表，右侧 Timeline/Composer 始终保持可见可交互）；在 Bot Tab 打开时同样可点击切换。菜单始终固定在侧栏内容区第一行，不随列表滚动。
 
 ### 3.2 Normal 模式
 
@@ -86,7 +86,7 @@
 | `v` | 切换 Timeline 视图：`全部`（默认）/ `对话`（只显示对话与关键事件，过程条目折叠为一行占位）；当前模式显示在 Timeline 标题 |
 | `o` | 打开在线服务弹窗（浏览器登录 / 账号与在线主机 / 退出登录） |
 | `u` | 打开 Usage 弹窗（额度窗口 / 余额 / Token 用量历史） |
-| `S` | 打开 Schedules 弹窗（跨主机计划列表 / 详情与运行记录 / 暂停恢复、立即运行、删除、新建与编辑） |
+| `S` | 在左侧栏打开/切换 Schedules 计划面板（替换 Workspace 列表而不覆盖右侧 Timeline/Composer；跨主机计划列表 / 详情与运行记录 / 暂停恢复、立即运行、删除、新建与编辑） |
 | `f` | 打开 Share File 弹窗（生成本地传输命令，把本地文件传到本机附加到当前对话） |
 | `s` | 切换侧边栏分组（Status / Project / Host）；Host 模式按主机分组显示全部主机（本机 + 已登录在线服务）的 Workspace |
 | `m` / `t` / `M` | 打开当前 Agent 的 Model / Thinking / Mode 选择器 |
@@ -306,19 +306,19 @@ Normal 下按 `f` 打开。终端 paste 只能传文本、文件本体无法直�
 
 Insert 模式下另有两处附件快捷键（见 3.3）：`Alt+Backspace` 移除最后一个附件；`Ctrl+U` 清空文本时一并清空全部附件。
 
-### 3.14 Modal — Schedules（计划）
+### 3.14 左侧栏面板 — Schedules（计划）
 
-Normal 下按 `S` 打开全屏弹窗，对应 ait 桌面/移动端的「计划（Schedules）」页面。打开时对本机与所有在线主机分别发 `schedule.list.request`（按主机路由，校验协商能力，缺失则不发请求并在主机分组提示不可用）；多主机时行内 meta 标注主机名，单主机或已过滤到某主机时不显示。列表按派生状态分为「进行中」（active / paused，按 createdAt 降序）与「已结束」（expired / finished / targetGone，按结束时间降序，默认显示 10 条，`+` 再加载 10 条）。每条三行：标题 + 状态徽标（active 绿，paused/expired/finished 灰，targetGone 红）、目标行（Agent 标题 / 新 Agent 配置目录或项目名，带工作区名前缀）、meta 行（cadence · 创建时间 · 上次运行/尚未运行 · 下次运行）。操作进行中在行上显示 `…` 并禁止重复触发，失败在弹窗底部或表单内显示错误。
+Normal 下按 `S` 或点击侧栏顶部 `计划` 菜单在左侧栏打开（替换 Workspace 列表而不覆盖右侧 Timeline/Composer；进入详情或新建/编辑表单时左栏适度加宽并支持折行与滚动，不退回全屏），对应 ait 桌面/移动端的「计划（Schedules）」页面。打开时对本机与所有在线主机分别发 `schedule.list.request`（按主机路由，校验协商能力，缺失则不发请求并在主机分组提示不可用）；多主机时行内 meta 标注主机名，单主机或已过滤到某主机时不显示。列表按派生状态分为「进行中」（active / paused，按 createdAt 降序）与「已结束」（expired / finished / targetGone，按结束时间降序，默认显示 10 条，`+` 再加载 10 条）。每条三行：标题 + 状态徽标（active 绿，paused/expired/finished 灰，targetGone 红）、目标行（Agent 标题 / 新 Agent 配置目录或项目名，带工作区名前缀）、meta 行（cadence · 创建时间 · 上次运行/尚未运行 · 下次运行）。操作进行中在行上显示 `…` 并禁止重复触发，失败在面板底部或表单内显示错误。
 
 | 按键 | 动作 |
 |---|---|
-| `Esc` / `q` | 列表视图关闭弹窗；详情视图 `Esc` 返回列表；删除确认 `Esc`/`n` 取消；表单 `Esc` 取消并返回列表/详情 |
+| `Esc` / `q` / `S` | 列表视图关闭面板恢复 Workspace 列表；详情视图 `Esc` 返回列表、`q` 关闭面板；删除确认 `Esc`/`n` 取消；表单 `Esc` 取消并返回列表/详情 |
 | `j` / `k`、`↑` / `↓` | 列表/详情选择（详情选择运行记录） |
 | `PgDn` / `PgUp`、`g` / `G`、`Home` / `End` | 列表翻页/首尾选择；详情滚动/首尾 |
-| `Enter` | 列表进入选中计划详情（`schedule.inspect.request`）；详情中在选中 run 上若有 `agentId` 则关闭弹窗并跳到该 Agent Tab |
+| `Enter` | 列表进入选中计划详情（`schedule.inspect.request`）；详情中在选中 run 上若有 `agentId` 则在右侧跳到该 Agent Tab 并聚焦 Timeline（左栏保留计划详情） |
 | `Space` | 暂停 / 恢复选中计划（仅 active / paused，`schedule.pause/resume.request`） |
 | `R` | 立即运行选中计划（仅 target=new-agent 且 active / paused，`schedule.run_once.request`） |
-| `d` | 打开删除二次确认；确认视图 `y` / `Enter` 发 `schedule.delete.request` |
+| `d` | 在左栏内打开删除二次确认；确认视图 `y` / `Enter` 发 `schedule.delete.request` |
 | `n` / `e` | 新建计划（`schedule.create.request`）/ 编辑选中计划（`schedule.update.request`，只提交有变化的字段） |
 | `Tab` / `Shift+Tab` | 循环主机过滤（全部 / 各主机） |
 | `r` | 刷新列表（详情视图重新 `schedule.inspect.request`） |
@@ -326,29 +326,29 @@ Normal 下按 `S` 打开全屏弹窗，对应 ait 桌面/移动端的「计划�
 | 表单：`Tab` / `Shift+Tab` | 切换字段（跳过当前类型不适用字段） |
 | 表单：`←` / `→`、`↑` / `↓`、`Space`、`Enter` | Host / Workspace / 触发方式 / 目标类型 / Provider / Model / Agent / Run on create 等选择字段切换选项 |
 | 表单：文本编辑键 / 粘贴 | 编辑文本字段（统一走 `Composer::apply_edit_key`）；Prompt 多行，`Enter` 换行；其余单行字段 `Enter` 切下一字段 |
-| 表单：`Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 校验并提交；校验失败在字段旁显示提示 |
-| 鼠标滚轮 | 列表移动选择，详情滚动内容 |
+| 表单：`Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 校验并提交；校验失败在字段旁折行显示提示 |
+| 鼠标 | 点击列表项打开详情、点击运行记录在右侧打开关联 Agent、悬停高亮；左栏滚轮滚动计划/详情/表单，右栏滚轮仍滚动 Timeline |
 
 计划表单字段：Host（新建时）、Workspace、Name、Prompt、触发方式（单次执行 `YYYY-MM-DD HH:MM` / 固定间隔 `30m`、`2h`、`1d` / 日历 Cron 表达式 + IANA 时区，默认 `Asia/Shanghai`）、执行 Agent（每次新建 Agent 的 Provider / Model / cwd，或已有 Agent）、最多运行次数、截止时间、Run on create。编辑时预填，new-agent 配置走 `newAgentConfig`。
 
-### 3.15 Modal — History（历史）
+### 3.15 左侧栏面板 — History（历史）
 
-点击侧栏顶部菜单 `历史` 打开全屏弹窗，对应 ait 桌面/移动端的「历史」页面。查询 `agent.history.get.request`（跨本机与在线主机，每主机独立分页，`sort: [{key: "updated_at", direction: "desc"}]`、`page.limit: 200`；主机支持 `agent.subagents.list.request` 时附带 `includeObserved: true`）。列表包含已归档会话，按最近活动倒序并按「今天 / 昨天 / 本周 / 本月 / 更早」分组；每条两行：状态符号 + Workspace › 标题 + `[已归档]` / `[待处理 N]` 徽标，以及 项目 · 主机 · 分支 · 最近活动。所有目标主机都支持 `agent.history.get.request` 时才提供搜索框（与 ait 的 `agentHistorySearch` 门禁一致），搜索词交给 daemon 做容错匹配，结果仍按时间倒序与日期分组；不满足时点击 `/` 给出提示。`Enter` 打开选中会话（子 Agent 复用子 Agent Tab 逻辑）；已归档会话需按 `u` 经 `agent.refresh.request` 取消归档后打开（与 ait 归档会话页的「取消归档」一致）；`a` 归档选中会话，运行中的会话先弹出确认（与 ait 长按归档确认一致）。主机断开时清理该主机条目；`r` 重新加载全部目标主机。
+点击侧栏顶部菜单 `历史` 在左侧栏切换打开（替换 Workspace 列表而不覆盖右侧 Timeline/Composer，再次点击或按 `Esc` 返回 Workspace 列表），对应 ait 桌面/移动端的「历史」页面。查询 `agent.history.get.request`（跨本机与在线主机，每主机独立分页，`sort: [{key: "updated_at", direction: "desc"}]`、`page.limit: 200`；主机支持 `agent.subagents.list.request` 时附带 `includeObserved: true`）。列表包含已归档会话，按最近活动倒序并按「今天 / 昨天 / 本周 / 本月 / 更早」分组；每条两行：状态符号 + 标题 + `[已归档]` / `[待处理 N]` 徽标，以及 Workspace · 项目 · 主机 · 分支 · 最近活动。所有目标主机都支持 `agent.history.get.request` 时才提供搜索框（与 ait 的 `agentHistorySearch` 门禁一致），搜索词交给 daemon 做容错匹配，结果仍按时间倒序与日期分组；不满足时点击 `/` 给出提示。`Enter` 或点击行在右侧打开选中会话并聚焦 Timeline（左栏保留历史列表，子 Agent 复用子 Agent Tab 逻辑）；已归档会话需按 `u` 经 `agent.refresh.request` 取消归档后在右侧打开（与 ait 归档会话页的「取消归档」一致）；`a` 归档选中会话，运行中的会话在左栏内弹出确认（与 ait 长按归档确认一致）。主机断开时清理该主机条目；`r` 重新加载全部目标主机。
 
 | 按键 | 动作 |
 |---|---|
-| `Esc` / `q` | 关闭弹窗；搜索焦点下 `Esc` 先返回列表 |
+| `Esc` / `q` | 关闭历史面板恢复 Workspace 列表；搜索焦点下 `Esc` 先返回列表 |
 | `j` / `k`、`↑` / `↓`、`PgDn` / `PgUp`、`g` / `G`、`Home` / `End` | 移动选择 / 首尾 |
-| `Enter` | 打开选中会话；已归档会话提示按 `u` 取消归档 |
+| `Enter` | 在右侧打开选中会话并聚焦 Timeline；已归档会话提示按 `u` 取消归档 |
 | `/` | 聚焦搜索框（仅目标主机都支持历史查询时可用） |
 | 搜索焦点：字符 / 粘贴 / 编辑键 | 编辑搜索词（统一走 `Composer::apply_edit_key`，单行）；`Enter` 应用并重新查询 |
 | `x` | 清除搜索并重新加载 |
 | `Tab` / `Shift+Tab` | 循环主机过滤（全部 / 各主机；单主机时不切换） |
 | `r` | 刷新历史列表 |
 | `+` / `=` | 按各主机自己的 cursor 加载下一页并合并去重 |
-| `a` | 归档选中会话（运行中先确认：`Enter`/`y` 确认，`Esc`/`n` 取消）；成功后保留在历史列表并标 `[已归档]` |
-| `u` | 对已归档选中会话发 `agent.refresh.request` 取消归档并打开 |
-| 鼠标 | 点击搜索框聚焦、点击会话行打开、滚轮移动选择 |
+| `a` | 归档选中会话（运行中在左栏内确认：`Enter`/`y` 确认，`Esc`/`n` 取消）；成功后保留在历史列表并标 `[已归档]` |
+| `u` | 对已归档选中会话发 `agent.refresh.request` 取消归档并在右侧打开 |
+| 鼠标 | 点击搜索框聚焦、点击会话行在右侧打开、悬停高亮；左栏滚轮移动选择，右栏滚轮滚动 Timeline |
 
 ### 3.16 Modal — Question（Agent 提问表单）
 

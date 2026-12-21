@@ -20,7 +20,7 @@ use ratatui::widgets::{Block, Paragraph};
 use crate::online::Phase as OnlinePhase;
 use crate::state::{
     AppState, BotPane, ClickKind, ClickTarget, ConnectionStatus, Focus, InputMode, Modal,
-    ModalLayout, UiLayout,
+    ModalLayout, SchedulesView, SidebarPanelKind, UiLayout,
 };
 use crate::ui::composer::display_width;
 use crate::ui::sidebar::{fit_text, status_symbol};
@@ -50,8 +50,18 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
     state.layout.pending_badge = render_header(frame, header_area, state);
 
     let (sidebar_area, right_area) = if state.sidebar_visible {
+        let sidebar_pct = if state
+            .schedules_panel
+            .as_ref()
+            .is_some_and(|modal| matches!(modal.view, SchedulesView::Detail | SchedulesView::Form))
+        {
+            36
+        } else {
+            28
+        };
         let [left, right] =
-            Layout::horizontal([Constraint::Percentage(28), Constraint::Min(20)]).areas(body_area);
+            Layout::horizontal([Constraint::Percentage(sidebar_pct), Constraint::Min(20)])
+                .areas(body_area);
         (Some(left), right)
     } else {
         (None, body_area)
@@ -69,6 +79,10 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         state.layout.sidebar_group_rows = sidebar_result.group_rows;
         state.layout.sidebar_rows = sidebar_result.workspace_rows;
         state.layout.sidebar_bot_rows = sidebar_result.bot_rows;
+        state.layout.sidebar_history_search = sidebar_result.history_search;
+        state.layout.sidebar_history_rows = sidebar_result.history_rows;
+        state.layout.sidebar_schedule_rows = sidebar_result.schedule_rows;
+        state.layout.sidebar_schedule_run_rows = sidebar_result.schedule_run_rows;
     }
 
     let [tab_bar_area, below_tabs_area] =
@@ -244,15 +258,6 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
             Modal::ShareFile(_) => {
                 push(ClickKind::ShareFileConfirm, Some(modal_layout.rect));
             }
-            Modal::History(modal) if modal.confirm_archive.is_none() => {
-                push(ClickKind::HistorySearch, modal_layout.search_area);
-                for (y, index) in &modal_layout.history_rows {
-                    push(
-                        ClickKind::HistoryRow(*index),
-                        Some(modal_row_rect(modal_layout, *y)),
-                    );
-                }
-            }
             Modal::Question(_) => {
                 for (rect, index) in &modal_layout.question_tabs {
                     push(ClickKind::QuestionTab(*index), Some(*rect));
@@ -312,7 +317,7 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
         push(ClickKind::TabSelect(agent_id.clone()), Some(*rect));
     }
     if let Some(sidebar) = layout.sidebar {
-        if !state.is_bot_directory_open() {
+        if state.active_sidebar_panel() == SidebarPanelKind::Workspaces {
             push(ClickKind::SidebarHeader, layout.sidebar_header);
         }
         for (y, group_key) in &layout.sidebar_group_rows {
@@ -330,6 +335,25 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
         for (y, index) in &layout.sidebar_bot_rows {
             push(
                 ClickKind::SidebarBotEntry(*index),
+                Some(inner_row_rect(sidebar, *y)),
+            );
+        }
+        push(ClickKind::HistorySearch, layout.sidebar_history_search);
+        for (y, index) in &layout.sidebar_history_rows {
+            push(
+                ClickKind::HistoryRow(*index),
+                Some(inner_row_rect(sidebar, *y)),
+            );
+        }
+        for (y, index) in &layout.sidebar_schedule_rows {
+            push(
+                ClickKind::ScheduleRow(*index),
+                Some(inner_row_rect(sidebar, *y)),
+            );
+        }
+        for (y, index) in &layout.sidebar_schedule_run_rows {
+            push(
+                ClickKind::ScheduleRunRow(*index),
                 Some(inner_row_rect(sidebar, *y)),
             );
         }
@@ -1015,6 +1039,12 @@ fn render_status(frame: &mut Frame, area: Rect, state: &mut AppState) {
         }
         InputMode::Normal if state.focus == Focus::Sidebar && state.is_bot_directory_open() => {
             " [j/k]选择Bot [Enter]打开Bot [r]刷新 [B/Esc]返回工作区 [Tab]切焦点 [?]帮助 [q]退出 "
+        }
+        InputMode::Normal if state.focus == Focus::Sidebar && state.is_history_open() => {
+            " [j/k]选择历史 [Enter]打开 [/]搜索 [Tab]主机 [a]归档 [u]恢复 [r]刷新 [Esc/q]返回工作区 "
+        }
+        InputMode::Normal if state.focus == Focus::Sidebar && state.is_schedules_open() => {
+            " [j/k]选择计划 [Enter]详情 [Space]暂停/恢复 [R]立即运行 [n]新建 [e]编辑 [d]删除 [Esc/q]返回 "
         }
         InputMode::Normal if running => {
             " [i]输入 [j/k]工作区 [H/L]切Tab [s]分组 [n]新建 [x/Ctrl+C]停止 [b]侧栏 [r]刷新 [?]帮助 [q]退出 "
@@ -3967,24 +3997,26 @@ mod tests {
             [crate::state::Action::Request { method, .. }]
                 if method == crate::schedules::SCHEDULE_LIST_METHOD
         ));
-        assert!(matches!(state.modal, Some(Modal::Schedules(_))));
+        assert!(state.is_schedules_open());
+        assert!(state.modal.is_none());
         state.on_rpc_result(
             crate::schedules::SCHEDULE_LIST_METHOD,
             json!({"schedules": [], "error": null}),
         );
         let text = frame_text(&mut state, 80, 24);
-        assert!(text.contains("Schedules"), "{text}");
         let flat = squash_ui(&text);
-        assert!(flat.contains("主机:全部"), "{text}");
+        assert!(flat.contains("计划"), "{text}");
         assert!(flat.contains("进行中(0)"), "{text}");
         assert!(flat.contains("已结束(0)"), "{text}");
         assert!(flat.contains("暂无计划"), "{text}");
+        // Right pane stays visible while Schedules is open in the left sidebar.
+        assert!(flat.contains("Composer"), "{text}");
 
         state.on_rpc_result(
             crate::schedules::SCHEDULE_LIST_METHOD,
             json!({"schedules": [schedule_ui_json("s1", json!({}))], "error": null}),
         );
-        let text = frame_text(&mut state, 100, 30);
+        let text = frame_text(&mut state, 120, 36);
         let flat = squash_ui(&text);
         assert!(flat.contains("每日报告"), "{text}");
         assert!(text.contains("claude"), "{text}");
@@ -4093,8 +4125,10 @@ mod tests {
         input::handle_key(&mut state, key(KeyCode::Enter));
         assert!(state.modal.is_none());
         assert_eq!(state.selected_agent.as_deref(), Some("agent-1"));
+        assert_eq!(state.focus, Focus::Timeline);
 
-        // Open the create form from the schedules list.
+        // Return to list and open the create form from the schedules list.
+        state.close_schedules_panel();
         input::handle_key(&mut state, key(KeyCode::Char('S')));
         state.on_rpc_result(
             crate::schedules::SCHEDULE_LIST_METHOD,
@@ -4102,21 +4136,22 @@ mod tests {
         );
         input::handle_key(&mut state, key(KeyCode::Char('n')));
         assert!(matches!(
-            &state.modal,
-            Some(Modal::Schedules(modal)) if modal.view == crate::state::SchedulesView::Form
+            state.schedules_panel.as_deref(),
+            Some(modal) if modal.view == crate::state::SchedulesView::Form
         ));
-        let text = frame_text(&mut state, 100, 40);
+        let text = frame_text(&mut state, 120, 40);
         let flat = squash_ui(&text);
-        assert!(flat.contains("新建计划"), "{text}");
+        assert!(flat.contains("新建"), "{text}");
         assert!(flat.contains("工作区"), "{text}");
         assert!(flat.contains("提示词"), "{text}");
         assert!(flat.contains("触发方式"), "{text}");
         assert!(flat.contains("Cron表达式"), "{text}");
-        assert!(flat.contains("Ctrl+S提交"), "{text}");
+        assert!(flat.contains("^S提交"), "{text}");
+        assert!(flat.contains("Composer"), "{text}");
         input::handle_key(&mut state, key(KeyCode::Esc));
         assert!(matches!(
-            &state.modal,
-            Some(Modal::Schedules(modal)) if modal.view == crate::state::SchedulesView::List
+            state.schedules_panel.as_deref(),
+            Some(modal) if modal.view == crate::state::SchedulesView::List
         ));
     }
 
@@ -4314,16 +4349,20 @@ mod tests {
         );
         assert!(history.x < schedules.x && schedules.x < bot.x);
 
-        // Click History -> global History modal.
+        // Click History -> toggles History panel in the left sidebar (not a modal).
         let actions = input::handle_mouse(&mut state, left_click(history.x + 1, history.y));
-        assert!(matches!(&state.modal, Some(Modal::History(_))));
+        assert!(state.modal.is_none());
+        assert!(state.is_history_open());
         assert!(actions.iter().any(|action| matches!(
             action,
             crate::state::Action::Request { method, params }
                 if method == "agent.history.get.request"
                     && params["sort"][0]["key"] == "updated_at"
         )));
-        state.modal = None;
+        // Clicking History again restores the Workspace sidebar.
+        let actions = input::handle_mouse(&mut state, left_click(history.x + 1, history.y));
+        assert!(actions.is_empty());
+        assert!(!state.is_history_open());
 
         // Click Bot -> toggles global Bot directory in the left sidebar (not a modal).
         let actions = input::handle_mouse(&mut state, left_click(bot.x + 1, bot.y));
@@ -4339,7 +4378,7 @@ mod tests {
         assert!(actions.is_empty());
         assert!(!state.is_bot_directory_open());
 
-        // Workspace Bot pane (b) keeps the sidebar; clicking Schedules switches to Schedules.
+        // Workspace Bot pane (b) keeps the sidebar; clicking Schedules switches to left Schedules panel.
         input::handle_key(
             &mut state,
             crossterm::event::KeyEvent::new(
@@ -4354,9 +4393,10 @@ mod tests {
             .sidebar_schedules
             .expect("sidebar schedules menu rect");
         input::handle_mouse(&mut state, left_click(schedules.x + 1, schedules.y));
-        assert!(matches!(state.modal, Some(Modal::Schedules(_))));
+        assert!(state.modal.is_none());
+        assert!(state.is_schedules_open());
 
-        state.modal = None;
+        state.close_schedules_panel();
         render(&mut state, 120, 36);
         let text: String = {
             let backend = TestBackend::new(120, 36);
@@ -4428,7 +4468,8 @@ mod tests {
         render(&mut state, 120, 40);
         let history_rect = state.layout.sidebar_history.expect("history menu rect");
         input::handle_mouse(&mut state, click(history_rect.x + 1, history_rect.y));
-        assert!(matches!(state.modal, Some(Modal::History(_))));
+        assert!(state.is_history_open());
+        assert!(state.modal.is_none());
         render(&mut state, 80, 24);
         let now = Local::now();
         let today = now.to_rfc3339();
@@ -4467,19 +4508,19 @@ mod tests {
             "archived-task",
             "[已归档]",
             "归档",
-            "取消归档",
             "加载更多",
+            "Composer",
         ] {
             assert!(flat.contains(&squash_ui(expected)), "missing {expected}:\n{text}");
         }
-        assert!(!state.layout.modal.as_ref().unwrap().history_rows.is_empty());
+        assert!(!state.layout.sidebar_history_rows.is_empty());
 
         // Clicking the search field focuses search; typing and Enter queries the daemon.
-        let search_rect = state.layout.modal.as_ref().unwrap().search_area.unwrap();
+        let search_rect = state.layout.sidebar_history_search.unwrap();
         input::handle_mouse(&mut state, click(search_rect.x + 2, search_rect.y));
         assert!(matches!(
-            &state.modal,
-            Some(Modal::History(modal)) if modal.focus == crate::state::HistoryFocus::Search
+            state.history_panel.as_deref(),
+            Some(modal) if modal.focus == crate::state::HistoryFocus::Search
         ));
         input::handle_key(&mut state, key(KeyCode::Char('f')));
         input::handle_key(&mut state, key(KeyCode::Char('i')));
@@ -4496,7 +4537,7 @@ mod tests {
                 if params.get("search").is_none()
         ));
 
-        // Clicking a running row opens archive confirmation, then y sends the archive.
+        // Archiving a running row opens inline confirmation in the sidebar, then y sends archive.
         state.on_rpc_result(
             "agent.history.get.request",
             json!({
@@ -4516,12 +4557,12 @@ mod tests {
             }),
         );
         render(&mut state, 120, 40);
-        assert!(!state.layout.modal.as_ref().unwrap().history_rows.is_empty());
+        assert!(!state.layout.sidebar_history_rows.is_empty());
         let actions = input::handle_key(&mut state, key(KeyCode::Char('a')));
         assert!(actions.is_empty());
         assert!(matches!(
-            &state.modal,
-            Some(Modal::History(modal)) if modal.confirm_archive.is_some()
+            state.history_panel.as_deref(),
+            Some(modal) if modal.confirm_archive.is_some()
         ));
         render(&mut state, 120, 40);
         let actions = input::handle_key(&mut state, key(KeyCode::Char('y')));
@@ -4549,8 +4590,9 @@ mod tests {
             out
         };
         assert!(squash_ui(&text).contains(&squash_ui("已归档")));
-        // Esc closes the modal.
+        // Esc closes the history sidebar panel.
         input::handle_key(&mut state, key(KeyCode::Esc));
+        assert!(!state.is_history_open());
         assert!(state.modal.is_none());
     }
 
@@ -5973,5 +6015,290 @@ mod tests {
             .filter(|ch| !ch.is_whitespace())
             .collect();
         assert_eq!(rendered_btn_flat, "[设置]");
+    }
+
+    #[test]
+    fn history_and_schedules_render_in_left_sidebar_at_120x36_and_80x24_without_covering_right_pane() {
+        use chrono::Local;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        fn click(column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }
+        }
+        fn key(code: KeyCode) -> KeyEvent {
+            KeyEvent::new(code, KeyModifiers::NONE)
+        }
+        fn draw_buffer(state: &mut AppState, width: u16, height: u16) -> ratatui::buffer::Buffer {
+            let backend = TestBackend::new(width, height);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, state)).unwrap();
+            terminal.backend().buffer().clone()
+        }
+        fn buffer_text(buffer: &ratatui::buffer::Buffer, width: u16, height: u16) -> String {
+            let mut out = String::new();
+            for y in 0..height {
+                for x in 0..width {
+                    out.push_str(buffer[(x, y)].symbol());
+                }
+                out.push('\n');
+            }
+            out
+        }
+
+        let mut state = schedule_ui_state();
+        state.server_capabilities.push("agent.history.get.request".to_owned());
+        state.host_capabilities.insert(
+            crate::client::LOCAL_HOST_ID.to_owned(),
+            state.server_capabilities.clone(),
+        );
+
+        // Open History via top menu: replaces left sidebar, right pane remains visible.
+        render(&mut state, 120, 36);
+        let history_btn = state.layout.sidebar_history.expect("history button");
+        input::handle_mouse(&mut state, click(history_btn.x + 1, history_btn.y));
+        assert!(state.is_history_open());
+        assert!(state.modal.is_none());
+        state.on_rpc_result(
+            "agent.history.get.request",
+            json!({
+                "entries": [{
+                    "agent": {
+                        "id": "agent-1",
+                        "provider": "codex",
+                        "status": "idle",
+                        "title": "Left History Item",
+                        "cwd": "/tmp/ait",
+                        "workspaceId": "wks_1",
+                        "updatedAt": Local::now().to_rfc3339()
+                    },
+                    "project": {"projectKey": "/tmp/ait", "projectName": "ait", "workspaceName": "ait", "checkout": {"cwd": "/tmp/ait"}}
+                }],
+                "pageInfo": {"hasMore": false, "nextCursor": null}
+            }),
+        );
+
+        for (w, h) in [(120u16, 36u16), (80u16, 24u16)] {
+            state.hover_pos = None;
+            state.hover_target = None;
+            let buf = draw_buffer(&mut state, w, h);
+            let text = buffer_text(&buf, w, h);
+            let flat = squash_ui(&text);
+            assert!(flat.contains("Composer"), "right composer missing at {w}x{h}:\n{text}");
+            let sidebar = state.layout.sidebar.expect("sidebar rect");
+            let timeline = state.layout.timeline.expect("timeline rect");
+            assert!(sidebar.x + sidebar.width <= timeline.x, "sidebar overlaps timeline at {w}x{h}");
+            // Active menu button ("历史") is highlighted with Cyan bg.
+            let h_btn = state.layout.sidebar_history.expect("history btn");
+            assert_eq!(buf[(h_btn.x, h_btn.y)].bg, Color::Cyan);
+        }
+
+        // Switch directly from History to Schedules: mutually exclusive.
+        let schedules_btn = state.layout.sidebar_schedules.expect("schedules btn");
+        input::handle_mouse(&mut state, click(schedules_btn.x + 1, schedules_btn.y));
+        assert!(state.is_schedules_open());
+        assert!(!state.is_history_open());
+        assert!(state.modal.is_none());
+        state.on_rpc_result(
+            crate::schedules::SCHEDULE_LIST_METHOD,
+            json!({"schedules": [schedule_ui_json("s1", json!({"name": "每日汇总"}))], "error": null}),
+        );
+
+        for (w, h) in [(120u16, 36u16), (80u16, 24u16)] {
+            state.hover_pos = None;
+            state.hover_target = None;
+            let buf = draw_buffer(&mut state, w, h);
+            let text = buffer_text(&buf, w, h);
+            let flat = squash_ui(&text);
+            let expected_name = if w >= 100 { "每日汇总" } else { "每日汇" };
+            assert!(flat.contains(expected_name), "schedule missing at {w}x{h}:\n{text}");
+            assert!(text.contains("[active]"), "schedule badge missing at {w}x{h}:\n{text}");
+            assert!(flat.contains("Composer"), "composer missing at {w}x{h}:\n{text}");
+            let s_btn = state.layout.sidebar_schedules.expect("schedules btn");
+            assert_eq!(buf[(s_btn.x, s_btn.y)].bg, Color::Cyan);
+            let sidebar = state.layout.sidebar.expect("sidebar rect");
+            let timeline = state.layout.timeline.expect("timeline rect");
+            assert!(sidebar.x + sidebar.width <= timeline.x);
+        }
+
+        // Entering Schedule Form widens sidebar moderately without becoming fullscreen.
+        input::handle_key(&mut state, key(KeyCode::Char('n')));
+        assert!(matches!(
+            state.schedules_panel.as_deref(),
+            Some(modal) if modal.view == crate::state::SchedulesView::Form
+        ));
+        for (w, h) in [(120u16, 36u16), (80u16, 24u16)] {
+            let buf = draw_buffer(&mut state, w, h);
+            let text = buffer_text(&buf, w, h);
+            assert!(squash_ui(&text).contains("Composer"), "composer covered in form at {w}x{h}:\n{text}");
+            let sidebar = state.layout.sidebar.expect("sidebar rect");
+            let timeline = state.layout.timeline.expect("timeline rect");
+            assert!(sidebar.x + sidebar.width <= timeline.x);
+            assert!(timeline.width >= 20);
+        }
+
+        // Esc exits form -> list, second Esc restores Workspaces sidebar.
+        input::handle_key(&mut state, key(KeyCode::Esc));
+        assert!(state.is_schedules_open());
+        input::handle_key(&mut state, key(KeyCode::Esc));
+        assert!(!state.is_schedules_open());
+        assert_eq!(state.active_sidebar_panel(), crate::state::SidebarPanelKind::Workspaces);
+    }
+
+    #[test]
+    fn left_sidebar_history_and_schedules_support_click_hover_and_independent_scroll() {
+        use chrono::{Duration, Local};
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind, KeyModifiers};
+
+        fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }
+        }
+
+        let mut state = schedule_ui_state();
+        state.server_capabilities.push("agent.history.get.request".to_owned());
+        state.host_capabilities.insert(
+            crate::client::LOCAL_HOST_ID.to_owned(),
+            state.server_capabilities.clone(),
+        );
+
+        // History scroll & click row -> opens in right pane and focuses Timeline.
+        state.open_history_modal();
+        let now = Local::now();
+        state.on_rpc_result(
+            "agent.history.get.request",
+            json!({
+                "entries": [
+                    {
+                        "agent": {"id": "agent-1", "provider": "codex", "status": "idle", "title": "First", "cwd": "/tmp/ait", "workspaceId": "wks_1", "updatedAt": now.to_rfc3339()},
+                        "project": {"projectKey": "/tmp/ait", "projectName": "ait", "workspaceName": "ait", "checkout": {"cwd": "/tmp/ait"}}
+                    },
+                    {
+                        "agent": {"id": "agent-2", "provider": "codex", "status": "idle", "title": "Second", "cwd": "/tmp/ait", "workspaceId": "wks_1", "updatedAt": (now - Duration::hours(1)).to_rfc3339()},
+                        "project": {"projectKey": "/tmp/ait", "projectName": "ait", "workspaceName": "ait", "checkout": {"cwd": "/tmp/ait"}}
+                    }
+                ],
+                "pageInfo": {"hasMore": false, "nextCursor": null}
+            }),
+        );
+        render(&mut state, 120, 36);
+        let sidebar = state.layout.sidebar.expect("sidebar rect");
+        input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::ScrollDown, sidebar.x + 2, sidebar.y + 4),
+        );
+        assert_eq!(state.history_panel.as_deref().unwrap().selected, 1);
+
+        let second_row_y = state
+            .layout
+            .sidebar_history_rows
+            .iter()
+            .find(|(_, idx)| *idx == 1)
+            .map(|(y, _)| *y)
+            .expect("second history row");
+        input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Moved, sidebar.x + 2, second_row_y),
+        );
+        assert_eq!(state.hover_target, Some(ClickKind::HistoryRow(1)));
+        input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), sidebar.x + 2, second_row_y),
+        );
+        assert_eq!(state.selected_agent.as_deref(), Some("agent-2"));
+        assert_eq!(state.focus, Focus::Timeline);
+        assert!(state.is_history_open());
+
+        // Clicking Composer on the right enters Insert mode while left History stays visible.
+        let composer = state.layout.composer.expect("composer rect");
+        input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), composer.x + 2, composer.y + 1),
+        );
+        assert_eq!(state.mode, InputMode::Insert);
+        assert!(state.is_history_open());
+
+        // Switch to Schedules: hover & click a schedule row opens Detail; click run opens agent.
+        state.open_schedules_modal();
+        state.on_rpc_result(
+            crate::schedules::SCHEDULE_LIST_METHOD,
+            json!({"schedules": [
+                schedule_ui_json("s1", json!({"name": "计划A"})),
+                schedule_ui_json("s2", json!({"name": "计划B"}))
+            ], "error": null}),
+        );
+        render(&mut state, 120, 36);
+        let sched_row_y = state
+            .layout
+            .sidebar_schedule_rows
+            .iter()
+            .find(|(_, idx)| *idx == 1)
+            .map(|(y, _)| *y)
+            .expect("second schedule row");
+        input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Moved, sidebar.x + 2, sched_row_y),
+        );
+        assert_eq!(state.hover_target, Some(ClickKind::ScheduleRow(1)));
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), sidebar.x + 2, sched_row_y),
+        );
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            crate::state::Action::Request { method, .. }
+                if method == crate::schedules::SCHEDULE_INSPECT_METHOD
+        )));
+        assert_eq!(
+            state.schedules_panel.as_deref().unwrap().view,
+            crate::state::SchedulesView::Detail
+        );
+
+        state.on_rpc_result(
+            crate::schedules::SCHEDULE_INSPECT_METHOD,
+            json!({
+                "schedule": schedule_ui_json("s2", json!({
+                    "name": "计划B",
+                    "runs": [{
+                        "id": "r1",
+                        "scheduledFor": "2026-12-19T10:00:00Z",
+                        "startedAt": "2026-12-19T10:00:00Z",
+                        "endedAt": "2026-12-19T10:00:05Z",
+                        "status": "succeeded",
+                        "agentId": "agent-1",
+                        "output": "ok",
+                        "error": null
+                    }]
+                })),
+                "error": null
+            }),
+        );
+        render(&mut state, 120, 36);
+        let run_y = state
+            .layout
+            .sidebar_schedule_run_rows
+            .first()
+            .map(|(y, _)| *y)
+            .expect("schedule run row");
+        let detail_sidebar = state.layout.sidebar.expect("detail sidebar rect");
+        input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Moved, detail_sidebar.x + 2, run_y),
+        );
+        assert_eq!(state.hover_target, Some(ClickKind::ScheduleRunRow(0)));
+        input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), detail_sidebar.x + 2, run_y),
+        );
+        assert_eq!(state.selected_agent.as_deref(), Some("agent-1"));
+        assert_eq!(state.focus, Focus::Timeline);
     }
 }
