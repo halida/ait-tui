@@ -41,6 +41,8 @@ pub const CAPABILITIES: &[&str] = &[
     "fs.file.subscribe.request",
     "fs.file.unsubscribe.request",
     "file.upload.request",
+    crate::git_diff::CHECKOUT_STATUS_GET_METHOD,
+    crate::git_diff::CHECKOUT_DIFF_GET_METHOD,
     "schedule.list.request",
     "schedule.inspect.request",
     "schedule.logs.request",

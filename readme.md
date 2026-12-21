@@ -56,6 +56,7 @@ ait-tui --probe
 - **Workspace 侧边栏**：顶部一行菜单 `搜索`（Command Center 弹窗） / `历史`（左栏切换 History） / `计划`（左栏切换 Schedules） / `Bot`（左栏切换全局 Bot 目录），当前激活项反色高亮且右侧对话始终可见；下方按 Status（Needs input / Failed / Ready to review / Working / Done）或 Project 分组，支持折叠、置顶与待审批角标。
 - **全局搜索与命令面板（Command Center）**（`Ctrl+K` / Normal `/` / 点击侧栏 `搜索`）：统一搜索 Workspace、Agent（含子 Agent）、常用动作与当前工作区文件（`directory.suggestions.request`，防抖 `limit 100`，按主机能力自动降级）；分组展示与最近使用本地持久化，`↑/↓` 或 `Alt+j/k` 选择、`PgUp/PgDn` 翻页、`Tab` 切 `[全部]`/`[文件]`、`Enter`/点击切换、执行或打开文件预览 Tab，`Ctrl+I` 向 Composer 插入 `@路径`。
 - **文件预览 Tab**（Phase 1：只读预览 + 本地外部编辑器）：在 Command Center 点击或按 `Enter` 打开工作区文件为独立 Tab（同工作区同名文件自动补父目录消歧，重复打开复用）；通过 `fs.explorer.request` 读取并订阅 `fs.file.subscribe.request`/`fs.file.update` 实时刷新（支持本机与远端主机）；采用 `two-face`（`syntect-fancy` 纯 Rust）+ `syntect-tui` 语法高亮、`tui-markdown` Markdown 渲染（`v` 切换源码）、`tui-scrollview` 视口虚拟化滚动；支持行号、`j/k` 与 `PgUp/PgDn` 整页滚动、`Ctrl+U/Ctrl+D` 半页滚动、`w` 软换行、`/` 页内搜索（`n`/`N` 跳转）、`:` 快速跳转指定行、`r` 刷新、`Ctrl+W` 关闭取消订阅，以及 `e` 暂停 TUI 调用本地外部编辑器（`$VISUAL`→`$EDITOR`→`nvim`→`vim`→`vi`）退出后自动恢复并刷新。
+- **Git Changes / Diff 查看器**（`D` 或 Command Center）：只读查看当前 Workspace 的分支、ahead/behind、dirty/冲突状态与文件 Unified Diff（`checkout.status.get.request` / `checkout.diff.get.request`，按主机能力门禁容错）；宽终端左右分栏、窄终端自动上下分栏，支持 `m` 切换比较模式（Uncommitted/Base/All）、`w` 忽略空白、`W` 软换行、`r` 刷新、`[/]` 切文件、`PgUp/PgDn` 与鼠标点击/滚轮，并在顶部显示当前 Agent 最近回合改动文件摘要、在 Sidebar 空间充足时轻量展示缓存的 `+X -Y` 统计。
 - **Agent Tab 栏**：顶部多 Tab 切换，状态符号带颜色；支持移动顺序、重命名、归档关闭（`Ctrl+W` 或点击 `×`）。
 - **实时对话 Timeline**：用户/助手消息（Markdown 格式化，复用 tui-markdown：标题、粗体/斜体、列表/任务列表、引用/提示块、行内代码、代码块、链接、表格与分隔线；长代码行按宽度截断、宽表格自动换行）、Thinking 摘要、工具调用折叠与展开、中文宽字符折行、流式更新与滚动；运行中的 Agent 在 Timeline 框左下角显示旋转的 `正在工作…` 提示；支持按主机与 Agent 能力对选中的用户消息进行消息级 Rewind（`z` 或点击 `[z 回退]`，两步确认回退对话/文件/两者，回退对话后自动刷新并将原消息放回空草稿）。
 - **权限审批与 Plan 卡片**：底部审批条展示待审批摘要、主/次动作标签、额外动作计数与多条 pending 队列位置，`y` 同意/继续（或打开 Question 表单）、`d` 拒绝、`p` 跳到下一个待审批；按 `P`、Timeline 未选中条目时按 `Enter` 或点击权限条打开详情弹窗，查看完整命令+`cwd` / diff / Markdown Plan 卡片（支持 `Space`/点击折叠展开），并用 `↑/↓`+`Enter`、`1`–`9` 或鼠标选择任意非主动作提交，支持多队列切换与慢响应/不确定状态检查。
@@ -126,6 +127,7 @@ ait-tui --url ws://127.0.0.1:7316/v1/ws --token "$AIT_SERVER_TOKEN"
 | `C` | 查看当前 Agent 上下文窗口占用、会话费用与 Token 明细（也可点击 Composer 底边框右侧上下文指示；弹窗内按 `u` 可切至账号级 Usage 额度） |
 | `y` / `d` / `p` / `P` | 有待审批时允许 / 拒绝 / 下一个审批 / 打开权限详情（Plan 卡片与多动作选择）；Agent 等待确认时 `y` / `d` 快速回复 `yes, continue` / `no, deny` |
 | `b` / `B` | 打开当前 Workspace 的 Bot Tab / 在左侧栏切换全局 Bot 目录（`B`/`Esc` 返回） |
+| `D` | 打开当前 Workspace 的只读 Git Changes / Diff 查看器（`Tab` 切栏、`m` 比较模式、`w` 忽略空白、`W` 换行、`r` 刷新） |
 alida.com/ait-tui/)；截图与演示均使用虚构数据，不代表任何真实账号或会话内容。可使用 `python3 scripts/record_demo.py` 一键重录演示。
 
 **在线示例**：https://blog.linjunhalida.com/ait-tui/ ｜ **Ait 项目**：https://github.com/ait-app/ait
@@ -178,6 +180,7 @@ ait-tui --probe
 - **Workspace 侧边栏**：顶部一行菜单 `搜索`（Command Center 弹窗） / `历史`（左栏切换 History） / `计划`（左栏切换 Schedules） / `Bot`（左栏切换全局 Bot 目录），当前激活项反色高亮且右侧对话始终可见；下方按 Status（Needs input / Failed / Ready to review / Working / Done）或 Project 分组，支持折叠、置顶与待审批角标。
 - **全局搜索与命令面板（Command Center）**（`Ctrl+K` / Normal `/` / 点击侧栏 `搜索`）：统一搜索 Workspace、Agent（含子 Agent）、常用动作与当前工作区文件（`directory.suggestions.request`，防抖 `limit 100`，按主机能力自动降级）；分组展示与最近使用本地持久化，`↑/↓` 或 `Alt+j/k` 选择、`PgUp/PgDn` 翻页、`Tab` 切 `[全部]`/`[文件]`、`Enter`/点击切换、执行或打开文件预览 Tab，`Ctrl+I` 向 Composer 插入 `@路径`。
 - **文件预览 Tab**（Phase 1：只读预览 + 本地外部编辑器）：在 Command Center 点击或按 `Enter` 打开工作区文件为独立 Tab（同工作区同名文件自动补父目录消歧，重复打开复用）；通过 `fs.explorer.request` 读取并订阅 `fs.file.subscribe.request`/`fs.file.update` 实时刷新（支持本机与远端主机）；采用 `two-face`（`syntect-fancy` 纯 Rust）+ `syntect-tui` 语法高亮、`tui-markdown` Markdown 渲染（`v` 切换源码）、`tui-scrollview` 视口虚拟化滚动；支持行号、`j/k` 与 `PgUp/PgDn` 整页滚动、`Ctrl+U/Ctrl+D` 半页滚动、`w` 软换行、`/` 页内搜索（`n`/`N` 跳转）、`:` 快速跳转指定行、`r` 刷新、`Ctrl+W` 关闭取消订阅，以及 `e` 暂停 TUI 调用本地外部编辑器（`$VISUAL`→`$EDITOR`→`nvim`→`vim`→`vi`）退出后自动恢复并刷新。
+- **Git Changes / Diff 查看器**（`D` 或 Command Center）：只读查看当前 Workspace 的分支、ahead/behind、dirty/冲突状态与文件 Unified Diff（`checkout.status.get.request` / `checkout.diff.get.request`，按主机能力门禁容错）；宽终端左右分栏、窄终端自动上下分栏，支持 `m` 切换比较模式（Uncommitted/Base/All）、`w` 忽略空白、`W` 软换行、`r` 刷新、`[/]` 切文件、`PgUp/PgDn` 与鼠标点击/滚轮，并在顶部显示当前 Agent 最近回合改动文件摘要、在 Sidebar 空间充足时轻量展示缓存的 `+X -Y` 统计。
 - **Agent Tab 栏**：顶部多 Tab 切换，状态符号带颜色；支持移动顺序、重命名、归档关闭（`Ctrl+W` 或点击 `×`）。
 - **实时对话 Timeline**：用户/助手消息（Markdown 格式化，复用 tui-markdown：标题、粗体/斜体、列表/任务列表、引用/提示块、行内代码、代码块、链接、表格与分隔线；长代码行按宽度截断、宽表格自动换行）、Thinking 摘要、工具调用折叠与展开、中文宽字符折行、流式更新与滚动；运行中的 Agent 在 Timeline 框左下角显示旋转的 `正在工作…` 提示；支持按主机与 Agent 能力对选中的用户消息进行消息级 Rewind（`z` 或点击 `[z 回退]`，两步确认回退对话/文件/两者，回退对话后自动刷新并将原消息放回空草稿）。
 - **权限审批与 Plan 卡片**：底部审批条展示待审批摘要、主/次动作标签、额外动作计数与多条 pending 队列位置，`y` 同意/继续（或打开 Question 表单）、`d` 拒绝、`p` 跳到下一个待审批；按 `P`、Timeline 未选中条目时按 `Enter` 或点击权限条打开详情弹窗，查看完整命令+`cwd` / diff / Markdown Plan 卡片（支持 `Space`/点击折叠展开），并用 `↑/↓`+`Enter`、`1`–`9` 或鼠标选择任意非主动作提交，支持多队列切换与慢响应/不确定状态检查。
@@ -248,6 +251,7 @@ ait-tui --url ws://127.0.0.1:7316/v1/ws --token "$AIT_SERVER_TOKEN"
 | `C` | 查看当前 Agent 上下文窗口占用、会话费用与 Token 明细（也可点击 Composer 底边框右侧上下文指示；弹窗内按 `u` 可切至账号级 Usage 额度） |
 | `y` / `d` / `p` | 有待审批时允许 / 拒绝 / 下一个审批；Agent 等待确认时 `y` / `d` 快速回复 `yes, continue` / `no, deny`（Bot Tab 同样适用） |
 | `b` / `B` | 打开当前 Workspace 的 Bot Tab / 在左侧栏切换全局 Bot 目录（`B`/`Esc` 返回） |
+| `D` | 打开当前 Workspace 的只读 Git Changes / Diff 查看器（`Tab` 切栏、`m` 比较模式、`w` 忽略空白、`W` 换行、`r` 刷新） |
 | `o` | 打开在线服务登录与在线主机列表 |
 | `u` | 查看用量额度与 Token 历史（`r` 刷新、`t` 切换已用/剩余、`1/2/3` 切换周期） |
 | `S` | 在左侧栏打开/切换计划列表（`r` 刷新、`Tab` 主机过滤、`n` 新建、`e` 编辑、`Space` 暂停/恢复、`R` 立即运行、`d` 删除、`Esc` 返回） |

@@ -87,6 +87,7 @@
 | `v` | 切换 Timeline 视图：`全部`（默认）/ `对话`（只显示对话与关键事件，过程条目折叠为一行占位）；当前模式显示在 Timeline 标题 |
 | `o` | 打开在线服务弹窗（浏览器登录 / 账号与在线主机 / 退出登录） |
 | `u` | 打开 Usage 弹窗（额度窗口 / 余额 / Token 用量历史） |
+| `D` | 打开当前 Workspace 的只读 Git Changes / Diff 查看器（分支/ahead/behind/dirty 摘要、文件列表、Unified Diff、比较模式切换与刷新） |
 | `S` | 在左侧栏打开/切换 Schedules 计划面板（替换 Workspace 列表而不覆盖右侧 Timeline/Composer；跨主机计划列表 / 详情与运行记录 / 暂停恢复、立即运行、删除、新建与编辑） |
 | `f` | 打开 Share File 弹窗（生成本地传输命令，把本地文件传到本机附加到当前对话） |
 | `s` | 切换侧边栏分组（Status / Project / Host）；Host 模式按主机分组显示全部主机（本机 + 已登录在线服务）的 Workspace |
@@ -119,7 +120,7 @@
 | Timeline | `g` / `Home`、`G` / `End` | 跳到顶 / 底 |
 | Timeline | `Enter` / `Space` | 未显式选中 Timeline 条目且当前有待审批权限时，`Enter` 打开权限详情弹窗（Question 打开答题弹窗）；已选中条目时 `Enter` 与 `Space` 折叠/展开选中工具调用或过程折叠段（`Space` 始终折叠/展开） |
 
-所有可上下滚动的视图与弹窗统一支持 `PageUp` / `PageDown`（带 Shift 等修饰同样按 `PageUp`/`PageDown` 处理）：列表/选择类视图每次移动一页（固定 10 项，首尾 clamp，不回绕），内容滚动类视图翻一页（固定 10 行或按当前可见高度），`j`/`k` 的原有行为保持不变。覆盖：Timeline、Bot Chat/Settings/Tickets/TicketDetail/Setup/Memory、Sidebar Workspace 列表、Bot 目录、History、Schedules（列表/详情/表单）、文件预览 Tab、Help、Command Center、Usage、Picker、New Agent（Provider/Model/Search）、Question（Options/TextInput）、Rewind、Online 弹窗。
+所有可上下滚动的视图与弹窗统一支持 `PageUp` / `PageDown`（带 Shift 等修饰同样按 `PageUp`/`PageDown` 处理）：列表/选择类视图每次移动一页（固定 10 项，首尾 clamp，不回绕），内容滚动类视图翻一页（固定 10 行或按当前可见高度），`j`/`k` 的原有行为保持不变。覆盖：Timeline、Bot Chat/Settings/Tickets/TicketDetail/Setup/Memory、Sidebar Workspace 列表、Bot 目录、History、Schedules（列表/详情/表单）、文件预览 Tab、Git Changes / Diff 弹窗、Help、Command Center、Usage、Picker、New Agent（Provider/Model/Search）、Question（Options/TextInput）、Rewind、Online 弹窗。
 
 ### 3.3 Insert 模式（Composer）
 
@@ -487,11 +488,31 @@ Normal 下按 `C` 或点击 Composer 底边框右侧的上下文指示（如 `�
 | 二次确认 | `Backspace` / `n` / 点击 `[返回]` | 返回模式选择 |
 | 二次确认 | `Esc` / 点击 `[取消]` 或弹窗外 | 取消并关闭弹窗（非 pending 时） |
 
+### 3.22 Modal — Git Changes / Diff（只读工作区改动查看器）
+
+Normal 下按 `D`（或在 Command Center 选择「打开 Git Changes / Diff」）打开当前 Workspace 的只读 Git Changes / Diff 查看器。通过 `checkout.status.get.request` 与 `checkout.diff.get.request` 拉取分支/ahead/behind/dirty/冲突状态与文件 Unified Diff（按主机能力门禁，旧 daemon 缺失能力时清晰提示升级）；宽终端左右分栏、窄终端自动上下分栏；顶部附带当前 Agent 最近回合工具调用触及文件的只读摘要；打开/刷新后同步缓存当前 Workspace 的 `+X -Y` 统计并在 Sidebar 空间充足时轻量展示。不包含 commit/push/rebase/reset 等破坏性写操作。
+
+| 按键 | 动作 |
+|---|---|
+| `Esc` / `q` / 点击弹窗外 | 关闭弹窗 |
+| `Tab` / `Shift+Tab` | 在文件列表与 Unified Diff 视图间切换焦点 |
+| `j` / `k`、`↑` / `↓` | 文件焦点：上/下选择文件；Diff 焦点：上/下滚动 1 行 |
+| `PgUp` / `PgDn`、`Ctrl+U` / `Ctrl+D` | 翻页（文件列表 10 项；Diff 整页/半页） |
+| `g` / `Home`、`G` / `End` | 首/尾文件 或 Diff 顶/底 |
+| `Enter` / `l` / `→` | 文件焦点：切入右侧 Diff 视图；Diff 焦点 `l`/`→` 水平右滚 |
+| `h` / `←` | Diff 焦点：水平左滚（在最左端时切回文件列表） |
+| `[` / `]` | 任意焦点下快速切换上一个 / 下一个文件 |
+| `m` / 点击 `[m: Mode]` | 循环切换比较模式（`Uncommitted` / `Base` / `All`）并重新加载 Diff |
+| `w` | 切换忽略空白变更（`ignoreWhitespace`）并重新加载 Diff |
+| `W` | 切换 Diff 软换行 |
+| `r` / 点击 `[r: 刷新]` | 刷新工作区状态与 Diff |
+| 鼠标 | 点击文件行选中文件、点击 Diff 区聚焦 Diff、点击模式/刷新按钮、滚轮按所在区域切换文件或滚动 Diff |
+
 ## 4. 新增/修改按键的规范
 
 1. **先定层级**：全局动作放进 `handle_key` 顶部 `Ctrl+<key>` 分支；模式内动作放进对应 `handle_*_key`；不要跨层重复绑定同一组合键。
 2. **Ctrl 留给全局与文本编辑**：新全局键统一用 `Ctrl+<小写字母>`，在 Modal 打开时也生效；若像 `Ctrl+W` 这样会破坏/归档上下文的动作，必须加 `state.modal.is_none()` 保护。
-3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u f S n N A x y d p P r s m t g k j h l R H L M G v b B c C z` 以及 `? / [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode；`n`/`N`：新建 Agent/Workspace；`p`/`P`：下一待审批/权限详情），新键优先复用这组语义。
+3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u f S n N A x y d D p P r s m t g k j h l R H L M G v b B c C z` 以及 `? / [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode；`n`/`N`：新建 Agent/Workspace；`p`/`P`：下一待审批/权限详情），新键优先复用这组语义。
 4. **破坏性操作需显式键且不复用 Enter**：取消、归档、拒绝用专门字母（`x`、`d`、`Ctrl+W`），并且未选中对象时走 `status_message` 提示而不是 panic。
 5. **列表交互统一**：上下选择 `j/k` 或 `↑/↓`，确认 `Enter`，多焦点切换 `Tab/Shift+Tab`；主界面 `Tab` 固定用于 Sidebar↔Timeline 焦点切换，Modal 内才用于字段切换。
 6. **文本输入只走 Composer**：所有输入框统一调用 `Composer::apply_edit_key`，不要另写编辑逻辑；输入态 `Esc` 必须能退回 Normal。

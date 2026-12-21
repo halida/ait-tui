@@ -306,6 +306,7 @@ pub enum CommandActionKind {
     OpenGlobalBots,
     OpenCurrentBot,
     OpenUsage,
+    OpenGitDiff,
     OpenOnline,
     OpenHelp,
     ToggleSidebar,
@@ -391,6 +392,15 @@ pub const ROOT_ACTIONS: &[ActionSpec] = &[
         subtitle: Some("查看额度窗口与 Token 历史"),
         shortcut: Some("u"),
         keywords: &["usage", "quota", "token", "billing", "用量", "额度"],
+        always_visible: true,
+    },
+    ActionSpec {
+        id: "action:git-diff",
+        kind: CommandActionKind::OpenGitDiff,
+        title: "打开 Git Changes / Diff",
+        subtitle: Some("查看当前工作区分支状态与文件 Diff（只读）"),
+        shortcut: Some("D"),
+        keywords: &["git", "diff", "changes", "status", "branch", "改动", "差异"],
         always_visible: true,
     },
     ActionSpec {

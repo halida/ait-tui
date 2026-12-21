@@ -217,6 +217,10 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
         return handle_permission_detail_key(state, key);
     }
 
+    if matches!(state.modal, Some(Modal::GitDiff(_))) {
+        return handle_git_diff_key(state, key, ctrl);
+    }
+
     if matches!(state.modal, Some(Modal::Picker(_))) {
         match key.code {
             KeyCode::Esc => {
@@ -368,6 +372,85 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
             Vec::new()
         }
     }
+}
+
+fn handle_git_diff_key(state: &mut AppState, key: KeyEvent, ctrl: bool) -> Vec<Action> {
+    use crate::state::GitDiffFocus;
+
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => {
+            state.modal = None;
+            return Vec::new();
+        }
+        KeyCode::Tab | KeyCode::BackTab => {
+            if let Some(Modal::GitDiff(modal)) = &mut state.modal {
+                modal.toggle_focus();
+            }
+            return Vec::new();
+        }
+        KeyCode::Char('r') => return state.refresh_git_diff_modal(),
+        KeyCode::Char('m') => return state.cycle_git_diff_compare_mode(),
+        KeyCode::Char('w') => return state.toggle_git_diff_ignore_whitespace(),
+        KeyCode::Char('W') => {
+            if let Some(Modal::GitDiff(modal)) = &mut state.modal {
+                modal.toggle_wrap();
+                let label = if modal.wrap { "开启" } else { "关闭" };
+                state.status_message = format!("Diff 软换行已{label}");
+            }
+            return Vec::new();
+        }
+        KeyCode::Char('[') => {
+            if let Some(Modal::GitDiff(modal)) = &mut state.modal {
+                modal.move_file(-1);
+            }
+            return Vec::new();
+        }
+        KeyCode::Char(']') => {
+            if let Some(Modal::GitDiff(modal)) = &mut state.modal {
+                modal.move_file(1);
+            }
+            return Vec::new();
+        }
+        _ => {}
+    }
+
+    let Some(Modal::GitDiff(modal)) = &mut state.modal else {
+        return Vec::new();
+    };
+    match modal.focus {
+        GitDiffFocus::Files => match key.code {
+            KeyCode::Char('j') | KeyCode::Down => modal.move_file(1),
+            KeyCode::Char('k') | KeyCode::Up => modal.move_file(-1),
+            KeyCode::PageDown => modal.move_file(PAGE_STEP),
+            KeyCode::PageUp => modal.move_file(-PAGE_STEP),
+            KeyCode::Home | KeyCode::Char('g') => modal.file_home(),
+            KeyCode::End | KeyCode::Char('G') => modal.file_end(),
+            KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => {
+                modal.focus = GitDiffFocus::Diff;
+            }
+            _ => {}
+        },
+        GitDiffFocus::Diff => match key.code {
+            KeyCode::Char('d') if ctrl => modal.half_page_down_diff(),
+            KeyCode::Char('u') if ctrl => modal.half_page_up_diff(),
+            KeyCode::Char('j') | KeyCode::Down => modal.scroll_diff_down(1),
+            KeyCode::Char('k') | KeyCode::Up => modal.scroll_diff_up(1),
+            KeyCode::PageDown => modal.page_down_diff(),
+            KeyCode::PageUp => modal.page_up_diff(),
+            KeyCode::Home | KeyCode::Char('g') => modal.diff_home(),
+            KeyCode::End | KeyCode::Char('G') => modal.diff_end(),
+            KeyCode::Char('l') | KeyCode::Right => modal.scroll_diff_right(4),
+            KeyCode::Char('h') | KeyCode::Left => {
+                if modal.diff_scroll_x > 0 && !modal.wrap {
+                    modal.scroll_diff_left(4);
+                } else {
+                    modal.focus = GitDiffFocus::Files;
+                }
+            }
+            _ => {}
+        },
+    }
+    Vec::new()
 }
 
 fn handle_usage_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
@@ -2026,7 +2109,7 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
                 modal.on_query_changed();
             }
         }
-        // Help / Usage / ContextUsage / ArchiveWorkspace / ShareFile / PermissionDetail have no text field.
+        // Help / Usage / ContextUsage / ArchiveWorkspace / ShareFile / PermissionDetail / Rewind / GitDiff have no text field.
         Some(
             Modal::Help
             | Modal::Usage(_)
@@ -2034,7 +2117,8 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
             | Modal::ArchiveWorkspace(_)
             | Modal::ShareFile(_)
             | Modal::PermissionDetail(_)
-            | Modal::Rewind(_),
+            | Modal::Rewind(_)
+            | Modal::GitDiff(_),
         )
         | None => {}
     }
@@ -2212,6 +2296,7 @@ fn handle_normal_key(
             Vec::new()
         }
         KeyCode::Char('u') => state.open_usage_modal(),
+        KeyCode::Char('D') if !alt => state.open_git_diff_modal(),
         KeyCode::Char('S') if !alt => state.open_schedules_modal(),
         KeyCode::Char('b') => state.open_bot_tab(),
         KeyCode::Char('B') => state.toggle_bot_directory(),
@@ -2639,6 +2724,20 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                 state.scroll_usage(-3);
                 return Vec::new();
             }
+            if let Some(Modal::GitDiff(modal)) = &mut state.modal {
+                let on_files = state
+                    .layout
+                    .modal
+                    .as_ref()
+                    .and_then(|m| m.git_diff_files_area)
+                    .is_some_and(|area| area.contains(pos));
+                if on_files {
+                    modal.move_file(-1);
+                } else {
+                    modal.scroll_diff_up(3);
+                }
+                return Vec::new();
+            }
             if let Some(Modal::Question(modal)) = &mut state.modal {
                 modal.scroll = modal.scroll.saturating_sub(3);
                 return Vec::new();
@@ -2736,6 +2835,20 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
         MouseEventKind::ScrollDown => {
             if matches!(state.modal, Some(Modal::Usage(_))) {
                 state.scroll_usage(3);
+                return Vec::new();
+            }
+            if let Some(Modal::GitDiff(modal)) = &mut state.modal {
+                let on_files = state
+                    .layout
+                    .modal
+                    .as_ref()
+                    .and_then(|m| m.git_diff_files_area)
+                    .is_some_and(|area| area.contains(pos));
+                if on_files {
+                    modal.move_file(1);
+                } else {
+                    modal.scroll_diff_down(3);
+                }
                 return Vec::new();
             }
             if let Some(Modal::Question(modal)) = &mut state.modal {
@@ -2923,6 +3036,21 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             Vec::new()
         }
         ClickKind::CommandCenterRow(index) => state.execute_command_center_index(index),
+        ClickKind::GitDiffFileRow(index) => {
+            if let Some(Modal::GitDiff(modal)) = &mut state.modal {
+                modal.focus = crate::state::GitDiffFocus::Files;
+                modal.select_file(index);
+            }
+            Vec::new()
+        }
+        ClickKind::GitDiffContent => {
+            if let Some(Modal::GitDiff(modal)) = &mut state.modal {
+                modal.focus = crate::state::GitDiffFocus::Diff;
+            }
+            Vec::new()
+        }
+        ClickKind::GitDiffMode => state.cycle_git_diff_compare_mode(),
+        ClickKind::GitDiffRefresh => state.refresh_git_diff_modal(),
         ClickKind::SidebarHistory => {
             state.modal = None;
             state.focus = Focus::Sidebar;
@@ -5061,6 +5189,98 @@ mod tests {
                 modifiers: KeyModifiers::NONE,
             },
         );
+        assert!(state.modal.is_none());
+    }
+
+    #[test]
+    fn git_diff_modal_keyboard_and_mouse_interactions() {
+        use crate::client::protocol::Workspace;
+        use crate::git_diff::{
+            CHECKOUT_DIFF_GET_METHOD, CHECKOUT_STATUS_GET_METHOD, DiffFileStatus, ParsedDiffFile,
+        };
+        use crate::state::GitDiffFocus;
+
+        let mut state = AppState::new("ws://local".to_owned());
+        state.server_capabilities = vec![
+            CHECKOUT_STATUS_GET_METHOD.to_owned(),
+            CHECKOUT_DIFF_GET_METHOD.to_owned(),
+        ];
+        state.workspaces.push(Workspace {
+            id: "ws-1".to_owned(),
+            name: "ait-tui".to_owned(),
+            workspace_directory: "/repo".to_owned(),
+            ..Default::default()
+        });
+        state.selected_workspace = Some("ws-1".to_owned());
+
+        // Normal `D` opens GitDiff modal and triggers status + diff requests.
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('D'), KeyModifiers::SHIFT),
+        );
+        assert_eq!(actions.len(), 2);
+        assert!(matches!(state.modal, Some(Modal::GitDiff(_))));
+
+        if let Some(Modal::GitDiff(modal)) = &mut state.modal {
+            modal.diff_loading = false;
+            modal.diff_max_scroll_y = 50;
+            modal.diff_viewport_height = 20;
+            modal.diff_files = (0..15)
+                .map(|i| ParsedDiffFile {
+                    path: format!("src/file_{i}.rs"),
+                    old_path: None,
+                    is_new: false,
+                    is_deleted: false,
+                    additions: 1,
+                    deletions: 0,
+                    hunks: vec![],
+                    status: DiffFileStatus::Ok,
+                })
+                .collect();
+        }
+
+        // Files pane navigation with j/k and PageDown/PageUp.
+        handle_key(&mut state, KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
+        handle_key(&mut state, KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+        if let Some(Modal::GitDiff(modal)) = &state.modal {
+            assert_eq!(modal.selected_file, 11);
+            assert_eq!(modal.focus, GitDiffFocus::Files);
+        }
+
+        // Tab switches to Diff pane; j/PageDown/W/[/] work in Diff focus.
+        handle_key(&mut state, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        handle_key(&mut state, KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+        handle_key(&mut state, KeyEvent::new(KeyCode::Char('W'), KeyModifiers::SHIFT));
+        if let Some(Modal::GitDiff(modal)) = &state.modal {
+            assert_eq!(modal.focus, GitDiffFocus::Diff);
+            assert!(modal.diff_scroll_y > 0);
+            assert!(modal.wrap);
+        }
+
+        // `]` advances file even when Diff pane is focused and resets diff scroll.
+        handle_key(&mut state, KeyEvent::new(KeyCode::Char(']'), KeyModifiers::NONE));
+        if let Some(Modal::GitDiff(modal)) = &state.modal {
+            assert_eq!(modal.selected_file, 12);
+            assert_eq!(modal.diff_scroll_y, 0);
+        }
+
+        // `m` cycles compare mode and emits a diff request.
+        let mode_actions =
+            handle_key(&mut state, KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+        assert_eq!(mode_actions.len(), 1);
+        assert!(matches!(
+            &mode_actions[0],
+            Action::Request { method, params }
+                if method == CHECKOUT_DIFF_GET_METHOD && params["compare"]["mode"] == "base"
+        ));
+
+        // `r` refreshes both status and diff.
+        let refresh_actions =
+            handle_key(&mut state, KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+        assert_eq!(refresh_actions.len(), 2);
+
+        // Esc closes modal.
+        handle_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(state.modal.is_none());
     }
 }

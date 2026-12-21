@@ -2,6 +2,7 @@ pub mod bot;
 pub mod command_center;
 pub mod composer;
 pub mod file_tab;
+pub mod git_diff;
 pub mod history;
 pub mod input;
 pub mod markdown;
@@ -324,6 +325,19 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
                 push(ClickKind::RewindConfirm, modal_layout.rewind_confirm);
                 push(ClickKind::RewindBack, modal_layout.rewind_back);
                 push(ClickKind::RewindCancel, modal_layout.rewind_cancel);
+            }
+            Modal::GitDiff(_) => {
+                push(ClickKind::GitDiffMode, modal_layout.git_diff_mode_btn);
+                push(ClickKind::GitDiffRefresh, modal_layout.git_diff_refresh_btn);
+                if let Some(files_area) = modal_layout.git_diff_files_area {
+                    for (y, index) in &modal_layout.git_diff_file_rows {
+                        push(
+                            ClickKind::GitDiffFileRow(*index),
+                            Some(inner_row_rect(files_area, *y)),
+                        );
+                    }
+                }
+                push(ClickKind::GitDiffContent, modal_layout.git_diff_content_area);
             }
             _ => {}
         }

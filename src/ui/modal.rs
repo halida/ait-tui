@@ -53,6 +53,9 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> Opti
             frame, area, state,
         ));
     }
+    if matches!(state.modal, Some(Modal::GitDiff(_))) {
+        return Some(crate::ui::git_diff::render_git_diff(frame, area, state));
+    }
     if matches!(state.modal, Some(Modal::Help)) {
         return Some(render_help(frame, area, &mut state.help_scroll));
     }
@@ -79,6 +82,7 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> Opti
         Modal::Question(_) => None,
         Modal::PermissionDetail(_) => None,
         Modal::Rewind(modal) => Some(render_rewind(frame, area, modal, state.hover_target.as_ref())),
+        Modal::GitDiff(_) => None,
     }
 }
 
@@ -1072,7 +1076,7 @@ fn help_left_rows() -> Vec<HelpRow> {
     vec![
         HelpRow::Section("全局（任意位置）"),
         HelpRow::Entry("Ctrl+K / /", "全局搜索 / 命令面板"),
-        HelpRow::Entry("o/u/f/S/b/B", "在线·用量·分享·计划·Bot·左栏"),
+        HelpRow::Entry("o/u/D/f/S/b/B", "在线·用量·Diff·分享·计划·Bot"),
         HelpRow::Entry("N", "新建 Workspace"),
         HelpRow::Entry("A", "归档当前 Workspace"),
         HelpRow::Entry("Ctrl+Q / Ctrl+C", "退出 / 取消运行 / ? 帮助"),
@@ -1128,6 +1132,10 @@ fn help_right_rows() -> Vec<HelpRow> {
         HelpRow::Entry("↑/↓ j/k  Space", "选额度窗口 / toggle pin"),
         HelpRow::Entry("r / t / PgUp PgDn", "刷新 / 已用剩余 / 翻页"),
         HelpRow::Entry("点击底栏用度角标", "打开 Usage 详情"),
+        HelpRow::Section("弹窗：Git Changes / Diff（D）"),
+        HelpRow::Entry("Tab / [/]", "文件·Diff 切栏 / 上下文件"),
+        HelpRow::Entry("j/k PgUp/PgDn", "选文件 / 滚动（←/→ 横滚）"),
+        HelpRow::Entry("m / w / W / r", "比较模式·忽略空白·换行·刷新"),
         HelpRow::Section("弹窗：帮助 / 问答 / 权限 / 在线"),
         HelpRow::Entry("↑/↓ 1-9 Space", "权限选动作 / 提交 / 折叠Plan"),
         HelpRow::Entry("PgUp / PgDn", "帮助·问答·权限·在线内容翻页"),

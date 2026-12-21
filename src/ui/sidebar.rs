@@ -8,7 +8,7 @@ use unicode_width::UnicodeWidthChar;
 use crate::client::protocol::AgentSnapshot;
 use crate::state::{
     AppState, BotDirectoryEntry, BotDirectoryState, ClickKind, SidebarPanelKind,
-    SidebarWorkspaceItem, StatusBucket,
+    SidebarWorkspaceItem, StatusBucket, WorkspaceDiffStats,
 };
 use crate::ui::{HOVER_BG, apply_line_hover_bg};
 
@@ -299,7 +299,8 @@ pub fn render_sidebar(
                 selected_line = Some(line_index);
             }
             let hovered = state.is_hovered(&ClickKind::SidebarWorkspace(item.workspace_id.clone()));
-            lines.push(workspace_line(item, width, is_selected, hovered));
+            let diff_stats = state.workspace_diff_stats.get(&item.workspace_id).copied();
+            lines.push(workspace_line(item, width, is_selected, hovered, diff_stats));
             row_kinds.push(SidebarRowKind::Workspace(item.workspace_id.clone()));
         }
     }
@@ -581,6 +582,7 @@ fn workspace_line(
     width: usize,
     selected: bool,
     hovered: bool,
+    diff_stats: Option<WorkspaceDiffStats>,
 ) -> Line<'static> {
     let (symbol, color) = bucket_symbol(item.bucket);
     let count_suffix = if item.agent_count > 1 {
@@ -612,8 +614,8 @@ fn workspace_line(
         Style::default().fg(color)
     };
     let mut spans = vec![Span::styled(fitted.clone(), style)];
+    let mut used: usize = fitted.chars().map(char_width).sum();
     if !item.host_label.trim().is_empty() {
-        let used: usize = fitted.chars().map(char_width).sum();
         let remaining = width.saturating_sub(used);
         if remaining > 0 {
             let suffix = fit_text(&format!(" · {}", item.host_label.trim()), remaining);
@@ -622,8 +624,26 @@ fn workspace_line(
                 // light gray on the selected row so it stays legible on the
                 // highlight background.
                 let host_color = if selected { Color::Gray } else { Color::DarkGray };
+                used += suffix.chars().map(char_width).sum::<usize>();
                 spans.push(Span::styled(suffix, Style::default().fg(host_color)));
             }
+        }
+    }
+    if let Some(stats) = diff_stats
+        && (stats.additions > 0 || stats.deletions > 0)
+    {
+        let add_str = format!(" +{}", stats.additions);
+        let del_str = format!(" -{}", stats.deletions);
+        let stats_w = add_str.len() + del_str.len();
+        if width.saturating_sub(used) >= stats_w {
+            let mut add_style = Style::default().fg(Color::Green);
+            let mut del_style = Style::default().fg(Color::Red);
+            if selected {
+                add_style = add_style.bg(Color::DarkGray);
+                del_style = del_style.bg(Color::DarkGray);
+            }
+            spans.push(Span::styled(add_str, add_style));
+            spans.push(Span::styled(del_str, del_style));
         }
     }
     let mut line = Line::from(spans);
@@ -656,23 +676,42 @@ mod tests {
             agent_count: 1,
             pending_count: 0,
         };
-        let line = workspace_line(&item, 40, false, false);
+        let line = workspace_line(&item, 40, false, false, None);
         let text: String = line.spans.iter().map(|span| span.content.as_ref()).collect();
         assert!(text.ends_with(" · t14"), "text: {text}");
         let host_span = line.spans.last().expect("host span");
         assert_eq!(host_span.style.fg, Some(Color::DarkGray));
         // Selected row keeps the host readable on the highlight background.
-        let selected = workspace_line(&item, 40, true, false);
+        let selected = workspace_line(&item, 40, true, false, None);
         assert_eq!(
             selected.spans.last().unwrap().style.fg,
             Some(Color::Gray)
         );
         // Narrow width drops the host suffix instead of overflowing.
-        let narrow = workspace_line(&item, 10, false, false);
+        let narrow = workspace_line(&item, 10, false, false, None);
         let narrow_text: String = narrow.spans.iter().map(|s| s.content.as_ref()).collect();
         let width: usize = narrow_text.chars().map(char_width).sum();
         assert!(width <= 10, "width {width}: {narrow_text}");
         assert!(!narrow_text.contains("t14"), "host dropped: {narrow_text}");
+        // Cached diff stats appear when there is room.
+        let with_stats = workspace_line(
+            &item,
+            40,
+            false,
+            false,
+            Some(WorkspaceDiffStats {
+                file_count: 2,
+                additions: 12,
+                deletions: 3,
+            }),
+        );
+        let stats_text: String = with_stats
+            .spans
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert!(stats_text.contains("+12"), "stats_text: {stats_text}");
+        assert!(stats_text.contains("-3"), "stats_text: {stats_text}");
     }
 
     #[test]

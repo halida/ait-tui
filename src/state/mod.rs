@@ -5,6 +5,7 @@ mod bot_agents;
 mod bot_tickets;
 mod command_center;
 mod file_tab;
+mod git_diff;
 mod history;
 mod permission;
 mod question;
@@ -14,6 +15,7 @@ pub use bot_agents::*;
 pub use bot_tickets::*;
 pub use command_center::*;
 pub use file_tab::*;
+pub use git_diff::*;
 pub use history::*;
 pub use permission::*;
 pub use question::*;
@@ -371,6 +373,12 @@ pub struct ModalLayout {
     pub rewind_confirm: Option<Rect>,
     pub rewind_back: Option<Rect>,
     pub rewind_cancel: Option<Rect>,
+    /// Git Changes / Diff modal click & scroll regions.
+    pub git_diff_files_area: Option<Rect>,
+    pub git_diff_content_area: Option<Rect>,
+    pub git_diff_file_rows: Vec<(u16, usize)>,
+    pub git_diff_mode_btn: Option<Rect>,
+    pub git_diff_refresh_btn: Option<Rect>,
 }
 
 /// A clickable region and the action it triggers. Produced by `ui::draw` once
@@ -447,6 +455,10 @@ pub enum ClickKind {
     RewindConfirm,
     RewindBack,
     RewindCancel,
+    GitDiffFileRow(usize),
+    GitDiffContent,
+    GitDiffMode,
+    GitDiffRefresh,
 }
 
 impl ClickKind {
@@ -1392,6 +1404,7 @@ pub enum Modal {
     Question(Box<QuestionModal>),
     PermissionDetail(Box<PermissionDetailModal>),
     Rewind(crate::rewind::RewindModal),
+    GitDiff(Box<GitDiffModal>),
 }
 
 #[derive(Debug, Clone)]
@@ -1507,6 +1520,8 @@ pub struct AppState {
     pub bot_tabs: HashMap<String, BotModal>,
     /// Open read-only File Preview tabs keyed by `file-tab:<ws_id>:<rel_path>`.
     pub file_tabs: HashMap<String, FileTabState>,
+    /// Cached workspace diff stats (`workspace_id -> stats`), populated when viewing Git Changes.
+    pub workspace_diff_stats: HashMap<String, WorkspaceDiffStats>,
     /// Data-adapter snapshots for non-directory agents: the synthetic tab of
     /// each open Workspace Bot, its hidden conversation session, and open file tabs.
     pub synthetic_agents: HashMap<String, AgentSnapshot>,
@@ -1595,6 +1610,7 @@ impl AppState {
             timeline_views: HashMap::new(),
             bot_tabs: HashMap::new(),
             file_tabs: HashMap::new(),
+            workspace_diff_stats: HashMap::new(),
             synthetic_agents: HashMap::new(),
             provider_list_cache: None,
             provider_models_cache: HashMap::new(),
@@ -3552,6 +3568,7 @@ impl AppState {
                     self.on_agent_commands_list_error(&host_id, text.clone());
                 }
                 self.handle_file_rpc_error(&host_id, &method, &text);
+                self.handle_git_diff_rpc_error(&host_id, &method, &text);
                 let mut bot_actions = Vec::new();
                 if method.starts_with("bot.") {
                     bot_actions = self.handle_bot_rpc_error(&host_id, &method, &code, &message, &text);
@@ -4296,6 +4313,14 @@ impl AppState {
                 Vec::new()
             }
             crate::file_tab::FS_FILE_UNSUBSCRIBE_METHOD => Vec::new(),
+            crate::git_diff::CHECKOUT_STATUS_GET_METHOD => {
+                self.handle_checkout_status_result(host_id, &result);
+                Vec::new()
+            }
+            crate::git_diff::CHECKOUT_DIFF_GET_METHOD => {
+                self.handle_checkout_diff_result(host_id, &result);
+                Vec::new()
+            }
             crate::history::AGENT_REFRESH_METHOD => {
                 self.handle_agent_refresh_result(host_id, &result)
             }

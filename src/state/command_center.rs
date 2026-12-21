@@ -846,6 +846,7 @@ impl AppState {
                 CommandActionKind::OpenGlobalBots => self.open_bot_directory(),
                 CommandActionKind::OpenCurrentBot => self.open_bot_tab(),
                 CommandActionKind::OpenUsage => self.open_usage_modal(),
+                CommandActionKind::OpenGitDiff => self.open_git_diff_modal(),
                 CommandActionKind::OpenOnline => {
                     self.open_online_modal();
                     Vec::new()
