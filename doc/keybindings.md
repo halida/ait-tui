@@ -41,8 +41,9 @@
   3. Composer 上的 Model / Thinking / Mode / Subagents 控件（打开对应 Picker）。
   4. Composer 区域（进入 Insert）。
   5. Tab 栏 `+`（新建 Agent）；Tab 关闭 `×`（统一关闭入口：根 Agent 归档；子 Agent 与 Bot Tab 仅关闭视图）；Tab 项（切到该 Tab 并聚焦内容区，含 Bot Tab）。
-  6. 侧边栏头（切换分组模式）、分组行（折叠/展开）、Workspace 行（选中）。
-  7. 时间线：工具调用行切换折叠，其他行选中。
+  6. Bot 会话框右上角 `[设置]` 按钮（仅 Bot Chat 视图且主机支持 Bot 时显示，与 `s` 共用 `open_bot_settings` 打开 Bot 设置/Setup）。
+  7. 侧边栏头（切换分组模式）、分组行（折叠/展开）、Workspace 行（选中）。
+  8. 时间线：工具调用行切换折叠，其他行选中。
 - **中键**：点击 Tab 项关闭该 Tab（根 Agent 归档；子 Agent 与 Bot Tab 仅关闭视图；仅无 Modal 时）。
 
 左键落到非输入区域时会把 `mode` 复位为 `Normal`，保证从 Insert 误点后回到导航态。
@@ -233,7 +234,7 @@ Bot Chat 复用普通 Agent Tab 的 Normal/Insert 按键路径：全局与 Tab �
 | Chat | `x` | 取消当前运行中的 Bot 回合（`bot.turn.cancel.request`） |
 | Chat | `Space` | 暂停 / 恢复 Bot（`bot.pause.request` / `bot.resume.request`） |
 | Chat | `c` | 打开当前 Bot 会话的子 Agent 列表（与普通 Agent Tab 相同，`PickerKind::Subagent`） |
-| Chat | `R`、`s`、`r` | 重置对话确认 / 设置 / 刷新 |
+| Chat | `R`、`s` / 点击右上角 `[设置]`、`r` | 重置对话确认 / 打开设置（与右上角按钮共用 `open_bot_settings`） / 刷新 |
 | Chat | `h/l`、`1-9` | 在当前 Workspace 的 Tabs（含 Bot Tab）间切换 |
 | Chat | `Esc` | 不关闭 Bot Tab（关闭用 `Ctrl+W` 或 `×`） |
 | Chat / Bot Tab | `Ctrl+W` | 仅关闭 Bot Tab 视图并回到当前 Workspace 的 Agent Tab |

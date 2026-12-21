@@ -99,13 +99,7 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         .areas(below_tabs_area);
 
         state.layout.timeline = Some(timeline_area);
-        if state.is_bot_tab_active() {
-            bot::render_bot_chat(frame, timeline_area, state);
-        } else {
-            let timeline_rows = render_timeline_area(frame, timeline_area, state);
-            state.layout.timeline_rows = timeline_rows.items;
-            state.layout.timeline_collapsed_rows = timeline_rows.collapsed;
-        }
+        render_conversation_area(frame, timeline_area, state);
         if permission_height > 0 {
             state.layout.permission_bar = Some(permission_area);
             render_permission(frame, permission_area, state);
@@ -291,6 +285,7 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
     push(ClickKind::SidebarHistory, layout.sidebar_history);
     push(ClickKind::SidebarSchedules, layout.sidebar_schedules);
     push(ClickKind::SidebarBot, layout.sidebar_bot);
+    push(ClickKind::BotSettingsButton, layout.bot_settings_button);
     push(ClickKind::HeaderStatus, layout.header_status);
     push(ClickKind::OnlineHeader, layout.online_header);
     push(ClickKind::StatusUsageBadge, layout.status_usage_badge);
@@ -743,6 +738,16 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
     }
 
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
+}
+
+fn render_conversation_area(frame: &mut Frame, area: Rect, state: &mut AppState) {
+    if state.is_bot_tab_active() {
+        state.layout.bot_settings_button = bot::render_bot_chat(frame, area, state);
+    } else {
+        let timeline_rows = render_timeline_area(frame, area, state);
+        state.layout.timeline_rows = timeline_rows.items;
+        state.layout.timeline_collapsed_rows = timeline_rows.collapsed;
+    }
 }
 
 fn render_timeline_area(
@@ -5330,15 +5335,27 @@ mod tests {
         state.bot_tabs.insert("wks_1".to_owned(), modal);
         state.select_bot_tab();
         let text = render_text(&mut state, 120, 36);
-        let flat: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
-        assert!(flat.contains("提问"), "{text}");
-        assert!(!flat.contains("**提问**"), "{text}");
-        assert!(flat.contains("回复"), "{text}");
-        assert!(!flat.contains("##回复"), "{text}");
-        assert!(flat.contains("-a"), "{text}");
-        assert!(flat.contains("-b"), "{text}");
-        assert!(!flat.contains("**b**"), "{text}");
-        assert!(!flat.contains("`a`"), "{text}");
+        let timeline = state.layout.timeline.expect("bot chat area");
+        // Check rendered message body inside the conversation frame (excluding
+        // the shared bottom border's `You: <raw last prompt>` summary).
+        let body_lines: Vec<&str> = text
+            .lines()
+            .skip((timeline.y + 1) as usize)
+            .take(timeline.height.saturating_sub(2) as usize)
+            .collect();
+        let body_flat: String = body_lines
+            .join("\n")
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        assert!(body_flat.contains("提问"), "{text}");
+        assert!(!body_flat.contains("**提问**"), "{text}");
+        assert!(body_flat.contains("回复"), "{text}");
+        assert!(!body_flat.contains("##回复"), "{text}");
+        assert!(body_flat.contains("-a"), "{text}");
+        assert!(body_flat.contains("-b"), "{text}");
+        assert!(!body_flat.contains("**b**"), "{text}");
+        assert!(!body_flat.contains("`a`"), "{text}");
 
         let stats = |state: &AppState| {
             let cache = &state.active_bot().unwrap().markdown_cache;
@@ -5639,5 +5656,322 @@ mod tests {
             },
         );
         assert!(state.modal.is_none());
+    }
+
+    #[test]
+    fn bot_chat_reuses_conversation_frame_focus_border_role_rules_and_bottom_hints() {
+        use crate::bot::{
+            BotConversation, BotExecution, BotNotification, BotStateKind, BotTurn, BotTurnMessage,
+            BotView,
+        };
+        use crate::state::{BotModal, BotPane};
+
+        let mut state = sample_state();
+        state.selected_workspace = Some("wks_1".to_owned());
+        state.focus = Focus::Timeline;
+        state.bot_tabs.insert(
+            "wks_1".to_owned(),
+            BotModal {
+                host_id: "local".to_owned(),
+                workspace_id: "wks_1".to_owned(),
+                workspace_title: "ait".to_owned(),
+                supported: true,
+                loaded: true,
+                view: BotPane::Chat,
+                follow: true,
+                bot: Some(BotView {
+                    workspace_id: "wks_1".to_owned(),
+                    execution: BotExecution {
+                        provider: "codex".to_owned(),
+                        model: Some("gpt-5".to_owned()),
+                        ..Default::default()
+                    },
+                    builtin_channel_id: "chan-1".to_owned(),
+                    state: BotStateKind::Active,
+                    ..Default::default()
+                }),
+                conversation: Some(BotConversation {
+                    id: "conv-1".to_owned(),
+                    channel_id: "chan-1".to_owned(),
+                    ..Default::default()
+                }),
+                turns: vec![
+                    BotTurn {
+                        id: "t-wake".to_owned(),
+                        conversation_id: "conv-1".to_owned(),
+                        wake: vec![BotNotification {
+                            id: "n1".to_owned(),
+                            kind: "agent.done".to_owned(),
+                            title: "Build finished".to_owned(),
+                            summary: Some("All green".to_owned()),
+                        }],
+                        status: "completed".to_owned(),
+                        ..Default::default()
+                    },
+                    BotTurn {
+                        id: "t-user".to_owned(),
+                        conversation_id: "conv-1".to_owned(),
+                        text: "检查构建状态".to_owned(),
+                        messages: vec![BotTurnMessage {
+                            id: "m1".to_owned(),
+                            text: "构建已通过".to_owned(),
+                            status: "completed".to_owned(),
+                        }],
+                        status: "completed".to_owned(),
+                        ..Default::default()
+                    },
+                ],
+                history_loaded: true,
+                ..Default::default()
+            },
+        );
+        state.select_bot_tab();
+
+        let draw_buf = |state: &mut AppState| -> ratatui::buffer::Buffer {
+            let backend = TestBackend::new(120, 36);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, state)).unwrap();
+            terminal.backend().buffer().clone()
+        };
+
+        let buf_focused = draw_buf(&mut state);
+        let timeline = state.layout.timeline.expect("bot chat area");
+        assert_eq!(buf_focused[(timeline.x, timeline.y)].fg, Color::Cyan);
+        let text: String = (0..36)
+            .map(|y| {
+                (0..120)
+                    .map(|x| buf_focused[(x, y)].symbol())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let flat: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+        // Shared role headers with horizontal rules, plus Bot-specific wake event.
+        assert!(text.contains("You ──"), "missing shared You rule:\n{text}");
+        assert!(text.contains("Bot ──"), "missing shared Bot rule:\n{text}");
+        assert!(flat.contains("事件") && flat.contains("Buildfinished"), "{text}");
+        // Shared bottom trailing hint shows latest user prompt when idle.
+        let footer: String = (timeline.x..timeline.x + timeline.width)
+            .map(|x| buf_focused[(x, timeline.y + timeline.height - 1)].symbol())
+            .collect();
+        let footer_flat: String = footer.chars().filter(|ch| !ch.is_whitespace()).collect();
+        assert!(
+            footer_flat.contains("You:检查构建状态"),
+            "missing latest prompt hint: {footer}"
+        );
+
+        // Unfocused border turns DarkGray just like ordinary Agent timeline.
+        state.focus = Focus::Sidebar;
+        let buf_unfocused = draw_buf(&mut state);
+        assert_eq!(buf_unfocused[(timeline.x, timeline.y)].fg, Color::DarkGray);
+
+        // Pending Bot turn displays the shared working spinner on bottom border.
+        if let Some(modal) = state.active_bot_mut() {
+            modal.turns[1].status = "running".to_owned();
+        }
+        let buf_running = draw_buf(&mut state);
+        let footer_running: String = (timeline.x..timeline.x + timeline.width)
+            .map(|x| buf_running[(x, timeline.y + timeline.height - 1)].symbol())
+            .collect();
+        let footer_running_flat: String = footer_running
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        assert!(
+            footer_running_flat.contains("正在工作…"),
+            "missing running spinner on bot footer: {footer_running}"
+        );
+    }
+
+    #[test]
+    fn bot_chat_top_right_settings_button_renders_hovers_and_opens_settings() {
+        use crate::bot::{
+            BOT_CHANNEL_LIST_METHOD, BOT_MEMORY_GET_METHOD, BotConversation, BotExecution,
+            BotStateKind, BotView,
+        };
+        use crate::state::{Action, BotModal, BotPane};
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+        let mut state = sample_state();
+        state.selected_workspace = Some("wks_1".to_owned());
+        state.server_capabilities.extend([
+            BOT_CHANNEL_LIST_METHOD.to_owned(),
+            BOT_MEMORY_GET_METHOD.to_owned(),
+        ]);
+        state.bot_tabs.insert(
+            "wks_1".to_owned(),
+            BotModal {
+                host_id: "local".to_owned(),
+                workspace_id: "wks_1".to_owned(),
+                workspace_title: "ait".to_owned(),
+                supported: true,
+                loaded: true,
+                view: BotPane::Chat,
+                follow: true,
+                bot: Some(BotView {
+                    workspace_id: "wks_1".to_owned(),
+                    execution: BotExecution {
+                        provider: "codex".to_owned(),
+                        model: Some("gpt-5".to_owned()),
+                        ..Default::default()
+                    },
+                    builtin_channel_id: "chan-1".to_owned(),
+                    state: BotStateKind::Active,
+                    ..Default::default()
+                }),
+                conversation: Some(BotConversation {
+                    id: "conv-1".to_owned(),
+                    channel_id: "chan-1".to_owned(),
+                    ..Default::default()
+                }),
+                history_loaded: true,
+                ..Default::default()
+            },
+        );
+        state.select_bot_tab();
+
+        let backend = TestBackend::new(120, 36);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+        let timeline = state.layout.timeline.expect("bot chat area");
+        let btn_rect = state
+            .layout
+            .bot_settings_button
+            .expect("top-right settings button rect");
+        assert_eq!(btn_rect.y, timeline.y);
+        assert_eq!(btn_rect.x + btn_rect.width, timeline.x + timeline.width - 1);
+        let rendered_btn: String = (btn_rect.x..btn_rect.x + btn_rect.width)
+            .map(|x| terminal.backend().buffer()[(x, btn_rect.y)].symbol())
+            .collect();
+        let rendered_btn_flat: String = rendered_btn
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        assert_eq!(rendered_btn_flat, "[设置]", "button rect mismatch: {rendered_btn:?}");
+
+        // Hover highlights the settings button with HOVER_BG.
+        input::handle_mouse(
+            &mut state,
+            MouseEvent {
+                kind: MouseEventKind::Moved,
+                column: btn_rect.x + 1,
+                row: btn_rect.y,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            },
+        );
+        assert_eq!(state.hover_target, Some(ClickKind::BotSettingsButton));
+        terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+        assert_eq!(
+            terminal.backend().buffer()[(btn_rect.x + 1, btn_rect.y)].bg,
+            HOVER_BG
+        );
+
+        // Clicking the button (even from Insert mode) exits Insert and opens
+        // BotPane::Settings through the shared `open_bot_settings` action.
+        state.mode = InputMode::Insert;
+        let actions = input::handle_mouse(
+            &mut state,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: btn_rect.x + 1,
+                row: btn_rect.y,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            },
+        );
+        assert_eq!(state.mode, InputMode::Normal);
+        assert_eq!(
+            state.active_bot().map(|modal| modal.view),
+            Some(BotPane::Settings)
+        );
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                Action::Request { method, .. } | Action::RequestTo { method, .. }
+                    if method == BOT_CHANNEL_LIST_METHOD
+            )),
+            "expected shared open_bot_settings channel request: {actions:?}"
+        );
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                Action::Request { method, .. } | Action::RequestTo { method, .. }
+                    if method == BOT_MEMORY_GET_METHOD
+            )),
+            "expected shared open_bot_settings memory request: {actions:?}"
+        );
+
+        // Subviews (Settings / Setup / MemoryEdit) must not render or expose the button.
+        for subview in [BotPane::Settings, BotPane::Setup, BotPane::MemoryEdit] {
+            if let Some(modal) = state.active_bot_mut() {
+                modal.view = subview;
+            }
+            render(&mut state, 120, 36);
+            assert!(
+                state.layout.bot_settings_button.is_none(),
+                "settings button must not appear in {subview:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bot_settings_button_hidden_for_ordinary_agent_unsupported_host_and_narrow_width_safe() {
+        use crate::bot::{BotExecution, BotStateKind, BotView};
+        use crate::state::{BotModal, BotPane};
+
+        // Ordinary Agent Tab must not show the Bot settings button.
+        let mut state = sample_state();
+        state.selected_agent = Some("agent-1".to_owned());
+        let text = render_text(&mut state, 120, 36);
+        assert!(state.layout.bot_settings_button.is_none());
+        assert!(!text.contains("[设置]"));
+
+        // Unsupported host in Bot Chat must not show the button.
+        state.selected_workspace = Some("wks_1".to_owned());
+        state.bot_tabs.insert(
+            "wks_1".to_owned(),
+            BotModal {
+                host_id: "local".to_owned(),
+                workspace_id: "wks_1".to_owned(),
+                workspace_title: "very-long-workspace-name-for-narrow-test".to_owned(),
+                supported: false,
+                loaded: true,
+                view: BotPane::Chat,
+                ..Default::default()
+            },
+        );
+        state.select_bot_tab();
+        render(&mut state, 120, 36);
+        assert!(state.layout.bot_settings_button.is_none());
+
+        // Supported Bot on a narrow terminal truncates the title without overlapping `[设置]`.
+        if let Some(modal) = state.active_bot_mut() {
+            modal.supported = true;
+            modal.bot = Some(BotView {
+                workspace_id: "wks_1".to_owned(),
+                execution: BotExecution {
+                    provider: "codex".to_owned(),
+                    model: Some("gpt-5".to_owned()),
+                    ..Default::default()
+                },
+                builtin_channel_id: "chan-1".to_owned(),
+                state: BotStateKind::Active,
+                ..Default::default()
+            });
+        }
+        let backend = TestBackend::new(56, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+        let btn_rect = state
+            .layout
+            .bot_settings_button
+            .expect("settings button still fits on narrow terminal");
+        let rendered_btn: String = (btn_rect.x..btn_rect.x + btn_rect.width)
+            .map(|x| terminal.backend().buffer()[(x, btn_rect.y)].symbol())
+            .collect();
+        let rendered_btn_flat: String = rendered_btn
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        assert_eq!(rendered_btn_flat, "[设置]");
     }
 }

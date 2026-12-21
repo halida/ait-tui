@@ -6,39 +6,13 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 use unicode_width::UnicodeWidthChar;
 
 use crate::bot::{BotPermissions, BotTurn};
-use crate::state::{AppState, BotEditorField, BotPane, ModalLayout};
+use crate::state::{AppState, BotEditorField, BotPane, ClickKind, Focus, ModalLayout};
 use crate::ui::composer::{cursor_line_spans, display_width};
 use crate::ui::markdown::{MarkdownCache, render_with_prefix};
 use crate::ui::sidebar::fit_text;
-
-fn wrap_text(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(1);
-    let mut out = Vec::new();
-    for raw in text.split('\n') {
-        if raw.is_empty() {
-            out.push(String::new());
-            continue;
-        }
-        let mut current = String::new();
-        let mut used = 0usize;
-        for ch in raw.chars() {
-            let w = UnicodeWidthChar::width(ch).unwrap_or(0);
-            if !current.is_empty() && used + w > width {
-                out.push(std::mem::take(&mut current));
-                used = 0;
-            }
-            current.push(ch);
-            used += w;
-        }
-        if !current.is_empty() {
-            out.push(current);
-        }
-    }
-    if out.is_empty() {
-        out.push(String::new());
-    }
-    out
-}
+use crate::ui::timeline::{
+    ConversationAction, render_conversation_frame, role_header_line, wrap_text,
+};
 
 fn bot_title(view: BotPane, editing: bool, workspace: &str) -> String {
     let section = match view {
@@ -132,19 +106,21 @@ fn push_turn_lines(
             }
         }
     } else {
-        lines.push(Line::from(role_badge("You", Color::Cyan)));
+        lines.push(role_header_line(" ", "You", Color::Cyan, width));
         render_with_prefix(
             lines,
             markdown_cache,
             &turn.text,
             width,
             "┃ ",
-            Style::default().fg(Color::White),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
         );
     }
     let messages = turn.visible_messages();
     if !messages.is_empty() {
-        lines.push(Line::from(role_badge("Bot", Color::Green)));
+        lines.push(role_header_line(" ", "Bot", Color::Green, width));
         for message in &messages {
             let marker = if message.status == "streaming" && turn.is_pending() {
                 "┃ "
@@ -157,7 +133,9 @@ fn push_turn_lines(
                 &message.text,
                 width,
                 marker,
-                Style::default().fg(Color::White),
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
             );
         }
     }
@@ -611,31 +589,54 @@ fn memory_draft_lines(composer: &crate::ui::composer::Composer, width: usize) ->
     lines
 }
 
-pub fn render_bot_chat(frame: &mut Frame, area: Rect, state: &mut AppState) {
-    let Some(workspace_title) = state.active_bot().map(|modal| modal.workspace_title.clone())
-    else {
-        return;
+fn latest_bot_user_prompt(turns: &[BotTurn]) -> Option<String> {
+    turns
+        .iter()
+        .rev()
+        .filter(|turn| !turn.has_wake())
+        .map(|turn| turn.text.split_whitespace().collect::<Vec<_>>().join(" "))
+        .find(|text| !text.is_empty())
+}
+
+pub fn render_bot_chat(frame: &mut Frame, area: Rect, state: &mut AppState) -> Option<Rect> {
+    let (workspace_title, supported, running, initializing, latest_prompt) = {
+        let modal = state.active_bot()?;
+        (
+            modal.workspace_title.clone(),
+            modal.supported,
+            modal.turns.iter().any(|turn| turn.is_pending()),
+            !modal.loaded && modal.loading,
+            latest_bot_user_prompt(&modal.turns),
+        )
     };
-    let title = bot_title(BotPane::Chat, false, &workspace_title);
-    frame.render_widget(Clear, area);
-    let block = Block::bordered()
-        .title(Span::styled(
-            title,
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ))
-        .border_style(Style::default().fg(Color::Cyan));
-    let block = crate::ui::timeline::with_bottom_titles(
-        block,
-        area.width,
+    let (provider, status) = state
+        .current_agent()
+        .map(|agent| (agent.provider.clone(), agent.status.clone()))
+        .unwrap_or_else(|| ("bot".to_owned(), "idle".to_owned()));
+    let title = if workspace_title.trim().is_empty() {
+        format!(" Bot [{provider} · {status}] ")
+    } else {
+        format!(" Bot: {workspace_title} [{provider} · {status}] ")
+    };
+    let settings_action = supported.then(|| ConversationAction {
+        label: " [设置] ",
+        hovered: state.is_hovered(&ClickKind::BotSettingsButton),
+    });
+    let frame_layout = render_conversation_frame(
+        frame,
+        area,
+        &title,
+        state.focus == Focus::Timeline,
+        running,
+        initializing,
+        latest_prompt,
+        state.animation_tick,
         &state.status_message,
-        None,
+        settings_action,
     );
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let inner = frame_layout.inner;
     if inner.width == 0 || inner.height == 0 {
-        return;
+        return frame_layout.top_right_action;
     }
     let width = inner.width as usize;
     let lines = state
@@ -645,7 +646,7 @@ pub fn render_bot_chat(frame: &mut Frame, area: Rect, state: &mut AppState) {
     let height = inner.height as usize;
     let max_scroll = lines.len().saturating_sub(height);
     let Some(modal) = state.active_bot_mut() else {
-        return;
+        return frame_layout.top_right_action;
     };
     let scroll = if modal.follow {
         max_scroll
@@ -655,6 +656,7 @@ pub fn render_bot_chat(frame: &mut Frame, area: Rect, state: &mut AppState) {
     modal.scroll = scroll;
     let visible: Vec<Line<'static>> = lines.into_iter().skip(scroll).take(height).collect();
     frame.render_widget(Paragraph::new(visible), inner);
+    frame_layout.top_right_action
 }
 
 pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalLayout {
@@ -667,7 +669,7 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
     };
     let view = modal.view;
     if view == BotPane::Chat {
-        render_bot_chat(frame, area, state);
+        let _ = render_bot_chat(frame, area, state);
         return layout;
     }
     let editing = modal.editor.as_ref().is_some_and(|editor| editor.editing);
@@ -806,7 +808,7 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
             frame.render_widget(Paragraph::new(visible), content_area);
         }
         BotPane::Chat => {
-            render_bot_chat(frame, content_area, state);
+            let _ = render_bot_chat(frame, content_area, state);
         }
     }
 

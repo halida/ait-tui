@@ -2234,6 +2234,10 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.mode = InputMode::Normal;
             state.toggle_bot_directory()
         }
+        ClickKind::BotSettingsButton => {
+            state.mode = InputMode::Normal;
+            state.open_bot_settings()
+        }
         ClickKind::HeaderStatus | ClickKind::OnlineHeader => {
             state.mode = InputMode::Normal;
             state.open_online_modal();

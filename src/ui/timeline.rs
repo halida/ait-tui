@@ -12,7 +12,7 @@ use crate::state::timeline::{
     item_text, item_type, tool_detail_lines, tool_summary, truncate_chars,
 };
 use crate::state::{ClickKind, TimelineView};
-use crate::ui::apply_line_hover_bg;
+use crate::ui::{HOVER_BG, apply_line_hover_bg};
 use crate::ui::markdown::{MarkdownCache, render_with_prefix};
 use crate::ui::sidebar::fit_text;
 
@@ -138,7 +138,7 @@ pub(crate) fn with_bottom_titles<'a>(
     }
 }
 
-fn role_header_line(
+pub(crate) fn role_header_line(
     selection_marker: &str,
     role: &str,
     color: Color,
@@ -353,6 +353,124 @@ fn push_entry_lines(
     line_meta.push(None);
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ConversationAction {
+    pub label: &'static str,
+    pub hovered: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ConversationFrameLayout {
+    pub inner: Rect,
+    pub top_right_action: Option<Rect>,
+}
+
+pub(crate) fn conversation_trailing_title(
+    running: bool,
+    initializing: bool,
+    latest_prompt: Option<String>,
+    animation_tick: u64,
+) -> Option<(String, Style)> {
+    if running {
+        Some((
+            format!(
+                " {} 正在工作… · x / Ctrl+C 停止 ",
+                working_spinner(animation_tick)
+            ),
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        ))
+    } else if !initializing
+        && let Some(prompt) = latest_prompt
+    {
+        Some((
+            format!(" You: {prompt} "),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ))
+    } else {
+        None
+    }
+}
+
+/// Shared conversation box frame used by both ordinary Agent tabs and the Bot
+/// Chat tab: top title, optional top-right action button (e.g. Bot `[设置]`),
+/// focus-aware border, and bottom status / working-or-last-prompt hints.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_conversation_frame(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    focused: bool,
+    running: bool,
+    initializing: bool,
+    latest_prompt: Option<String>,
+    animation_tick: u64,
+    status_message: &str,
+    top_right_action: Option<ConversationAction>,
+) -> ConversationFrameLayout {
+    let title_style = Style::default()
+        .fg(Color::White)
+        .add_modifier(Modifier::BOLD);
+    let border_style = if focused {
+        Style::default().fg(Color::Cyan)
+    } else {
+        Style::default().fg(Color::DarkGray)
+    };
+    let available = area.width.saturating_sub(2) as usize;
+    let mut block = Block::bordered().border_style(border_style);
+    let mut action_rect = None;
+
+    if let Some(action) = top_right_action {
+        let action_width: usize = action.label.chars().map(char_width).sum();
+        if area.height >= 1 && available >= action_width && action_width > 0 {
+            let title_budget = available.saturating_sub(action_width + 1);
+            if title_budget > 0 {
+                block = block.title(Line::from(Span::styled(
+                    fit_text(title, title_budget),
+                    title_style,
+                )));
+            }
+            let mut action_style = Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD);
+            if action.hovered {
+                action_style.bg = Some(HOVER_BG);
+            }
+            block = block.title_top(
+                Line::from(Span::styled(action.label, action_style)).right_aligned(),
+            );
+            let x = area
+                .x
+                .saturating_add(area.width.saturating_sub(1))
+                .saturating_sub(action_width as u16);
+            action_rect = Some(Rect::new(x, area.y, action_width as u16, 1));
+        } else if available > 0 {
+            block = block.title(Line::from(Span::styled(
+                fit_text(title, available),
+                title_style,
+            )));
+        }
+    } else if available > 0 {
+        block = block.title(Line::from(Span::styled(
+            fit_text(title, available),
+            title_style,
+        )));
+    }
+
+    let trailing_title =
+        conversation_trailing_title(running, initializing, latest_prompt, animation_tick);
+    let block = with_bottom_titles(block, area.width, status_message, trailing_title);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    ConversationFrameLayout {
+        inner,
+        top_right_action: action_rect,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_timeline(
     frame: &mut Frame,
@@ -366,62 +484,33 @@ pub fn render_timeline(
     hover_target: Option<&ClickKind>,
     status_message: &str,
 ) -> TimelineRenderRows {
-    let title_style = Style::default()
-        .fg(Color::White)
-        .add_modifier(Modifier::BOLD);
     let title = match agent {
-        Some(agent) => Line::from(Span::styled(
-            format!(
-                " Agent: {} [{} · {}] · {} ",
-                agent.display_title(),
-                agent.provider,
-                agent.status,
-                mode.label()
-            ),
-            title_style,
-        )),
-        None => Line::from(Span::styled(
-            format!(" Agent: (none) · {} ", mode.label()),
-            title_style,
-        )),
+        Some(agent) => format!(
+            " Agent: {} [{} · {}] · {} ",
+            agent.display_title(),
+            agent.provider,
+            agent.status,
+            mode.label()
+        ),
+        None => format!(" Agent: (none) · {} ", mode.label()),
     };
     let entries: &[TimelineEntry] = timeline.map(|t| t.entries.as_slice()).unwrap_or(&[]);
     let running = agent.is_some_and(|agent| agent.status == "running");
-    let border_style = if focused {
-        Style::default().fg(Color::Cyan)
-    } else {
-        Style::default().fg(Color::DarkGray)
-    };
-    let trailing_title = if running {
-        Some((
-            format!(
-                " {} 正在工作… · x / Ctrl+C 停止 ",
-                working_spinner(animation_tick)
-            ),
-            Style::default()
-                .fg(Color::Green)
-                .add_modifier(Modifier::BOLD),
-        ))
-    } else if agent.is_some_and(|agent| !matches!(agent.status.as_str(), "initializing"))
-        && let Some(prompt) = latest_user_prompt(entries)
-    {
-        Some((
-            format!(" You: {prompt} "),
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ))
-    } else {
-        None
-    };
-    let block = with_bottom_titles(
-        Block::bordered().title(title).border_style(border_style),
-        area.width,
+    let initializing = agent.is_none_or(|agent| agent.status == "initializing");
+    let latest_prompt = latest_user_prompt(entries);
+    let inner = render_conversation_frame(
+        frame,
+        area,
+        &title,
+        focused,
+        running,
+        initializing,
+        latest_prompt,
+        animation_tick,
         status_message,
-        trailing_title,
-    );
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+        None,
+    )
+    .inner;
     if inner.width == 0 || inner.height < 1 {
         view.height = 0;
         view.total_lines = 0;

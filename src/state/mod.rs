@@ -329,6 +329,7 @@ pub enum ClickKind {
     SidebarHistory,
     SidebarSchedules,
     SidebarBot,
+    BotSettingsButton,
     HeaderStatus,
     OnlineHeader,
     StatusUsageBadge,
@@ -410,6 +411,8 @@ pub struct UiLayout {
     pub tab_close_buttons: Vec<(Rect, String)>,
     pub tab_new_button: Option<Rect>,
     pub timeline: Option<Rect>,
+    /// Top-right `[设置]` button on the Bot Chat conversation frame.
+    pub bot_settings_button: Option<Rect>,
     pub timeline_rows: Vec<(u16, usize, bool)>,
     /// Visible collapsed process rows: `(y, range_start, range_end_exclusive)`.
     pub timeline_collapsed_rows: Vec<(u16, usize, usize)>,

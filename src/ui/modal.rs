@@ -1074,7 +1074,7 @@ fn help_left_rows() -> Vec<HelpRow> {
         HelpRow::Entry("j / k", "移动选中（↑/↓）"),
         HelpRow::Entry("Enter", "聚焦 Timeline"),
         HelpRow::Entry("点击菜单", "搜索 / 历史 / 计划 / Bot"),
-        HelpRow::Entry("s / Ctrl+B", "切换分组 / 显隐侧栏"),
+        HelpRow::Entry("s / Ctrl+B", "分组·Bot设置 / 显隐侧栏"),
         HelpRow::Section("权限审批条（Timeline 下方）"),
         HelpRow::Entry("y / d / p", "同意·答题 / 拒绝 / 下一个审批"),
     ]
