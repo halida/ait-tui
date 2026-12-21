@@ -2497,12 +2497,10 @@ mod tests {
         render(&mut state, 16, 6);
     }
 
-    fn render_help_text(width: u16, height: u16) -> String {
-        let mut state = sample_state();
-        state.modal = Some(Modal::Help);
+    fn frame_text_of(state: &mut AppState, width: u16, height: u16) -> String {
         let backend = TestBackend::new(width, height);
         let mut terminal = Terminal::new(backend).unwrap();
-        terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+        terminal.draw(|frame| draw(frame, state)).unwrap();
         let buffer = terminal.backend().buffer();
         let mut out = String::new();
         for y in 0..height {
@@ -2514,39 +2512,115 @@ mod tests {
         out
     }
 
-    #[test]
-    fn help_modal_groups_by_ui_region_and_fits_80x24() {
-        // Buffer 中宽字符占两个 cell，提取文本时按非空白字符比对。
-        fn squash(text: &str) -> String {
-            text.chars().filter(|ch| !ch.is_whitespace()).collect()
-        }
-        let text = render_help_text(80, 24);
-        let flat = squash(&text);
-        for heading in [
-            "顶部 Tab 栏",
-            "左侧 Sidebar",
-            "颜色图例",
-            "主区 Timeline",
-            "权限审批条",
-            "底部 Composer",
-            "全局",
-            "Picker",
-            "新建 Agent",
-        ] {
-            assert!(
-                flat.contains(&squash(heading)),
-                "help missing heading {heading}:\n{text}"
+    fn render_help_text(width: u16, height: u16) -> String {
+        let mut state = sample_state();
+        state.modal = Some(Modal::Help);
+        frame_text_of(&mut state, width, height)
+    }
+
+    fn collect_help_text(width: u16, height: u16) -> String {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut state = sample_state();
+        state.modal = Some(Modal::Help);
+        state.help_scroll = 0;
+        state.help_page_rows = 0;
+        let mut all = String::new();
+        let mut last_scroll = None;
+        loop {
+            let frame = frame_text_of(&mut state, width, height);
+            let scroll = state.help_scroll;
+            if last_scroll == Some(scroll) {
+                break;
+            }
+            all.push_str(&frame);
+            last_scroll = Some(scroll);
+            input::handle_key(
+                &mut state,
+                KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE),
             );
         }
-        // 全局区域位于左上角：在渲染文本中最先出现，早于其他分区标题。
-        let global_pos = flat.find(&squash("全局")).unwrap();
-        for heading in ["顶部 Tab 栏", "主区 Timeline", "底部 Composer"] {
+        all
+    }
+
+    fn flatten_help(text: &str) -> String {
+        text.chars()
+            .filter(|ch| {
+                !ch.is_whitespace() && !matches!(ch, '┌' | '┐' | '└' | '┘' | '│' | '─' | '▍')
+            })
+            .collect()
+    }
+
+    #[test]
+    fn help_modal_groups_by_ui_region_and_fits_80x24() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        // 80x24：单栏顺序展示左右两栏全部内容并支持滚动，底部固定颜色图例。
+        let top = render_help_text(80, 24);
+        let top_flat = flatten_help(&top);
+        assert!(
+            top_flat.contains(&flatten_help("全局（任意位置）")),
+            "help should start with global section:\n{top}"
+        );
+        assert!(
+            top.contains("1-19/")
+                && top_flat.contains(&flatten_help("j/k ↑↓ PgUp/PgDn g/G 滚动")),
+            "missing scroll position/hint:\n{top}"
+        );
+        assert!(
+            top_flat.contains(&flatten_help("Esc / ? / q / Enter 关闭")),
+            "missing close hint:\n{top}"
+        );
+        // PageDown 10 行后位置提示更新并显示后续内容。
+        let mut state = sample_state();
+        state.modal = Some(Modal::Help);
+        let _ = frame_text_of(&mut state, 80, 24);
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE),
+        );
+        let scrolled = frame_text_of(&mut state, 80, 24);
+        assert!(
+            scrolled.contains("11-29/"),
+            "missing updated scroll position:\n{scrolled}"
+        );
+
+        let flat = flatten_help(&collect_help_text(80, 24));
+        for heading in [
+            "全局（任意位置）",
+            "Normal 功能键",
+            "顶部 Tab 栏",
+            "左侧 Sidebar",
+            "History（历史）",
+            "Schedules（计划）",
+            "权限审批条（Timeline 下方）",
+            "文件预览 Tab",
+            "Picker",
+            "新建 Agent",
+            "重命名 Tab",
+            "新建 Workspace",
+            "归档 Workspace",
+            "分享文件",
+            "主区 Timeline",
+            "底部 Composer",
+            "Bot Tab",
+            "命令面板",
+            "Usage",
+            "Context Usage",
+            "Git Changes",
+            "帮助",
+            "Question",
+            "Permission Details",
+            "Rewind",
+            "Online Service",
+            "颜色图例",
+        ] {
             assert!(
-                global_pos < flat.find(&squash(heading)).unwrap(),
-                "全局 should be top-left, before {heading}:\n{text}"
+                flat.contains(&flatten_help(heading)),
+                "help missing heading {heading}"
             );
         }
         for entry in [
+            "Ctrl+Q / Ctrl+C",
+            "Ctrl+K / /",
             "h / l",
             "Alt+h / l",
             "重命名当前 Tab",
@@ -2564,6 +2638,29 @@ mod tests {
             "Ctrl+S",
             "Tab / Shift+Tab",
             "y / d",
+            "o/u/D/f",
+            "S/B/b",
+            "全局 Bot 目录",
+            "聚焦搜索 / 应用搜索 / 清除搜索",
+            "取消归档并打开 / 刷新",
+            "切换字段 Host/Kind/Path/Action/Branch/Base/Title",
+            "文件到达后确认附加到当前草稿",
+            "回退选中 user_message（Rewind，两步确认）",
+            "斜杠命令补全（行首/空白后）/ 文件与目录引用补全",
+            "运行中暂存消息到下一轮（空闲时发送）",
+            "Ctrl+←/→ · Alt+B/F",
+            "仅关闭 Bot Tab 视图并回到 Agent Tab",
+            "回答阻塞问题 / 刷新 / 返回列表",
+            "确认移除或重置 / 返回设置",
+            "选中文件向 Composer 插入 @路径 并进入 Insert",
+            "点击底栏用度角标",
+            "关闭并切换到账号级 Usage 额度弹窗",
+            "比较模式 / 忽略空白 / 软换行 / 刷新",
+            "滚轮滚动 3 行 / 任意点击关闭",
+            "Dismiss / Skip",
+            "检查状态（uncertain 时刷新）",
+            "提交 agent.rewind.request（pending 锁定）",
+            "复制登录 URL 到剪贴板（生成时自动复制）",
             "! pending",
             "● running",
             "○ idle",
@@ -2573,24 +2670,64 @@ mod tests {
             "· closed",
             "选中 Tab：青底黑字",
             "未选中 Tab：深色底 + 状态色",
+            "Esc / Ctrl+A/E/U",
         ] {
             assert!(
-                flat.contains(&squash(entry)),
-                "help missing entry {entry}:\n{text}"
+                flat.contains(&flatten_help(entry)),
+                "help missing entry {entry}"
             );
         }
-        assert!(
-            flat.contains(&squash("Esc / ? / q / Enter 关闭")),
-            "missing close hint:\n{text}"
-        );
-        assert!(
-            flat.contains(&squash("Esc / Ctrl+A/E/U")),
-            "missing composer edit hint:\n{text}"
-        );
-        // Narrow and wide terminals render without panic.
-        render_help_text(40, 12);
-        render_help_text(120, 36);
-        render_help_text(16, 6);
+
+        // 120x36 宽屏双栏：顶部同时可见左右两栏，滚动可到达底部与颜色图例。
+        let wide_top = flatten_help(&render_help_text(120, 36));
+        assert!(wide_top.contains(&flatten_help("全局（任意位置）")));
+        assert!(wide_top.contains(&flatten_help("主区 Timeline")));
+        let wide_all = flatten_help(&collect_help_text(120, 36));
+        for heading in [
+            "顶部 Tab 栏",
+            "左侧 Sidebar",
+            "History（历史）",
+            "Schedules（计划）",
+            "权限审批条（Timeline 下方）",
+            "文件预览 Tab",
+            "主区 Timeline",
+            "底部 Composer",
+            "Bot Tab",
+            "命令面板",
+            "Usage",
+            "Context Usage",
+            "Git Changes",
+            "帮助",
+            "Question",
+            "Permission Details",
+            "Rewind",
+            "Online Service",
+            "颜色图例",
+        ] {
+            assert!(
+                wide_all.contains(&flatten_help(heading)),
+                "wide help missing heading {heading}"
+            );
+        }
+
+        // 窄屏 / 矮屏不丢右栏与图例，PageDown 按可见行数滚动不跳行。
+        for (width, height) in [(40, 12), (24, 10)] {
+            let narrow = flatten_help(&collect_help_text(width, height));
+            assert!(
+                narrow.contains(&flatten_help("主区 Timeline")),
+                "{width}x{height} dropped right column"
+            );
+            assert!(
+                narrow.contains(&flatten_help("Online Service")),
+                "{width}x{height} dropped lower sections"
+            );
+            assert!(
+                narrow.contains(&flatten_help("颜色图例")),
+                "{width}x{height} dropped legend"
+            );
+        }
+        // 低于应用最小尺寸时走全局 too-small 提示且不 panic。
+        let _ = render_help_text(16, 6);
     }
 
     #[test]
@@ -6566,16 +6703,24 @@ mod tests {
 
         let mut state = sample_state();
         state.modal = Some(Modal::Help);
-        let top = squash(&frame_text(&mut state, 80, 24));
+        let top_raw = frame_text(&mut state, 80, 24);
+        assert!(top_raw.contains("1-19/"), "{top_raw}");
+        let top = squash(&top_raw);
         assert!(!top.contains(&squash("点击底栏用度角标")), "{top}");
-        input::handle_key(&mut state, key(KeyCode::PageDown));
-        let scrolled = squash(&frame_text(&mut state, 80, 24));
+        let mut scrolled = String::new();
+        for _ in 0..30 {
+            input::handle_key(&mut state, key(KeyCode::PageDown));
+            scrolled = squash(&frame_text(&mut state, 80, 24));
+            if scrolled.contains(&squash("点击底栏用度角标")) {
+                break;
+            }
+        }
         assert!(
             scrolled.contains(&squash("点击底栏用度角标")),
             "help PageDown should reveal lower entries: {scrolled}"
         );
         // Repeated PageDown clamps at the end instead of scrolling past it.
-        for _ in 0..10 {
+        for _ in 0..40 {
             input::handle_key(&mut state, key(KeyCode::PageDown));
         }
         let _ = frame_text(&mut state, 80, 24);
@@ -6588,6 +6733,7 @@ mod tests {
         input::handle_key(&mut state, key(KeyCode::Esc));
         assert!(state.modal.is_none());
         assert_eq!(state.help_scroll, 0);
+        assert_eq!(state.help_page_rows, 0);
 
         // Online modal: long logged-in host list scrolls and clamps at the end.
         state.apply_online_snapshot(crate::online::Snapshot {

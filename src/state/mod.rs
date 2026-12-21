@@ -1565,6 +1565,8 @@ pub struct AppState {
     pub modal: Option<Modal>,
     /// Top line of the Help modal (PageUp/PageDown scroll).
     pub help_scroll: u16,
+    /// Visible Help body rows, used to cap PageUp/PageDown steps on short terminals.
+    pub help_page_rows: u16,
     /// Files attached to the current composer draft (sent with the next message).
     pub draft_attachments: Vec<DraftAttachment>,
     /// A send blocked on file uploads; resolved by the upload results.
@@ -1638,6 +1640,7 @@ impl AppState {
             command_center_recent: crate::command_center::RecentHistory::default(),
             modal: None,
             help_scroll: 0,
+            help_page_rows: 0,
             draft_attachments: Vec::new(),
             pending_send: None,
             in_flight_send_queued: std::collections::VecDeque::new(),

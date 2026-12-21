@@ -854,6 +854,7 @@ impl AppState {
                 CommandActionKind::OpenHelp => {
                     self.modal = Some(Modal::Help);
                     self.help_scroll = 0;
+                    self.help_page_rows = 0;
                     Vec::new()
                 }
                 CommandActionKind::ToggleSidebar => {

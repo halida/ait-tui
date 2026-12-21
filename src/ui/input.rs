@@ -151,13 +151,23 @@ fn handle_insert_key(
 fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) -> Vec<Action> {
     let is_help = matches!(state.modal, Some(Modal::Help));
     if is_help {
+        let page_step = if state.help_page_rows == 0 {
+            PAGE_STEP
+        } else {
+            (state.help_page_rows as usize).clamp(1, PAGE_SCROLL_LINES) as isize
+        };
         match key.code {
             KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::Enter => {
                 state.modal = None;
                 state.help_scroll = 0;
+                state.help_page_rows = 0;
             }
-            KeyCode::PageUp => state.scroll_help(-PAGE_STEP),
-            KeyCode::PageDown => state.scroll_help(PAGE_STEP),
+            KeyCode::PageUp => state.scroll_help(-page_step),
+            KeyCode::PageDown => state.scroll_help(page_step),
+            KeyCode::Up | KeyCode::Char('k') => state.scroll_help(-1),
+            KeyCode::Down | KeyCode::Char('j') => state.scroll_help(1),
+            KeyCode::Home | KeyCode::Char('g') => state.help_scroll = 0,
+            KeyCode::End | KeyCode::Char('G') => state.help_scroll = u16::MAX,
             _ => {}
         }
         return Vec::new();
@@ -2288,6 +2298,7 @@ fn handle_normal_key(
         KeyCode::Char('?') => {
             state.modal = Some(Modal::Help);
             state.help_scroll = 0;
+            state.help_page_rows = 0;
             Vec::new()
         }
         KeyCode::Char('/') => state.open_command_center(),
@@ -2720,6 +2731,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
     state.refresh_hover_target();
     match mouse.kind {
         MouseEventKind::ScrollUp => {
+            if matches!(state.modal, Some(Modal::Help)) {
+                state.scroll_help(-3);
+                return Vec::new();
+            }
             if matches!(state.modal, Some(Modal::Usage(_))) {
                 state.scroll_usage(-3);
                 return Vec::new();
@@ -2833,6 +2848,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             Vec::new()
         }
         MouseEventKind::ScrollDown => {
+            if matches!(state.modal, Some(Modal::Help)) {
+                state.scroll_help(3);
+                return Vec::new();
+            }
             if matches!(state.modal, Some(Modal::Usage(_))) {
                 state.scroll_usage(3);
                 return Vec::new();
@@ -4368,9 +4387,10 @@ mod tests {
         input_handle_key(&mut state, KeyCode::PageUp);
         assert_eq!(state.active_file_tab().unwrap().scroll_y, 182);
 
-        // Help modal scrolls and clamps at the top.
+        // Help modal scrolls by line/page/home/end and clamps at the top.
         state.selected_agent = None;
         state.help_scroll = 0;
+        state.help_page_rows = 0;
         state.modal = Some(Modal::Help);
         input_handle_key(&mut state, KeyCode::PageDown);
         assert_eq!(state.help_scroll, PAGE_SCROLL_LINES as u16);
@@ -4378,8 +4398,28 @@ mod tests {
         assert_eq!(state.help_scroll, 0);
         input_handle_key(&mut state, KeyCode::PageUp);
         assert_eq!(state.help_scroll, 0);
+        input_handle_key(&mut state, KeyCode::Down);
+        input_handle_key(&mut state, KeyCode::Char('j'));
+        assert_eq!(state.help_scroll, 2);
+        input_handle_key(&mut state, KeyCode::Up);
+        input_handle_key(&mut state, KeyCode::Char('k'));
+        assert_eq!(state.help_scroll, 0);
+        input_handle_key(&mut state, KeyCode::End);
+        assert_eq!(state.help_scroll, u16::MAX);
+        input_handle_key(&mut state, KeyCode::Char('g'));
+        assert_eq!(state.help_scroll, 0);
+        input_handle_key(&mut state, KeyCode::Char('G'));
+        assert_eq!(state.help_scroll, u16::MAX);
+        input_handle_key(&mut state, KeyCode::Home);
+        assert_eq!(state.help_scroll, 0);
+        // Short terminals cap PageDown to the visible Help body rows.
+        state.help_page_rows = 5;
+        input_handle_key(&mut state, KeyCode::PageDown);
+        assert_eq!(state.help_scroll, 5);
         input_handle_key(&mut state, KeyCode::Esc);
         assert!(state.modal.is_none());
+        assert_eq!(state.help_scroll, 0);
+        assert_eq!(state.help_page_rows, 0);
 
         // Usage modal scrolls by page; PageUp saturates at 0.
         state.modal = Some(Modal::Usage(UsageModal::default()));
@@ -4411,6 +4451,37 @@ mod tests {
             _ => panic!("online modal"),
         };
         assert_eq!(scroll, 0);
+    }
+
+    #[test]
+    fn help_modal_wheel_scrolls_and_click_closes() {
+        let mut state = AppState::new("ws://example.invalid".to_owned());
+        state.modal = Some(Modal::Help);
+        state.help_scroll = 0;
+        state.help_page_rows = 0;
+        let wheel = |kind| MouseEvent {
+            kind,
+            column: 20,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        };
+        let _ = handle_mouse(&mut state, wheel(MouseEventKind::ScrollDown));
+        assert_eq!(state.help_scroll, 3);
+        let _ = handle_mouse(&mut state, wheel(MouseEventKind::ScrollDown));
+        assert_eq!(state.help_scroll, 6);
+        let _ = handle_mouse(&mut state, wheel(MouseEventKind::ScrollUp));
+        assert_eq!(state.help_scroll, 3);
+        let _ = handle_mouse(&mut state, wheel(MouseEventKind::ScrollUp));
+        let _ = handle_mouse(&mut state, wheel(MouseEventKind::ScrollUp));
+        assert_eq!(state.help_scroll, 0);
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 20,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        };
+        let _ = handle_mouse(&mut state, click);
+        assert!(state.modal.is_none());
     }
 
     #[test]

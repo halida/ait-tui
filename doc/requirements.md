@@ -142,6 +142,8 @@
 
 | 2026-12-21 | 缺陷/交互 | 「编辑bot的记忆，移动到前面的时候会退出，修复。」Bot 记忆编辑光标移到前面（左移跨行/Home/Ctrl+A/Backspace 到开头）时应用退出 | 已实现未提交（分支 `fix/bot-memory-cursor`，worktree `.worktree/bot-memory-cursor`）；根因：`src/ui/bot.rs` 的 `memory_draft_lines` 用 `(cursor >= line_start && cursor <= line_end).then_some(cursor - line_start)` 计算行内光标，`then_some` 会先求值 `cursor - line_start`；当光标位于前面行而遍历到后续行（`line_start > cursor`）时无符号减法下溢，debug/overflow-checks 下 panic 导致 TUI 退出；改为条件成立后再计算 `Some(cursor - line_start)`；补充多行 CJK 记忆左移/Home/Ctrl+A/Backspace/Ctrl+Home 渲染与内容保留回归测试及多宽度全光标行渲染测试；帮助/按键未变无需改 `doc/keybindings.md` |
 
+| 2026-12-21 | 缺陷/交互 | 「? 帮助一些项目显示不全，修复，直接合并就行」修复 `?` 帮助面板项目被裁剪/窄屏丢右栏/矮屏无法滚动/新增键位缺失 | 已完成并合并至 master（分支 `fix/help-panel-fix`）；根因：旧实现弹窗宽度上限 80、单栏宽度约 36 列且行内容不折行导致描述被 Paragraph 截断；内宽 <44 时只渲染左栏丢弃右栏；滚动仅 PgUp/PgDn 无 j/k/↑↓/g/G 与位置提示；Help 未处理鼠标滚轮；帮助内容未覆盖 History/Schedules/Bot/Question/Command Center/GitDiff/PermissionDetail/Rewind/文件 Tab/Usage/Context/Online/Rename 等新增键位。修复：`src/ui/modal.rs` 重写帮助数据为完整分区列表并自动折行（关键键位列+描述悬挂缩进，窄宽自动上下换行不丢键位），宽屏（内宽 ≥96）双栏、窄屏单栏顺序展示左右全部内容不丢栏，颜色图例宽屏/空间足够时固定底部、矮屏随内容滚动且自动折行；底部边框显示当前行范围/总行数与 `j/k ↑↓ PgUp/PgDn g/G 滚动 · Esc / ? / q / Enter 关闭` 提示，`PgUp/PgDn` 补为按可见行数封顶（`AppState.help_page_rows` 由渲染记录，矮屏不跳行）；`src/ui/input.rs` 帮助支持 `j/k`、`↑/↓`、`g/Home`、`G/End`、滚轮 ±3 行（左右键一致），保留任意点击关闭；同步帮助分区与 `doc/keybindings.md`、`readme.md`；新增/更新 80x24、120x36、40x12、24x10 全内容滚动可读、位置提示、键位/滚轮输入回归测试；`cargo test` 与 `cargo clippy --all-targets -- -D warnings` 通过 |
+
 ## 维护约定
 
 - 新增或变更需求时，先在表末追加一行（或更新原行状态），保留用户原话/核心意图与对应提交/文件。

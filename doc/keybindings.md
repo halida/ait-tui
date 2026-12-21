@@ -9,7 +9,7 @@
 3. **模式显式互斥**：Normal 导航、Insert 输入、Modal 弹窗三层不混用。Modal 是 `Option<Modal>` 叠加在 `InputMode` 之上，不修改 `mode`，关闭后回到原模式。
 4. **全局键先行**：`Ctrl+Q/B/C/W` 在任何模式最前面判断，不受焦点与弹窗遮挡（`Ctrl+W` 例外，见下）。
 5. **Esc 永远可退**：Insert → Normal，Modal → 关闭弹窗。
-6. **帮助与实现同源**：`?` 帮助面板（`src/ui/modal.rs` 的 `render_help`）与本文第 3 节按键表必须同步更新。帮助面板按界面区域分组、顺序对应界面从上到下（顶部 Tab 栏 → 左侧 Sidebar → 主区 Timeline → 权限审批条 → 底部 Composer → 全局 → 弹窗），宽屏双栏、窄屏退化为单栏。弹窗底部单独分区展示「颜色图例」，不与快捷键分组混排：Agent 状态符号颜色（`AGENT_STATUS_LEGEND`：`! pending` 待审批 黄、`● running` 运行中 绿、`○ idle` 空闲/未知 灰、`◌ initializing` 初始化 黄、`✕ error` 出错 红、`· closed` 已关闭 深灰）与侧栏/Tab 同源，并标明 Tab 样式（选中 Tab 青底黑字；未选中 Tab 深色底 + 状态色）。
+6. **帮助与实现同源**：`?` 帮助面板（`src/ui/modal.rs` 的 `render_help`）与本文第 3 节按键表必须同步更新。帮助面板按界面区域分组（全局 / Normal / 顶部 Tab 栏 / 左侧 Sidebar / History / Schedules / 权限审批条 / 文件预览 / Timeline / Composer / Bot / 各弹窗），宽屏（内宽 ≥96）双栏、窄屏单栏顺序展示左栏与右栏全部内容（不丢栏），长行按当前列宽折行不截断关键键位；底部显示滚动位置与按键提示，支持 `j/k`/`↑↓`/`PgUp/PgDn`/`g/G`/`Home/End` 及滚轮滚动，矮终端 `PgUp/PgDn` 步长按可见行数收缩不跳行。弹窗底部单独分区展示「颜色图例」（空间不足时随内容滚动），不与快捷键分组混排：Agent 状态符号颜色（`AGENT_STATUS_LEGEND`：`! pending` 待审批 黄、`● running` 运行中 绿、`○ idle` 空闲/未知 灰、`◌ initializing` 初始化 黄、`✕ error` 出错 红、`· closed` 已关闭 深灰）与侧栏/Tab 同源，并标明 Tab 样式（选中 Tab 青底黑字；未选中 Tab 深色底 + 状态色）。
 
 ## 2. 状态与优先级链
 
@@ -34,7 +34,7 @@
 
 ### 2.3 鼠标分派顺序（`handle_mouse`）
 
-- **滚轮**：Modal（Picker 选择移动 / NewAgent 按行命中移动 Provider 或 Model）→ Tab 栏（切换 Tab，含 Bot Tab）→ 侧边栏（移动选中）→ 滚动当前 Tab 内容（Bot Chat 对话或 Agent Timeline）3 行。
+- **滚轮**：Modal（Help 滚动帮助内容 / Picker 选择移动 / NewAgent 按行命中移动 Provider 或 Model / Usage·Question·PermissionDetail·Rewind·GitDiff 滚动或移动）→ Tab 栏（切换 Tab，含 Bot Tab）→ 侧边栏（移动选中）→ 滚动当前 Tab 内容（Bot Chat 对话或 Agent Timeline）3 行。
 - **左键 `handle_left_click`**：
   1. Modal 打开时：点击弹窗外关闭；Help 任意点击关闭；Picker 点行即选中并确认；NewAgent 点 provider/model 行或 prompt 区域切焦点。
   2. 待审批角标/允许/拒绝/下一个审批按钮。
@@ -150,10 +150,16 @@
 
 ### 3.4 Modal — Help
 
+按界面区域分组展示当前全部 Normal / Insert / Modal / Bot / 左栏面板键位与颜色图例；宽屏（内宽 ≥96）双栏，窄屏单栏顺序展示全部内容不丢栏；长行自动折行。底部边框显示当前位置/总行数与滚动/关闭提示。
+
 | 按键 | 动作 |
 |---|---|
 | `Esc` / `?` / `q` / `Enter` | 关闭帮助 |
-| `PgDn` / `PgUp` | 向下/向上滚动帮助内容（10 行，首尾 clamp；两栏同步滚动） |
+| `j` / `k`、`↑` / `↓` | 向下/向上滚动 1 行（双栏同步） |
+| `PgDn` / `PgUp` | 向下/向上翻页（最多 10 行，矮终端按可见正文行数收缩，首尾 clamp；双栏同步） |
+| `g` / `Home`、`G` / `End` | 跳到帮助顶部 / 底部 |
+| 鼠标滚轮 | 向下/向上滚动 3 行 |
+| 鼠标左键点击 | 关闭帮助（任意位置） |
 | 其他 | 忽略 |
 
 ### 3.5 Modal — Picker（Model / Thinking / Mode / Subagent 选择器）
