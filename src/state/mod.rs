@@ -1491,6 +1491,8 @@ pub struct AppState {
     pub draft_attachments: Vec<DraftAttachment>,
     /// A send blocked on file uploads; resolved by the upload results.
     pub pending_send: Option<PendingSend>,
+    /// Tracks whether each in-flight `agent.message.send.request` was queued (`activeTurnBehavior: "queue"`).
+    in_flight_send_queued: std::collections::VecDeque<bool>,
     pub status_message: String,
     pub workspace_subscription_id: Option<String>,
     pub agent_subscription_id: Option<String>,
@@ -1558,6 +1560,7 @@ impl AppState {
             help_scroll: 0,
             draft_attachments: Vec::new(),
             pending_send: None,
+            in_flight_send_queued: std::collections::VecDeque::new(),
             status_message: "Connecting…".to_owned(),
             workspace_subscription_id: None,
             agent_subscription_id: None,
@@ -3426,6 +3429,7 @@ impl AppState {
                     // The upload will never be answered; put the draft back.
                     self.fail_pending_send("Disconnected during upload; draft restored".to_owned());
                 }
+                self.in_flight_send_queued.clear();
                 self.status_message = format!("Disconnected: {reason}");
                 Vec::new()
             }
@@ -3515,6 +3519,9 @@ impl AppState {
                 }
                 if rerequest_ledger {
                     actions.extend(self.request_usage_ledger_action());
+                }
+                if method == "agent.message.send.request" {
+                    self.in_flight_send_queued.pop_front();
                 }
                 if method == FILE_UPLOAD_METHOD
                     && host_id == LOCAL_HOST_ID
@@ -3970,12 +3977,17 @@ impl AppState {
                 actions
             }
             "agent.message.send.request" => {
+                let queued = self.in_flight_send_queued.pop_front().unwrap_or(false);
                 let accepted = result
                     .get("accepted")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 if accepted {
-                    self.status_message = "Message sent".to_owned();
+                    self.status_message = if queued {
+                        "Message queued".to_owned()
+                    } else {
+                        "Message sent".to_owned()
+                    };
                 } else {
                     let error = result
                         .get("error")
@@ -5511,6 +5523,7 @@ impl AppState {
             self.status_message = "Waiting for the previous upload to finish…".to_owned();
             return Vec::new();
         }
+        self.in_flight_send_queued.push_back(false);
         self.status_message = "Sending message…".to_owned();
         vec![Action::SendMessage {
             agent_id,
@@ -5621,6 +5634,7 @@ impl AppState {
         let verb = if queued { "Message queued" } else { "Sending message…" };
         if files.is_empty() {
             self.clear_draft_attachments();
+            self.in_flight_send_queued.push_back(queued);
             self.status_message = verb.to_owned();
             return vec![Action::SendMessage {
                 agent_id,
@@ -5672,6 +5686,7 @@ impl AppState {
             let _ = std::fs::remove_file(&attachment.path);
         }
         let queued = pending.active_turn_behavior.as_deref() == Some("queue");
+        self.in_flight_send_queued.push_back(queued);
         self.status_message = if queued {
             "Message queued".to_owned()
         } else {

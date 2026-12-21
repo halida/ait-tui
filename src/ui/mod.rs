@@ -125,7 +125,7 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         state.layout.composer = Some(composer_area);
         let composer_title = match state.mode {
             InputMode::Insert => {
-                "Composer · Insert (Enter 发送 · Ctrl+Enter 暂存 · Shift+Enter 换行 · Esc 返回)"
+                "Composer · Insert (Enter 发送 · Ctrl+Enter/Ctrl+J 暂存 · Shift+Enter 换行 · Esc 返回)"
                     .to_owned()
             }
             InputMode::Normal if state.current_agent_awaiting_confirmation() => {
@@ -1050,10 +1050,10 @@ fn render_status(frame: &mut Frame, area: Rect, state: &mut AppState) {
     let running = state.current_agent_running();
     let hints = match state.mode {
         InputMode::Insert if running => {
-            " [Enter]发送 [Shift+Enter]换行 [Esc]导航 [Ctrl+C]停止Agent [Ctrl+Q]退出 "
+            " [Enter]发送 [Ctrl+Enter/J]暂存 [Shift+Enter]换行 [Esc]导航 [Ctrl+C]停止Agent [Ctrl+Q]退出 "
         }
         InputMode::Insert => {
-            " [Enter]发送 [Ctrl+Enter]暂存 [Shift+Enter]换行 [Esc]导航 [Ctrl+Q]退出 "
+            " [Enter]发送 [Ctrl+Enter/J]暂存 [Shift+Enter]换行 [Esc]导航 [Ctrl+Q]退出 "
         }
         InputMode::Normal if state.focus == Focus::Sidebar && state.is_bot_directory_open() => {
             " [j/k]选择Bot [Enter]打开Bot [r]刷新 [B/Esc]返回工作区 [Tab]切焦点 [?]帮助 [q]退出 "
@@ -2090,6 +2090,10 @@ mod tests {
         assert_eq!(state.status_message, "Message queued");
         assert!(state.composer.is_empty());
 
+        // 服务端确认 accepted 后仍保持 "Message queued"，不被 "Message sent" 覆盖。
+        state.on_rpc_result("agent.message.send.request", json!({ "accepted": true }));
+        assert_eq!(state.status_message, "Message queued");
+
         // 空闲 Agent：Ctrl+Enter 等同普通发送，不带 activeTurnBehavior。
         state.selected_agent = Some("agent-2".to_owned());
         state.composer.set_text("send now");
@@ -2109,6 +2113,68 @@ mod tests {
                 && active_turn_behavior.is_none()
         ));
         assert_eq!(state.status_message, "Sending message…");
+        state.on_rpc_result("agent.message.send.request", json!({ "accepted": true }));
+        assert_eq!(state.status_message, "Message sent");
+    }
+
+    #[test]
+    fn ctrl_j_queues_running_agent_message_and_shows_hint_when_running() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut state = sample_state();
+        state.selected_agent = Some("agent-1".to_owned());
+        state.mode = InputMode::Insert;
+
+        // 运行态 Insert 底部提示也应包含暂存快捷键提示。
+        let rendered = render_text(&mut state, 140, 36);
+        assert!(
+            rendered.contains("[Ctrl+Enter/J]") && rendered.contains("Ctrl+Enter/Ctrl+J"),
+            "running insert status bar and composer title should show queue hint:\n{rendered}"
+        );
+
+        state.composer.set_text("queued via ctrl+j");
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::SendMessage {
+                agent_id,
+                text,
+                active_turn_behavior,
+                ..
+            }] if agent_id == "agent-1"
+                && text == "queued via ctrl+j"
+                && active_turn_behavior.as_deref() == Some("queue")
+        ));
+        assert_eq!(state.status_message, "Message queued");
+        assert!(state.composer.is_empty());
+
+        state.on_rpc_result("agent.message.send.request", json!({ "accepted": true }));
+        assert_eq!(state.status_message, "Message queued");
+
+        // 空闲 Agent：Ctrl+J 等同普通发送。
+        state.selected_agent = Some("agent-2".to_owned());
+        state.composer.set_text("send via ctrl+j");
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::SendMessage {
+                agent_id,
+                text,
+                active_turn_behavior,
+                ..
+            }] if agent_id == "agent-2"
+                && text == "send via ctrl+j"
+                && active_turn_behavior.is_none()
+        ));
+        assert_eq!(state.status_message, "Sending message…");
+        state.on_rpc_result("agent.message.send.request", json!({ "accepted": true }));
+        assert_eq!(state.status_message, "Message sent");
     }
 
     #[test]

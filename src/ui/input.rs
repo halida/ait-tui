@@ -99,6 +99,7 @@ fn handle_insert_key(
             Vec::new()
         }
         KeyCode::Enter if ctrl => state.queue_current_composer(),
+        KeyCode::Char('j') if ctrl => state.queue_current_composer(),
         KeyCode::Enter if shift || alt => {
             state.composer.insert_char('\n');
             Vec::new()
