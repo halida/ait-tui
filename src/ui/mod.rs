@@ -1894,6 +1894,16 @@ mod tests {
                     && model.as_deref() == Some("gpt-5")
                     && prompt == "hi"
         ));
+        assert!(
+            state.modal.is_none(),
+            "Ctrl+S must close the New Agent modal immediately"
+        );
+        assert_eq!(state.status_message, "Creating agent with codex…");
+        let text = render_text(&mut state, 120, 36);
+        assert!(
+            text.contains("Creating agent with codex"),
+            "status line missing creating hint:\n{text}"
+        );
     }
 
     #[test]

@@ -155,6 +155,8 @@
 
 | 2026-12-21 | 交互/按键 | 用户补充 hover 快捷键：「历史没有快捷键？加上。 j / k  h/l 这种上下左右不需要显示。」同时要求 hover 徽标不显示「快捷键:」前缀，只显示按键本身 | 已实现未提交（分支 `feat/hover-shortcut`）；新增全局 `Ctrl+H`（Normal 且无弹窗时，位于 Modal/Bot 子视图/文件输入/归档确认等门禁之后）切换 History 左侧栏面板，并同步 `ClickKind::SidebarHistory` hover 徽标为 `[Ctrl+H]`、帮助面板/按键文档/readme；hover 徽标改为只显示 `[<键>]`（去掉「快捷键:」字样）；从 `ClickKind::shortcut_hint()` 去掉方向导航键：`SidebarWorkspace` 不再显示 `j/k`（None）、`TabSelect` 改为 `1-9`、`GitDiffContent` 改为 `Tab`；更新 `hover_shortcut_badge_shows_key_for_hovered_clickable_item`（含历史与 Ctrl+H 开关面板）回归测试，`cargo test` 360 通过、clippy 通过 |
 
+| 2026-12-21 | 交互/缺陷 | 「n 新建一个agent, Ctrl -S 创建的时候，窗口可以立刻关闭，不要等一段时间。」 | 已实现；根因：`submit_new_agent_modal` 提交后仍保留弹窗，直到 `agent.create.request` 响应返回才关闭，网络/daemon 耗时导致等待；修复为校验通过后立即关闭弹窗（模式回 Normal）、状态栏显示 `Creating agent with <provider>…`，创建在后台进行；`agent.create.request` 结果/错误只通过状态栏反馈（`Created agent <id>` / `Create agent failed: <error>`），不再写回或关闭之后重新打开的 New Agent 弹窗；校验失败（provider 不可用、缺 cwd 等）仍留在弹窗内显示错误；同步帮助面板、`doc/keybindings.md`、`readme.md` 与状态/输入/UI 回归测试 |
+
 ## 维护约定
 
 - 新增或变更需求时，先在表末追加一行（或更新原行状态），保留用户原话/核心意图与对应提交/文件。

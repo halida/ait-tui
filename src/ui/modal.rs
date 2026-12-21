@@ -1280,7 +1280,10 @@ fn help_left_sections() -> &'static [HelpSection] {
                     "Search 打字 / 点击结果",
                     "按模型名跨 Provider 全局搜索 / 选中并进 Prompt",
                 ),
-                ("Ctrl+S / Ctrl+Enter / Alt+Enter", "提交创建"),
+                (
+                    "Ctrl+S / Ctrl+Enter / Alt+Enter",
+                    "提交创建（立即关闭）",
+                ),
                 ("Enter / Esc", "进下一焦点 / Prompt 换行 / 关闭"),
             ],
         },

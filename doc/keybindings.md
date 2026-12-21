@@ -206,7 +206,7 @@
 | 按键 | 动作 |
 |---|---|
 | `Esc` | 关闭弹窗 |
-| `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 提交创建（任意焦点下优先判断） |
+| `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 提交创建（任意焦点下优先判断）；提交后弹窗立即关闭，创建在后台进行，成功/失败通过状态栏提示，不阻塞界面 |
 | `Tab` / `Shift+Tab` | 在 Provider → Model → Search → Prompt 间切换焦点 |
 | Provider 焦点：`↑` / `k`、`↓` / `j` | 切换 Provider 并拉取模型列表 |
 | Provider 焦点：`PgDn` / `PgUp` | 向下/向上翻页移动 Provider（10 项，首尾 clamp） |

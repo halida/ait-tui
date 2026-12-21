@@ -4291,17 +4291,14 @@ impl AppState {
                     .and_then(Value::as_str)
                     .map(str::to_owned);
                 if let Some(error) = result.get("error").and_then(Value::as_str) {
-                    if let Some(Modal::NewAgent(modal)) = &mut self.modal {
-                        modal.error = Some(error.to_owned());
-                    }
                     self.status_message = format!("Create agent failed: {error}");
                     return actions;
                 }
                 if let Some(id) = agent_id {
-                    self.modal = None;
-                    self.mode = InputMode::Normal;
                     self.status_message = format!("Created agent {}", short_id(&id));
                     actions.extend(self.select_agent(id));
+                } else {
+                    self.status_message = "Create agent failed: missing agent id".to_owned();
                 }
                 actions
             }
@@ -8728,11 +8725,12 @@ impl AppState {
             return Vec::new();
         };
         let workspace_id = workspace.map(|w| w.id);
-        if let Some(Modal::NewAgent(modal)) = &mut self.modal {
-            modal.error = None;
-        }
         self.last_agent_selection = Some((provider_name.clone(), model.clone()));
         self.status_message = format!("Creating agent with {provider_name}…");
+        // Close the modal immediately on submit; creation runs in the
+        // background and reports success/failure through the status line.
+        self.modal = None;
+        self.mode = InputMode::Normal;
         vec![Action::CreateAgent {
             provider: provider_name,
             model,
@@ -9184,6 +9182,62 @@ mod tests {
             [Action::CreateAgent { provider, model, .. }]
                 if provider == "codex" && model.as_deref() == Some("gpt-5")
         ));
+        assert!(state.modal.is_none(), "submit must close the modal immediately");
+    }
+
+    #[test]
+    fn new_agent_submit_closes_modal_immediately_and_reports_result_via_status() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [{
+                    "agent": {"id": "a1", "provider": "codex", "model": "gpt-5",
+                              "cwd": "/tmp/w", "status": "idle",
+                              "title": "current", "pendingPermissions": []}
+                }]
+            }),
+        );
+        state.open_new_agent_modal();
+        if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+            modal.prompt.set_text("fix login");
+        }
+        let actions = state.submit_new_agent_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::CreateAgent { provider, prompt, .. }]
+                if provider == "codex" && prompt == "fix login"
+        ));
+        assert!(state.modal.is_none(), "modal closes before create response");
+        assert_eq!(state.status_message, "Creating agent with codex…");
+
+        let actions = state.on_rpc_result(
+            "agent.create.request",
+            json!({
+                "agentId": "a2",
+                "agent": {"id": "a2", "provider": "codex", "cwd": "/tmp/w",
+                          "status": "idle", "title": "new", "pendingPermissions": []},
+                "error": null
+            }),
+        );
+        assert_eq!(state.selected_agent.as_deref(), Some("a2"));
+        assert_eq!(state.status_message, "Created agent a2");
+        assert!(actions.iter().any(
+            |action| matches!(action, Action::FetchTimeline { agent_id, .. } if agent_id == "a2")
+        ));
+
+        // Failure still reports through the status line, and an older create
+        // response must not close or mutate a newly reopened modal.
+        state.open_new_agent_modal();
+        let _ = state.submit_new_agent_modal();
+        assert!(state.modal.is_none());
+        state.open_new_agent_modal();
+        state.on_rpc_result("agent.create.request", json!({"error": "boom"}));
+        assert_eq!(state.status_message, "Create agent failed: boom");
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("reopened modal must stay open");
+        };
+        assert!(modal.error.is_none());
     }
 
     #[test]
@@ -9214,6 +9268,7 @@ mod tests {
             state.last_agent_selection,
             Some(("codex".to_owned(), Some("gpt-5".to_owned())))
         );
+        assert!(state.modal.is_none(), "submit must close the modal immediately");
     }
 
     fn subagent_test_state() -> AppState {
