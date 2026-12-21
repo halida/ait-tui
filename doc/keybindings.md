@@ -38,7 +38,7 @@
 - **左键 `handle_left_click`**：
   1. Modal 打开时：点击弹窗外关闭；Help 任意点击关闭；Picker 点行即选中并确认；NewAgent 点 provider/model 行或 prompt 区域切焦点。
   2. 待审批角标/允许/拒绝/下一个审批按钮。
-  3. Composer 上的 Model / Thinking / Mode / Subagents 控件（打开对应 Picker）。
+  3. Composer 上的 Model / Thinking / Mode / Subagents 控件（打开对应 Picker）与右侧上下文窗口/费用指示（打开 `Modal::ContextUsage`）。
   4. Composer 区域（进入 Insert）。
   5. Tab 栏 `+`（新建 Agent）；Tab 关闭 `×`（统一关闭入口：根 Agent 归档；子 Agent 与 Bot Tab 仅关闭视图）；Tab 项（切到该 Tab 并聚焦内容区，含 Bot Tab）。
   6. Bot 会话框右上角 `[设置]` 按钮（仅 Bot Chat 视图且主机支持 Bot 时显示，与 `s` 共用 `open_bot_settings` 打开 Bot 设置/Setup）。
@@ -91,6 +91,7 @@
 | `s` | 切换侧边栏分组（Status / Project / Host）；Host 模式按主机分组显示全部主机（本机 + 已登录在线服务）的 Workspace |
 | `m` / `t` / `M` | 打开当前 Agent 的 Model / Thinking / Mode 选择器 |
 | `c` | 打开当前 Tab 的子 Agent 列表（`PickerKind::Subagent`，Agent 与 Bot Tab 同一入口）；Bot Tab 下列出 Bot 内置对话的隐藏会话 `sessionAgentId`（首个已开始回合后出现一行 `Bot session`）；无子 Agent 时状态栏提示 `No subagents for current agent` |
+| `C` | 打开当前 Agent 的上下文窗口与费用详情弹窗（`Modal::ContextUsage`；与 `u` 账号级 Provider Usage 额度弹窗区分，无选中 Agent 时提示 `No agent selected`） |
 | `h` / `l`（`H` / `L` 亦兼容） | 在当前 Workspace 的可见 Tabs（含 Bot Tab）间循环切换 |
 | `Alt+h` / `Alt+l`（或 `Alt+←/→`） | 左/右移动当前 Agent Tab；顺序在当前会话内按 Workspace 保持（`workspace_tab_order`），不受 Agent 更新时间影响 |
 | `R` | 重命名当前 Agent Tab（打开 Rename 弹窗） |
@@ -428,11 +429,21 @@ Normal 下按 `S` 或点击侧栏顶部 `计划` 菜单在左侧栏打开（替�
 | `e` | 仅本地主机文件：暂停 TUI 并按 `$VISUAL`→`$EDITOR`→`nvim`→`vim`→`vi` 启动外部编辑器（退出后自动恢复 TUI 并刷新）；远端主机提示仅支持本地编辑 |
 | `Ctrl+W` / 点击 `×` | 关闭文件 Tab 并取消文件订阅 |
 
+### 3.19 Modal — Context Window（当前 Agent 上下文与费用）
+
+Normal 下按 `C` 或点击 Composer 底边框右侧的上下文指示（如 `⠇ 42% · $0.18`，hover 下划线）打开。数据来自当前 `AgentSnapshot.lastUsage`，与 `u` 打开的账号/Provider 级 Usage 额度弹窗相互独立；旧 daemon 或尚未上报 `lastUsage` 时底栏指示自动隐藏，弹窗内显示无数据提示。底栏指示按阈值着色（`>90%` 红、`≥70%` 黄、其余灰），宽度不足时先隐藏费用保留百分比，过窄（Composer 内宽 `<40` 或剩余空间不足）自动隐藏，不挤占左侧 Model/Thinking/Mode/Subagents 控件与底部状态栏 Usage 角标。
+
+| 按键 | 动作 |
+|---|---|
+| `Esc` / `C` / `q` / `Enter` | 关闭弹窗 |
+| `u` | 关闭并切换到账号级 Usage 额度弹窗 |
+| 鼠标 | 点击弹窗外关闭 |
+
 ## 4. 新增/修改按键的规范
 
 1. **先定层级**：全局动作放进 `handle_key` 顶部 `Ctrl+<key>` 分支；模式内动作放进对应 `handle_*_key`；不要跨层重复绑定同一组合键。
 2. **Ctrl 留给全局与文本编辑**：新全局键统一用 `Ctrl+<小写字母>`，在 Modal 打开时也生效；若像 `Ctrl+W` 这样会破坏/归档上下文的动作，必须加 `state.modal.is_none()` 保护。
-3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u f S n N A x y d p r s m t g k j h l R H L M G v b B` 以及 `? / [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode；`n`/`N`：新建 Agent/Workspace），新键优先复用这组语义。
+3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u f S n N A x y d p r s m t g k j h l R H L M G v b B c C` 以及 `? / [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode；`n`/`N`：新建 Agent/Workspace），新键优先复用这组语义。
 4. **破坏性操作需显式键且不复用 Enter**：取消、归档、拒绝用专门字母（`x`、`d`、`Ctrl+W`），并且未选中对象时走 `status_message` 提示而不是 panic。
 5. **列表交互统一**：上下选择 `j/k` 或 `↑/↓`，确认 `Enter`，多焦点切换 `Tab/Shift+Tab`；主界面 `Tab` 固定用于 Sidebar↔Timeline 焦点切换，Modal 内才用于字段切换。
 6. **文本输入只走 Composer**：所有输入框统一调用 `Composer::apply_edit_key`，不要另写编辑逻辑；输入态 `Esc` 必须能退回 Normal。

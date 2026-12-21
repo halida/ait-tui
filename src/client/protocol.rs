@@ -526,6 +526,100 @@ impl SelectOption {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextWindowLevel {
+    Normal,
+    High,
+    Critical,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AgentUsage {
+    pub input_tokens: Option<u64>,
+    pub cached_input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub total_cost_usd: Option<f64>,
+    pub context_window_max_tokens: Option<u64>,
+    pub context_window_used_tokens: Option<u64>,
+}
+
+impl AgentUsage {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        if !value.is_object() {
+            return None;
+        }
+        let usage = Self {
+            input_tokens: val_non_neg_u64(value, "inputTokens"),
+            cached_input_tokens: val_non_neg_u64(value, "cachedInputTokens"),
+            output_tokens: val_non_neg_u64(value, "outputTokens"),
+            total_cost_usd: val_non_neg_f64(value, "totalCostUsd"),
+            context_window_max_tokens: val_non_neg_u64(value, "contextWindowMaxTokens"),
+            context_window_used_tokens: val_non_neg_u64(value, "contextWindowUsedTokens"),
+        };
+        if usage.input_tokens.is_none()
+            && usage.cached_input_tokens.is_none()
+            && usage.output_tokens.is_none()
+            && usage.total_cost_usd.is_none()
+            && usage.context_window_max_tokens.is_none()
+            && usage.context_window_used_tokens.is_none()
+        {
+            return None;
+        }
+        Some(usage)
+    }
+
+    pub fn context_window_percentage(&self) -> Option<f64> {
+        let max = self.context_window_max_tokens.filter(|&v| v > 0)?;
+        let used = self.context_window_used_tokens?;
+        Some((used as f64 / max as f64) * 100.0)
+    }
+
+    pub fn context_window_level(&self) -> Option<ContextWindowLevel> {
+        let pct = self.context_window_percentage()?;
+        Some(if pct > 90.0 {
+            ContextWindowLevel::Critical
+        } else if pct >= 70.0 {
+            ContextWindowLevel::High
+        } else {
+            ContextWindowLevel::Normal
+        })
+    }
+
+    pub fn positive_cost_usd(&self) -> Option<f64> {
+        self.total_cost_usd.filter(|v| v.is_finite() && *v > 0.0)
+    }
+
+    pub fn has_any_detail(&self) -> bool {
+        self.context_window_percentage().is_some()
+            || self.positive_cost_usd().is_some()
+            || self.input_tokens.is_some()
+            || self.cached_input_tokens.is_some()
+            || self.output_tokens.is_some()
+    }
+}
+
+fn val_non_neg_u64(value: &Value, key: &str) -> Option<u64> {
+    let field = value.get(key)?;
+    if let Some(n) = field.as_u64() {
+        return Some(n);
+    }
+    let f = field.as_f64()?;
+    if f.is_finite() && f >= 0.0 {
+        Some(f.round() as u64)
+    } else {
+        None
+    }
+}
+
+fn val_non_neg_f64(value: &Value, key: &str) -> Option<f64> {
+    let f = value.get(key)?.as_f64()?;
+    if f.is_finite() && f >= 0.0 {
+        Some(f)
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 #[allow(dead_code)]
 pub struct AgentSnapshot {
@@ -557,6 +651,8 @@ pub struct AgentSnapshot {
     pub bot_dispatched: bool,
     /// Archived timestamp; history still lists archived Agents with this set.
     pub archived_at: Option<String>,
+    /// Last reported token usage / context window / session cost from daemon.
+    pub last_usage: Option<AgentUsage>,
 }
 
 impl AgentSnapshot {
@@ -638,6 +734,7 @@ impl AgentSnapshot {
             bot_scope,
             bot_dispatched,
             archived_at: val_str(value, "archivedAt").filter(|value| !value.trim().is_empty()),
+            last_usage: value.get("lastUsage").and_then(AgentUsage::from_value),
         })
     }
 
@@ -1476,5 +1573,73 @@ mod tests {
             Some("allow".to_owned())
         );
         assert!(misc.preferred_action(false).is_none());
+    }
+
+    #[test]
+    fn agent_snapshot_parses_last_usage_and_handles_missing_or_invalid_values() {
+        let full = AgentSnapshot::from_value(&json!({
+            "id": "agent-usage-1",
+            "provider": "claude",
+            "cwd": "/tmp/repo",
+            "status": "idle",
+            "lastUsage": {
+                "inputTokens": 48000,
+                "cachedInputTokens": 30000,
+                "outputTokens": 4200,
+                "totalCostUsd": 0.184,
+                "contextWindowMaxTokens": 200000,
+                "contextWindowUsedTokens": 84000
+            }
+        }))
+        .expect("agent");
+        let usage = full.last_usage.as_ref().expect("lastUsage parsed");
+        assert_eq!(usage.input_tokens, Some(48_000));
+        assert_eq!(usage.cached_input_tokens, Some(30_000));
+        assert_eq!(usage.output_tokens, Some(4_200));
+        assert_eq!(usage.context_window_max_tokens, Some(200_000));
+        assert_eq!(usage.context_window_used_tokens, Some(84_000));
+        assert_eq!(usage.positive_cost_usd(), Some(0.184));
+        assert!((usage.context_window_percentage().unwrap() - 42.0).abs() < 1e-6);
+        assert_eq!(usage.context_window_level(), Some(ContextWindowLevel::Normal));
+        assert!(usage.has_any_detail());
+
+        // Threshold boundaries: >= 70 High, > 90 Critical.
+        let high = AgentUsage::from_value(&json!({
+            "contextWindowUsedTokens": 140000,
+            "contextWindowMaxTokens": 200000
+        }))
+        .unwrap();
+        assert_eq!(high.context_window_level(), Some(ContextWindowLevel::High));
+        let critical = AgentUsage::from_value(&json!({
+            "contextWindowUsedTokens": 182000,
+            "contextWindowMaxTokens": 200000
+        }))
+        .unwrap();
+        assert_eq!(
+            critical.context_window_level(),
+            Some(ContextWindowLevel::Critical)
+        );
+
+        // Zero max tokens avoids division by zero; zero cost is not shown as positive.
+        let zero_max = AgentUsage::from_value(&json!({
+            "contextWindowUsedTokens": 100,
+            "contextWindowMaxTokens": 0,
+            "totalCostUsd": 0.0
+        }))
+        .unwrap();
+        assert_eq!(zero_max.context_window_percentage(), None);
+        assert_eq!(zero_max.positive_cost_usd(), None);
+        assert!(!zero_max.has_any_detail());
+
+        // Missing / null / empty / malformed lastUsage degrades cleanly for old daemons.
+        for payload in [
+            json!({"id": "a1", "provider": "codex", "cwd": "/tmp", "status": "idle"}),
+            json!({"id": "a2", "provider": "codex", "cwd": "/tmp", "status": "idle", "lastUsage": null}),
+            json!({"id": "a3", "provider": "codex", "cwd": "/tmp", "status": "idle", "lastUsage": {}}),
+            json!({"id": "a4", "provider": "codex", "cwd": "/tmp", "status": "idle", "lastUsage": {"contextWindowUsedTokens": -5, "totalCostUsd": "bad"}}),
+        ] {
+            let agent = AgentSnapshot::from_value(&payload).expect("agent");
+            assert!(agent.last_usage.is_none(), "expected None for {payload}");
+        }
     }
 }

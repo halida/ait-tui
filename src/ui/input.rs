@@ -141,6 +141,20 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
         return handle_usage_key(state, key);
     }
 
+    if matches!(state.modal, Some(Modal::ContextUsage)) {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('C' | 'q') | KeyCode::Enter => {
+                state.modal = None;
+                return Vec::new();
+            }
+            KeyCode::Char('u') => {
+                state.modal = None;
+                return state.open_usage_modal();
+            }
+            _ => return Vec::new(),
+        }
+    }
+
     if matches!(state.modal, Some(Modal::CommandCenter(_))) {
         return handle_command_center_key(state, key, ctrl, alt);
     }
@@ -1693,10 +1707,11 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
                 modal.on_query_changed();
             }
         }
-        // Help / Usage / ArchiveWorkspace / ShareFile have no text field.
+        // Help / Usage / ContextUsage / ArchiveWorkspace / ShareFile have no text field.
         Some(
             Modal::Help
             | Modal::Usage(_)
+            | Modal::ContextUsage
             | Modal::ArchiveWorkspace(_)
             | Modal::ShareFile(_),
         )
@@ -1950,6 +1965,10 @@ fn handle_normal_key(
         KeyCode::Char('t') => state.open_thinking_picker(),
         KeyCode::Char('M') => state.open_mode_picker(),
         KeyCode::Char('c') => state.open_subagents_picker(),
+        KeyCode::Char('C') if !alt => {
+            state.open_context_usage_modal();
+            Vec::new()
+        }
         KeyCode::Char('h' | 'H') => state.move_agent_tab(-1),
         KeyCode::Char('l' | 'L') => state.move_agent_tab(1),
         KeyCode::Char('R') if !alt && state.is_bot_tab_active() => {
@@ -2699,6 +2718,11 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
         ClickKind::ComposerSubagents => {
             state.mode = InputMode::Normal;
             state.open_subagents_picker()
+        }
+        ClickKind::ComposerContextUsage => {
+            state.mode = InputMode::Normal;
+            state.open_context_usage_modal();
+            Vec::new()
         }
         ClickKind::Composer => {
             if state.selected_agent.is_some() {
@@ -4257,5 +4281,65 @@ mod tests {
         assert_eq!(state.active_bot().unwrap().scroll, 40);
         bot_key(&mut state, KeyCode::PageUp);
         assert_eq!(state.active_bot().unwrap().scroll, 30);
+    }
+
+    #[test]
+    fn context_usage_modal_shortcut_close_and_switch_to_account_usage() {
+        let mut state = AppState::new("ws://127.0.0.1:7316/v1/ws".to_owned());
+        // No agent selected -> status hint, modal stays closed.
+        handle_key(&mut state, KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+        assert!(state.modal.is_none());
+        assert_eq!(state.status_message, "No agent selected");
+
+        // Receive agent with lastUsage via agent.update and open with C.
+        state.workspaces.push(crate::client::protocol::Workspace {
+            id: "w1".to_owned(),
+            workspace_directory: "/tmp/w1".to_owned(),
+            ..Default::default()
+        });
+        state.selected_workspace = Some("w1".to_owned());
+        state.on_event(
+            "agent.update",
+            &serde_json::json!({
+                "kind": "upsert",
+                "agent": {
+                    "id": "a1",
+                    "provider": "claude",
+                    "workspaceId": "w1",
+                    "status": "idle",
+                    "title": "ctx-agent",
+                    "lastUsage": {
+                        "contextWindowUsedTokens": 100000,
+                        "contextWindowMaxTokens": 200000,
+                        "totalCostUsd": 0.25
+                    }
+                }
+            }),
+        );
+        assert_eq!(
+            state
+                .current_agent()
+                .and_then(|a| a.last_usage.as_ref())
+                .and_then(|u| u.context_window_used_tokens),
+            Some(100_000)
+        );
+
+        handle_key(&mut state, KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+        assert!(matches!(state.modal, Some(Modal::ContextUsage)));
+
+        // Esc / C closes modal.
+        handle_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(state.modal.is_none());
+
+        handle_key(&mut state, KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+        assert!(matches!(state.modal, Some(Modal::ContextUsage)));
+        handle_key(&mut state, KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+        assert!(state.modal.is_none());
+
+        // Pressing u inside ContextUsage switches directly to account-level Usage modal.
+        handle_key(&mut state, KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+        assert!(matches!(state.modal, Some(Modal::ContextUsage)));
+        handle_key(&mut state, KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE));
+        assert!(matches!(state.modal, Some(Modal::Usage(_))));
     }
 }

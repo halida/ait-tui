@@ -274,7 +274,7 @@ pub fn display_width(text: &str) -> usize {
     text.chars().map(char_width).sum()
 }
 
-use crate::client::protocol::AgentSnapshot;
+use crate::client::protocol::{AgentSnapshot, AgentUsage, ContextWindowLevel};
 use crate::state::ClickKind;
 
 #[derive(Debug, Clone, Default)]
@@ -283,6 +283,7 @@ pub struct ComposerControlsLayout {
     pub thinking: Option<Rect>,
     pub mode: Option<Rect>,
     pub subagents: Option<Rect>,
+    pub context_usage: Option<Rect>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -315,7 +316,7 @@ pub fn render_composer(
         .title(Span::styled(format!(" {title} "), title_style))
         .border_style(border_style);
     let controls_layout = if area.width > 4 && area.height >= 2 {
-        let (line, layout) = composer_toolbar_line(
+        let (left_line, right_line, layout) = composer_toolbar_line(
             agent,
             subagents,
             area.x + 1,
@@ -323,7 +324,10 @@ pub fn render_composer(
             area.width.saturating_sub(2) as usize,
             hover_target,
         );
-        block = block.title_bottom(line);
+        block = block.title_bottom(left_line);
+        if let Some(right_line) = right_line {
+            block = block.title_bottom(right_line.right_aligned());
+        }
         layout
     } else {
         ComposerControlsLayout::default()
@@ -462,6 +466,70 @@ pub fn subagent_control_label(subagents: &[&AgentSnapshot]) -> Option<(String, C
     Some((label, color))
 }
 
+/// Minimum Composer inner border width required before showing the right-aligned
+/// context window / session cost indicator. Below this width it is hidden so the
+/// model/thinking/mode controls stay legible.
+const MIN_CONTEXT_INDICATOR_BAR_WIDTH: usize = 40;
+
+pub(crate) fn context_level_color(level: ContextWindowLevel) -> Color {
+    match level {
+        ContextWindowLevel::Critical => Color::Red,
+        ContextWindowLevel::High => Color::Yellow,
+        ContextWindowLevel::Normal => Color::Gray,
+    }
+}
+
+/// Build the compact right-side context indicator (`full` includes session cost
+/// when available; `compact` drops cost to fit narrower widths).
+fn context_usage_indicator(
+    usage: &AgentUsage,
+    available: usize,
+    hovered: bool,
+) -> Option<(Line<'static>, usize)> {
+    let cost = usage
+        .positive_cost_usd()
+        .map(crate::usage::format_usd_cost);
+    let (full, compact, color) = if let Some(pct) = usage.context_window_percentage() {
+        let glyph = crate::usage::percent_glyph(pct);
+        let pct_rounded = pct.round() as u64;
+        let color = context_level_color(
+            usage
+                .context_window_level()
+                .unwrap_or(ContextWindowLevel::Normal),
+        );
+        let compact = format!(" {glyph} {pct_rounded}% ");
+        let full = match cost {
+            Some(cost) => format!(" {glyph} {pct_rounded}% · {cost} "),
+            None => compact.clone(),
+        };
+        (full, compact, color)
+    } else {
+        let cost = cost?;
+        let text = format!(" {cost} ");
+        (text.clone(), text, Color::Gray)
+    };
+
+    let chosen = if display_width(&full) <= available {
+        full
+    } else if display_width(&compact) <= available {
+        compact
+    } else {
+        return None;
+    };
+    let width = display_width(&chosen);
+    let mut style = Style::default().fg(color);
+    if matches!(
+        usage.context_window_level(),
+        Some(ContextWindowLevel::High | ContextWindowLevel::Critical)
+    ) {
+        style = style.add_modifier(Modifier::BOLD);
+    }
+    if hovered {
+        style = style.add_modifier(Modifier::UNDERLINED);
+    }
+    Some((Line::from(Span::styled(chosen, style)), width))
+}
+
 fn composer_toolbar_line(
     agent: Option<&AgentSnapshot>,
     subagents: &[&AgentSnapshot],
@@ -469,7 +537,7 @@ fn composer_toolbar_line(
     bottom_y: u16,
     max_width: usize,
     hover_target: Option<&ClickKind>,
-) -> (Line<'static>, ComposerControlsLayout) {
+) -> (Line<'static>, Option<Line<'static>>, ComposerControlsLayout) {
     let mut layout = ComposerControlsLayout::default();
     let Some(agent) = agent else {
         return (
@@ -477,6 +545,7 @@ fn composer_toolbar_line(
                 " No agent ",
                 Style::default().fg(Color::DarkGray),
             )),
+            None,
             layout,
         );
     };
@@ -566,7 +635,24 @@ fn composer_toolbar_line(
         spans.push(Span::styled(clipped, style));
     }
 
-    (Line::from(spans), layout)
+    let right_line = if max_width >= MIN_CONTEXT_INDICATOR_BAR_WIDTH {
+        let remaining = max_width.saturating_sub(used + 1);
+        agent.last_usage.as_ref().and_then(|usage| {
+            let hovered = hover_target == Some(&ClickKind::ComposerContextUsage);
+            let (line, width) = context_usage_indicator(usage, remaining, hovered)?;
+            layout.context_usage = Some(Rect::new(
+                start_x + (max_width - width) as u16,
+                bottom_y,
+                width as u16,
+                1,
+            ));
+            Some(line)
+        })
+    } else {
+        None
+    };
+
+    (Line::from(spans), right_line, layout)
 }
 
 fn line_byte_offset(text: &str, line_index: usize) -> usize {

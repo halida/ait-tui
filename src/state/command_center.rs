@@ -932,6 +932,7 @@ mod tests {
             bot_scope: None,
             bot_dispatched: false,
             archived_at: None,
+            last_usage: None,
         }
     }
 

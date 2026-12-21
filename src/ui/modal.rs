@@ -37,6 +37,9 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> Opti
     if matches!(state.modal, Some(Modal::Usage(_))) {
         return Some(crate::ui::usage::render_usage(frame, area, state));
     }
+    if matches!(state.modal, Some(Modal::ContextUsage)) {
+        return Some(render_context_usage(frame, area, state));
+    }
     if matches!(state.modal, Some(Modal::Question(_))) {
         return Some(crate::ui::question::render_question(frame, area, state));
     }
@@ -65,6 +68,7 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> Opti
         }
         Modal::Online(_) => None,
         Modal::Usage(_) => None,
+        Modal::ContextUsage => None,
         Modal::CommandCenter(_) => None,
         Modal::RenameAgent(modal) => Some(render_rename(frame, area, modal)),
         Modal::Question(_) => None,
@@ -1097,7 +1101,7 @@ fn help_right_rows() -> Vec<HelpRow> {
         HelpRow::Entry("v / r / x", "全部·对话 / 刷新 / 取消"),
         HelpRow::Section("底部 Composer（输入区）"),
         HelpRow::Entry("i/a · y/d", "输入 / 同意继续·拒绝"),
-        HelpRow::Entry("m / t / M / c", "模型/思考/模式/子代理"),
+        HelpRow::Entry("m/t/M/c/C", "模型/思考/模式/子代理/上下文"),
         HelpRow::Entry("Enter / Shift+Enter", "发送 / 换行"),
         HelpRow::Entry("Ctrl+J", "暂存消息到下一轮"),
         HelpRow::Entry("Esc / Ctrl+A/E/U", "返回 / 行首行尾 / 清空"),
@@ -1112,7 +1116,7 @@ fn help_right_rows() -> Vec<HelpRow> {
         HelpRow::Entry("↑/↓ Alt+j/k", "选择结果（Tab 切文件搜索）"),
         HelpRow::Entry("PgUp/PgDn", "结果翻页"),
         HelpRow::Entry("Enter / Ctrl+I", "执行或打开文件 / 插入 @路径"),
-        HelpRow::Section("弹窗：Usage（u）"),
+        HelpRow::Section("弹窗：Usage（u，账号额度）"),
         HelpRow::Entry("↑/↓ j/k  Space", "选额度窗口 / toggle pin"),
         HelpRow::Entry("r / t / PgUp PgDn", "刷新 / 已用剩余 / 翻页"),
         HelpRow::Entry("点击底栏用度角标", "打开 Usage 详情"),
@@ -1694,6 +1698,242 @@ fn render_new_agent(
             fit_text(hint, width),
             Style::default().fg(Color::DarkGray),
         )));
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+    layout
+}
+
+fn format_grouped_u64(value: u64) -> String {
+    let digits = value.to_string();
+    let len = digits.len();
+    let mut out = String::with_capacity(len + len / 3);
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (len - idx).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn context_progress_bar(percent: f64, width: usize) -> String {
+    let clamped = percent.clamp(0.0, 100.0);
+    let filled = ((clamped / 100.0) * width as f64).round() as usize;
+    let filled = filled.min(width);
+    let mut bar = String::with_capacity(width * 3);
+    for index in 0..width {
+        bar.push(if index < filled { '█' } else { '░' });
+    }
+    bar
+}
+
+fn render_context_usage(frame: &mut Frame, area: Rect, state: &AppState) -> ModalLayout {
+    use crate::client::protocol::ContextWindowLevel;
+
+    let rect = centered_rect(area, 64, 17);
+    let layout = ModalLayout {
+        rect,
+        ..Default::default()
+    };
+    frame.render_widget(Clear, rect);
+    let block = Block::bordered()
+        .title(Span::styled(
+            " Context Window · 当前 Agent 上下文与费用 ",
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .title_bottom(
+            Line::from(Span::styled(
+                " Esc / C / q 关闭 · u 查看账号额度 Usage ",
+                Style::default().fg(Color::DarkGray),
+            ))
+            .right_aligned(),
+        )
+        .border_style(Style::default().fg(Color::Cyan));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    if inner.width == 0 || inner.height == 0 {
+        return layout;
+    }
+
+    let width = inner.width as usize;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let Some(agent) = state.current_agent() else {
+        lines.push(Line::from(Span::styled(
+            fit_text("未选中 Agent", width),
+            Style::default().fg(Color::DarkGray),
+        )));
+        frame.render_widget(Paragraph::new(lines), inner);
+        return layout;
+    };
+
+    let model_text = match agent.model.as_deref() {
+        Some(model) => format!("{} · {}", agent.provider, model),
+        None => agent.provider.clone(),
+    };
+    lines.push(Line::from(vec![
+        Span::styled(
+            fit_text(&agent.display_title(), width / 2),
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled("  ", Style::default()),
+        Span::styled(
+            fit_text(&model_text, width.saturating_sub(width / 2 + 2)),
+            Style::default().fg(Color::Cyan),
+        ),
+    ]));
+    lines.push(Line::from(""));
+
+    let usage = agent.last_usage.as_ref().filter(|u| u.has_any_detail());
+    match usage {
+        Some(usage) => {
+            if let (Some(pct), Some(used), Some(max)) = (
+                usage.context_window_percentage(),
+                usage.context_window_used_tokens,
+                usage.context_window_max_tokens,
+            ) {
+                let level = usage
+                    .context_window_level()
+                    .unwrap_or(ContextWindowLevel::Normal);
+                let color = match level {
+                    ContextWindowLevel::Critical => Color::Red,
+                    ContextWindowLevel::High => Color::Yellow,
+                    ContextWindowLevel::Normal => Color::Green,
+                };
+                let bar_width = width.saturating_sub(20).clamp(8, 28);
+                let bar = context_progress_bar(pct, bar_width);
+                let pct_text = crate::usage::format_pct(pct);
+                lines.push(Line::from(vec![
+                    Span::styled("上下文占用: ", Style::default().fg(Color::Gray)),
+                    Span::styled(bar, Style::default().fg(color)),
+                    Span::styled(
+                        format!(" {pct_text}"),
+                        Style::default().fg(color).add_modifier(Modifier::BOLD),
+                    ),
+                ]));
+                lines.push(Line::from(Span::styled(
+                    fit_text(
+                        &format!(
+                            "Tokens:     {} / {} ({} / {})",
+                            crate::usage::format_count(used),
+                            crate::usage::format_count(max),
+                            format_grouped_u64(used),
+                            format_grouped_u64(max),
+                        ),
+                        width,
+                    ),
+                    Style::default().fg(Color::White),
+                )));
+                let remaining = max.saturating_sub(used);
+                lines.push(Line::from(Span::styled(
+                    fit_text(
+                        &format!(
+                            "剩余窗口:   {} ({})",
+                            crate::usage::format_count(remaining),
+                            format_grouped_u64(remaining),
+                        ),
+                        width,
+                    ),
+                    Style::default().fg(Color::Gray),
+                )));
+            } else {
+                lines.push(Line::from(Span::styled(
+                    fit_text("上下文窗口: 暂无数据（未上报窗口大小）", width),
+                    Style::default().fg(Color::DarkGray),
+                )));
+            }
+
+            let mut detail_lines: Vec<Line<'static>> = Vec::new();
+            if let Some(cost) = usage.positive_cost_usd() {
+                detail_lines.push(Line::from(vec![
+                    Span::styled("会话费用:   ", Style::default().fg(Color::Gray)),
+                    Span::styled(
+                        crate::usage::format_usd_cost(cost),
+                        Style::default()
+                            .fg(Color::Yellow)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]));
+            }
+            if let Some(input) = usage.input_tokens {
+                detail_lines.push(Line::from(Span::styled(
+                    fit_text(
+                        &format!(
+                            "Input:      {} ({})",
+                            crate::usage::format_count(input),
+                            format_grouped_u64(input),
+                        ),
+                        width,
+                    ),
+                    Style::default().fg(Color::White),
+                )));
+            }
+            if let Some(cached) = usage.cached_input_tokens {
+                let cache_rate = usage
+                    .input_tokens
+                    .filter(|&input| input > 0)
+                    .map(|input| {
+                        let ratio = (cached as f64 / input as f64).clamp(0.0, 1.0);
+                        format!(" · 缓存 {}", crate::usage::format_cost_hit_rate(ratio))
+                    })
+                    .unwrap_or_default();
+                detail_lines.push(Line::from(Span::styled(
+                    fit_text(
+                        &format!(
+                            "Cached:     {} ({}){cache_rate}",
+                            crate::usage::format_count(cached),
+                            format_grouped_u64(cached),
+                        ),
+                        width,
+                    ),
+                    Style::default().fg(Color::Cyan),
+                )));
+            }
+            if let Some(output) = usage.output_tokens {
+                detail_lines.push(Line::from(Span::styled(
+                    fit_text(
+                        &format!(
+                            "Output:     {} ({})",
+                            crate::usage::format_count(output),
+                            format_grouped_u64(output),
+                        ),
+                        width,
+                    ),
+                    Style::default().fg(Color::White),
+                )));
+            }
+            if !detail_lines.is_empty() {
+                lines.push(Line::from(""));
+                lines.extend(detail_lines);
+            }
+        }
+        None => {
+            lines.push(Line::from(Span::styled(
+                fit_text("当前 Agent 尚未上报上下文与费用数据。", width),
+                Style::default().fg(Color::Gray),
+            )));
+            lines.push(Line::from(Span::styled(
+                fit_text("旧版 daemon 或尚未完成首个回合时该信息为空。", width),
+                Style::default().fg(Color::DarkGray),
+            )));
+        }
+    }
+
+    let max_lines = inner.height as usize;
+    let footer = Line::from(Span::styled(
+        fit_text("说明: 此处为当前 Agent 上下文与费用；按 u 查看账号额度 Usage", width),
+        Style::default().fg(Color::DarkGray),
+    ));
+    if lines.len() + 2 <= max_lines {
+        lines.push(Line::from(""));
+        lines.push(footer);
+    } else if lines.len() < max_lines {
+        lines.push(footer);
+    } else {
+        lines.truncate(max_lines);
     }
     frame.render_widget(Paragraph::new(lines), inner);
     layout

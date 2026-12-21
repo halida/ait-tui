@@ -159,6 +159,7 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         state.layout.composer_thinking = controls_layout.thinking;
         state.layout.composer_mode = controls_layout.mode;
         state.layout.composer_subagents = controls_layout.subagents;
+        state.layout.composer_context_usage = controls_layout.context_usage;
     }
     render_status(frame, status_area, state);
     state.layout.modal = modal::render_modal(frame, area, state);
@@ -326,6 +327,10 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
     push(ClickKind::ComposerThinking, layout.composer_thinking);
     push(ClickKind::ComposerMode, layout.composer_mode);
     push(ClickKind::ComposerSubagents, layout.composer_subagents);
+    push(
+        ClickKind::ComposerContextUsage,
+        layout.composer_context_usage,
+    );
     push(ClickKind::Composer, layout.composer);
     push(ClickKind::TabNew, layout.tab_new_button);
     for (rect, agent_id) in &layout.tab_close_buttons {
@@ -1242,6 +1247,7 @@ mod tests {
                 bot_scope: None,
                 bot_dispatched: false,
                 archived_at: None,
+                last_usage: None,
             },
             AgentSnapshot {
                 id: "agent-2".to_owned(),
@@ -1266,6 +1272,7 @@ mod tests {
                 bot_scope: None,
                 bot_dispatched: false,
                 archived_at: None,
+                last_usage: None,
             },
             AgentSnapshot {
                 id: "agent-3".to_owned(),
@@ -1290,6 +1297,7 @@ mod tests {
                 bot_scope: None,
                 bot_dispatched: false,
                 archived_at: None,
+                last_usage: None,
             },
         ];
         state.selected_workspace = Some("wks_1".to_owned());
@@ -6691,5 +6699,110 @@ mod tests {
                     && params["permissions"]["modes"] == serde_json::json!({})
                     && params["permissions"]["agentConfigs"].as_array().unwrap().len() == 7
         )));
+    }
+
+    #[test]
+    fn composer_context_usage_indicator_thresholds_breakpoints_hover_and_modal() {
+        use crate::client::protocol::AgentUsage;
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+        let mouse = |kind: MouseEventKind, column: u16, row: u16| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        // 1. Missing lastUsage: indicator hidden and no click target.
+        let mut state = sample_state();
+        let text = render_text(&mut state, 120, 30);
+        assert!(state.layout.composer_context_usage.is_none());
+        assert!(!text.contains("$0.18"));
+
+        // 2. Wide terminal with full lastUsage: shows percentage + cost on Composer footer.
+        state.agents[0].last_usage = Some(AgentUsage {
+            input_tokens: Some(48_000),
+            cached_input_tokens: Some(30_000),
+            output_tokens: Some(4_200),
+            total_cost_usd: Some(0.18),
+            context_window_max_tokens: Some(200_000),
+            context_window_used_tokens: Some(84_000),
+        });
+        let wide = render_text(&mut state, 120, 30);
+        let rect = state
+            .layout
+            .composer_context_usage
+            .expect("wide terminal should render context indicator");
+        assert!(wide.contains("42% · $0.18"), "wide output:\n{wide}");
+        // Must not overlap existing Model/Thinking/Mode controls.
+        if let Some(mode_rect) = state.layout.composer_mode {
+            assert!(rect.x >= mode_rect.x + mode_rect.width);
+        }
+
+        // 3. Threshold colors: Normal=Gray, High (>=70%)=Yellow, Critical (>90%)=Red.
+        let check_color = |used: u64, expected: Color| {
+            let mut s = sample_state();
+            s.agents[0].last_usage = Some(AgentUsage {
+                context_window_used_tokens: Some(used),
+                context_window_max_tokens: Some(200_000),
+                ..Default::default()
+            });
+            let backend = TestBackend::new(120, 30);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, &mut s)).unwrap();
+            let r = s.layout.composer_context_usage.expect("indicator rect");
+            let cell = &terminal.backend().buffer()[(r.x + 1, r.y)];
+            assert_eq!(cell.fg, expected, "used={used} expected {expected:?}");
+        };
+        check_color(84_000, Color::Gray);
+        check_color(150_000, Color::Yellow);
+        check_color(190_000, Color::Red);
+
+        // 4. Medium width drops cost and keeps compact percentage; narrow width hides it.
+        // At total width 90 with sidebar (28%), composer inner width is ~63: left controls
+        // (~50 cols) leave room for compact ` ⠇ 42% ` (7 cols) but not ` ⠇ 42% · $0.18 ` (15 cols).
+        let medium = render_text(&mut state, 90, 26);
+        assert!(state.layout.composer_context_usage.is_some());
+        assert!(medium.contains("42%"), "medium output:\n{medium}");
+        assert!(
+            !medium.contains("42% · $0.18"),
+            "medium width should drop cost:\n{medium}"
+        );
+
+        let narrow = render_text(&mut state, 52, 24);
+        assert!(
+            state.layout.composer_context_usage.is_none(),
+            "narrow width should hide context indicator:\n{narrow}"
+        );
+
+        // 5. Hover underlines indicator; click opens ContextUsage modal with full breakdown.
+        render(&mut state, 120, 30);
+        let rect = state.layout.composer_context_usage.unwrap();
+        let _ = input::handle_mouse(&mut state, mouse(MouseEventKind::Moved, rect.x + 1, rect.y));
+        assert_eq!(state.hover_target, Some(ClickKind::ComposerContextUsage));
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), rect.x + 1, rect.y),
+        );
+        assert!(matches!(state.modal, Some(Modal::ContextUsage)));
+        let squash = |text: &str| -> String {
+            text.chars().filter(|ch| !ch.is_whitespace()).collect()
+        };
+        let modal_text = render_text(&mut state, 120, 30);
+        let modal_flat = squash(&modal_text);
+        assert!(modal_text.contains("Context Window"), "modal:\n{modal_text}");
+        assert!(modal_text.contains("42%"), "modal:\n{modal_text}");
+        assert!(modal_text.contains("84K / 200K"), "modal:\n{modal_text}");
+        assert!(modal_text.contains("$0.18"), "modal:\n{modal_text}");
+        assert!(modal_text.contains("Cached:"), "modal:\n{modal_text}");
+        assert!(modal_text.contains("63%"), "modal:\n{modal_text}");
+        assert!(modal_flat.contains("账号额度"), "modal:\n{modal_text}");
+
+        // 6. Modal with missing lastUsage degrades gracefully.
+        state.agents[0].last_usage = None;
+        let empty_modal = render_text(&mut state, 120, 30);
+        assert!(
+            squash(&empty_modal).contains("尚未上报上下文与费用数据"),
+            "empty modal:\n{empty_modal}"
+        );
     }
 }

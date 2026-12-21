@@ -376,6 +376,7 @@ pub enum ClickKind {
     ComposerThinking,
     ComposerMode,
     ComposerSubagents,
+    ComposerContextUsage,
     Composer,
     TabNew,
     TabClose(String),
@@ -472,6 +473,7 @@ pub struct UiLayout {
     pub composer_thinking: Option<Rect>,
     pub composer_mode: Option<Rect>,
     pub composer_subagents: Option<Rect>,
+    pub composer_context_usage: Option<Rect>,
     pub modal: Option<ModalLayout>,
     pub click_targets: Vec<ClickTarget>,
 }
@@ -1327,6 +1329,7 @@ pub enum Modal {
     Picker(PickerModal),
     Online(OnlineModal),
     Usage(UsageModal),
+    ContextUsage,
     CommandCenter(Box<CommandCenterModal>),
     RenameAgent(RenameAgentModal),
     Question(Box<QuestionModal>),
@@ -1648,6 +1651,14 @@ impl AppState {
         self.supports_method(FILE_UPLOAD_METHOD)
     }
 
+
+    pub fn open_context_usage_modal(&mut self) {
+        if self.current_agent().is_none() {
+            self.status_message = "No agent selected".to_owned();
+            return;
+        }
+        self.modal = Some(Modal::ContextUsage);
+    }
 
     pub fn open_usage_modal(&mut self) -> Vec<Action> {
         if matches!(self.modal, Some(Modal::Usage(_))) {
