@@ -2751,6 +2751,24 @@ mod tests {
     }
 
     #[test]
+    fn help_modal_uses_available_width_on_wide_terminals() {
+        let mut state = sample_state();
+        state.modal = Some(Modal::Help);
+        let _ = frame_text_of(&mut state, 200, 50);
+        let rect = state.layout.modal.as_ref().expect("help modal layout").rect;
+        assert_eq!(
+            rect.width, 198,
+            "help modal should use terminal width minus 2-col margin"
+        );
+        // Wider columns fit long descriptions on one line instead of wrapping tightly.
+        let wide = flatten_help(&frame_text_of(&mut state, 200, 50));
+        assert!(
+            wide.contains(&flatten_help("退出 / 取消当前运行（无运行时退出）")),
+            "wide help should show full descriptions"
+        );
+    }
+
+    #[test]
     fn usage_modal_renders_quotas_history_and_keys() {
         use crate::state::UsageModal;
         use crate::usage::{UsageLedgerSummary, UsageListResult, UsageRange};

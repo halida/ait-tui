@@ -148,6 +148,8 @@
 | 2026-12-21 | 交互/功能 | 用户 review T10：「点进 任务 ， 选取一个任务，不需要单独一个页面，点进去就跳转到对应的tab。 j / k 到对应的任务的时候，可以用 原先单独任务页面的快捷键来操作。」要求去掉任务详情页，点击/Enter 选中任务直接跳转对应 Agent Tab，并保留原详情页动作快捷键在列表选中时直接可用 | 已实现未提交（分支 `feat/task-board`，worktree `.worktree/task-board`）；移除 `TaskBoardView::Detail` / `detail_key` / `detail_scroll` 与左栏详情渲染、父子链接热区（`ClickKind::TaskBoardLink`、`sidebar_task_links`）及详情加宽逻辑（左栏固定 28%）；列表 `Enter` / `o` / 点击任务行统一直接调用 `open_task_board_agent_for` / `task_board_open_selected_agent` 跳转对应 Agent Tab（根 Agent 普通 Tab、子 Agent / Bot 分发任务显式 Tab）并聚焦 Timeline，Task Board 保留在左栏；`j/k` / `PgUp/PgDn` / `g/G` 选中任务后可直接用 `x` 停止、`Space` 清 attention、`a` 归档确认（确认框仍接管按键）、`/` 搜索、`Tab`/`p` 过滤、`c` 子任务、`s` 排序、`r` 刷新；同步状态栏/帮助面板/`doc/keybindings.md`/`readme.md`/`doc/requirements.md`，更新模型/状态/UI 测试（点击、Enter 直接跳 Tab、j/k 后动作快捷键、确认框、窄终端 `cargo test` 356 通过、`cargo clippy --all-targets -- -D warnings` 通过） |
 
 
+| 2026-12-21 | 布局/交互 | 「? 页面再宽一些，很多字显示不全」要求加宽 `?` 帮助面板，让宽终端能显示更多快捷键说明 | 已实现未提交（分支 `fix/help-panel-width`，worktree `.worktree/help-panel-width`）；`src/ui/modal.rs` 的 `help_rect` 移除 `min(120)` 宽度上限，改为按终端可用宽度（`area.width - 2`，仍保留最小宽度与居中/不溢出约束），宽终端自动扩展为更宽双栏减少折行；新增 `help_modal_uses_available_width_on_wide_terminals` 回归测试（200×50 下弹窗宽 198 且长描述完整显示），`cargo test` 与 `cargo clippy --all-targets -- -D warnings` 通过 |
+
 ## 维护约定
 
 - 新增或变更需求时，先在表末追加一行（或更新原行状态），保留用户原话/核心意图与对应提交/文件。

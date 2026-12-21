@@ -2060,7 +2060,6 @@ fn help_rect(area: Rect, content_rows: usize) -> Rect {
     let width = area
         .width
         .saturating_sub(2)
-        .min(120)
         .max(10.min(area.width))
         .min(area.width);
     let want_height = (content_rows as u16).saturating_add(2);
