@@ -5,7 +5,7 @@ use crate::state::timeline::{Row, TimelineMode, collapsed_segment_key, project_r
 use crate::state::{
     Action, AppState, BotEditorField, BotPane, ClickKind, CommandCenterScope, Focus, HistoryFocus,
     InputMode, Modal, ModalFocus, PAGE_SCROLL_LINES, QuestionFocus, ScheduleField, SchedulesView,
-    SidebarPanelKind, WorkspaceField,
+    SidebarPanelKind, TaskBoardFocus, WorkspaceField,
 };
 use crate::ui::composer::Composer;
 use crate::usage::UsageRange;
@@ -70,10 +70,22 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
         return handle_file_search_key(state, key);
     }
 
+    if state.mode == InputMode::Normal
+        && state
+            .task_board_panel
+            .as_deref()
+            .is_some_and(|panel| panel.confirm_archive.is_some())
+    {
+        return handle_task_board_key(state, key, ctrl, alt);
+    }
+
     match state.mode {
         InputMode::Insert => handle_insert_key(state, key, ctrl, shift, alt),
         InputMode::Normal => {
             if state.sidebar_visible && state.focus == Focus::Sidebar {
+                if state.is_task_board_open() {
+                    return handle_task_board_key(state, key, ctrl, alt);
+                }
                 if state.is_history_open() {
                     return handle_history_key(state, key);
                 }
@@ -650,6 +662,123 @@ fn handle_history_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
         KeyCode::Char('a') => state.request_archive_selected_history(),
         KeyCode::Char('u') => state.request_unarchive_selected_history(),
         KeyCode::Char('x') => state.clear_history_search(),
+        _ => Vec::new(),
+    }
+}
+
+fn handle_task_board_key(
+    state: &mut AppState,
+    key: KeyEvent,
+    ctrl: bool,
+    _alt: bool,
+) -> Vec<Action> {
+    let Some(panel) = state.task_board_panel.as_deref() else {
+        return Vec::new();
+    };
+    if key.code == KeyCode::Char('K') {
+        state.close_task_board_panel();
+        return Vec::new();
+    }
+    if panel.confirm_archive.is_some() {
+        return match key.code {
+            KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                state.task_board_cancel_archive();
+                Vec::new()
+            }
+            KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
+                state.task_board_confirm_archive()
+            }
+            _ => Vec::new(),
+        };
+    }
+    if panel.focus == TaskBoardFocus::Search {
+        return match key.code {
+            KeyCode::Esc => {
+                if let Some(panel) = state.task_board_panel.as_mut() {
+                    panel.focus = TaskBoardFocus::List;
+                    panel.error = None;
+                }
+                Vec::new()
+            }
+            KeyCode::Enter => {
+                state.task_board_submit_search();
+                Vec::new()
+            }
+            _ => {
+                if let Some(panel) = state.task_board_panel.as_mut() {
+                    panel.search.apply_edit_key(&key);
+                    panel.error = None;
+                }
+                Vec::new()
+            }
+        };
+    }
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => {
+            state.close_task_board_panel();
+            Vec::new()
+        }
+        KeyCode::Char('j') | KeyCode::Down => {
+            state.task_board_move_selection(1);
+            Vec::new()
+        }
+        KeyCode::Char('k') | KeyCode::Up => {
+            state.task_board_move_selection(-1);
+            Vec::new()
+        }
+        KeyCode::PageDown => {
+            state.task_board_move_selection_page(PAGE_STEP);
+            Vec::new()
+        }
+        KeyCode::PageUp => {
+            state.task_board_move_selection_page(-PAGE_STEP);
+            Vec::new()
+        }
+        KeyCode::Char('g') | KeyCode::Home => {
+            state.task_board_selection_home();
+            Vec::new()
+        }
+        KeyCode::Char('G') | KeyCode::End => {
+            state.task_board_selection_end();
+            Vec::new()
+        }
+        KeyCode::Enter | KeyCode::Char('o') => state.task_board_open_selected_agent(),
+        KeyCode::Char('/') => {
+            state.task_board_focus_search();
+            Vec::new()
+        }
+        KeyCode::Char('x') => state.task_board_cancel_selected(),
+        KeyCode::Char(' ') => state.task_board_clear_selected_attention(),
+        KeyCode::Char('a') => state.task_board_request_archive(),
+        KeyCode::Char('c') => {
+            state.task_board_toggle_children();
+            Vec::new()
+        }
+        KeyCode::Char('s') => {
+            state.task_board_toggle_sort();
+            Vec::new()
+        }
+        KeyCode::Char('r') => state.task_board_refresh(),
+        KeyCode::Tab => {
+            state.task_board_cycle_host_filter(true);
+            Vec::new()
+        }
+        KeyCode::BackTab => {
+            state.task_board_cycle_host_filter(false);
+            Vec::new()
+        }
+        KeyCode::Char('p') => {
+            state.task_board_cycle_project_filter(true);
+            Vec::new()
+        }
+        KeyCode::Char('P') => {
+            state.task_board_cycle_project_filter(false);
+            Vec::new()
+        }
+        KeyCode::Char('u') if ctrl => {
+            state.task_board_clear_search();
+            Vec::new()
+        }
         _ => Vec::new(),
     }
 }
@@ -1994,6 +2123,10 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
             && state.sidebar_visible
             && state.focus == Focus::Sidebar
         {
+            if state.is_task_board_open() {
+                state.task_board_search_paste(text);
+                return Vec::new();
+            }
             if state.is_schedules_open() {
                 state.schedule_form_paste(text);
                 return Vec::new();
@@ -2311,6 +2444,7 @@ fn handle_normal_key(
         KeyCode::Char('S') if !alt => state.open_schedules_modal(),
         KeyCode::Char('b') => state.open_bot_tab(),
         KeyCode::Char('B') => state.toggle_bot_directory(),
+        KeyCode::Char('K') if !alt && !ctrl => state.toggle_task_board_panel(),
         KeyCode::Esc if state.is_bot_directory_open() => {
             state.close_bot_directory();
             Vec::new()
@@ -2331,6 +2465,17 @@ fn handle_normal_key(
                 .is_some_and(|modal| modal.view == SchedulesView::List) =>
         {
             state.close_schedules_panel();
+            Vec::new()
+        }
+        KeyCode::Esc
+            if state
+                .task_board_panel
+                .as_deref()
+                .is_some_and(|panel| {
+                    panel.confirm_archive.is_none() && panel.focus == TaskBoardFocus::List
+                }) =>
+        {
+            state.close_task_board_panel();
             Vec::new()
         }
         KeyCode::Char('f') => state.open_share_file_modal(),
@@ -2840,6 +2985,14 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                         state.schedules_handle_scroll(-1);
                         return Vec::new();
                     }
+                    SidebarPanelKind::TaskBoard => {
+                        if let Some(panel) = state.task_board_panel.as_deref()
+                            && panel.confirm_archive.is_none()
+                        {
+                            state.task_board_move_selection(-1);
+                        }
+                        return Vec::new();
+                    }
                     SidebarPanelKind::Workspaces => return state.move_selection(-1),
                 }
             } else {
@@ -2957,6 +3110,14 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                         state.schedules_handle_scroll(1);
                         return Vec::new();
                     }
+                    SidebarPanelKind::TaskBoard => {
+                        if let Some(panel) = state.task_board_panel.as_deref()
+                            && panel.confirm_archive.is_none()
+                        {
+                            state.task_board_move_selection(1);
+                        }
+                        return Vec::new();
+                    }
                     SidebarPanelKind::Workspaces => return state.move_selection(1),
                 }
             } else {
@@ -3070,6 +3231,22 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
         }
         ClickKind::GitDiffMode => state.cycle_git_diff_compare_mode(),
         ClickKind::GitDiffRefresh => state.refresh_git_diff_modal(),
+        ClickKind::SidebarTasks => {
+            state.modal = None;
+            state.focus = Focus::Sidebar;
+            state.mode = InputMode::Normal;
+            state.toggle_task_board_panel()
+        }
+        ClickKind::TaskBoardSearch => {
+            state.mode = InputMode::Normal;
+            state.focus = Focus::Sidebar;
+            state.task_board_focus_search();
+            Vec::new()
+        }
+        ClickKind::TaskBoardRow(key) => {
+            state.mode = InputMode::Normal;
+            state.open_task_board_agent_for(key)
+        }
         ClickKind::SidebarHistory => {
             state.modal = None;
             state.focus = Focus::Sidebar;

@@ -185,6 +185,7 @@ impl AppState {
     pub fn open_history_modal(&mut self) -> Vec<Action> {
         self.bot_directory = None;
         self.schedules_panel = None;
+        self.task_board_panel = None;
         self.sidebar_visible = true;
         self.focus = Focus::Sidebar;
         self.mode = InputMode::Normal;

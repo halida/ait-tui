@@ -22,6 +22,7 @@ pub const CAPABILITIES: &[&str] = &[
     "agent.message.send.request",
     "agent.cancel.request",
     "agent.archive.request",
+    crate::task_board::AGENT_ATTENTION_CLEAR_METHOD,
     crate::rewind::AGENT_REWIND_METHOD,
     "agent.model.set.request",
     "agent.thinking.set.request",

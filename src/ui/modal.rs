@@ -1095,7 +1095,7 @@ fn help_left_sections() -> &'static [HelpSection] {
             entries: &[
                 ("q", "退出（Normal 模式）"),
                 ("o/u/D/f", "在线服务 / 用量 / Git Diff / 分享文件"),
-                ("S/B/b", "计划面板 / 全局 Bot 目录 / 当前 Bot Tab"),
+                ("S/B/b/K", "计划面板 / 全局 Bot 目录 / 当前 Bot Tab / 任务看板"),
                 ("N / A", "新建 Workspace / 归档当前 Workspace"),
                 ("n / R", "新建 Agent / 重命名当前 Tab"),
                 ("i / a", "进入 Composer 输入模式"),
@@ -1143,8 +1143,8 @@ fn help_left_sections() -> &'static [HelpSection] {
                 ("Enter", "聚焦 Timeline（各左栏面板有各自行为）"),
                 ("s", "切换分组 Status / Project / Host"),
                 (
-                    "顶部菜单 搜索/历史/计划/Bot",
-                    "点击打开 Command Center / 左栏切换面板",
+                    "顶部菜单 任务/搜索/历史/计划/Bot",
+                    "点击打开任务看板·Command Center / 左栏切换面板",
                 ),
                 (
                     "B",
@@ -1206,6 +1206,18 @@ fn help_left_sections() -> &'static [HelpSection] {
                     "点击 / 滚轮",
                     "打开详情·运行记录 / 左栏滚轮滚动计划·详情·表单",
                 ),
+            ],
+        },
+        HelpSection {
+            title: "左侧栏面板：任务看板（Task Board）",
+            entries: &[
+                ("K", "打开 / 切换任务看板（左栏；K/Esc 返回）"),
+                ("j/k · ↑/↓ · PgUp/PgDn", "选择任务 / 翻页（g/G 首尾）"),
+                ("Enter / o / 点击行", "直接跳转对应 Agent Tab（无详情页）"),
+                ("x / Space / a", "停止 / 清除 attention / 归档确认"),
+                ("Enter/y · Esc/n", "归档确认 / 取消"),
+                ("/ · Tab · p · c · s · r", "搜索·主机·项目·子任务·排序·刷新"),
+                ("点击 / 滚轮", "点击任务行跳 Tab / 左栏滚轮移动选中"),
             ],
         },
         HelpSection {

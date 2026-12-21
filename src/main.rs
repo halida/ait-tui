@@ -11,6 +11,7 @@ mod question;
 mod rewind;
 mod schedules;
 mod state;
+mod task_board;
 mod ui;
 mod usage;
 

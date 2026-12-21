@@ -22,6 +22,9 @@ pub struct SidebarRenderResult {
     pub history_rows: Vec<(u16, usize)>,
     pub schedule_rows: Vec<(u16, usize)>,
     pub schedule_run_rows: Vec<(u16, usize)>,
+    pub task_search: Option<Rect>,
+    pub task_rows: Vec<(u16, String)>,
+    pub tasks_button: Option<Rect>,
     pub search_button: Option<Rect>,
     pub history_button: Option<Rect>,
     pub schedules_button: Option<Rect>,
@@ -111,11 +114,19 @@ enum SidebarRowKind {
     Empty,
 }
 
+pub(crate) type SidebarMenuButtons = (
+    Option<Rect>,
+    Option<Rect>,
+    Option<Rect>,
+    Option<Rect>,
+    Option<Rect>,
+);
+
 pub(crate) fn render_top_menu(
     frame: &mut Frame,
     inner: Rect,
     state: &AppState,
-) -> (Option<Rect>, Option<Rect>, Option<Rect>, Option<Rect>) {
+) -> SidebarMenuButtons {
     let active_panel = state.active_sidebar_panel();
     let menu_style = Style::default()
         .fg(Color::Cyan)
@@ -134,6 +145,10 @@ pub(crate) fn render_top_menu(
         }
         style
     };
+    let tasks_style = button_style(
+        active_panel == SidebarPanelKind::TaskBoard,
+        &ClickKind::SidebarTasks,
+    );
     let search_style = button_style(false, &ClickKind::SidebarSearch);
     let history_style = button_style(
         active_panel == SidebarPanelKind::History,
@@ -148,22 +163,27 @@ pub(crate) fn render_top_menu(
         &ClickKind::SidebarBot,
     );
     let compact_menu = (inner.width as usize) < 26;
-    let (search_label, history_label, schedules_label, bot_label) = if compact_menu {
-        ("搜索", "历史", "计划", "Bot")
+    let (tasks_label, search_label, history_label, schedules_label, bot_label) = if compact_menu {
+        ("任务", "搜索", "历史", "计划", "Bot")
     } else {
-        (" 搜索 ", " 历史 ", " 计划 ", " Bot ")
+        (" 任务 ", " 搜索 ", " 历史 ", " 计划 ", " Bot ")
     };
+    let tasks_width = tasks_label.chars().map(char_width).sum::<usize>();
     let search_width = search_label.chars().map(char_width).sum::<usize>();
     let history_width = history_label.chars().map(char_width).sum::<usize>();
     let schedules_width = schedules_label.chars().map(char_width).sum::<usize>();
     let bot_width = bot_label.chars().map(char_width).sum::<usize>();
+    let menu_gap = usize::from(!compact_menu);
+    let separator = if compact_menu { "" } else { " " };
     let menu_line = Line::from(vec![
+        Span::styled(tasks_label, tasks_style),
+        Span::raw(separator),
         Span::styled(search_label, search_style),
-        Span::raw(" "),
+        Span::raw(separator),
         Span::styled(history_label, history_style),
-        Span::raw(" "),
+        Span::raw(separator),
         Span::styled(schedules_label, schedules_style),
-        Span::raw(" "),
+        Span::raw(separator),
         Span::styled(bot_label, bot_style),
     ]);
     frame.render_widget(
@@ -175,6 +195,7 @@ pub(crate) fn render_top_menu(
             height: 1,
         },
     );
+    let mut tasks_button = None;
     let mut search_button = None;
     let mut history_button = None;
     let mut schedules_button = None;
@@ -185,20 +206,27 @@ pub(crate) fn render_top_menu(
         let mut x = inner.x as usize;
         let mut allocate = |label_width: usize| -> Option<Rect> {
             if x >= end {
-                x = x.saturating_add(label_width + 1);
+                x = x.saturating_add(label_width + menu_gap);
                 return None;
             }
             let visible = label_width.min(end - x) as u16;
             let rect = Rect::new(x as u16, inner.y, visible, 1);
-            x = x.saturating_add(label_width + 1);
+            x = x.saturating_add(label_width + menu_gap);
             Some(rect)
         };
+        tasks_button = allocate(tasks_width);
         search_button = allocate(search_width);
         history_button = allocate(history_width);
         schedules_button = allocate(schedules_width);
         bot_button = allocate(bot_width);
     }
-    (search_button, history_button, schedules_button, bot_button)
+    (
+        tasks_button,
+        search_button,
+        history_button,
+        schedules_button,
+        bot_button,
+    )
 }
 
 pub fn render_sidebar(
@@ -218,6 +246,9 @@ pub fn render_sidebar(
         }
         SidebarPanelKind::Schedules => {
             return crate::ui::schedules::render_schedules_sidebar(frame, area, state, focused);
+        }
+        SidebarPanelKind::TaskBoard => {
+            return crate::ui::task_board::render_task_board_sidebar(frame, area, state, focused);
         }
         SidebarPanelKind::Workspaces => {}
     }
@@ -247,11 +278,12 @@ pub fn render_sidebar(
         };
     }
 
-    // Fixed top menu row: clicking opens Search / History / Schedules / global Bot directly.
-    let (search_button, history_button, schedules_button, bot_button) =
+    // Fixed top menu row: clicking opens Tasks / Search / History / Schedules / global Bot directly.
+    let (tasks_button, search_button, history_button, schedules_button, bot_button) =
         render_top_menu(frame, inner, state);
     let mut result = SidebarRenderResult {
         header,
+        tasks_button,
         search_button,
         history_button,
         schedules_button,
@@ -374,10 +406,11 @@ fn render_bot_directory_sidebar(
         };
     }
 
-    let (search_button, history_button, schedules_button, bot_button) =
+    let (tasks_button, search_button, history_button, schedules_button, bot_button) =
         render_top_menu(frame, inner, state);
     let mut result = SidebarRenderResult {
         header,
+        tasks_button,
         search_button,
         history_button,
         schedules_button,

@@ -841,6 +841,7 @@ impl AppState {
             CommandCenterItem::Action { kind, .. } => match kind {
                 CommandActionKind::NewWorkspace => self.open_new_workspace_modal(),
                 CommandActionKind::NewAgent => self.open_new_agent_modal(),
+                CommandActionKind::OpenTaskBoard => self.open_task_board(),
                 CommandActionKind::OpenHistory => self.open_history_modal(),
                 CommandActionKind::OpenSchedules => self.open_schedules_modal(),
                 CommandActionKind::OpenGlobalBots => self.open_bot_directory(),

@@ -10,6 +10,7 @@ mod history;
 mod permission;
 mod question;
 mod schedules;
+mod task_board;
 pub use autocomplete::*;
 pub use bot_agents::*;
 pub use bot_tickets::*;
@@ -20,6 +21,7 @@ pub use history::*;
 pub use permission::*;
 pub use question::*;
 pub use schedules::*;
+pub use task_board::*;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -385,6 +387,7 @@ pub struct ModalLayout {
 /// per frame; click dispatch and hover styling both consume this same list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClickKind {
+    SidebarTasks,
     SidebarSearch,
     SidebarHistory,
     SidebarSchedules,
@@ -432,6 +435,8 @@ pub enum ClickKind {
     HistorySearch,
     ScheduleRow(usize),
     ScheduleRunRow(usize),
+    TaskBoardSearch,
+    TaskBoardRow(String),
     TimelineCollapsed { start: usize, end: usize },
     TimelineEntry { index: usize, is_tool: bool },
     TimelineRewind(usize),
@@ -487,7 +492,8 @@ pub struct UiLayout {
     pub status_usage_badge: Option<Rect>,
     pub sidebar: Option<Rect>,
     pub sidebar_header: Option<Rect>,
-    /// Sidebar top menu buttons: click opens Search / History / Schedules / global Bot.
+    /// Sidebar top menu buttons: click opens Tasks / Search / History / Schedules / global Bot.
+    pub sidebar_tasks: Option<Rect>,
     pub sidebar_search: Option<Rect>,
     pub sidebar_history: Option<Rect>,
     pub sidebar_schedules: Option<Rect>,
@@ -499,6 +505,9 @@ pub struct UiLayout {
     pub sidebar_history_rows: Vec<(u16, usize)>,
     pub sidebar_schedule_rows: Vec<(u16, usize)>,
     pub sidebar_schedule_run_rows: Vec<(u16, usize)>,
+    pub sidebar_task_search: Option<Rect>,
+    /// Visible Task Board rows: `(y, task key)`.
+    pub sidebar_task_rows: Vec<(u16, String)>,
     pub tab_bar: Option<Rect>,
     pub tab_items: Vec<(Rect, String)>,
     pub tab_close_buttons: Vec<(Rect, String)>,
@@ -1383,6 +1392,7 @@ impl BotModal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarPanelKind {
     Workspaces,
+    TaskBoard,
     History,
     Schedules,
     BotDirectory,
@@ -1560,6 +1570,8 @@ pub struct AppState {
     pub history_panel: Option<Box<HistoryModal>>,
     /// Schedules panel shown in the left sidebar when toggled via `S` or the sidebar `计划` button.
     pub schedules_panel: Option<Box<SchedulesModal>>,
+    /// Task Board panel shown in the left sidebar when toggled via `K` / `任务` menu.
+    pub task_board_panel: Option<Box<TaskBoardModal>>,
     /// Recently selected Command Center items (persisted locally without secrets).
     pub command_center_recent: crate::command_center::RecentHistory,
     pub modal: Option<Modal>,
@@ -1637,6 +1649,7 @@ impl AppState {
             bot_directory: None,
             history_panel: None,
             schedules_panel: None,
+            task_board_panel: None,
             command_center_recent: crate::command_center::RecentHistory::default(),
             modal: None,
             help_scroll: 0,
@@ -3601,6 +3614,14 @@ impl AppState {
                     modal.pending = false;
                     modal.error = Some(text.clone());
                 }
+                if matches!(
+                    method.as_str(),
+                    "agent.cancel.request"
+                        | "agent.archive.request"
+                        | crate::task_board::AGENT_ATTENTION_CLEAR_METHOD
+                ) {
+                    self.handle_task_board_rpc_error(&method, &text.clone());
+                }
                 if method == "agent.permission.resolve.request" {
                     self.handle_question_rpc_error(text.clone());
                     self.handle_permission_detail_rpc_error(text.clone());
@@ -4203,6 +4224,10 @@ impl AppState {
                 }
                 self.status_message = "Tab closed".to_owned();
                 actions
+            }
+            "agent.attention.clear.request" => {
+                self.handle_task_board_attention_result(host_id, &result);
+                Vec::new()
             }
             "agent.permission.resolve.request" => {
                 let request_id = result
@@ -6558,6 +6583,8 @@ impl AppState {
             SidebarPanelKind::History
         } else if self.schedules_panel.is_some() {
             SidebarPanelKind::Schedules
+        } else if self.task_board_panel.is_some() {
+            SidebarPanelKind::TaskBoard
         } else {
             SidebarPanelKind::Workspaces
         }
@@ -6599,6 +6626,7 @@ impl AppState {
     pub fn open_bot_directory(&mut self) -> Vec<Action> {
         self.history_panel = None;
         self.schedules_panel = None;
+        self.task_board_panel = None;
         let mut dir = BotDirectoryState::default();
         let mut host_order: Vec<String> = vec![LOCAL_HOST_ID.to_owned()];
         for host in &self.hosts {

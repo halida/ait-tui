@@ -11,6 +11,7 @@ pub mod permission;
 pub mod question;
 pub mod schedules;
 pub mod sidebar;
+pub mod task_board;
 pub mod timeline;
 pub mod usage;
 
@@ -75,6 +76,7 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
             sidebar::render_sidebar(frame, sidebar_area, state, state.focus == Focus::Sidebar);
         state.layout.sidebar = Some(sidebar_area);
         state.layout.sidebar_header = Some(sidebar_result.header);
+        state.layout.sidebar_tasks = sidebar_result.tasks_button;
         state.layout.sidebar_search = sidebar_result.search_button;
         state.layout.sidebar_history = sidebar_result.history_button;
         state.layout.sidebar_schedules = sidebar_result.schedules_button;
@@ -86,6 +88,8 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         state.layout.sidebar_history_rows = sidebar_result.history_rows;
         state.layout.sidebar_schedule_rows = sidebar_result.schedule_rows;
         state.layout.sidebar_schedule_run_rows = sidebar_result.schedule_run_rows;
+        state.layout.sidebar_task_search = sidebar_result.task_search;
+        state.layout.sidebar_task_rows = sidebar_result.task_rows;
     }
 
     let [tab_bar_area, below_tabs_area] =
@@ -346,6 +350,7 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
 
     // Priority matches click dispatch: smaller controls before the areas
     // that contain them (close × before tab, composer controls before body).
+    push(ClickKind::SidebarTasks, layout.sidebar_tasks);
     push(ClickKind::SidebarSearch, layout.sidebar_search);
     push(ClickKind::SidebarHistory, layout.sidebar_history);
     push(ClickKind::SidebarSchedules, layout.sidebar_schedules);
@@ -453,6 +458,13 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
         for (y, index) in &layout.sidebar_schedule_run_rows {
             push(
                 ClickKind::ScheduleRunRow(*index),
+                Some(inner_row_rect(sidebar, *y)),
+            );
+        }
+        push(ClickKind::TaskBoardSearch, layout.sidebar_task_search);
+        for (y, key) in &layout.sidebar_task_rows {
+            push(
+                ClickKind::TaskBoardRow(key.clone()),
                 Some(inner_row_rect(sidebar, *y)),
             );
         }
@@ -1215,6 +1227,9 @@ fn render_status(frame: &mut Frame, area: Rect, state: &mut AppState) {
         }
         InputMode::Normal if state.focus == Focus::Sidebar && state.is_schedules_open() => {
             " [j/k]选择计划 [Enter]详情 [Space]暂停/恢复 [R]立即运行 [n]新建 [e]编辑 [d]删除 [Esc/q]返回 "
+        }
+        InputMode::Normal if state.focus == Focus::Sidebar && state.is_task_board_open() => {
+            " [j/k]选任务 [Enter/o]打开 [x]停止 [Space]已读 [a]归档 [c]子任务 [Tab]主机 [p]项目 [s]排序 [/]搜索 [Esc/q]返回 "
         }
         InputMode::Normal if state.is_file_tab_active() => {
             " [j/k/↑↓]滚动 [←/→]横滚 [w]折行 [/]搜索 [:]跳行 [n/N]匹配 [v]源码/MD [r]刷新 [e]编辑 [Ctrl+W]关闭 "
@@ -2591,6 +2606,7 @@ mod tests {
             "左侧 Sidebar",
             "History（历史）",
             "Schedules（计划）",
+            "任务看板（Task Board）",
             "权限审批条（Timeline 下方）",
             "文件预览 Tab",
             "Picker",
@@ -2639,8 +2655,11 @@ mod tests {
             "Tab / Shift+Tab",
             "y / d",
             "o/u/D/f",
-            "S/B/b",
+            "S/B/b/K",
             "全局 Bot 目录",
+            "任务看板",
+            "直接跳转对应 Agent Tab（无详情页）",
+            "清除 attention / 归档确认",
             "聚焦搜索 / 应用搜索 / 清除搜索",
             "取消归档并打开 / 刷新",
             "切换字段 Host/Kind/Path/Action/Branch/Base/Title",
@@ -2688,6 +2707,7 @@ mod tests {
             "左侧 Sidebar",
             "History（历史）",
             "Schedules（计划）",
+            "任务看板（Task Board）",
             "权限审批条（Timeline 下方）",
             "文件预览 Tab",
             "主区 Timeline",

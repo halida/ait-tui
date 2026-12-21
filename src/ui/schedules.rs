@@ -1159,10 +1159,11 @@ pub fn render_schedules_sidebar(
         };
     }
 
-    let (search_button, history_button, schedules_button, bot_button) =
+    let (tasks_button, search_button, history_button, schedules_button, bot_button) =
         render_top_menu(frame, inner, state);
     let mut result = SidebarRenderResult {
         header,
+        tasks_button,
         search_button,
         history_button,
         schedules_button,

@@ -497,6 +497,7 @@ impl AppState {
     pub fn open_schedules_modal(&mut self) -> Vec<Action> {
         self.bot_directory = None;
         self.history_panel = None;
+        self.task_board_panel = None;
         self.sidebar_visible = true;
         self.focus = Focus::Sidebar;
         self.mode = InputMode::Normal;

@@ -301,6 +301,7 @@ pub fn parse_directory_suggestions(value: &Value) -> DirectorySuggestionsResult 
 pub enum CommandActionKind {
     NewWorkspace,
     NewAgent,
+    OpenTaskBoard,
     OpenHistory,
     OpenSchedules,
     OpenGlobalBots,
@@ -347,6 +348,15 @@ pub const ROOT_ACTIONS: &[ActionSpec] = &[
         subtitle: Some("在当前 Workspace 创建会话"),
         shortcut: Some("n"),
         keywords: &["new", "agent", "chat", "session", "新建"],
+        always_visible: true,
+    },
+    ActionSpec {
+        id: "action:tasks",
+        kind: CommandActionKind::OpenTaskBoard,
+        title: "打开任务看板（Task Board）",
+        subtitle: Some("跨主机查看待处理、运行中、待审阅与已完成任务"),
+        shortcut: Some("K"),
+        keywords: &["task", "tasks", "board", "kanban", "overview", "任务", "看板", "总览"],
         always_visible: true,
     },
     ActionSpec {
