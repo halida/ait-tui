@@ -6473,6 +6473,7 @@ mod tests {
         assert_eq!(after, end_scroll);
     }
 
+    #[test]
     fn bot_settings_renders_launchable_agents_empty_unsupported_populated_and_scrolls() {
         use crate::bot::{
             BOT_AGENT_CONFIGS_FEATURE, BOT_CORE_CAPABILITIES, BOT_PERMISSIONS_UPDATE_METHOD,
