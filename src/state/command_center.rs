@@ -934,6 +934,7 @@ mod tests {
             archived_at: None,
             last_usage: None,
             prompt_suggestion: None,
+            rewind: Default::default(),
         }
     }
 

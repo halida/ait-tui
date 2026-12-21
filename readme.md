@@ -57,7 +57,7 @@ ait-tui --probe
 - **全局搜索与命令面板（Command Center）**（`Ctrl+K` / Normal `/` / 点击侧栏 `搜索`）：统一搜索 Workspace、Agent（含子 Agent）、常用动作与当前工作区文件（`directory.suggestions.request`，防抖 `limit 100`，按主机能力自动降级）；分组展示与最近使用本地持久化，`↑/↓` 或 `Alt+j/k` 选择、`PgUp/PgDn` 翻页、`Tab` 切 `[全部]`/`[文件]`、`Enter`/点击切换、执行或打开文件预览 Tab，`Ctrl+I` 向 Composer 插入 `@路径`。
 - **文件预览 Tab**（Phase 1：只读预览 + 本地外部编辑器）：在 Command Center 点击或按 `Enter` 打开工作区文件为独立 Tab（同工作区同名文件自动补父目录消歧，重复打开复用）；通过 `fs.explorer.request` 读取并订阅 `fs.file.subscribe.request`/`fs.file.update` 实时刷新（支持本机与远端主机）；采用 `two-face`（`syntect-fancy` 纯 Rust）+ `syntect-tui` 语法高亮、`tui-markdown` Markdown 渲染（`v` 切换源码）、`tui-scrollview` 视口虚拟化滚动；支持行号、`j/k` 与 `PgUp/PgDn` 整页滚动、`Ctrl+U/Ctrl+D` 半页滚动、`w` 软换行、`/` 页内搜索（`n`/`N` 跳转）、`:` 快速跳转指定行、`r` 刷新、`Ctrl+W` 关闭取消订阅，以及 `e` 暂停 TUI 调用本地外部编辑器（`$VISUAL`→`$EDITOR`→`nvim`→`vim`→`vi`）退出后自动恢复并刷新。
 - **Agent Tab 栏**：顶部多 Tab 切换，状态符号带颜色；支持移动顺序、重命名、归档关闭（`Ctrl+W` 或点击 `×`）。
-- **实时对话 Timeline**：用户/助手消息（Markdown 格式化，复用 tui-markdown：标题、粗体/斜体、列表/任务列表、引用/提示块、行内代码、代码块、链接、表格与分隔线；长代码行按宽度截断、宽表格自动换行）、Thinking 摘要、工具调用折叠与展开、中文宽字符折行、流式更新与滚动；运行中的 Agent 在 Timeline 框左下角显示旋转的 `正在工作…` 提示。
+- **实时对话 Timeline**：用户/助手消息（Markdown 格式化，复用 tui-markdown：标题、粗体/斜体、列表/任务列表、引用/提示块、行内代码、代码块、链接、表格与分隔线；长代码行按宽度截断、宽表格自动换行）、Thinking 摘要、工具调用折叠与展开、中文宽字符折行、流式更新与滚动；运行中的 Agent 在 Timeline 框左下角显示旋转的 `正在工作…` 提示；支持按主机与 Agent 能力对选中的用户消息进行消息级 Rewind（`z` 或点击 `[z 回退]`，两步确认回退对话/文件/两者，回退对话后自动刷新并将原消息放回空草稿）。
 - **权限审批与 Plan 卡片**：底部审批条展示待审批摘要、主/次动作标签、额外动作计数与多条 pending 队列位置，`y` 同意/继续（或打开 Question 表单）、`d` 拒绝、`p` 跳到下一个待审批；按 `P`、Timeline 未选中条目时按 `Enter` 或点击权限条打开详情弹窗，查看完整命令+`cwd` / diff / Markdown Plan 卡片（支持 `Space`/点击折叠展开），并用 `↑/↓`+`Enter`、`1`–`9` 或鼠标选择任意非主动作提交，支持多队列切换与慢响应/不确定状态检查。
 - **Agent 快速确认**：Agent 返回内容等待确认时，Normal 下直接按 `y` 发送 `yes, continue`、按 `d` 发送 `no, deny`，无需进入输入模式。
 - **Composer**：多行输入、粘贴与发送；Insert 模式下输入 `/` 弹出当前 Agent/Bot Chat 斜杠命令候选（`agent.commands.list.request`，支持过滤、↑/↓、Enter/Tab/点击应用、Esc 取消与能力降级），输入 `@` 触发当前工作区文件/目录引用补全（`directory.suggestions.request`，防抖、按主机路由、插入 `@相对路径`），空草稿且 Agent 空闲时以暗灰 ghost text 展示后续提示建议（`runtimeInfo.extra.promptSuggestion`，`Tab` 接受）；底边框左侧显示当前 `provider · model`、`Thinking`、`Mode`、`Subagents`，可点击或用快捷键打开选择器切换；右侧显示当前 Agent 的上下文窗口占用与会话费用（如 `⠇ 42% · $0.18`，阈值着色、窄宽自动降级隐藏），点击或按 `C` 打开详情弹窗查看 used/max tokens、剩余窗口、Session Cost 与 Input/Cached/Output 明细（与 `u` 账号级 Usage 额度区分）。
@@ -179,7 +179,7 @@ ait-tui --probe
 - **全局搜索与命令面板（Command Center）**（`Ctrl+K` / Normal `/` / 点击侧栏 `搜索`）：统一搜索 Workspace、Agent（含子 Agent）、常用动作与当前工作区文件（`directory.suggestions.request`，防抖 `limit 100`，按主机能力自动降级）；分组展示与最近使用本地持久化，`↑/↓` 或 `Alt+j/k` 选择、`PgUp/PgDn` 翻页、`Tab` 切 `[全部]`/`[文件]`、`Enter`/点击切换、执行或打开文件预览 Tab，`Ctrl+I` 向 Composer 插入 `@路径`。
 - **文件预览 Tab**（Phase 1：只读预览 + 本地外部编辑器）：在 Command Center 点击或按 `Enter` 打开工作区文件为独立 Tab（同工作区同名文件自动补父目录消歧，重复打开复用）；通过 `fs.explorer.request` 读取并订阅 `fs.file.subscribe.request`/`fs.file.update` 实时刷新（支持本机与远端主机）；采用 `two-face`（`syntect-fancy` 纯 Rust）+ `syntect-tui` 语法高亮、`tui-markdown` Markdown 渲染（`v` 切换源码）、`tui-scrollview` 视口虚拟化滚动；支持行号、`j/k` 与 `PgUp/PgDn` 整页滚动、`Ctrl+U/Ctrl+D` 半页滚动、`w` 软换行、`/` 页内搜索（`n`/`N` 跳转）、`:` 快速跳转指定行、`r` 刷新、`Ctrl+W` 关闭取消订阅，以及 `e` 暂停 TUI 调用本地外部编辑器（`$VISUAL`→`$EDITOR`→`nvim`→`vim`→`vi`）退出后自动恢复并刷新。
 - **Agent Tab 栏**：顶部多 Tab 切换，状态符号带颜色；支持移动顺序、重命名、归档关闭（`Ctrl+W` 或点击 `×`）。
-- **实时对话 Timeline**：用户/助手消息（Markdown 格式化，复用 tui-markdown：标题、粗体/斜体、列表/任务列表、引用/提示块、行内代码、代码块、链接、表格与分隔线；长代码行按宽度截断、宽表格自动换行）、Thinking 摘要、工具调用折叠与展开、中文宽字符折行、流式更新与滚动；运行中的 Agent 在 Timeline 框左下角显示旋转的 `正在工作…` 提示。
+- **实时对话 Timeline**：用户/助手消息（Markdown 格式化，复用 tui-markdown：标题、粗体/斜体、列表/任务列表、引用/提示块、行内代码、代码块、链接、表格与分隔线；长代码行按宽度截断、宽表格自动换行）、Thinking 摘要、工具调用折叠与展开、中文宽字符折行、流式更新与滚动；运行中的 Agent 在 Timeline 框左下角显示旋转的 `正在工作…` 提示；支持按主机与 Agent 能力对选中的用户消息进行消息级 Rewind（`z` 或点击 `[z 回退]`，两步确认回退对话/文件/两者，回退对话后自动刷新并将原消息放回空草稿）。
 - **权限审批与 Plan 卡片**：底部审批条展示待审批摘要、主/次动作标签、额外动作计数与多条 pending 队列位置，`y` 同意/继续（或打开 Question 表单）、`d` 拒绝、`p` 跳到下一个待审批；按 `P`、Timeline 未选中条目时按 `Enter` 或点击权限条打开详情弹窗，查看完整命令+`cwd` / diff / Markdown Plan 卡片（支持 `Space`/点击折叠展开），并用 `↑/↓`+`Enter`、`1`–`9` 或鼠标选择任意非主动作提交，支持多队列切换与慢响应/不确定状态检查。
 - **Agent 快速确认**：Agent 返回内容等待确认时，Normal 下直接按 `y` 发送 `yes, continue`、按 `d` 发送 `no, deny`，无需进入输入模式。
 - **Composer**：多行输入、粘贴与发送；Insert 模式下输入 `/` 弹出当前 Agent/Bot Chat 斜杠命令候选（`agent.commands.list.request`，支持过滤、↑/↓、Enter/Tab/点击应用、Esc 取消与能力降级），输入 `@` 触发当前工作区文件/目录引用补全（`directory.suggestions.request`，防抖、按主机路由、插入 `@相对路径`），空草稿且 Agent 空闲时以暗灰 ghost text 展示后续提示建议（`runtimeInfo.extra.promptSuggestion`，`Tab` 接受）；底边框左侧显示当前 `provider · model`、`Thinking`、`Mode`、`Subagents`，可点击或用快捷键打开选择器切换；右侧显示当前 Agent 的上下文窗口占用与会话费用（如 `⠇ 42% · $0.18`，阈值着色、窄宽自动降级隐藏），点击或按 `C` 打开详情弹窗查看 used/max tokens、剩余窗口、Session Cost 与 Input/Cached/Output 明细（与 `u` 账号级 Usage 额度区分）。
@@ -253,6 +253,7 @@ ait-tui --url ws://127.0.0.1:7316/v1/ws --token "$AIT_SERVER_TOKEN"
 | `S` | 在左侧栏打开/切换计划列表（`r` 刷新、`Tab` 主机过滤、`n` 新建、`e` 编辑、`Space` 暂停/恢复、`R` 立即运行、`d` 删除、`Esc` 返回） |
 | `f` | 分享本地文件到当前对话（弹窗给出本地终端命令，文件到达后确认附加，发送时一并上传；图片内联、其余文件经 `file.upload.request` 上传） |
 | `x` | 取消当前运行中的 Agent |
+| `z` | 回退到当前选中的用户消息（Rewind：按能力选择回退对话/文件/两者并二次确认） |
 | `r` | 刷新列表与当前 Timeline |
 | `Ctrl+K` / `/` | 打开全局搜索与命令面板（Command Center；`Ctrl+K` 全局切换） |
 | `Ctrl+B` | 折叠/展开侧边栏 |

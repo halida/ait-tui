@@ -7,6 +7,7 @@ mod file_tab;
 mod history;
 mod online;
 mod question;
+mod rewind;
 mod schedules;
 mod state;
 mod ui;
@@ -841,6 +842,23 @@ async fn dispatch_action(
                 &host_id,
                 "workspace.archive.request".to_owned(),
                 serde_json::json!({ "workspaceId": workspace_id }),
+            )
+            .await;
+            false
+        }
+        Action::RewindAgent {
+            agent_id,
+            message_id,
+            mode,
+        } => {
+            let host_id = state.host_for_agent(&agent_id);
+            send_request_to(
+                state,
+                client,
+                remotes,
+                &host_id,
+                rewind::AGENT_REWIND_METHOD.to_owned(),
+                rewind::build_rewind_params(&agent_id, &message_id, mode),
             )
             .await;
             false

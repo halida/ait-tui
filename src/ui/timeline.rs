@@ -138,11 +138,14 @@ pub(crate) fn with_bottom_titles<'a>(
     }
 }
 
-pub(crate) fn role_header_line(
+const REWIND_BADGE: &str = " [z 回退]";
+
+fn role_header_line_with_badge(
     selection_marker: &str,
     role: &str,
     color: Color,
     width: usize,
+    badge: Option<&str>,
 ) -> Line<'static> {
     let mut spans = Vec::new();
     spans.push(Span::styled(
@@ -158,14 +161,39 @@ pub(crate) fn role_header_line(
             .fg(Color::Black)
             .add_modifier(Modifier::BOLD),
     ));
-    let rule = width.saturating_sub(1 + label_width);
+    let badge_width = badge
+        .map(|text| text.chars().map(char_width).sum::<usize>())
+        .unwrap_or(0);
+    let show_badge = badge.is_some() && 1 + label_width + badge_width < width;
+    let rule = if show_badge {
+        width.saturating_sub(1 + label_width + badge_width)
+    } else {
+        width.saturating_sub(1 + label_width)
+    };
     if rule > 0 {
         spans.push(Span::styled(
             "─".repeat(rule),
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ));
     }
+    if show_badge && let Some(badge) = badge {
+        spans.push(Span::styled(
+            badge.to_owned(),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
     Line::from(spans)
+}
+
+pub(crate) fn role_header_line(
+    selection_marker: &str,
+    role: &str,
+    color: Color,
+    width: usize,
+) -> Line<'static> {
+    role_header_line_with_badge(selection_marker, role, color, width, None)
 }
 
 fn latest_user_prompt(entries: &[TimelineEntry]) -> Option<String> {
@@ -182,6 +210,7 @@ fn latest_user_prompt(entries: &[TimelineEntry]) -> Option<String> {
 pub struct TimelineRenderRows {
     pub items: Vec<(u16, usize, bool)>,
     pub collapsed: Vec<(u16, usize, usize)>,
+    pub rewind_button: Option<(Rect, usize)>,
 }
 
 fn line_is_hovered(meta: &Option<LineTarget>, hover_target: &ClickKind) -> bool {
@@ -217,6 +246,7 @@ fn push_entry_lines(
     expanded: bool,
     width: usize,
     compact_key_event: bool,
+    can_rewind: bool,
     markdown_cache: &mut MarkdownCache,
 ) {
     let selection_marker = if selected { "▌" } else { " " };
@@ -252,7 +282,18 @@ fn push_entry_lines(
     }
     match kind {
         "user_message" | "assistant_message" => {
-            lines.push(role_header_line(selection_marker, role, role_color, width));
+            let show_rewind = kind == "user_message"
+                && selected
+                && can_rewind
+                && entry.message_id().is_some();
+            let badge = show_rewind.then_some(REWIND_BADGE);
+            lines.push(role_header_line_with_badge(
+                selection_marker,
+                role,
+                role_color,
+                width,
+                badge,
+            ));
             let text = item_text(&entry.item);
             if !text.trim().is_empty() {
                 let bar = if kind == "user_message" { "┃" } else { "│" };
@@ -488,6 +529,7 @@ pub fn render_timeline(
     mode: TimelineMode,
     view: &mut TimelineView,
     focused: bool,
+    can_rewind: bool,
     animation_tick: u64,
     hover_target: Option<&ClickKind>,
     status_message: &str,
@@ -555,6 +597,7 @@ pub fn render_timeline(
         expanded: view.expanded.clone(),
         selected_entry: view.selected_entry,
         selected_collapsed: view.selected_collapsed,
+        can_rewind,
     };
     let cache_hit = view
         .lines_cache
@@ -592,6 +635,7 @@ pub fn render_timeline(
                             expanded,
                             width,
                             compact,
+                            can_rewind,
                             &mut markdown_cache,
                         );
                     }
@@ -637,6 +681,7 @@ pub fn render_timeline(
                                     child_expanded,
                                     width,
                                     false,
+                                    can_rewind,
                                     &mut markdown_cache,
                                 );
                             }
@@ -697,6 +742,43 @@ pub fn render_timeline(
     let end = (start + height).min(total);
     let meta_slice = &cache.line_meta[start..end];
     let mut visible: Vec<Line<'static>> = cache.lines[start..end].to_vec();
+
+    // Locate the inline `[z 回退]` button on the currently selected rewindable
+    // user message header row, if it is within the visible viewport.
+    let mut rewind_button = None;
+    if can_rewind
+        && view.selected_collapsed.is_none()
+        && let Some(selected_idx) = view.selected_entry
+        && let Some(entry) = entries.get(selected_idx)
+        && item_type(&entry.item) == "user_message"
+        && entry.message_id().is_some()
+        && let Some(first_line_idx) = cache.line_meta.iter().position(|meta| {
+            matches!(
+                meta,
+                Some(LineTarget::Entry { index, is_tool: false }) if *index == selected_idx
+            )
+        })
+        && first_line_idx >= start
+        && first_line_idx < end
+    {
+        let badge_w = REWIND_BADGE.chars().map(char_width).sum::<usize>();
+        let label_w = " You ".chars().map(char_width).sum::<usize>();
+        if 1 + label_w + badge_w < width {
+            let offset = first_line_idx - start;
+            let btn_x = inner.x + width.saturating_sub(badge_w) as u16;
+            let btn_y = inner.y + offset as u16;
+            rewind_button = Some((Rect::new(btn_x, btn_y, badge_w as u16, 1), selected_idx));
+            if hover_target == Some(&ClickKind::TimelineRewind(selected_idx))
+                && let Some(last_span) = visible[offset].spans.last_mut()
+            {
+                last_span.style = last_span
+                    .style
+                    .bg(HOVER_BG)
+                    .add_modifier(Modifier::UNDERLINED);
+            }
+        }
+    }
+
     if let Some(hover_target) = hover_target {
         for (line, meta) in visible.iter_mut().zip(meta_slice.iter()) {
             if line_is_hovered(meta, hover_target) {
@@ -706,7 +788,10 @@ pub fn render_timeline(
     }
     frame.render_widget(Paragraph::new(visible), inner);
 
-    let mut rendered = TimelineRenderRows::default();
+    let mut rendered = TimelineRenderRows {
+        rewind_button,
+        ..Default::default()
+    };
     for (offset, meta) in meta_slice.iter().enumerate() {
         match meta {
             Some(LineTarget::Entry { index, is_tool }) => {

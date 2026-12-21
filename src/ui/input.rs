@@ -201,6 +201,10 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
         return handle_archive_workspace_key(state, key);
     }
 
+    if matches!(state.modal, Some(Modal::Rewind(_))) {
+        return handle_rewind_key(state, key);
+    }
+
     if matches!(state.modal, Some(Modal::ShareFile(_))) {
         return handle_share_file_key(state, key);
     }
@@ -1367,6 +1371,93 @@ fn handle_archive_workspace_key(state: &mut AppState, key: KeyEvent) -> Vec<Acti
     }
 }
 
+fn handle_rewind_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
+    use crate::rewind::RewindStep;
+
+    let (pending, step, len) = match &state.modal {
+        Some(Modal::Rewind(modal)) => (modal.pending, modal.step, modal.options.len()),
+        _ => return Vec::new(),
+    };
+    if pending {
+        return Vec::new();
+    }
+    match step {
+        RewindStep::SelectMode => match key.code {
+            KeyCode::Esc => {
+                state.modal = None;
+                Vec::new()
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                if let Some(Modal::Rewind(modal)) = &mut state.modal {
+                    modal.move_selection(-1);
+                }
+                Vec::new()
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if let Some(Modal::Rewind(modal)) = &mut state.modal {
+                    modal.move_selection(1);
+                }
+                Vec::new()
+            }
+            KeyCode::PageUp => {
+                if let Some(Modal::Rewind(modal)) = &mut state.modal {
+                    modal.page_move(-PAGE_STEP);
+                }
+                Vec::new()
+            }
+            KeyCode::PageDown => {
+                if let Some(Modal::Rewind(modal)) = &mut state.modal {
+                    modal.page_move(PAGE_STEP);
+                }
+                Vec::new()
+            }
+            KeyCode::Home | KeyCode::Char('g') => {
+                if let Some(Modal::Rewind(modal)) = &mut state.modal {
+                    modal.select_index(0);
+                }
+                Vec::new()
+            }
+            KeyCode::End | KeyCode::Char('G') => {
+                if let Some(Modal::Rewind(modal)) = &mut state.modal
+                    && len > 0
+                {
+                    modal.select_index(len - 1);
+                }
+                Vec::new()
+            }
+            KeyCode::Char(ch @ '1'..='3') => {
+                let idx = (ch as u8 - b'1') as usize;
+                let selected = if let Some(Modal::Rewind(modal)) = &mut state.modal {
+                    modal.select_index(idx)
+                } else {
+                    false
+                };
+                if selected {
+                    state.rewind_enter_confirm();
+                }
+                Vec::new()
+            }
+            KeyCode::Enter => {
+                state.rewind_enter_confirm();
+                Vec::new()
+            }
+            _ => Vec::new(),
+        },
+        RewindStep::Confirm => match key.code {
+            KeyCode::Esc => {
+                state.modal = None;
+                Vec::new()
+            }
+            KeyCode::Backspace | KeyCode::Char('n' | 'N') => {
+                state.rewind_back_to_select();
+                Vec::new()
+            }
+            KeyCode::Enter | KeyCode::Char('y' | 'Y') => state.submit_rewind_modal(),
+            _ => Vec::new(),
+        },
+    }
+}
+
 fn handle_share_file_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
     match key.code {
         KeyCode::Esc => state.close_share_file_modal(),
@@ -1942,7 +2033,8 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
             | Modal::ContextUsage
             | Modal::ArchiveWorkspace(_)
             | Modal::ShareFile(_)
-            | Modal::PermissionDetail(_),
+            | Modal::PermissionDetail(_)
+            | Modal::Rewind(_),
         )
         | None => {}
     }
@@ -2226,6 +2318,7 @@ fn handle_normal_key(
         }
         KeyCode::Char('[') => cycle_entry(state, -1),
         KeyCode::Char(']') => cycle_entry(state, 1),
+        KeyCode::Char('z') if !ctrl && !alt => state.open_rewind_modal(),
         _ => match state.focus {
             Focus::Sidebar if state.is_bot_directory_open() => match key.code {
                 KeyCode::Char('j') | KeyCode::Down => {
@@ -2560,6 +2653,8 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             }
             if let Some(Modal::Picker(picker)) = &mut state.modal {
                 picker.move_selection(-1);
+            } else if let Some(Modal::Rewind(modal)) = &mut state.modal {
+                modal.move_selection(-1);
             } else if matches!(state.modal, Some(Modal::NewAgent(_))) {
                 let target_focus = if let Some(Modal::NewAgent(modal)) = &mut state.modal {
                     let target_focus = if let Some(layout) = &state.layout.modal {
@@ -2657,6 +2752,8 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             }
             if let Some(Modal::Picker(picker)) = &mut state.modal {
                 picker.move_selection(1);
+            } else if let Some(Modal::Rewind(modal)) = &mut state.modal {
+                modal.move_selection(1);
             } else if matches!(state.modal, Some(Modal::NewAgent(_))) {
                 let target_focus = if let Some(Modal::NewAgent(modal)) = &mut state.modal {
                     let target_focus = if let Some(layout) = &state.layout.modal {
@@ -2781,6 +2878,9 @@ fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
             if !modal_layout.rect.contains(pos) {
                 state.close_question_modal_saving_draft();
             }
+            return Vec::new();
+        }
+        if matches!(&state.modal, Some(Modal::Rewind(modal)) if modal.pending) {
             return Vec::new();
         }
         if !modal_layout.rect.contains(pos) {
@@ -3074,6 +3174,33 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.mode = InputMode::Normal;
             state.focus = Focus::Timeline;
             toggle_collapsed_row(state, start, end);
+            Vec::new()
+        }
+        ClickKind::TimelineRewind(index) => {
+            state.mode = InputMode::Normal;
+            state.focus = Focus::Timeline;
+            state.open_rewind_modal_for_entry(index)
+        }
+        ClickKind::RewindOption(index) => {
+            let selected = if let Some(Modal::Rewind(modal)) = &mut state.modal {
+                modal.select_index(index)
+            } else {
+                false
+            };
+            if selected {
+                state.rewind_enter_confirm();
+            }
+            Vec::new()
+        }
+        ClickKind::RewindConfirm => state.submit_rewind_modal(),
+        ClickKind::RewindBack => {
+            state.rewind_back_to_select();
+            Vec::new()
+        }
+        ClickKind::RewindCancel => {
+            if !matches!(&state.modal, Some(Modal::Rewind(modal)) if modal.pending) {
+                state.modal = None;
+            }
             Vec::new()
         }
         ClickKind::TimelineEntry { index, is_tool } => {

@@ -22,6 +22,7 @@ pub const CAPABILITIES: &[&str] = &[
     "agent.message.send.request",
     "agent.cancel.request",
     "agent.archive.request",
+    crate::rewind::AGENT_REWIND_METHOD,
     "agent.model.set.request",
     "agent.thinking.set.request",
     "agent.mode.set.request",
@@ -749,6 +750,8 @@ pub struct AgentSnapshot {
     pub last_usage: Option<AgentUsage>,
     /// Follow-up prompt predicted by the provider (`runtimeInfo.extra.promptSuggestion`).
     pub prompt_suggestion: Option<String>,
+    /// Rewind capability flags from `capabilities.supportsRewind*`.
+    pub rewind: crate::rewind::RewindCapabilities,
 }
 
 impl AgentSnapshot {
@@ -837,6 +840,7 @@ impl AgentSnapshot {
             archived_at: val_str(value, "archivedAt").filter(|value| !value.trim().is_empty()),
             last_usage: value.get("lastUsage").and_then(AgentUsage::from_value),
             prompt_suggestion,
+            rewind: crate::rewind::RewindCapabilities::from_agent_value(value),
         })
     }
 
@@ -976,6 +980,14 @@ impl TimelineEntry {
 
     pub fn call_id(&self) -> Option<&str> {
         self.item.get("callId").and_then(Value::as_str)
+    }
+
+    pub fn message_id(&self) -> Option<&str> {
+        self.item
+            .get("messageId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     }
 }
 
@@ -1850,5 +1862,62 @@ mod tests {
         }))
         .expect("multi");
         assert_eq!(multi.extra_action_count(), 2);
+    }
+
+    #[test]
+    fn agent_snapshot_parses_rewind_capabilities_and_entry_message_id() {
+        assert!(CAPABILITIES.contains(&crate::rewind::AGENT_REWIND_METHOD));
+
+        let with_caps = AgentSnapshot::from_value(&json!({
+            "id": "a1",
+            "provider": "claude",
+            "capabilities": {
+                "supportsRewindConversation": true,
+                "supportsRewindFiles": false,
+                "supportsRewindBoth": true
+            }
+        }))
+        .expect("agent");
+        assert!(with_caps.rewind.conversation);
+        assert!(!with_caps.rewind.files);
+        assert!(with_caps.rewind.both);
+        assert_eq!(
+            with_caps.rewind.available_modes(),
+            vec![
+                crate::rewind::RewindMode::Conversation,
+                crate::rewind::RewindMode::Both
+            ]
+        );
+
+        let legacy = AgentSnapshot::from_value(&json!({
+            "id": "a2",
+            "provider": "codex"
+        }))
+        .expect("legacy agent");
+        assert!(!legacy.rewind.any());
+
+        let entry = TimelineEntry::from_value(&json!({
+            "provider": "claude",
+            "seq": 3,
+            "item": {
+                "type": "user_message",
+                "text": "hello",
+                "messageId": "msg-123"
+            }
+        }))
+        .expect("entry");
+        assert_eq!(entry.message_id(), Some("msg-123"));
+
+        let no_id = TimelineEntry::from_value(&json!({
+            "provider": "claude",
+            "seq": 4,
+            "item": {
+                "type": "user_message",
+                "text": "hello",
+                "messageId": "  "
+            }
+        }))
+        .expect("entry");
+        assert_eq!(no_id.message_id(), None);
     }
 }

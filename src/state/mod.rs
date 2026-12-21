@@ -117,6 +117,11 @@ pub enum Action {
     ArchiveWorkspace {
         workspace_id: String,
     },
+    RewindAgent {
+        agent_id: String,
+        message_id: String,
+        mode: crate::rewind::RewindMode,
+    },
     SetAgentModel {
         agent_id: String,
         model_id: String,
@@ -361,6 +366,11 @@ pub struct ModalLayout {
     pub permission_plan_toggle: Option<Rect>,
     pub permission_check_status: Option<Rect>,
     pub permission_actions: Vec<(Rect, usize)>,
+    /// Rewind modal click regions.
+    pub rewind_rows: Vec<(u16, usize)>,
+    pub rewind_confirm: Option<Rect>,
+    pub rewind_back: Option<Rect>,
+    pub rewind_cancel: Option<Rect>,
 }
 
 /// A clickable region and the action it triggers. Produced by `ui::draw` once
@@ -416,6 +426,7 @@ pub enum ClickKind {
     ScheduleRunRow(usize),
     TimelineCollapsed { start: usize, end: usize },
     TimelineEntry { index: usize, is_tool: bool },
+    TimelineRewind(usize),
     OnlineChoice(usize),
     PickerChoice(usize),
     CommandCenterSearch,
@@ -432,6 +443,10 @@ pub enum ClickKind {
     QuestionOtherInput,
     QuestionDismiss,
     QuestionPrimary,
+    RewindOption(usize),
+    RewindConfirm,
+    RewindBack,
+    RewindCancel,
 }
 
 impl ClickKind {
@@ -497,6 +512,8 @@ pub struct UiLayout {
     pub timeline_rows: Vec<(u16, usize, bool)>,
     /// Visible collapsed process rows: `(y, range_start, range_end_exclusive)`.
     pub timeline_collapsed_rows: Vec<(u16, usize, usize)>,
+    /// Inline `[z 回退]` button on the currently selected rewindable user message.
+    pub timeline_rewind_button: Option<(Rect, usize)>,
     pub permission_bar: Option<Rect>,
     pub permission_allow: Option<Rect>,
     pub permission_deny: Option<Rect>,
@@ -1374,6 +1391,7 @@ pub enum Modal {
     RenameAgent(RenameAgentModal),
     Question(Box<QuestionModal>),
     PermissionDetail(Box<PermissionDetailModal>),
+    Rewind(crate::rewind::RewindModal),
 }
 
 #[derive(Debug, Clone)]
@@ -3557,6 +3575,12 @@ impl AppState {
                     modal.pending = false;
                     modal.error = Some(text.clone());
                 }
+                if method == crate::rewind::AGENT_REWIND_METHOD
+                    && let Some(Modal::Rewind(modal)) = &mut self.modal
+                {
+                    modal.pending = false;
+                    modal.error = Some(text.clone());
+                }
                 if method == "agent.permission.resolve.request" {
                     self.handle_question_rpc_error(text.clone());
                     self.handle_permission_detail_rpc_error(text.clone());
@@ -4015,6 +4039,77 @@ impl AppState {
                 }
                 actions.extend(self.remove_workspace_and_reselect(&workspace_id));
                 self.status_message = "Workspace archived".to_owned();
+                actions
+            }
+            crate::rewind::AGENT_REWIND_METHOD => {
+                let mut actions = Vec::new();
+                if let Err(err) = crate::rewind::parse_rewind_response(&result) {
+                    if let Some(Modal::Rewind(modal)) = &mut self.modal {
+                        modal.pending = false;
+                        modal.error = Some(err.clone());
+                    }
+                    self.status_message = format!("回退失败: {err}");
+                    return actions;
+                }
+                let modal_info = match self.modal.take() {
+                    Some(Modal::Rewind(modal)) => {
+                        let mode = modal
+                            .selected_mode()
+                            .unwrap_or(crate::rewind::RewindMode::Conversation);
+                        Some((modal.agent_id, mode, modal.rewound_text))
+                    }
+                    other => {
+                        self.modal = other;
+                        None
+                    }
+                };
+                let agent_id = modal_info
+                    .as_ref()
+                    .map(|(id, _, _)| id.clone())
+                    .or_else(|| {
+                        result
+                            .get("agentId")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    });
+                let mode = modal_info
+                    .as_ref()
+                    .map(|(_, mode, _)| *mode)
+                    .unwrap_or(crate::rewind::RewindMode::Conversation);
+                let rewound_text = modal_info
+                    .map(|(_, _, text)| text)
+                    .unwrap_or_default();
+
+                if let Some(agent_id) = agent_id {
+                    if mode.restores_composer() {
+                        if let Some(tl) = self.timelines.get_mut(&agent_id) {
+                            tl.epoch = None;
+                            tl.entries.clear();
+                            tl.revision = tl.revision.wrapping_add(1);
+                        }
+                        if let Some(view) = self.timeline_views.get_mut(&agent_id) {
+                            view.selected_entry = None;
+                            view.selected_collapsed = None;
+                            view.lines_cache = None;
+                            view.follow = true;
+                        }
+                        let restored =
+                            self.restore_rewound_draft_if_empty(&agent_id, &rewound_text);
+                        self.status_message = if restored {
+                            format!("已{}，原消息已放回草稿", mode.label())
+                        } else {
+                            format!("已{}", mode.label())
+                        };
+                    } else {
+                        self.status_message = format!("已{}", mode.label());
+                    }
+                    actions.push(Action::FetchTimeline {
+                        agent_id,
+                        allow_cached: false,
+                    });
+                } else {
+                    self.status_message = format!("已{}", mode.label());
+                }
                 actions
             }
             "agent.create.request" => {
@@ -5158,6 +5253,142 @@ impl AppState {
         }
         self.status_message = "Archiving workspace…".to_owned();
         vec![Action::ArchiveWorkspace { workspace_id }]
+    }
+
+    pub fn can_rewind_agent(&self, agent: &AgentSnapshot) -> bool {
+        !is_bot_tab_id(&agent.id)
+            && !is_file_tab_id(&agent.id)
+            && self.host_supports_method(&agent.host_id, crate::rewind::AGENT_REWIND_METHOD)
+            && agent.rewind.any()
+    }
+
+    pub fn open_rewind_modal(&mut self) -> Vec<Action> {
+        let Some(agent) = self.current_agent().cloned() else {
+            return Vec::new();
+        };
+        if is_bot_tab_id(&agent.id) || is_file_tab_id(&agent.id) {
+            return Vec::new();
+        }
+        if !self.can_rewind_agent(&agent) {
+            self.status_message = "当前 Agent 或主机不支持 Rewind".to_owned();
+            return Vec::new();
+        }
+        let selected = self
+            .timeline_views
+            .get(&agent.id)
+            .and_then(|view| view.selected_entry);
+        let Some(index) = selected else {
+            self.status_message = "请先用 [ / ] 或点击选中一条用户消息".to_owned();
+            return Vec::new();
+        };
+        self.open_rewind_modal_for_entry(index)
+    }
+
+    pub fn open_rewind_modal_for_entry(&mut self, index: usize) -> Vec<Action> {
+        let Some(agent) = self.current_agent().cloned() else {
+            return Vec::new();
+        };
+        if !self.can_rewind_agent(&agent) {
+            self.status_message = "当前 Agent 或主机不支持 Rewind".to_owned();
+            return Vec::new();
+        }
+        let Some(entry) = self
+            .timelines
+            .get(&agent.id)
+            .and_then(|tl| tl.entries.get(index))
+            .cloned()
+        else {
+            self.status_message = "请先用 [ / ] 或点击选中一条用户消息".to_owned();
+            return Vec::new();
+        };
+        if entry.item_type() != "user_message" {
+            self.status_message = "只能回退到用户消息（You）".to_owned();
+            return Vec::new();
+        }
+        let Some(message_id) = entry.message_id().map(str::to_owned) else {
+            self.status_message = "该消息缺少 messageId，无法回退".to_owned();
+            return Vec::new();
+        };
+        let options = agent.rewind.available_modes();
+        if options.is_empty() {
+            self.status_message = "当前 Agent 或主机不支持 Rewind".to_owned();
+            return Vec::new();
+        }
+        let rewound_text = timeline::item_text(&entry.item);
+        self.modal = Some(Modal::Rewind(crate::rewind::RewindModal::new(
+            agent.id,
+            message_id,
+            rewound_text,
+            options,
+        )));
+        Vec::new()
+    }
+
+    pub fn rewind_enter_confirm(&mut self) {
+        if let Some(Modal::Rewind(modal)) = &mut self.modal
+            && !modal.pending
+            && modal.selected_mode().is_some()
+        {
+            modal.step = crate::rewind::RewindStep::Confirm;
+            modal.error = None;
+        }
+    }
+
+    pub fn rewind_back_to_select(&mut self) {
+        if let Some(Modal::Rewind(modal)) = &mut self.modal
+            && !modal.pending
+        {
+            modal.step = crate::rewind::RewindStep::SelectMode;
+            modal.error = None;
+        }
+    }
+
+    pub fn submit_rewind_modal(&mut self) -> Vec<Action> {
+        let Some(Modal::Rewind(modal)) = &self.modal else {
+            return Vec::new();
+        };
+        if modal.pending || modal.step != crate::rewind::RewindStep::Confirm {
+            return Vec::new();
+        }
+        let Some(mode) = modal.selected_mode() else {
+            return Vec::new();
+        };
+        let agent_id = modal.agent_id.clone();
+        let message_id = modal.message_id.clone();
+        if let Some(Modal::Rewind(modal)) = &mut self.modal {
+            modal.pending = true;
+            modal.error = None;
+        }
+        self.status_message = format!("正在{}…", mode.label());
+        vec![Action::RewindAgent {
+            agent_id,
+            message_id,
+            mode,
+        }]
+    }
+
+    fn restore_rewound_draft_if_empty(&mut self, agent_id: &str, rewound_text: &str) -> bool {
+        if self.selected_agent.as_deref() == Some(agent_id) {
+            if let Some(next) =
+                crate::rewind::restore_composer_text_if_empty(self.composer.text(), rewound_text)
+            {
+                self.composer.set_text(next);
+                return true;
+            }
+            return false;
+        }
+        let current = self
+            .agent_drafts
+            .get(agent_id)
+            .map(|draft| draft.composer.text())
+            .unwrap_or("");
+        let Some(next) = crate::rewind::restore_composer_text_if_empty(current, rewound_text)
+        else {
+            return false;
+        };
+        let entry = self.agent_drafts.entry(agent_id.to_owned()).or_default();
+        entry.composer.set_text(next);
+        true
     }
 
     fn remove_workspace_and_reselect(&mut self, workspace_id: &str) -> Vec<Action> {
@@ -11558,6 +11789,204 @@ mod tests {
         );
         assert_eq!(modal.desired_model.as_deref(), Some("m2"));
         assert_eq!(modal.model_idx, 1);
+    }
+
+    #[test]
+    fn rewind_state_flow_capabilities_confirm_response_and_draft_restore() {
+        use crate::client::protocol::{TimelineEntry, Workspace};
+        use crate::rewind::{AGENT_REWIND_METHOD, RewindCapabilities, RewindMode, RewindStep};
+
+        let mut state = AppState::new("ws://127.0.0.1:7316/v1/ws".to_owned());
+        state.workspaces.push(Workspace {
+            id: "ws-1".to_owned(),
+            title: Some("Repo".to_owned()),
+            workspace_directory: "/repo".to_owned(),
+            ..Default::default()
+        });
+        let mut agent = AgentSnapshot {
+            id: "a1".to_owned(),
+            provider: "claude".to_owned(),
+            cwd: "/repo".to_owned(),
+            workspace_id: Some("ws-1".to_owned()),
+            status: "idle".to_owned(),
+            rewind: RewindCapabilities {
+                conversation: true,
+                files: true,
+                both: true,
+            },
+            ..Default::default()
+        };
+        let agent2 = AgentSnapshot {
+            id: "a2".to_owned(),
+            provider: "claude".to_owned(),
+            cwd: "/repo".to_owned(),
+            workspace_id: Some("ws-1".to_owned()),
+            status: "idle".to_owned(),
+            ..Default::default()
+        };
+        state.agents = vec![agent.clone(), agent2];
+        state.selected_workspace = Some("ws-1".to_owned());
+        state.selected_agent = Some("a1".to_owned());
+        state.timelines.insert(
+            "a1".to_owned(),
+            Timeline {
+                epoch: Some("ep-1".to_owned()),
+                entries: vec![
+                    TimelineEntry::from_item(
+                        "claude".to_owned(),
+                        json!({"type": "user_message", "text": "fix bug", "messageId": "m-1"}),
+                        String::new(),
+                        None,
+                        1,
+                    ),
+                    TimelineEntry::from_item(
+                        "claude".to_owned(),
+                        json!({"type": "assistant_message", "text": "done"}),
+                        String::new(),
+                        None,
+                        2,
+                    ),
+                    TimelineEntry::from_item(
+                        "claude".to_owned(),
+                        json!({"type": "user_message", "text": "no id"}),
+                        String::new(),
+                        None,
+                        3,
+                    ),
+                ],
+                ..Default::default()
+            },
+        );
+        let view = TimelineView {
+            selected_entry: Some(0),
+            ..Default::default()
+        };
+        state.timeline_views.insert("a1".to_owned(), view);
+
+        // 1) 旧 daemon 无 agent.rewind.request 能力时隐藏且不弹窗。
+        assert!(!state.can_rewind_agent(&agent));
+        let _ = state.open_rewind_modal();
+        assert!(state.modal.is_none());
+
+        // 2) 开启能力后，选中非 user_message 或缺 messageId 的消息均拒绝打开。
+        state.server_capabilities = vec![AGENT_REWIND_METHOD.to_owned()];
+        assert!(state.can_rewind_agent(&agent));
+        state.timeline_views.get_mut("a1").unwrap().selected_entry = Some(1);
+        let _ = state.open_rewind_modal();
+        assert!(state.modal.is_none());
+        assert!(state.status_message.contains("用户消息"));
+
+        state.timeline_views.get_mut("a1").unwrap().selected_entry = Some(2);
+        let _ = state.open_rewind_modal();
+        assert!(state.modal.is_none());
+        assert!(state.status_message.contains("messageId"));
+
+        // 3) 选中合法 user_message 打开 RewindModal，进入二次确认并提交。
+        state.timeline_views.get_mut("a1").unwrap().selected_entry = Some(0);
+        let _ = state.open_rewind_modal();
+        let Some(Modal::Rewind(modal)) = &mut state.modal else {
+            panic!("expected rewind modal");
+        };
+        assert_eq!(modal.step, RewindStep::SelectMode);
+        assert_eq!(
+            modal.options,
+            vec![RewindMode::Conversation, RewindMode::Files, RewindMode::Both]
+        );
+        // 选择 Both (index 2)
+        modal.select_index(2);
+        state.rewind_enter_confirm();
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Rewind(m)) if m.step == RewindStep::Confirm && m.selected_mode() == Some(RewindMode::Both)
+        ));
+
+        let actions = state.submit_rewind_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::RewindAgent { agent_id, message_id, mode }]
+                if agent_id == "a1" && message_id == "m-1" && *mode == RewindMode::Both
+        ));
+        assert!(matches!(&state.modal, Some(Modal::Rewind(m)) if m.pending));
+        // pending 期间重复提交被忽略。
+        assert!(state.submit_rewind_modal().is_empty());
+
+        // 4) 失败响应解除 pending 并保留弹窗显示错误。
+        let _ = state.on_rpc_result(
+            AGENT_REWIND_METHOD,
+            json!({"agentId": "a1", "ok": false, "error": "cannot rewind files"}),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Rewind(m)) if !m.pending && m.error.as_deref() == Some("cannot rewind files")
+        ));
+
+        // 5) 重新提交并成功（Both）：关闭弹窗、清空旧 timeline、刷新 tail、恢复原消息到空草稿。
+        let _ = state.submit_rewind_modal();
+        let actions = state.on_rpc_result(
+            AGENT_REWIND_METHOD,
+            json!({"agentId": "a1", "ok": true, "error": null}),
+        );
+        assert!(state.modal.is_none());
+        assert_eq!(state.composer.text(), "fix bug");
+        assert!(state.timelines.get("a1").unwrap().entries.is_empty());
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::FetchTimeline { agent_id, allow_cached: false }] if agent_id == "a1"
+        ));
+
+        // 6) 若当前草稿非空，conversation 回退不覆盖现有草稿；files 回退也不修改草稿。
+        state.composer.set_text("in-progress draft".to_owned());
+        state.timelines.get_mut("a1").unwrap().entries.push(
+            TimelineEntry::from_item(
+                "claude".to_owned(),
+                json!({"type": "user_message", "text": "earlier", "messageId": "m-0"}),
+                String::new(),
+                None,
+                1,
+            ),
+        );
+        state.timeline_views.get_mut("a1").unwrap().selected_entry = Some(0);
+        let _ = state.open_rewind_modal();
+        state.rewind_enter_confirm();
+        let _ = state.submit_rewind_modal();
+        let _ = state.on_rpc_result(
+            AGENT_REWIND_METHOD,
+            json!({"agentId": "a1", "ok": true, "error": null}),
+        );
+        assert_eq!(state.composer.text(), "in-progress draft");
+
+        // 7) 切到别的 Tab 后，rewind 成功仍按 Tab 隔离恢复到原 Agent 草稿。
+        state.composer.set_text(String::new());
+        state.timelines.get_mut("a1").unwrap().entries.push(
+            TimelineEntry::from_item(
+                "claude".to_owned(),
+                json!({"type": "user_message", "text": "isolated prompt", "messageId": "m-9"}),
+                String::new(),
+                None,
+                1,
+            ),
+        );
+        state.timeline_views.get_mut("a1").unwrap().selected_entry = Some(0);
+        let _ = state.open_rewind_modal();
+        state.rewind_enter_confirm();
+        let _ = state.submit_rewind_modal();
+        let _ = state.select_agent("a2".to_owned());
+        let _ = state.on_rpc_result(
+            AGENT_REWIND_METHOD,
+            json!({"agentId": "a1", "ok": true, "error": null}),
+        );
+        assert_eq!(state.composer.text(), "");
+        assert_eq!(
+            state
+                .agent_drafts
+                .get("a1")
+                .map(|d| d.composer.text()),
+            Some("isolated prompt")
+        );
+
+        // 8) Agent 无 rewind 能力时 can_rewind_agent 为 false。
+        agent.rewind = RewindCapabilities::default();
+        assert!(!state.can_rewind_agent(&agent));
     }
 
 }

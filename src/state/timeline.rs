@@ -293,6 +293,7 @@ pub struct TimelineLinesKey {
     pub expanded: HashSet<String>,
     pub selected_entry: Option<usize>,
     pub selected_collapsed: Option<usize>,
+    pub can_rewind: bool,
 }
 
 /// Cached wrapped lines and per-line click metadata for one timeline view.

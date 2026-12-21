@@ -314,6 +314,17 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
                     );
                 }
             }
+            Modal::Rewind(_) => {
+                for (y, index) in &modal_layout.rewind_rows {
+                    push(
+                        ClickKind::RewindOption(*index),
+                        Some(modal_row_rect(modal_layout, *y)),
+                    );
+                }
+                push(ClickKind::RewindConfirm, modal_layout.rewind_confirm);
+                push(ClickKind::RewindBack, modal_layout.rewind_back);
+                push(ClickKind::RewindCancel, modal_layout.rewind_cancel);
+            }
             _ => {}
         }
         return targets;
@@ -433,6 +444,9 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
         }
     }
     if let Some(timeline) = layout.timeline {
+        if let Some((rect, index)) = layout.timeline_rewind_button {
+            push(ClickKind::TimelineRewind(index), Some(rect));
+        }
         for (y, start, end) in &layout.timeline_collapsed_rows {
             push(
                 ClickKind::TimelineCollapsed {
@@ -847,6 +861,7 @@ fn render_conversation_area(frame: &mut Frame, area: Rect, state: &mut AppState)
         let timeline_rows = render_timeline_area(frame, area, state);
         state.layout.timeline_rows = timeline_rows.items;
         state.layout.timeline_collapsed_rows = timeline_rows.collapsed;
+        state.layout.timeline_rewind_button = timeline_rows.rewind_button;
     }
 }
 
@@ -860,6 +875,9 @@ fn render_timeline_area(
         .as_ref()
         .map(|id| state.timeline_views.remove(id).unwrap_or_default())
         .unwrap_or_default();
+    let can_rewind = state
+        .current_agent()
+        .is_some_and(|agent| state.can_rewind_agent(agent));
     let rows = timeline::render_timeline(
         frame,
         area,
@@ -868,6 +886,7 @@ fn render_timeline_area(
         state.timeline_mode,
         &mut view,
         state.focus == Focus::Timeline,
+        can_rewind,
         state.animation_tick,
         state.hover_target.as_ref(),
         &state.status_message,
@@ -1363,6 +1382,7 @@ mod tests {
                 archived_at: None,
                 last_usage: None,
                 prompt_suggestion: None,
+                rewind: Default::default(),
             },
             AgentSnapshot {
                 id: "agent-2".to_owned(),
@@ -1389,6 +1409,7 @@ mod tests {
                 archived_at: None,
                 last_usage: None,
                 prompt_suggestion: None,
+                rewind: Default::default(),
             },
             AgentSnapshot {
                 id: "agent-3".to_owned(),
@@ -1415,6 +1436,7 @@ mod tests {
                 archived_at: None,
                 last_usage: None,
                 prompt_suggestion: None,
+                rewind: Default::default(),
             },
         ];
         state.selected_workspace = Some("wks_1".to_owned());
@@ -7250,5 +7272,164 @@ mod tests {
             crate::state::Action::Request { method, params }
                 if method == BOT_TICKET_UPDATE_METHOD && params["status"] == "cancelled"
         )));
+    }
+
+    #[test]
+    fn rewind_timeline_button_modal_render_keyboard_mouse_and_pgup_pgdn() {
+        use crate::rewind::{AGENT_REWIND_METHOD, RewindCapabilities, RewindMode, RewindStep};
+        use crate::state::TimelineView;
+        use crossterm::event::{
+            KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        };
+        let mouse = |kind: MouseEventKind, column: u16, row: u16| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        let mut state = sample_state();
+        state.focus = Focus::Timeline;
+        state.agents[0].rewind = RewindCapabilities {
+            conversation: true,
+            files: true,
+            both: true,
+        };
+        state.timelines.get_mut("agent-1").unwrap().entries[0].item["messageId"] =
+            json!("msg-user-1");
+        let view = TimelineView {
+            selected_entry: Some(0),
+            follow: false,
+            ..Default::default()
+        };
+        state.timeline_views.insert("agent-1".to_owned(), view);
+
+        // 1) 无 daemon 能力时隐藏 [z 回退] 入口。
+        let without_cap = render_text(&mut state, 100, 26);
+        assert!(!without_cap.contains("[z "));
+        assert!(state.layout.timeline_rewind_button.is_none());
+
+        // 2) 开启能力后显示 [z 回退] 且可点击打开 Rewind 弹窗。
+        state.server_capabilities = vec![AGENT_REWIND_METHOD.to_owned()];
+        let with_cap = render_text(&mut state, 100, 26);
+        assert!(with_cap.contains("[z ") && with_cap.contains("回"));
+        let (btn_rect, btn_idx) = state
+            .layout
+            .timeline_rewind_button
+            .expect("rewind button rect");
+        assert_eq!(btn_idx, 0);
+
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                btn_rect.x + 1,
+                btn_rect.y,
+            ),
+        );
+        assert!(matches!(state.modal, Some(Modal::Rewind(_))));
+
+        // 3) 渲染选择模式弹窗，验证 PgDn/PgUp/滚轮与点击选项进入二次确认。
+        let select_text = render_text(&mut state, 100, 26);
+        assert!(select_text.contains("(Rewind)"));
+        assert!(select_text.contains("(conversation)"));
+        assert!(select_text.contains("(files)"));
+        assert!(select_text.contains("(both)"));
+
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Rewind(m)) if m.selected_idx == 2
+        ));
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Rewind(m)) if m.selected_idx == 0
+        ));
+        input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::ScrollDown, 50, 12),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Rewind(m)) if m.selected_idx == 1
+        ));
+
+        // 键盘 Enter 进入二次确认，渲染确认弹窗，Backspace 返回，数字键 3 直达 Both 确认。
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        let confirm_text = render_text(&mut state, 100, 26);
+        assert!(confirm_text.contains("(files)"));
+        assert!(confirm_text.contains("(Enter/y)"));
+
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Rewind(m)) if m.step == RewindStep::SelectMode
+        ));
+
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Rewind(m)) if m.step == RewindStep::Confirm && m.selected_mode() == Some(RewindMode::Both)
+        ));
+
+        // 渲染后点击确认按钮触发 Action::RewindAgent 且进入 pending，pending 下点击弹窗外不关闭。
+        render(&mut state, 100, 26);
+        let confirm_rect = state
+            .layout
+            .modal
+            .as_ref()
+            .and_then(|m| m.rewind_confirm)
+            .expect("confirm button rect");
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                confirm_rect.x + 1,
+                confirm_rect.y,
+            ),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::RewindAgent { agent_id, message_id, mode }]
+                if agent_id == "agent-1" && message_id == "msg-user-1" && *mode == RewindMode::Both
+        ));
+        let pending_text = render_text(&mut state, 100, 26);
+        assert!(pending_text.contains("…"));
+
+        // pending 期间点击弹窗外不会关闭弹窗。
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), 0, 0),
+        );
+        assert!(matches!(state.modal, Some(Modal::Rewind(_))));
+
+        // Normal 键 z 可打开，Esc 可取消。
+        state.modal = None;
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE),
+        );
+        assert!(matches!(state.modal, Some(Modal::Rewind(_))));
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        );
+        assert!(state.modal.is_none());
     }
 }
