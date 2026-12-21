@@ -257,8 +257,13 @@ Bot Chat 复用普通 Agent Tab 的 Normal/Insert 按键路径：全局与 Tab �
 | Setup / 编辑模型 | `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 提交 `bot.setup.request`（新 Bot）或 `bot.update.request`（编辑模型，保留同 provider 的 mode/thinking） |
 | Setup / 编辑模型 | `Esc` | 编辑模型时返回设置；新建时关闭 Bot Tab |
 | 设置 | `e` / `m` | 编辑模型 / 编辑记忆（`bot.memory.get.request` / `bot.memory.update.request`，带 revision 防冲突） |
+| 设置 | `a` / `[` `]` / `Enter` `E` / `x` `Delete` / `X` | Bot 可启动的 Agent（`agentConfigs`）：添加 / 切换选中 / 编辑 / 移除 / 清空旧授权（按 `bot.permissions.update.request` 提交，写入时自动清空旧 `modes`；亦支持鼠标点击行与 `[+ 添加 Agent]` / `[编辑]` / `[移除]` / `[清空旧授权]`） |
 | 设置 | `Space`、`R`、`d` | 暂停/恢复 / 重置对话确认 / 移除 Bot 确认 |
 | 设置 | `r`、`c`、`s` | 刷新 / 返回对话 / 重新加载 Channel 与记忆 |
+| 添加/编辑可启动 Agent | `Tab` / `Shift+Tab` | 在服务提供方 / 模型 / 推理（有选项时）/ 权限模式 / 功能配置间切换字段 |
+| 添加/编辑可启动 Agent | `↑`/`↓` `j`/`k` `←`/`→` `Space` | 切换当前字段选项或开关功能项（联动拉取 `provider.models.list` / `provider.modes.list` / `provider.features.list`） |
+| 添加/编辑可启动 Agent | `Enter` / `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 推进到下一字段，末项或 `Ctrl+S` 校验去重并保存 |
+| 添加/编辑可启动 Agent | `r` / `Esc` | 重试加载功能配置 / 取消并返回设置 |
 | 记忆编辑 | `Ctrl+S` / `Ctrl+Enter` | 保存记忆（`bot.memory.update.request`），支持粘贴，最长 32 KiB |
 | 记忆编辑 | `PgDn` / `PgUp` | 向下/向上滚动记忆内容（10 行，首尾 clamp） |
 | 记忆编辑 | `Enter` | 换行 |

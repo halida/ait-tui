@@ -26,6 +26,8 @@ pub const CAPABILITIES: &[&str] = &[
     "agent.timeline.set_subscription.request",
     "provider.available.list.request",
     "provider.models.list.request",
+    crate::bot::PROVIDER_MODES_LIST_METHOD,
+    crate::bot::PROVIDER_FEATURES_LIST_METHOD,
     "provider.usage.list.request",
     "provider.usage.ledger.request",
     "directory.suggestions.request",
@@ -45,6 +47,7 @@ pub const CAPABILITIES: &[&str] = &[
     crate::bot::BOT_GET_METHOD,
     crate::bot::BOT_SETUP_METHOD,
     crate::bot::BOT_UPDATE_METHOD,
+    crate::bot::BOT_PERMISSIONS_UPDATE_METHOD,
     crate::bot::BOT_PAUSE_METHOD,
     crate::bot::BOT_RESUME_METHOD,
     crate::bot::BOT_REMOVE_METHOD,
@@ -901,6 +904,143 @@ impl ModelsResult {
         Self {
             provider: val_str(value, "provider").unwrap_or_default(),
             models,
+            error: val_str(value, "error"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProviderModeInfo {
+    pub id: String,
+    pub label: String,
+    pub description: Option<String>,
+}
+
+impl ProviderModeInfo {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let id = val_str(value, "id")?;
+        let label = val_str(value, "label").unwrap_or_else(|| id.clone());
+        let description = val_str(value, "description").filter(|s| !s.trim().is_empty());
+        Some(Self {
+            id,
+            label,
+            description,
+        })
+    }
+
+    pub fn display(&self) -> String {
+        if self.label.trim().is_empty() || self.label == self.id {
+            self.id.clone()
+        } else {
+            format!("{} ({})", self.label, self.id)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ModesResult {
+    pub provider: String,
+    pub modes: Vec<ProviderModeInfo>,
+    pub error: Option<String>,
+}
+
+impl ModesResult {
+    pub fn from_value(value: &Value) -> Self {
+        let modes = value
+            .get("modes")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(ProviderModeInfo::from_value)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            provider: val_str(value, "provider").unwrap_or_default(),
+            modes,
+            error: val_str(value, "error"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderFeatureKind {
+    Toggle {
+        default: bool,
+    },
+    Select {
+        default: Option<String>,
+        options: Vec<SelectOption>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderFeatureInfo {
+    pub id: String,
+    pub label: String,
+    pub description: Option<String>,
+    pub kind: ProviderFeatureKind,
+}
+
+impl ProviderFeatureInfo {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let id = val_str(value, "id")?;
+        let label = val_str(value, "label")
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| id.clone());
+        let description = val_str(value, "description").filter(|s| !s.trim().is_empty());
+        let kind = match val_str(value, "type").as_deref() {
+            Some("toggle") => ProviderFeatureKind::Toggle {
+                default: value.get("value").and_then(Value::as_bool).unwrap_or(false),
+            },
+            Some("select") => {
+                let options: Vec<SelectOption> = value
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .map(|items| items.iter().filter_map(SelectOption::from_value).collect())
+                    .unwrap_or_default();
+                let default = value
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .filter(|id| options.iter().any(|opt| opt.id == *id))
+                    .or_else(|| options.first().map(|opt| opt.id.clone()));
+                ProviderFeatureKind::Select { default, options }
+            }
+            _ => return None,
+        };
+        Some(Self {
+            id,
+            label,
+            description,
+            kind,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct FeaturesResult {
+    pub provider: String,
+    pub features: Vec<ProviderFeatureInfo>,
+    pub error: Option<String>,
+}
+
+impl FeaturesResult {
+    pub fn from_value(value: &Value) -> Self {
+        let features = value
+            .get("features")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(ProviderFeatureInfo::from_value)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            provider: val_str(value, "provider").unwrap_or_default(),
+            features,
             error: val_str(value, "error"),
         }
     }

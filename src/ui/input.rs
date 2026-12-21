@@ -547,6 +547,18 @@ fn handle_bot_pane_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: boo
             }
             KeyCode::Char('e') => state.open_bot_model_editor(),
             KeyCode::Char('m') => state.open_bot_memory_edit(),
+            KeyCode::Char('a') => state.open_bot_agent_config_add(),
+            KeyCode::Char('[') => {
+                state.bot_agent_config_move_selection(-1);
+                Vec::new()
+            }
+            KeyCode::Char(']') => {
+                state.bot_agent_config_move_selection(1);
+                Vec::new()
+            }
+            KeyCode::Enter | KeyCode::Char('E') => state.open_bot_agent_config_edit(None),
+            KeyCode::Char('x') | KeyCode::Delete => state.remove_bot_agent_config(None),
+            KeyCode::Char('X') => state.clear_bot_legacy_modes(),
             KeyCode::Char(' ') => state.toggle_bot_pause(),
             KeyCode::Char('R') => {
                 state.open_bot_confirm_reset();
@@ -564,6 +576,39 @@ fn handle_bot_pane_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: boo
             }
             _ => Vec::new(),
         },
+        BotPane::AgentConfigEdit => {
+            if state.active_bot().is_some_and(|modal| modal.pending) {
+                return Vec::new();
+            }
+            if key.code == KeyCode::Esc {
+                state.bot_agent_config_close_editor();
+                return Vec::new();
+            }
+            if (ctrl && matches!(key.code, KeyCode::Char('s') | KeyCode::Enter))
+                || (alt && key.code == KeyCode::Enter)
+            {
+                return state.bot_agent_config_submit();
+            }
+            match key.code {
+                KeyCode::Tab => {
+                    state.bot_agent_config_cycle_field(false);
+                    Vec::new()
+                }
+                KeyCode::BackTab => {
+                    state.bot_agent_config_cycle_field(true);
+                    Vec::new()
+                }
+                KeyCode::Up | KeyCode::Char('k') | KeyCode::Left => {
+                    state.bot_agent_config_move_option(-1)
+                }
+                KeyCode::Down | KeyCode::Char('j') | KeyCode::Right | KeyCode::Char(' ') => {
+                    state.bot_agent_config_move_option(1)
+                }
+                KeyCode::Enter => state.bot_agent_config_enter(),
+                KeyCode::Char('r') => state.bot_agent_config_retry_features(),
+                _ => Vec::new(),
+            }
+        }
         BotPane::Setup => {
             let (pending, editor) = match state.active_bot() {
                 Some(modal) => (
@@ -2543,6 +2588,27 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
         ClickKind::BotSettingsButton => {
             state.mode = InputMode::Normal;
             state.open_bot_settings()
+        }
+        ClickKind::BotAgentConfigRow(index) => {
+            state.mode = InputMode::Normal;
+            state.bot_agent_config_select(index);
+            Vec::new()
+        }
+        ClickKind::BotAgentConfigAdd => {
+            state.mode = InputMode::Normal;
+            state.open_bot_agent_config_add()
+        }
+        ClickKind::BotAgentConfigEdit(index) => {
+            state.mode = InputMode::Normal;
+            state.open_bot_agent_config_edit(Some(index))
+        }
+        ClickKind::BotAgentConfigRemove(index) => {
+            state.mode = InputMode::Normal;
+            state.remove_bot_agent_config(Some(index))
+        }
+        ClickKind::BotAgentConfigClearLegacy => {
+            state.mode = InputMode::Normal;
+            state.clear_bot_legacy_modes()
         }
         ClickKind::HeaderStatus | ClickKind::OnlineHeader => {
             state.mode = InputMode::Normal;

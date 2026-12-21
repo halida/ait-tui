@@ -295,6 +295,20 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
     push(ClickKind::SidebarSchedules, layout.sidebar_schedules);
     push(ClickKind::SidebarBot, layout.sidebar_bot);
     push(ClickKind::BotSettingsButton, layout.bot_settings_button);
+    for (rect, index) in &layout.bot_agent_config_edit_btns {
+        push(ClickKind::BotAgentConfigEdit(*index), Some(*rect));
+    }
+    for (rect, index) in &layout.bot_agent_config_remove_btns {
+        push(ClickKind::BotAgentConfigRemove(*index), Some(*rect));
+    }
+    for (rect, index) in &layout.bot_agent_config_rows {
+        push(ClickKind::BotAgentConfigRow(*index), Some(*rect));
+    }
+    push(ClickKind::BotAgentConfigAdd, layout.bot_agent_config_add);
+    push(
+        ClickKind::BotAgentConfigClearLegacy,
+        layout.bot_agent_config_clear_legacy,
+    );
     push(ClickKind::HeaderStatus, layout.header_status);
     push(ClickKind::OnlineHeader, layout.online_header);
     push(ClickKind::StatusUsageBadge, layout.status_usage_badge);
@@ -4224,6 +4238,7 @@ mod tests {
                     manage_scope: Some("bot".to_owned()),
                     modes: vec![("codex".to_owned(), vec!["auto".to_owned()])],
                     has_agent_configs: false,
+                    agent_configs: None,
                 }),
                 wake_scope: Some("own".to_owned()),
                 created_at: "t".to_owned(),
@@ -6406,5 +6421,224 @@ mod tests {
             _ => panic!("online modal"),
         };
         assert_eq!(after, end_scroll);
+    }
+
+    fn bot_settings_renders_launchable_agents_empty_unsupported_populated_and_scrolls() {
+        use crate::bot::{
+            BOT_AGENT_CONFIGS_FEATURE, BOT_CORE_CAPABILITIES, BOT_PERMISSIONS_UPDATE_METHOD,
+            BotAgentConfig, BotAgentFeatureValue, BotExecution, BotPermissions, BotStateKind,
+            BotView,
+        };
+        use crate::state::{BotModal, BotPane};
+        use crossterm::event::{
+            KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        };
+        use std::collections::BTreeMap;
+
+        let mouse = |kind: MouseEventKind, column: u16, row: u16| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        let make_state =
+            |supports_feature: bool, supports_update: bool, permissions: BotPermissions| {
+                let mut state = AppState::new("ws://local".to_owned());
+                state.workspaces.push(Workspace {
+                    id: "ws-1".to_owned(),
+                    name: "alpha".to_owned(),
+                    workspace_directory: "/tmp/alpha".to_owned(),
+                    ..Default::default()
+                });
+                state.selected_workspace = Some("ws-1".to_owned());
+                state.server_capabilities = BOT_CORE_CAPABILITIES
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .collect();
+                if supports_update {
+                    state
+                        .server_capabilities
+                        .push(BOT_PERMISSIONS_UPDATE_METHOD.to_owned());
+                }
+                if supports_feature {
+                    state
+                        .server_features
+                        .push(BOT_AGENT_CONFIGS_FEATURE.to_owned());
+                }
+                let modal = BotModal {
+                    host_id: "local".to_owned(),
+                    workspace_id: "ws-1".to_owned(),
+                    workspace_title: "alpha".to_owned(),
+                    supported: true,
+                    loaded: true,
+                    view: BotPane::Settings,
+                    bot: Some(BotView {
+                        workspace_id: "ws-1".to_owned(),
+                        execution: BotExecution {
+                            provider: "codex".to_owned(),
+                            model: Some("gpt-5".to_owned()),
+                            ..Default::default()
+                        },
+                        builtin_channel_id: "ch-1".to_owned(),
+                        state: BotStateKind::Active,
+                        permissions: Some(permissions),
+                        wake_scope: Some("own".to_owned()),
+                        created_at: "t".to_owned(),
+                    }),
+                    ..Default::default()
+                };
+                state.bot_tabs.insert("ws-1".to_owned(), modal);
+                state.sync_synthetic_agents();
+                state.selected_agent = Some(crate::state::bot_tab_id("ws-1"));
+                state
+            };
+
+        // 1. Unsupported host shows upgrade hint and no add button.
+        let mut unsupported = make_state(
+            false,
+            false,
+            BotPermissions {
+                groups: vec!["observe".to_owned()],
+                manage_scope: None,
+                modes: Vec::new(),
+                has_agent_configs: false,
+                agent_configs: None,
+            },
+        );
+        let text = render_text(&mut unsupported, 120, 36);
+        let compact = text.replace(' ', "");
+        assert!(compact.contains("Bot可启动的Agent"));
+        assert!(compact.contains("请升级Host后逐项配置Agent。"));
+        assert!(unsupported.layout.bot_agent_config_add.is_none());
+
+        // 2. Empty supported list shows empty guidance and clickable add button.
+        let mut empty = make_state(
+            true,
+            true,
+            BotPermissions {
+                groups: vec!["observe".to_owned(), "create_agents".to_owned()],
+                manage_scope: Some("bot".to_owned()),
+                modes: Vec::new(),
+                has_agent_configs: true,
+                agent_configs: Some(Vec::new()),
+            },
+        );
+        let text = render_text(&mut empty, 120, 36);
+        assert!(
+            text.replace(' ', "")
+                .contains("列表为空，Bot不能启动Agent。")
+        );
+        let add_rect = empty.layout.bot_agent_config_add.expect("add button rect");
+        let actions = input::handle_mouse(
+            &mut empty,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                add_rect.x + 2,
+                add_rect.y,
+            ),
+        );
+        assert_eq!(empty.active_bot().unwrap().view, BotPane::AgentConfigEdit);
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            crate::state::Action::Request { method, .. } if method == "provider.available.list.request"
+        )));
+
+        // 3. Populated long list renders entries, supports click edit/remove, and scrolls.
+        let configs: Vec<BotAgentConfig> = (0..8)
+            .map(|i| {
+                let mut features = BTreeMap::new();
+                features.insert(
+                    "fast_mode".to_owned(),
+                    BotAgentFeatureValue::Bool(i % 2 == 0),
+                );
+                BotAgentConfig {
+                    provider: "codex".to_owned(),
+                    model: format!("gpt-5-long-model-name-{i}"),
+                    mode_id: "auto".to_owned(),
+                    thinking_option_id: Some("high".to_owned()),
+                    feature_values: features,
+                }
+            })
+            .collect();
+        let mut populated = make_state(
+            true,
+            true,
+            BotPermissions {
+                groups: vec!["observe".to_owned(), "create_agents".to_owned()],
+                manage_scope: Some("bot".to_owned()),
+                modes: Vec::new(),
+                has_agent_configs: true,
+                agent_configs: Some(configs),
+            },
+        );
+        let text = render_text(&mut populated, 100, 26);
+        assert!(text.contains("codex / gpt-5-long-model-name-0"));
+        assert!(text.contains("auto · high · fast_mode = true"));
+        let edit_btn = populated
+            .layout
+            .bot_agent_config_edit_btns
+            .first()
+            .map(|(rect, _)| *rect)
+            .expect("edit button rect");
+        let remove_btn = populated
+            .layout
+            .bot_agent_config_remove_btns
+            .first()
+            .map(|(rect, _)| *rect)
+            .expect("remove button rect");
+
+        // Scroll down on compact viewport.
+        populated.bot_scroll(10);
+        let scrolled = render_text(&mut populated, 100, 26);
+        assert!(scrolled.contains("gpt-5-long-model-name-7"));
+
+        // Reset scroll and click edit button.
+        populated.bot_scroll_home();
+        render(&mut populated, 100, 26);
+        let _ = input::handle_mouse(
+            &mut populated,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                edit_btn.x + 1,
+                edit_btn.y,
+            ),
+        );
+        assert_eq!(
+            populated.active_bot().unwrap().view,
+            BotPane::AgentConfigEdit
+        );
+        assert_eq!(
+            populated
+                .active_bot()
+                .unwrap()
+                .agent_config_editor
+                .as_ref()
+                .unwrap()
+                .edit_index,
+            Some(0)
+        );
+        // Esc returns to Settings, then click remove triggers permissions update.
+        input::handle_key(
+            &mut populated,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        );
+        assert_eq!(populated.active_bot().unwrap().view, BotPane::Settings);
+        render(&mut populated, 100, 26);
+        let actions = input::handle_mouse(
+            &mut populated,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                remove_btn.x + 1,
+                remove_btn.y,
+            ),
+        );
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            crate::state::Action::Request { method, params }
+                if method == BOT_PERMISSIONS_UPDATE_METHOD
+                    && params["permissions"]["modes"] == serde_json::json!({})
+                    && params["permissions"]["agentConfigs"].as_array().unwrap().len() == 7
+        )));
     }
 }

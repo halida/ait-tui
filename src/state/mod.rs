@@ -1,10 +1,12 @@
 pub mod timeline;
 
+mod bot_agents;
 mod command_center;
 mod file_tab;
 mod history;
 mod question;
 mod schedules;
+pub use bot_agents::*;
 pub use command_center::*;
 pub use file_tab::*;
 pub use history::*;
@@ -19,20 +21,21 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use ratatui::layout::{Position, Rect};
 use serde_json::{Value, json};
 
-use crate::client::{ClientEvent, LOCAL_HOST_ID};
-use crate::client::protocol::{
-    AgentListResult, AgentSnapshot, LiveEvent, ModelInfo, ModelsResult, PendingPermission,
-    ProviderInfo, ProvidersResult, SelectOption, TimelinePage, Workspace, WorkspaceListResult,
-    parse_live_event,
-};
 use crate::bot::{
     BOT_CHANNEL_LIST_METHOD, BOT_CONTEXT_RESET_METHOD, BOT_CONVERSATION_LIST_METHOD,
     BOT_CONVERSATION_OPEN_METHOD, BOT_CONVERSATION_RESET_METHOD, BOT_CORE_CAPABILITIES,
     BOT_GET_METHOD, BOT_HISTORY_GET_METHOD, BOT_MEMORY_GET_METHOD, BOT_MEMORY_UPDATE_METHOD,
-    BOT_MESSAGE_SEND_METHOD, BOT_PAUSE_METHOD, BOT_REMOVE_METHOD, BOT_RESUME_METHOD,
-    BOT_SETUP_METHOD, BOT_TURN_CANCEL_METHOD, BOT_TURN_GET_METHOD, BOT_UPDATE_METHOD, BotChannel,
-    BotConversation, BotExecution, BotTurn, BotView,
+    BOT_MESSAGE_SEND_METHOD, BOT_PAUSE_METHOD, BOT_PERMISSIONS_UPDATE_METHOD, BOT_REMOVE_METHOD,
+    BOT_RESUME_METHOD, BOT_SETUP_METHOD, BOT_TURN_CANCEL_METHOD, BOT_TURN_GET_METHOD,
+    BOT_UPDATE_METHOD, BotChannel, BotConversation, BotExecution, BotTurn, BotView,
+    PROVIDER_FEATURES_LIST_METHOD, PROVIDER_MODES_LIST_METHOD,
 };
+use crate::client::protocol::{
+    AgentListResult, AgentSnapshot, FeaturesResult, LiveEvent, ModelInfo, ModelsResult,
+    ModesResult, PendingPermission, ProviderInfo, ProvidersResult, SelectOption, TimelinePage,
+    Workspace, WorkspaceListResult, parse_live_event,
+};
+use crate::client::{ClientEvent, LOCAL_HOST_ID};
 use crate::online::{
     Entry as OnlineEntry, Phase as OnlinePhase, Snapshot as OnlineSnapshot,
     normalize as normalize_center,
@@ -356,6 +359,11 @@ pub enum ClickKind {
     SidebarSchedules,
     SidebarBot,
     BotSettingsButton,
+    BotAgentConfigRow(usize),
+    BotAgentConfigAdd,
+    BotAgentConfigEdit(usize),
+    BotAgentConfigRemove(usize),
+    BotAgentConfigClearLegacy,
     HeaderStatus,
     OnlineHeader,
     StatusUsageBadge,
@@ -445,6 +453,12 @@ pub struct UiLayout {
     pub timeline: Option<Rect>,
     /// Top-right `[设置]` button on the Bot Chat conversation frame.
     pub bot_settings_button: Option<Rect>,
+    /// Bot Settings launchable Agent config rows & action buttons.
+    pub bot_agent_config_rows: Vec<(Rect, usize)>,
+    pub bot_agent_config_add: Option<Rect>,
+    pub bot_agent_config_edit_btns: Vec<(Rect, usize)>,
+    pub bot_agent_config_remove_btns: Vec<(Rect, usize)>,
+    pub bot_agent_config_clear_legacy: Option<Rect>,
     pub timeline_rows: Vec<(u16, usize, bool)>,
     /// Visible collapsed process rows: `(y, range_start, range_end_exclusive)`.
     pub timeline_collapsed_rows: Vec<(u16, usize, usize)>,
@@ -1170,6 +1184,7 @@ pub enum BotPane {
     Chat,
     Setup,
     Settings,
+    AgentConfigEdit,
     ConfirmRemove,
     ConfirmReset,
     MemoryEdit,
@@ -1251,6 +1266,8 @@ pub struct BotModal {
     pub message_id: Option<String>,
     pub pending_send_text: Option<String>,
     pub editor: Option<BotEditor>,
+    pub selected_agent_config: usize,
+    pub agent_config_editor: Option<BotAgentConfigEditor>,
     pub channels: Vec<BotChannel>,
     /// `(text, revision)` loaded via `bot.memory.get.request`.
     pub memory: Option<(String, String)>,
@@ -1441,6 +1458,8 @@ pub struct AppState {
     /// 用户显式打开为 Tab 的子 Agent ID（默认不在 Tab 栏占位）。
     pub open_subagent_tabs: HashSet<String>,
     pub server_features: Vec<String>,
+    /// Server feature flags for remote hosts keyed by Hub node id.
+    pub host_features: HashMap<String, Vec<String>>,
     pub server_capabilities: Vec<String>,
     /// Negotiated/implemented capabilities for remote hosts keyed by Hub node id.
     pub host_capabilities: HashMap<String, Vec<String>>,
@@ -1517,6 +1536,7 @@ impl AppState {
             workspace_tab_order: HashMap::new(),
             open_subagent_tabs: HashSet::new(),
             server_features: Vec::new(),
+            host_features: HashMap::new(),
             server_capabilities: Vec::new(),
             host_capabilities: HashMap::new(),
             agents_loaded_hosts: HashSet::new(),
@@ -2084,6 +2104,7 @@ impl AppState {
         self.sync_synthetic_agents();
         self.clear_schedule_host_state(host_id);
         self.prune_history_host(host_id);
+        self.host_features.remove(host_id);
         if self
             .selected_agent
             .as_deref()
@@ -3243,6 +3264,18 @@ impl AppState {
                             server_id: remote_server_id,
                         });
                     }
+                    let remote_features = server_info
+                        .get("features")
+                        .and_then(Value::as_array)
+                        .map(|features| {
+                            features
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    self.host_features.insert(host_id.clone(), remote_features);
                     let implemented = server_info
                         .get("implemented_capabilities")
                         .and_then(Value::as_array)
@@ -3380,6 +3413,7 @@ impl AppState {
                 self.timeline_subscription_id = None;
                 self.timeline_subscription_agent = None;
                 self.server_capabilities.clear();
+                self.server_features.clear();
                 let display_as = self.usage.display_as;
                 self.usage = UsageState {
                     display_as,
@@ -3423,6 +3457,7 @@ impl AppState {
                 if method.starts_with("provider.") {
                     self.handle_schedule_provider_error(&text);
                     self.handle_bot_provider_error(&method, &text);
+                    self.handle_bot_agent_config_provider_error(&host_id, &method, &text);
                 }
                 if SCHEDULE_METHODS.contains(&method.as_str()) {
                     self.handle_schedule_rpc_error(&host_id, &method, &text);
@@ -3677,6 +3712,7 @@ impl AppState {
                     }
                 }
                 actions.extend(self.apply_bot_provider_list(&parsed.providers));
+                actions.extend(self.apply_bot_agent_config_providers(host_id, &parsed.providers));
                 actions.extend(self.apply_schedule_provider_list(parsed.providers));
                 actions
             }
@@ -3694,6 +3730,7 @@ impl AppState {
                 };
                 self.apply_schedule_models_result(&parsed);
                 self.apply_bot_models_result(&parsed);
+                let bot_agent_actions = self.apply_bot_agent_config_models(host_id, &parsed);
                 match &mut self.modal {
                     Some(Modal::NewAgent(modal)) => {
                         let is_current = match modal.selected_provider() {
@@ -3758,6 +3795,15 @@ impl AppState {
                     }
                     _ => {}
                 }
+                bot_agent_actions
+            }
+            PROVIDER_MODES_LIST_METHOD => {
+                let parsed = ModesResult::from_value(&result);
+                self.apply_bot_agent_config_modes(host_id, &parsed)
+            }
+            PROVIDER_FEATURES_LIST_METHOD => {
+                let parsed = FeaturesResult::from_value(&result);
+                self.apply_bot_agent_config_features(host_id, &parsed);
                 Vec::new()
             }
             "agent.update.request" => {
@@ -4098,6 +4144,7 @@ impl AppState {
             BOT_GET_METHOD
             | BOT_SETUP_METHOD
             | BOT_UPDATE_METHOD
+            | BOT_PERMISSIONS_UPDATE_METHOD
             | BOT_PAUSE_METHOD
             | BOT_RESUME_METHOD
             | BOT_REMOVE_METHOD
@@ -7163,6 +7210,7 @@ impl AppState {
             BOT_GET_METHOD => modal.loading || !modal.loaded,
             BOT_SETUP_METHOD
             | BOT_UPDATE_METHOD
+            | BOT_PERMISSIONS_UPDATE_METHOD
             | BOT_PAUSE_METHOD
             | BOT_RESUME_METHOD
             | BOT_REMOVE_METHOD
@@ -7397,6 +7445,11 @@ impl AppState {
         modal.pending = false;
         modal.history_loading = false;
         modal.error = Some(text.to_owned());
+        if method == BOT_PERMISSIONS_UPDATE_METHOD
+            && let Some(editor) = modal.agent_config_editor.as_mut()
+        {
+            editor.error = Some(text.to_owned());
+        }
         if method == BOT_GET_METHOD {
             modal.loaded = true;
         }
@@ -7455,6 +7508,7 @@ impl AppState {
                     modal.error = None;
                     if has_bot {
                         modal.bot = bot;
+                        clamp_bot_agent_selection(modal);
                         modal.view = BotPane::Chat;
                         modal.scroll = 0;
                         modal.follow = true;
@@ -7492,6 +7546,10 @@ impl AppState {
                 } else {
                     Vec::new()
                 }
+            }
+            BOT_PERMISSIONS_UPDATE_METHOD => {
+                self.handle_bot_permissions_update_result(&key, result);
+                Vec::new()
             }
             BOT_PAUSE_METHOD | BOT_RESUME_METHOD => {
                 let bot = result.get("bot").and_then(BotView::from_value);

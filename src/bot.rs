@@ -4,11 +4,14 @@
 //! single Bot per Workspace, configured with an execution (provider/model),
 //! a built-in chat conversation, memory, permissions, and external channels.
 
-use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+use serde_json::{Map, Value, json};
 
 pub const BOT_GET_METHOD: &str = "bot.get.request";
 pub const BOT_SETUP_METHOD: &str = "bot.setup.request";
 pub const BOT_UPDATE_METHOD: &str = "bot.update.request";
+pub const BOT_PERMISSIONS_UPDATE_METHOD: &str = "bot.permissions.update.request";
 pub const BOT_PAUSE_METHOD: &str = "bot.pause.request";
 pub const BOT_RESUME_METHOD: &str = "bot.resume.request";
 pub const BOT_REMOVE_METHOD: &str = "bot.remove.request";
@@ -23,6 +26,11 @@ pub const BOT_TURN_CANCEL_METHOD: &str = "bot.turn.cancel.request";
 pub const BOT_MEMORY_GET_METHOD: &str = "bot.memory.get.request";
 pub const BOT_MEMORY_UPDATE_METHOD: &str = "bot.memory.update.request";
 pub const BOT_CHANNEL_LIST_METHOD: &str = "bot.channel.list.request";
+
+pub const BOT_AGENT_CONFIGS_FEATURE: &str = "workspace-bot-agent-configs-v1";
+pub const PROVIDER_MODES_LIST_METHOD: &str = "provider.modes.list.request";
+pub const PROVIDER_FEATURES_LIST_METHOD: &str = "provider.features.list.request";
+pub const MAX_BOT_AGENT_CONFIGS: usize = 64;
 
 pub const BOT_CORE_CAPABILITIES: [&str; 10] = [
     BOT_GET_METHOD,
@@ -154,12 +162,144 @@ impl BotStateKind {
     }
 }
 
+fn is_valid_config_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id == id.trim() && !id.chars().any(char::is_control)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BotAgentFeatureValue {
+    Bool(bool),
+    String(String),
+}
+
+impl BotAgentFeatureValue {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        if let Some(flag) = value.as_bool() {
+            Some(Self::Bool(flag))
+        } else {
+            value.as_str().map(|s| Self::String(s.to_owned()))
+        }
+    }
+
+    pub fn to_value(&self) -> Value {
+        match self {
+            Self::Bool(flag) => Value::Bool(*flag),
+            Self::String(text) => Value::String(text.clone()),
+        }
+    }
+
+    pub fn display(&self) -> String {
+        match self {
+            Self::Bool(flag) => flag.to_string(),
+            Self::String(text) => text.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BotAgentConfig {
+    pub provider: String,
+    pub model: String,
+    pub mode_id: String,
+    pub thinking_option_id: Option<String>,
+    pub feature_values: BTreeMap<String, BotAgentFeatureValue>,
+}
+
+impl BotAgentConfig {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let provider = non_empty(str_at(value, "provider"))?;
+        let model = non_empty(str_at(value, "model"))?;
+        let mode_id = non_empty(str_at(value, "modeId"))?;
+        let thinking_option_id = non_empty(str_at(value, "thinkingOptionId"));
+        let feature_values = value
+            .get("featureValues")
+            .and_then(Value::as_object)
+            .map(|map| {
+                map.iter()
+                    .filter_map(|(key, val)| {
+                        BotAgentFeatureValue::from_value(val).map(|parsed| (key.clone(), parsed))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Self {
+            provider,
+            model,
+            mode_id,
+            thinking_option_id,
+            feature_values,
+        })
+    }
+
+    pub fn to_value(&self) -> Value {
+        let mut features = Map::new();
+        for (key, value) in &self.feature_values {
+            features.insert(key.clone(), value.to_value());
+        }
+        json!({
+            "provider": self.provider,
+            "model": self.model,
+            "modeId": self.mode_id,
+            "thinkingOptionId": self.thinking_option_id,
+            "featureValues": Value::Object(features),
+        })
+    }
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !is_valid_config_id(&self.provider) || self.provider.contains('/') {
+            return Err("服务提供方标识无效");
+        }
+        if !is_valid_config_id(&self.model) {
+            return Err("模型标识无效");
+        }
+        if !is_valid_config_id(&self.mode_id) {
+            return Err("权限模式标识无效");
+        }
+        if let Some(thinking) = self.thinking_option_id.as_deref()
+            && !is_valid_config_id(thinking)
+        {
+            return Err("推理选项标识无效");
+        }
+        if self.feature_values.len() > 64 {
+            return Err("功能项数量超过上限（最多 64 项）");
+        }
+        for (key, value) in &self.feature_values {
+            if !is_valid_config_id(key) {
+                return Err("功能项键名无效");
+            }
+            if let BotAgentFeatureValue::String(text) = value
+                && !is_valid_config_id(text)
+            {
+                return Err("功能项取值无效");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn title(&self) -> String {
+        format!("{} / {}", self.provider, self.model)
+    }
+
+    pub fn details_summary(&self) -> String {
+        let mut parts = Vec::new();
+        parts.push(self.mode_id.clone());
+        if let Some(thinking) = self.thinking_option_id.as_deref() {
+            parts.push(thinking.to_owned());
+        }
+        for (key, value) in &self.feature_values {
+            parts.push(format!("{key} = {}", value.display()));
+        }
+        parts.join(" · ")
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BotPermissions {
     pub groups: Vec<String>,
     pub manage_scope: Option<String>,
     pub modes: Vec<(String, Vec<String>)>,
     pub has_agent_configs: bool,
+    pub agent_configs: Option<Vec<BotAgentConfig>>,
 }
 
 impl BotPermissions {
@@ -193,15 +333,62 @@ impl BotPermissions {
                     .collect()
             })
             .unwrap_or_default();
+        let agent_configs = value
+            .get("agentConfigs")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(BotAgentConfig::from_value)
+                    .collect()
+            });
         Some(Self {
             groups,
             manage_scope: non_empty(str_at(value, "manageScope")),
             modes,
-            has_agent_configs: value
-                .get("agentConfigs")
-                .and_then(Value::as_array)
-                .is_some(),
+            has_agent_configs: agent_configs.is_some(),
+            agent_configs,
         })
+    }
+
+    pub fn agent_configs_slice(&self) -> &[BotAgentConfig] {
+        self.agent_configs.as_deref().unwrap_or(&[])
+    }
+
+    /// Return an updated profile with the given exact `agentConfigs` list.
+    /// Per `BotPermissionsSchema`, setting `agentConfigs` requires `modes` to be empty.
+    pub fn with_agent_configs(&self, configs: Vec<BotAgentConfig>) -> Self {
+        Self {
+            groups: self.groups.clone(),
+            manage_scope: self.manage_scope.clone(),
+            modes: Vec::new(),
+            has_agent_configs: true,
+            agent_configs: Some(configs),
+        }
+    }
+
+    pub fn to_value(&self) -> Value {
+        let mut obj = Map::new();
+        obj.insert("groups".to_owned(), json!(self.groups));
+        let mut modes = Map::new();
+        if self.agent_configs.is_none() {
+            for (provider, ids) in &self.modes {
+                if !ids.is_empty() {
+                    modes.insert(provider.clone(), json!(ids));
+                }
+            }
+        }
+        obj.insert("modes".to_owned(), Value::Object(modes));
+        if let Some(scope) = self.manage_scope.as_deref() {
+            obj.insert("manageScope".to_owned(), json!(scope));
+        }
+        if let Some(configs) = &self.agent_configs {
+            obj.insert(
+                "agentConfigs".to_owned(),
+                Value::Array(configs.iter().map(BotAgentConfig::to_value).collect()),
+            );
+        }
+        Value::Object(obj)
     }
 
     pub fn preset_label(&self) -> &'static str {
@@ -628,5 +815,59 @@ mod tests {
         assert_eq!(conversation.id, "conv1");
         assert_eq!(conversation.generation, 2);
         assert_eq!(conversation.session_agent_id.as_deref(), Some("agent-1"));
+    }
+
+    #[test]
+    fn parses_validates_and_serializes_bot_agent_configs() {
+        let view = BotView::from_value(&json!({
+            "workspaceId": "w1",
+            "execution": {"provider": "codex", "model": "gpt-5", "modeId": null, "thinking": null},
+            "builtinChannelId": "c1",
+            "state": {"kind": "active"},
+            "permissions": {
+                "groups": ["observe", "create_agents"],
+                "modes": {},
+                "manageScope": "bot",
+                "agentConfigs": [
+                    {
+                        "provider": "codex",
+                        "model": "gpt-5.4",
+                        "modeId": "auto",
+                        "thinkingOptionId": "high",
+                        "featureValues": {"fast_mode": true, "sandbox": "workspace-write"}
+                    }
+                ]
+            }
+        }))
+        .expect("bot view");
+        let permissions = view.permissions.expect("permissions");
+        assert!(permissions.has_agent_configs);
+        let configs = permissions.agent_configs_slice();
+        assert_eq!(configs.len(), 1);
+        assert_eq!(configs[0].title(), "codex / gpt-5.4");
+        assert_eq!(
+            configs[0].details_summary(),
+            "auto · high · fast_mode = true · sandbox = workspace-write"
+        );
+        assert!(configs[0].validate().is_ok());
+
+        // Invalid provider containing '/' or empty model must be rejected.
+        let mut invalid = configs[0].clone();
+        invalid.provider = "bad/provider".to_owned();
+        assert!(invalid.validate().is_err());
+
+        // Switching from legacy modes to agentConfigs must clear modes to {} per schema.
+        let legacy = BotPermissions {
+            groups: vec!["observe".to_owned(), "create_agents".to_owned()],
+            manage_scope: Some("bot".to_owned()),
+            modes: vec![("codex".to_owned(), vec!["auto".to_owned()])],
+            has_agent_configs: false,
+            agent_configs: None,
+        };
+        let updated = legacy.with_agent_configs(configs.to_vec());
+        let serialized = updated.to_value();
+        assert_eq!(serialized["modes"], json!({}));
+        assert_eq!(serialized["manageScope"], json!("bot"));
+        assert_eq!(serialized["agentConfigs"].as_array().unwrap().len(), 1);
     }
 }
