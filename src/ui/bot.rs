@@ -1164,8 +1164,11 @@ fn memory_draft_lines(composer: &crate::ui::composer::Composer, width: usize) ->
     let mut line_start = 0usize;
     for raw in text.split('\n') {
         let line_end = line_start + raw.len();
-        let cursor_in_line =
-            (cursor >= line_start && cursor <= line_end).then_some(cursor - line_start);
+        let cursor_in_line = if cursor >= line_start && cursor <= line_end {
+            Some(cursor - line_start)
+        } else {
+            None
+        };
         let mut chunks: Vec<(usize, usize)> = Vec::new();
         if raw.is_empty() {
             chunks.push((0, 0));

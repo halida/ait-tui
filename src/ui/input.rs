@@ -5283,4 +5283,161 @@ mod tests {
         handle_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(state.modal.is_none());
     }
+
+    #[test]
+    fn bot_memory_edit_cursor_front_multi_line_cjk_stays_open() {
+        use crate::bot::BOT_MEMORY_UPDATE_METHOD;
+
+        let mut state = bot_input_state();
+        if let Some(modal) = state.active_bot_mut() {
+            modal.memory = Some(("old".to_owned(), "rev-1".to_owned()));
+        }
+        bot_key(&mut state, KeyCode::Char('s'));
+        bot_key(&mut state, KeyCode::Char('m'));
+        assert_eq!(state.active_bot().unwrap().view, BotPane::MemoryEdit);
+
+        let draft = "第一行你好\nsecond line\n第三行结束";
+        if let Some(modal) = state.active_bot_mut() {
+            modal.memory_draft.set_text(draft);
+        }
+        let render = |state: &mut AppState| {
+            let backend = ratatui::backend::TestBackend::new(80, 24);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal.draw(|frame| crate::ui::draw(frame, state)).unwrap();
+        };
+        let assert_editing = |state: &AppState| {
+            assert_eq!(
+                state.active_bot().map(|modal| modal.view),
+                Some(BotPane::MemoryEdit)
+            );
+            assert!(state.modal.is_none());
+            assert!(!state.should_quit);
+        };
+        render(&mut state);
+
+        // Moving left across CJK bytes and the newline into the earlier line
+        // used to underflow on a later line's `cursor - line_start` in
+        // `memory_draft_lines`, aborting the TUI. Every step must stay in the
+        // editor and render cleanly.
+        let mut steps = 0;
+        while state.active_bot().unwrap().memory_draft.cursor() > 0 {
+            let actions = bot_key(&mut state, KeyCode::Left);
+            assert!(actions.is_empty());
+            assert_editing(&state);
+            render(&mut state);
+            steps += 1;
+            assert!(steps <= draft.chars().count());
+        }
+        assert_eq!(state.active_bot().unwrap().memory_draft.cursor(), 0);
+        assert_eq!(state.active_bot().unwrap().memory_draft.text(), draft);
+
+        // Home / Ctrl+A / Backspace at the front are harmless and stay open.
+        bot_key(&mut state, KeyCode::Home);
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
+        );
+        bot_key(&mut state, KeyCode::Backspace);
+        assert_editing(&state);
+        assert_eq!(state.active_bot().unwrap().memory_draft.cursor(), 0);
+        assert_eq!(state.active_bot().unwrap().memory_draft.text(), draft);
+        render(&mut state);
+
+        // Home moves to the start of line 2; one more Left lands before the
+        // newline (end of line 1) where earlier/later line offsets diverge.
+        let line2 = "第一行你好\n".len();
+        if let Some(modal) = state.active_bot_mut() {
+            modal.memory_draft.set_text_and_cursor(draft, line2 + 3);
+        }
+        render(&mut state);
+        bot_key(&mut state, KeyCode::Home);
+        assert_editing(&state);
+        render(&mut state);
+        assert_eq!(
+            state.active_bot().unwrap().memory_draft.cursor(),
+            line2
+        );
+        bot_key(&mut state, KeyCode::Left);
+        assert_editing(&state);
+        render(&mut state);
+        assert_eq!(
+            state.active_bot().unwrap().memory_draft.cursor(),
+            line2 - 1
+        );
+        bot_key(&mut state, KeyCode::Home);
+        assert_editing(&state);
+        render(&mut state);
+        assert_eq!(state.active_bot().unwrap().memory_draft.cursor(), 0);
+
+        // Ctrl+Home returns to the start of the CJK first line; editing there
+        // keeps the rest of the memory intact and stays inside the editor.
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Home, KeyModifiers::CONTROL),
+        );
+        assert_eq!(state.active_bot().unwrap().memory_draft.cursor(), 0);
+        render(&mut state);
+        bot_key(&mut state, KeyCode::Char('新'));
+        assert_eq!(
+            state.active_bot().unwrap().memory_draft.text(),
+            format!("新{draft}")
+        );
+        let cursor = state.active_bot().unwrap().memory_draft.cursor();
+        assert_eq!(cursor, "新".len());
+        assert!(state
+            .active_bot()
+            .unwrap()
+            .memory_draft
+            .text()
+            .is_char_boundary(cursor));
+        assert_editing(&state);
+        render(&mut state);
+
+        // Saving after moving to the front keeps the edited memory content.
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, params }]
+                if method == BOT_MEMORY_UPDATE_METHOD
+                    && params["expected"] == "rev-1"
+                    && params["text"] == format!("新{draft}")
+        ));
+        assert_editing(&state);
+    }
+
+    #[test]
+    fn bot_memory_edit_renders_all_cursor_lines_and_widths() {
+        let draft = "你好世界\nsecond line 😀 abcdefghijklmnopqrstuvwxyz\n\n第三行";
+        let boundaries: Vec<usize> = draft
+            .char_indices()
+            .map(|(index, _)| index)
+            .chain(std::iter::once(draft.len()))
+            .collect();
+        for width in [20, 21, 32, 80, 120] {
+            let mut state = bot_input_state();
+            if let Some(modal) = state.active_bot_mut() {
+                modal.memory = Some(("old".to_owned(), "rev-1".to_owned()));
+            }
+            bot_key(&mut state, KeyCode::Char('s'));
+            bot_key(&mut state, KeyCode::Char('m'));
+            for &cursor in &boundaries {
+                if let Some(modal) = state.active_bot_mut() {
+                    modal.memory_draft.set_text_and_cursor(draft, cursor);
+                }
+                let backend = ratatui::backend::TestBackend::new(width, 24);
+                let mut terminal = ratatui::Terminal::new(backend).unwrap();
+                terminal
+                    .draw(|frame| crate::ui::draw(frame, &mut state))
+                    .unwrap();
+                assert_eq!(state.active_bot().unwrap().view, BotPane::MemoryEdit);
+                assert_eq!(
+                    state.active_bot().unwrap().memory_draft.cursor(),
+                    cursor
+                );
+            }
+        }
+    }
 }
