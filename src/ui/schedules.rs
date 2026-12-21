@@ -71,7 +71,7 @@ fn hints_for(view: SchedulesView, modal: &SchedulesModal, compact: bool) -> Vec<
                 vec!["Enter详情 Space停/启 n新建 Esc返回"]
             } else {
                 vec![
-                    "Enter详情 Space停/启 R运行 d删",
+                    "Enter详情 Space停/启 R运行 d删 PgUp/Dn翻页",
                     "n新建 e编辑 Tab主机 r刷新 Esc返回",
                 ]
             }
@@ -94,7 +94,7 @@ fn hints_for(view: SchedulesView, modal: &SchedulesModal, compact: bool) -> Vec<
             } else {
                 vec![
                     "Tab切字段 ←/→选择 ^S提交 Esc取消",
-                    "Prompt按Enter换行 其他Enter下项",
+                    "Prompt按Enter换行 其他Enter下项 PgUp/Dn滚动",
                 ]
             }
         }
@@ -1299,7 +1299,9 @@ pub fn render_schedules_sidebar(
                         return result;
                     };
                     let mut scroll = (form.scroll as usize).min(max_scroll);
-                    if let Some((start, end)) = focus_range {
+                    if !form.manual_scroll
+                        && let Some((start, end)) = focus_range
+                    {
                         if start < scroll {
                             scroll = start;
                         } else if end > scroll + height {

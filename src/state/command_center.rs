@@ -12,7 +12,7 @@ use crate::command_center::{
 };
 use crate::ui::composer::Composer;
 
-use super::{Action, AppState, Focus, InputMode, Modal, effective_host_id};
+use super::{Action, AppState, Focus, InputMode, Modal, effective_host_id, page_selection};
 
 const FILE_SEARCH_DEBOUNCE_TICKS: u8 = 1;
 
@@ -698,6 +698,22 @@ impl AppState {
         }
     }
 
+    /// PageUp/PageDown jumps through Command Center results, clamped at both ends.
+    pub fn move_command_center_selection_page(&mut self, delta: isize) {
+        let items = self.command_center_flat_items();
+        if items.is_empty() {
+            if let Some(Modal::CommandCenter(modal)) = &mut self.modal {
+                modal.selected_id = None;
+            }
+            return;
+        }
+        let current = self.command_center_selected_index(&items).unwrap_or(0);
+        let next = page_selection(current, delta, items.len());
+        if let Some(Modal::CommandCenter(modal)) = &mut self.modal {
+            modal.selected_id = Some(items[next].id().to_owned());
+        }
+    }
+
     pub fn confirm_command_center_selection(&mut self) -> Vec<Action> {
         let items = self.command_center_flat_items();
         let Some(idx) = self.command_center_selected_index(&items) else {
@@ -836,6 +852,7 @@ impl AppState {
                 }
                 CommandActionKind::OpenHelp => {
                     self.modal = Some(Modal::Help);
+                    self.help_scroll = 0;
                     Vec::new()
                 }
                 CommandActionKind::ToggleSidebar => {

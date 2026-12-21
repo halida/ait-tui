@@ -7,7 +7,7 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 use crate::online::Phase as OnlinePhase;
 use crate::state::{
     AppState, ArchiveWorkspaceModal, ClickKind, Modal, ModalFocus, ModalLayout, NewAgentModal,
-    NewWorkspaceModal, ONLINE_ENTRY_LABELS, OnlineModal, PickerModal, RenameAgentModal,
+    NewWorkspaceModal, ONLINE_ENTRY_LABELS, PickerModal, RenameAgentModal,
     ShareFileModal, WorkspaceField, WorkspaceKind, WorktreeAction, format_file_size,
 };
 use crate::ui::composer::{cursor_line_spans, display_width};
@@ -45,9 +45,15 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> Opti
             frame, area, state,
         ));
     }
+    if matches!(state.modal, Some(Modal::Help)) {
+        return Some(render_help(frame, area, &mut state.help_scroll));
+    }
+    if matches!(state.modal, Some(Modal::Online(_))) {
+        return Some(render_online(frame, area, state));
+    }
     let modal = state.modal.as_ref()?;
     match modal {
-        Modal::Help => Some(render_help(frame, area)),
+        Modal::Help => None,
         Modal::NewAgent(modal) => Some(render_new_agent(frame, area, modal, state)),
         Modal::NewWorkspace(modal) => Some(render_new_workspace(frame, area, modal)),
         Modal::ArchiveWorkspace(modal) => Some(render_archive_workspace(frame, area, modal)),
@@ -57,7 +63,7 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> Opti
         Modal::Picker(modal) => {
             Some(render_picker(frame, area, modal, state.hover_target.as_ref()))
         }
-        Modal::Online(modal) => Some(render_online(frame, area, modal, state)),
+        Modal::Online(_) => None,
         Modal::Usage(_) => None,
         Modal::CommandCenter(_) => None,
         Modal::RenameAgent(modal) => Some(render_rename(frame, area, modal)),
@@ -553,12 +559,13 @@ fn wrap_modal_url(url: &str, width: usize) -> Vec<String> {
     lines
 }
 
-fn render_online(
-    frame: &mut Frame,
-    area: Rect,
-    modal: &OnlineModal,
-    state: &AppState,
-) -> ModalLayout {
+fn render_online(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalLayout {
+    let Some(modal) = (match &state.modal {
+        Some(Modal::Online(modal)) => Some(modal.clone()),
+        _ => None,
+    }) else {
+        return ModalLayout::default();
+    };
     let showing_url = state.online_active
         && matches!(state.online.phase, OnlinePhase::SigningIn)
         && state.online.browser_url.is_some();
@@ -862,9 +869,6 @@ fn render_online(
                     .add_modifier(Modifier::BOLD),
             )));
             for host in &snapshot.hosts {
-                if lines.len() + 2 >= max_lines {
-                    break;
-                }
                 let online = host.online();
                 let dot = if online { "●" } else { "○" };
                 let dot_style = if online {
@@ -917,10 +921,13 @@ fn render_online(
         }
     }
 
-    if lines.len() > max_lines {
-        lines.truncate(max_lines);
+    let max_scroll = lines.len().saturating_sub(max_lines);
+    let scroll = (modal.scroll as usize).min(max_scroll);
+    if let Some(Modal::Online(modal)) = &mut state.modal {
+        modal.scroll = scroll as u16;
     }
-    frame.render_widget(Paragraph::new(lines), inner);
+    let visible: Vec<Line<'static>> = lines.into_iter().skip(scroll).take(max_lines).collect();
+    frame.render_widget(Paragraph::new(visible), inner);
     layout
 }
 
@@ -1030,7 +1037,10 @@ fn render_picker(
         lines.truncate(max_lines.saturating_sub(1));
     }
     lines.push(Line::from(Span::styled(
-        fit_text("↑/↓ 选择  点击或 Enter 确认  输入文字过滤  Esc 取消", width),
+        fit_text(
+            "↑/↓ PgUp/PgDn 选择  点击或 Enter 确认  输入文字过滤  Esc 取消",
+            width,
+        ),
         Style::default().fg(Color::DarkGray),
     )));
     frame.render_widget(Paragraph::new(lines), inner);
@@ -1063,7 +1073,7 @@ fn help_left_rows() -> Vec<HelpRow> {
         HelpRow::Entry("↳ / c", "子Agent Tab / 列表"),
         HelpRow::Entry("R", "重命名当前 Tab"),
         HelpRow::Section("左侧 Sidebar"),
-        HelpRow::Entry("j / k", "移动选中（↑/↓）"),
+        HelpRow::Entry("j/k · PgUp/PgDn", "移动选中（↑/↓）"),
         HelpRow::Entry("Enter", "聚焦 Timeline"),
         HelpRow::Entry("点击菜单", "搜索/历史/计划/Bot(左栏)"),
         HelpRow::Entry("s / Ctrl+B", "分组·Bot设置 / 显隐侧栏"),
@@ -1092,19 +1102,23 @@ fn help_right_rows() -> Vec<HelpRow> {
         HelpRow::Entry("Ctrl+Enter", "暂存消息到下一轮"),
         HelpRow::Entry("Esc / Ctrl+A/E/U", "返回 / 行首行尾 / 清空"),
         HelpRow::Section("弹窗：Picker（m/t/M/c，打字过滤）"),
-        HelpRow::Entry("↑/↓ Enter Esc", "选择 / 确认 / 关闭"),
+        HelpRow::Entry("↑/↓ Enter Esc", "选择 / 确认 / 关闭（PgUp/PgDn 翻页）"),
         HelpRow::Entry("Backspace", "删除过滤字符"),
         HelpRow::Section("弹窗：新建 Agent（n）"),
-        HelpRow::Entry("↑/↓ Tab", "选择 / 切焦点"),
+        HelpRow::Entry("↑/↓ PgUp/PgDn Tab", "选择翻页 / 切焦点"),
         HelpRow::Entry("Enter / Esc", "下一步 / 取消"),
         HelpRow::Entry("Ctrl+S / 搜索", "创建 / 打字全局搜模型"),
         HelpRow::Section("弹窗：搜索 / 命令面板（Ctrl+K 或 /）"),
         HelpRow::Entry("↑/↓ Alt+j/k", "选择结果（Tab 切文件搜索）"),
+        HelpRow::Entry("PgUp/PgDn", "结果翻页"),
         HelpRow::Entry("Enter / Ctrl+I", "执行或打开文件 / 插入 @路径"),
         HelpRow::Section("弹窗：Usage（u）"),
         HelpRow::Entry("↑/↓ j/k  Space", "选额度窗口 / toggle pin"),
         HelpRow::Entry("r / t / PgUp PgDn", "刷新 / 已用剩余 / 翻页"),
         HelpRow::Entry("点击底栏用度角标", "打开 Usage 详情"),
+        HelpRow::Section("弹窗：帮助 / 问答 / 在线"),
+        HelpRow::Entry("PgUp / PgDn", "帮助·问答·在线内容翻页"),
+        HelpRow::Entry("Esc", "关闭弹窗 / 返回"),
     ]
 }
 
@@ -1175,7 +1189,7 @@ fn help_color_legend() -> Vec<Line<'static>> {
     ]
 }
 
-fn render_help(frame: &mut Frame, area: Rect) -> ModalLayout {
+fn render_help(frame: &mut Frame, area: Rect, scroll: &mut u16) -> ModalLayout {
     let left_rows = help_left_rows();
     let right_rows = help_right_rows();
     let legend_rows = help_color_legend();
@@ -1191,7 +1205,7 @@ fn render_help(frame: &mut Frame, area: Rect) -> ModalLayout {
         ))
         .title_bottom(
             Line::from(Span::styled(
-                " Esc / ? / q / Enter 关闭 ",
+                " PgUp/PgDn 翻页 · Esc / ? / q / Enter 关闭 ",
                 Style::default().fg(Color::DarkGray),
             ))
             .right_aligned(),
@@ -1210,7 +1224,16 @@ fn render_help(frame: &mut Frame, area: Rect) -> ModalLayout {
     let rendered_right = render_help_rows(&right_rows);
     if inner.width < 44 {
         // 窄终端退化为单栏，优先展示界面主体。
-        frame.render_widget(Paragraph::new(rendered_left), inner);
+        let height = inner.height as usize;
+        let max_scroll = rendered_left.len().saturating_sub(height);
+        let offset = (*scroll as usize).min(max_scroll);
+        *scroll = offset as u16;
+        let visible: Vec<Line<'static>> = rendered_left
+            .into_iter()
+            .skip(offset)
+            .take(height)
+            .collect();
+        frame.render_widget(Paragraph::new(visible), inner);
         return ModalLayout {
             rect,
             ..Default::default()
@@ -1219,6 +1242,13 @@ fn render_help(frame: &mut Frame, area: Rect) -> ModalLayout {
 
     let legend_height = legend_rows.len() as u16;
     let shortcuts_height = inner.height.saturating_sub(legend_height);
+    let shortcuts_rows = shortcuts_height as usize;
+    let max_scroll = rendered_left
+        .len()
+        .max(rendered_right.len())
+        .saturating_sub(shortcuts_rows);
+    let offset = (*scroll as usize).min(max_scroll);
+    *scroll = offset as u16;
     let col_width = (inner.width as usize).saturating_sub(3) / 2;
     let left_area = Rect {
         x: inner.x,
@@ -1232,8 +1262,18 @@ fn render_help(frame: &mut Frame, area: Rect) -> ModalLayout {
         width: inner.width.saturating_sub(col_width as u16 + 3),
         height: shortcuts_height,
     };
-    frame.render_widget(Paragraph::new(rendered_left), left_area);
-    frame.render_widget(Paragraph::new(rendered_right), right_area);
+    let left_visible: Vec<Line<'static>> = rendered_left
+        .into_iter()
+        .skip(offset)
+        .take(shortcuts_rows)
+        .collect();
+    let right_visible: Vec<Line<'static>> = rendered_right
+        .into_iter()
+        .skip(offset)
+        .take(shortcuts_rows)
+        .collect();
+    frame.render_widget(Paragraph::new(left_visible), left_area);
+    frame.render_widget(Paragraph::new(right_visible), right_area);
 
     // 颜色图例独立分区，占满底部宽度，不与快捷键分组混排。
     let legend_area = Rect {
@@ -1638,10 +1678,10 @@ fn render_new_agent(
     }
     let hint = match modal.focus {
         ModalFocus::Provider | ModalFocus::Model => {
-            "Tab 切换  ↑/↓ j/k 选择  Enter 下一步  Ctrl+S 创建  Esc 取消"
+            "Tab 切换  ↑/↓ j/k PgUp/PgDn 选择  Enter 下一步  Ctrl+S 创建  Esc 取消"
         }
         ModalFocus::Search => {
-            "输入模型名全局搜索（跨全部 provider） ↑/↓ 选择  Enter 确认  Ctrl+S 创建  Esc 取消"
+            "输入模型名全局搜索 ↑/↓ PgUp/PgDn 选择  Enter 确认  Ctrl+S 创建  Esc 取消"
         }
         ModalFocus::Prompt => "输入 Prompt（Enter 换行）  Tab 切换  Ctrl+S 创建  Esc 取消",
     };

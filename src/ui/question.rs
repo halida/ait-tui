@@ -865,4 +865,64 @@ mod tests {
         assert!(screen.contains("Question"));
         assert!(screen.contains("[d]"));
     }
+
+    #[test]
+    fn page_keys_scroll_question_options_and_text_input() {
+        let mut state = state_with_question(json!({
+            "questions": [{
+                "header": "Details",
+                "question": "Pick one option",
+                "options": [{"label": "Alpha"}],
+                "allowOther": true,
+                "multiSelect": false
+            }]
+        }));
+        state.open_question_modal();
+        // Options focus: j/k move the option cursor; PageUp/PageDown scroll.
+        handle_key(&mut state, key(KeyCode::Char('j')));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Question(modal)) if modal.option_cursor == 1
+        ));
+        handle_key(&mut state, key(KeyCode::Char('k')));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Question(modal)) if modal.option_cursor == 0
+        ));
+        handle_key(&mut state, key(KeyCode::PageDown));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Question(modal)) if modal.scroll == 10
+        ));
+        handle_key(&mut state, key(KeyCode::PageUp));
+        handle_key(&mut state, key(KeyCode::PageUp));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Question(modal)) if modal.scroll == 0
+        ));
+
+        // Move to Other row -> TextInput focus; PageUp/PageDown still scroll.
+        handle_key(&mut state, key(KeyCode::Char('j')));
+        handle_key(&mut state, key(KeyCode::Enter));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Question(modal)) if modal.focus == QuestionFocus::TextInput
+        ));
+        handle_key(&mut state, key(KeyCode::PageDown));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Question(modal)) if modal.scroll == 10
+        ));
+        handle_key(&mut state, key(KeyCode::PageUp));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Question(modal)) if modal.scroll == 0
+        ));
+        handle_key(&mut state, key(KeyCode::Char('x')));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Question(modal))
+                if modal.other_inputs[0].text() == "x"
+        ));
+    }
 }

@@ -217,6 +217,9 @@ pub struct ScheduleFormState {
     pub error: Option<String>,
     pub pending: bool,
     pub scroll: u16,
+    /// User scrolled the form manually (PageUp/PageDown/wheel); keep the offset
+    /// instead of snapping back to the focused field on render.
+    pub manual_scroll: bool,
 }
 
 impl Default for ScheduleFormState {
@@ -256,6 +259,7 @@ impl Default for ScheduleFormState {
             error: None,
             pending: false,
             scroll: 0,
+            manual_scroll: false,
         }
     }
 }
@@ -314,6 +318,7 @@ impl ScheduleFormState {
             (current + 1) % fields.len()
         };
         self.field = fields[next];
+        self.manual_scroll = false;
         self.error = None;
     }
 
@@ -793,6 +798,7 @@ impl AppState {
                     .as_mut()
                     .and_then(|modal| modal.form.as_mut())
                 {
+                    form.manual_scroll = true;
                     let step = delta * 3;
                     form.scroll = if step < 0 {
                         form.scroll.saturating_sub((-step) as u16)
@@ -1065,6 +1071,24 @@ impl AppState {
                 detail.selected_run = (current + delta).clamp(0, len as isize - 1) as usize;
             }
             detail.scroll = 0;
+        }
+    }
+
+    /// Scroll the schedule create/edit form by `delta` rows (PageUp/PageDown).
+    pub fn scroll_schedule_form(&mut self, delta: isize) {
+        if let Some(form) = self
+            .schedules_panel
+            .as_mut()
+            .and_then(|modal| modal.form.as_mut())
+        {
+            form.manual_scroll = true;
+            form.scroll = if delta < 0 {
+                form.scroll
+                    .saturating_sub(delta.unsigned_abs().min(u16::MAX as usize) as u16)
+            } else {
+                form.scroll
+                    .saturating_add(delta.min(u16::MAX as isize) as u16)
+            };
         }
     }
 

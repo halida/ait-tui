@@ -6314,4 +6314,97 @@ mod tests {
         assert_eq!(state.selected_agent.as_deref(), Some("agent-1"));
         assert_eq!(state.focus, Focus::Timeline);
     }
+
+    #[test]
+    fn help_and_online_modal_page_keys_scroll_and_clamp_after_render() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        fn frame_text(state: &mut AppState, width: u16, height: u16) -> String {
+            let backend = TestBackend::new(width, height);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, state)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut out = String::new();
+            for y in 0..height {
+                for x in 0..width {
+                    out.push_str(buffer[(x, y)].symbol());
+                }
+                out.push('\n');
+            }
+            out
+        }
+        fn squash(text: &str) -> String {
+            text.chars().filter(|ch| !ch.is_whitespace()).collect()
+        }
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+        let mut state = sample_state();
+        state.modal = Some(Modal::Help);
+        let top = squash(&frame_text(&mut state, 80, 24));
+        assert!(!top.contains(&squash("点击底栏用度角标")), "{top}");
+        input::handle_key(&mut state, key(KeyCode::PageDown));
+        let scrolled = squash(&frame_text(&mut state, 80, 24));
+        assert!(
+            scrolled.contains(&squash("点击底栏用度角标")),
+            "help PageDown should reveal lower entries: {scrolled}"
+        );
+        // Repeated PageDown clamps at the end instead of scrolling past it.
+        for _ in 0..10 {
+            input::handle_key(&mut state, key(KeyCode::PageDown));
+        }
+        let _ = frame_text(&mut state, 80, 24);
+        let end_scroll = state.help_scroll;
+        input::handle_key(&mut state, key(KeyCode::PageDown));
+        let _ = frame_text(&mut state, 80, 24);
+        assert_eq!(state.help_scroll, end_scroll);
+        input::handle_key(&mut state, key(KeyCode::PageUp));
+        assert!(state.help_scroll < end_scroll);
+        input::handle_key(&mut state, key(KeyCode::Esc));
+        assert!(state.modal.is_none());
+        assert_eq!(state.help_scroll, 0);
+
+        // Online modal: long logged-in host list scrolls and clamps at the end.
+        state.apply_online_snapshot(crate::online::Snapshot {
+            phase: crate::online::Phase::Online,
+            name: "User".to_owned(),
+            hosts: (0..30)
+                .map(|index| crate::online::Host {
+                    host_id: format!("node-{index:02}"),
+                    name: format!("host-{index:02}"),
+                    node_id: Some(format!("node-{index:02}")),
+                    server_id: Some(format!("server-{index:02}")),
+                    instance_id: Some(format!("instance-{index:02}")),
+                    state: "online".to_owned(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        });
+        state.modal = Some(Modal::Online(Default::default()));
+        let top = squash(&frame_text(&mut state, 100, 20));
+        assert!(!top.contains(&squash("host-29")), "{top}");
+        input::handle_key(&mut state, key(KeyCode::PageDown));
+        let scrolled = squash(&frame_text(&mut state, 100, 20));
+        assert_ne!(scrolled, top, "online PageDown should scroll the host list");
+        for _ in 0..5 {
+            input::handle_key(&mut state, key(KeyCode::PageDown));
+        }
+        let bottom = squash(&frame_text(&mut state, 100, 20));
+        assert!(bottom.contains(&squash("host-29")), "{bottom}");
+        for _ in 0..10 {
+            input::handle_key(&mut state, key(KeyCode::PageDown));
+        }
+        let _ = frame_text(&mut state, 100, 20);
+        let end_scroll = match &state.modal {
+            Some(Modal::Online(modal)) => modal.scroll,
+            _ => panic!("online modal"),
+        };
+        input::handle_key(&mut state, key(KeyCode::PageDown));
+        let _ = frame_text(&mut state, 100, 20);
+        let after = match &state.modal {
+            Some(Modal::Online(modal)) => modal.scroll,
+            _ => panic!("online modal"),
+        };
+        assert_eq!(after, end_scroll);
+    }
 }

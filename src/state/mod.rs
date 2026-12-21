@@ -49,6 +49,26 @@ use crate::usage::{
 
 use self::timeline::{ProjectionCache, Timeline, TimelineMode};
 
+/// Default page step (rows or list items) for PageUp/PageDown in fixed-size views.
+pub const PAGE_SCROLL_LINES: usize = 10;
+
+/// Move a page cursor up/down by `delta` without wrapping around.
+pub fn page_scroll_offset(current: usize, delta: isize) -> usize {
+    if delta < 0 {
+        current.saturating_sub(delta.unsigned_abs())
+    } else {
+        current.saturating_add(delta as usize)
+    }
+}
+
+/// Move a clamped list selection by `delta` without wrapping around.
+pub(crate) fn page_selection(current: usize, delta: isize, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    (current.min(len - 1) as isize + delta).clamp(0, len as isize - 1) as usize
+}
+
 #[derive(Debug, Clone)]
 pub enum Action {
     Quit,
@@ -525,6 +545,29 @@ impl NewAgentModal {
             .map(|p| p.provider.clone())
     }
 
+    /// Clamped PageUp/PageDown movement for the provider list.
+    pub fn move_provider_page(
+        &mut self,
+        delta: isize,
+        cache: &HashMap<String, Vec<ModelInfo>>,
+    ) -> Option<String> {
+        if self.providers.is_empty() {
+            return None;
+        }
+        let next = page_selection(self.provider_idx, delta, self.providers.len());
+        if next == self.provider_idx {
+            return None;
+        }
+        self.provider_idx = next;
+        self.desired_provider = self
+            .selected_provider()
+            .map(|provider| provider.provider.clone());
+        self.load_cached_models_for_selected_provider(cache);
+        self.selected_provider()
+            .filter(|p| p.available)
+            .map(|p| p.provider.clone())
+    }
+
     pub fn select_provider(
         &mut self,
         index: usize,
@@ -553,6 +596,18 @@ impl NewAgentModal {
         }
         let len = self.models.len() as isize;
         self.model_idx = (self.model_idx as isize + delta).rem_euclid(len) as usize;
+        self.desired_model = self
+            .models
+            .get(self.model_idx)
+            .map(|model| model.id.clone());
+    }
+
+    /// Clamped PageUp/PageDown movement for the model list.
+    pub fn move_model_page(&mut self, delta: isize) {
+        if self.models.is_empty() {
+            return;
+        }
+        self.model_idx = page_selection(self.model_idx, delta, self.models.len());
         self.desired_model = self
             .models
             .get(self.model_idx)
@@ -616,6 +671,15 @@ impl NewAgentModal {
         let len = match_count as isize;
         let current = self.search_idx.min(match_count - 1) as isize;
         self.search_idx = (current + delta).rem_euclid(len) as usize;
+    }
+
+    /// Clamped PageUp/PageDown movement for global model search results.
+    pub fn move_search_page(&mut self, delta: isize, match_count: usize) {
+        if match_count == 0 {
+            self.search_idx = 0;
+            return;
+        }
+        self.search_idx = page_selection(self.search_idx, delta, match_count);
     }
 
     /// Apply a global search result: switch provider, select its cached model,
@@ -743,6 +807,16 @@ impl PickerModal {
         self.selected_idx = (current + delta).rem_euclid(len) as usize;
     }
 
+    /// PageUp/PageDown moves the selection by `delta` and clamps at both ends.
+    pub fn move_selection_page(&mut self, delta: isize) {
+        let filtered = self.filtered_indices();
+        if filtered.is_empty() {
+            self.selected_idx = 0;
+            return;
+        }
+        self.selected_idx = page_selection(self.selected_idx, delta, filtered.len());
+    }
+
     pub fn selected_option(&self) -> Option<&SelectOption> {
         let filtered = self.filtered_indices();
         let &orig_idx = filtered.get(self.selected_idx)?;
@@ -770,6 +844,8 @@ pub struct OnlineModal {
     pub custom_url: Composer,
     pub callback_url: Composer,
     pub error: Option<String>,
+    /// Top line of the online-service body (logged-in host list / long URL).
+    pub scroll: u16,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1390,6 +1466,8 @@ pub struct AppState {
     /// Recently selected Command Center items (persisted locally without secrets).
     pub command_center_recent: crate::command_center::RecentHistory,
     pub modal: Option<Modal>,
+    /// Top line of the Help modal (PageUp/PageDown scroll).
+    pub help_scroll: u16,
     /// Files attached to the current composer draft (sent with the next message).
     pub draft_attachments: Vec<DraftAttachment>,
     /// A send blocked on file uploads; resolved by the upload results.
@@ -1457,6 +1535,7 @@ impl AppState {
             schedules_panel: None,
             command_center_recent: crate::command_center::RecentHistory::default(),
             modal: None,
+            help_scroll: 0,
             draft_attachments: Vec::new(),
             pending_send: None,
             status_message: "Connecting…".to_owned(),
@@ -1784,6 +1863,39 @@ impl AppState {
         if let Some(Modal::Usage(modal)) = &mut self.modal {
             modal.follow_selection = false;
             modal.scroll = u16::MAX;
+        }
+    }
+
+    /// Scroll the Help modal content by `delta` lines (clamped again on render).
+    pub fn scroll_help(&mut self, delta: isize) {
+        self.help_scroll = if delta < 0 {
+            self.help_scroll
+                .saturating_sub(delta.unsigned_abs().min(u16::MAX as usize) as u16)
+        } else {
+            self.help_scroll
+                .saturating_add(delta.min(u16::MAX as isize) as u16)
+        };
+    }
+
+    /// Scroll the Online Service modal body by `delta` lines.
+    pub fn scroll_online(&mut self, delta: isize) {
+        if let Some(Modal::Online(modal)) = &mut self.modal {
+            modal.scroll = if delta < 0 {
+                modal
+                    .scroll
+                    .saturating_sub(delta.unsigned_abs().min(u16::MAX as usize) as u16)
+            } else {
+                modal
+                    .scroll
+                    .saturating_add(delta.min(u16::MAX as isize) as u16)
+            };
+        }
+    }
+
+    /// Scroll the Question modal body by `delta` lines.
+    pub fn scroll_question(&mut self, delta: isize) {
+        if let Some(Modal::Question(modal)) = &mut self.modal {
+            modal.scroll = page_scroll_offset(modal.scroll, delta);
         }
     }
 
@@ -2983,7 +3095,7 @@ impl AppState {
         if let Some(tab) = self.active_file_tab_mut() {
             tab.page_up();
         } else if self.is_bot_tab_active() {
-            self.bot_scroll(-10);
+            self.bot_scroll(-(PAGE_SCROLL_LINES as isize));
         } else if let Some(view) = self.current_view_mut() {
             view.page_up();
         }
@@ -2993,7 +3105,7 @@ impl AppState {
         if let Some(tab) = self.active_file_tab_mut() {
             tab.page_down();
         } else if self.is_bot_tab_active() {
-            self.bot_scroll(10);
+            self.bot_scroll(PAGE_SCROLL_LINES as isize);
         } else if let Some(view) = self.current_view_mut() {
             view.page_down();
         }
@@ -4438,6 +4550,24 @@ impl AppState {
         self.select_workspace(ids[next].clone())
     }
 
+    /// Clamped PageUp/PageDown movement for the workspace list (no wrap).
+    pub fn move_selection_page(&mut self, delta: isize) -> Vec<Action> {
+        let ids = self.ordered_workspace_ids();
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        let current = self
+            .selected_workspace
+            .as_deref()
+            .and_then(|id| ids.iter().position(|item| item == id))
+            .unwrap_or(0);
+        let next = page_selection(current, delta, ids.len());
+        if next == current {
+            return Vec::new();
+        }
+        self.select_workspace(ids[next].clone())
+    }
+
     pub fn move_agent_tab(&mut self, delta: isize) -> Vec<Action> {
         let ids: Vec<String> = self
             .current_workspace_tabs()
@@ -5744,6 +5874,24 @@ impl AppState {
             .unwrap_or_default()
     }
 
+    pub fn new_agent_move_provider_page(&mut self, delta: isize) -> Vec<Action> {
+        let provider = match &mut self.modal {
+            Some(Modal::NewAgent(modal)) => {
+                modal.move_provider_page(delta, &self.provider_models_cache)
+            }
+            _ => None,
+        };
+        provider
+            .map(|provider| vec![Action::FetchModels { provider }])
+            .unwrap_or_default()
+    }
+
+    pub fn new_agent_move_model_page(&mut self, delta: isize) {
+        if let Some(Modal::NewAgent(modal)) = &mut self.modal {
+            modal.move_model_page(delta);
+        }
+    }
+
     pub fn new_agent_select_provider(&mut self, index: usize) -> Vec<Action> {
         let provider = match &mut self.modal {
             Some(Modal::NewAgent(modal)) => {
@@ -5760,6 +5908,13 @@ impl AppState {
         if let Some(Modal::NewAgent(modal)) = &mut self.modal {
             let count = modal.global_matches(&self.provider_models_cache).len();
             modal.move_search(delta, count);
+        }
+    }
+
+    pub fn move_new_agent_search_page(&mut self, delta: isize) {
+        if let Some(Modal::NewAgent(modal)) = &mut self.modal {
+            let count = modal.global_matches(&self.provider_models_cache).len();
+            modal.move_search_page(delta, count);
         }
     }
 
@@ -6354,6 +6509,8 @@ impl AppState {
         modal.view = BotPane::MemoryEdit;
         modal.error = None;
         modal.pending = false;
+        modal.scroll = 0;
+        modal.follow = true;
         if let Some((text, _)) = &modal.memory {
             modal.memory_draft.set_text(text.clone());
             Vec::new()
@@ -6627,6 +6784,14 @@ impl AppState {
     }
 
     pub fn bot_editor_move_provider(&mut self, delta: isize) -> Vec<Action> {
+        self.bot_editor_move_provider_by(delta, true)
+    }
+
+    pub fn bot_editor_move_provider_page(&mut self, delta: isize) -> Vec<Action> {
+        self.bot_editor_move_provider_by(delta, false)
+    }
+
+    fn bot_editor_move_provider_by(&mut self, delta: isize, wrap: bool) -> Vec<Action> {
         let cache = self.provider_models_cache.clone();
         let Some(modal) = self.active_bot_mut() else {
             return Vec::new();
@@ -6637,8 +6802,12 @@ impl AppState {
         if editor.providers.is_empty() {
             return Vec::new();
         }
-        let len = editor.providers.len() as isize;
-        let next = (editor.provider_idx as isize + delta).rem_euclid(len) as usize;
+        let len = editor.providers.len();
+        let next = if wrap {
+            (editor.provider_idx as isize + delta).rem_euclid(len as isize) as usize
+        } else {
+            page_selection(editor.provider_idx, delta, len)
+        };
         if next == editor.provider_idx {
             return Vec::new();
         }
@@ -6675,12 +6844,24 @@ impl AppState {
     }
 
     pub fn bot_editor_move_model(&mut self, delta: isize) {
+        self.bot_editor_move_model_by(delta, true);
+    }
+
+    pub fn bot_editor_move_model_page(&mut self, delta: isize) {
+        self.bot_editor_move_model_by(delta, false);
+    }
+
+    fn bot_editor_move_model_by(&mut self, delta: isize, wrap: bool) {
         if let Some(modal) = self.active_bot_mut()
             && let Some(editor) = &mut modal.editor
             && !editor.models.is_empty()
         {
-            let len = editor.models.len() as isize;
-            editor.model_idx = (editor.model_idx as isize + delta).rem_euclid(len) as usize;
+            let len = editor.models.len();
+            editor.model_idx = if wrap {
+                (editor.model_idx as isize + delta).rem_euclid(len as isize) as usize
+            } else {
+                page_selection(editor.model_idx, delta, len)
+            };
             editor.desired_model = editor
                 .selected_model()
                 .map(|model| model.id.clone())

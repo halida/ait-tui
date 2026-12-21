@@ -4,11 +4,14 @@ use ratatui::layout::{Position, Rect};
 use crate::state::timeline::{Row, TimelineMode, collapsed_segment_key, project_rows};
 use crate::state::{
     Action, AppState, BotEditorField, BotPane, ClickKind, CommandCenterScope, Focus, HistoryFocus,
-    InputMode, Modal, ModalFocus, QuestionFocus, ScheduleField, SchedulesView, SidebarPanelKind,
-    WorkspaceField,
+    InputMode, Modal, ModalFocus, PAGE_SCROLL_LINES, QuestionFocus, ScheduleField, SchedulesView,
+    SidebarPanelKind, WorkspaceField,
 };
 use crate::ui::composer::Composer;
 use crate::usage::UsageRange;
+
+/// PageUp/PageDown step for fixed-height / list views.
+const PAGE_STEP: isize = PAGE_SCROLL_LINES as isize;
 
 pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -118,11 +121,14 @@ fn handle_insert_key(
 fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) -> Vec<Action> {
     let is_help = matches!(state.modal, Some(Modal::Help));
     if is_help {
-        if matches!(
-            key.code,
-            KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::Enter
-        ) {
-            state.modal = None;
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::Enter => {
+                state.modal = None;
+                state.help_scroll = 0;
+            }
+            KeyCode::PageUp => state.scroll_help(-PAGE_STEP),
+            KeyCode::PageDown => state.scroll_help(PAGE_STEP),
+            _ => {}
         }
         return Vec::new();
     }
@@ -166,6 +172,18 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
                 return Vec::new();
             }
             KeyCode::Enter => return state.confirm_picker_selection(),
+            KeyCode::PageUp => {
+                if let Some(Modal::Picker(picker)) = &mut state.modal {
+                    picker.move_selection_page(-PAGE_STEP);
+                }
+                return Vec::new();
+            }
+            KeyCode::PageDown => {
+                if let Some(Modal::Picker(picker)) = &mut state.modal {
+                    picker.move_selection_page(PAGE_STEP);
+                }
+                return Vec::new();
+            }
             KeyCode::Up => {
                 if let Some(Modal::Picker(picker)) = &mut state.modal {
                     picker.move_selection(-1);
@@ -229,6 +247,8 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
         ModalFocus::Provider => match key.code {
             KeyCode::Up | KeyCode::Char('k') => state.new_agent_move_provider(-1),
             KeyCode::Down | KeyCode::Char('j') => state.new_agent_move_provider(1),
+            KeyCode::PageUp => state.new_agent_move_provider_page(-PAGE_STEP),
+            KeyCode::PageDown => state.new_agent_move_provider_page(PAGE_STEP),
             KeyCode::Enter => {
                 if let Some(Modal::NewAgent(modal)) = &mut state.modal {
                     modal.focus = ModalFocus::Model;
@@ -249,6 +269,8 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
                         modal.move_model(1);
                     }
                 }
+                KeyCode::PageUp => state.new_agent_move_model_page(-PAGE_STEP),
+                KeyCode::PageDown => state.new_agent_move_model_page(PAGE_STEP),
                 KeyCode::Enter => {
                     if let Some(Modal::NewAgent(modal)) = &mut state.modal {
                         modal.focus = ModalFocus::Prompt;
@@ -262,6 +284,8 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
             match key.code {
                 KeyCode::Up => state.move_new_agent_search(-1),
                 KeyCode::Down => state.move_new_agent_search(1),
+                KeyCode::PageUp => state.move_new_agent_search_page(-PAGE_STEP),
+                KeyCode::PageDown => state.move_new_agent_search_page(PAGE_STEP),
                 KeyCode::Enter => {
                     state.choose_new_agent_search_match();
                 }
@@ -299,8 +323,8 @@ fn handle_usage_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
         KeyCode::Esc | KeyCode::Char('q') => state.modal = None,
         KeyCode::Up | KeyCode::Char('k') => state.move_usage_selection(-1),
         KeyCode::Down | KeyCode::Char('j') => state.move_usage_selection(1),
-        KeyCode::PageUp => state.scroll_usage(-10),
-        KeyCode::PageDown => state.scroll_usage(10),
+        KeyCode::PageUp => state.scroll_usage(-PAGE_STEP),
+        KeyCode::PageDown => state.scroll_usage(PAGE_STEP),
         KeyCode::Home | KeyCode::Char('g') => state.usage_scroll_home(),
         KeyCode::End | KeyCode::Char('G') => state.usage_scroll_end(),
         KeyCode::Char(' ') => state.toggle_usage_pin(),
@@ -365,11 +389,11 @@ fn handle_command_center_key(
             Vec::new()
         }
         KeyCode::PageUp => {
-            state.move_command_center_selection(-5);
+            state.move_command_center_selection_page(-PAGE_STEP);
             Vec::new()
         }
         KeyCode::PageDown => {
-            state.move_command_center_selection(5);
+            state.move_command_center_selection_page(PAGE_STEP);
             Vec::new()
         }
         KeyCode::Backspace => {
@@ -454,11 +478,11 @@ fn handle_history_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
             Vec::new()
         }
         KeyCode::PageDown => {
-            state.move_history_selection(10);
+            state.move_history_selection(PAGE_STEP);
             Vec::new()
         }
         KeyCode::PageUp => {
-            state.move_history_selection(-10);
+            state.move_history_selection(-PAGE_STEP);
             Vec::new()
         }
         KeyCode::Char('g') | KeyCode::Home => {
@@ -506,11 +530,11 @@ fn handle_bot_pane_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: boo
                 Vec::new()
             }
             KeyCode::PageDown => {
-                state.bot_scroll(10);
+                state.bot_scroll(PAGE_STEP);
                 Vec::new()
             }
             KeyCode::PageUp => {
-                state.bot_scroll(-10);
+                state.bot_scroll(-PAGE_STEP);
                 Vec::new()
             }
             KeyCode::Home | KeyCode::Char('g') => {
@@ -592,6 +616,26 @@ fn handle_bot_pane_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: boo
                     }
                     None => Vec::new(),
                 },
+                KeyCode::PageUp => match editor.map(|(_, field)| field) {
+                    Some(BotEditorField::Provider) => {
+                        state.bot_editor_move_provider_page(-PAGE_STEP)
+                    }
+                    Some(BotEditorField::Model) => {
+                        state.bot_editor_move_model_page(-PAGE_STEP);
+                        Vec::new()
+                    }
+                    None => Vec::new(),
+                },
+                KeyCode::PageDown => match editor.map(|(_, field)| field) {
+                    Some(BotEditorField::Provider) => {
+                        state.bot_editor_move_provider_page(PAGE_STEP)
+                    }
+                    Some(BotEditorField::Model) => {
+                        state.bot_editor_move_model_page(PAGE_STEP);
+                        Vec::new()
+                    }
+                    None => Vec::new(),
+                },
                 KeyCode::Enter => match editor.map(|(_, field)| field) {
                     Some(BotEditorField::Provider) => {
                         if let Some(modal) = state.active_bot_mut()
@@ -619,6 +663,14 @@ fn handle_bot_pane_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: boo
                 }
                 KeyCode::Char('s') if ctrl => state.save_bot_memory(),
                 KeyCode::Enter if ctrl || alt => state.save_bot_memory(),
+                KeyCode::PageUp => {
+                    state.bot_scroll(-PAGE_STEP);
+                    Vec::new()
+                }
+                KeyCode::PageDown => {
+                    state.bot_scroll(PAGE_STEP);
+                    Vec::new()
+                }
                 KeyCode::Enter => {
                     if let Some(modal) = state.active_bot_mut() {
                         modal.memory_draft.insert_char('\n');
@@ -687,11 +739,11 @@ fn handle_schedules_list_key(state: &mut AppState, key: KeyEvent) -> Vec<Action>
             Vec::new()
         }
         KeyCode::PageDown => {
-            state.move_schedule_selection(10);
+            state.move_schedule_selection(PAGE_STEP);
             Vec::new()
         }
         KeyCode::PageUp => {
-            state.move_schedule_selection(-10);
+            state.move_schedule_selection(-PAGE_STEP);
             Vec::new()
         }
         KeyCode::Char('g') | KeyCode::Home => {
@@ -738,11 +790,11 @@ fn handle_schedules_detail_key(state: &mut AppState, key: KeyEvent) -> Vec<Actio
             Vec::new()
         }
         KeyCode::PageDown => {
-            state.scroll_schedule_detail(10);
+            state.scroll_schedule_detail(PAGE_STEP);
             Vec::new()
         }
         KeyCode::PageUp => {
-            state.scroll_schedule_detail(-10);
+            state.scroll_schedule_detail(-PAGE_STEP);
             Vec::new()
         }
         KeyCode::Char('g') | KeyCode::Home => {
@@ -827,6 +879,14 @@ fn handle_schedules_form_key(
         }
         KeyCode::BackTab => {
             state.schedule_form_cycle_field(true);
+            return Vec::new();
+        }
+        KeyCode::PageUp => {
+            state.scroll_schedule_form(-PAGE_STEP);
+            return Vec::new();
+        }
+        KeyCode::PageDown => {
+            state.scroll_schedule_form(PAGE_STEP);
             return Vec::new();
         }
         _ => {}
@@ -1161,15 +1221,11 @@ fn handle_question_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: boo
                 Vec::new()
             }
             KeyCode::PageUp => {
-                if let Some(Modal::Question(modal)) = &mut state.modal {
-                    modal.scroll = modal.scroll.saturating_sub(6);
-                }
+                state.scroll_question(-PAGE_STEP);
                 Vec::new()
             }
             KeyCode::PageDown => {
-                if let Some(Modal::Question(modal)) = &mut state.modal {
-                    modal.scroll = modal.scroll.saturating_add(6);
-                }
+                state.scroll_question(PAGE_STEP);
                 Vec::new()
             }
             KeyCode::Tab | KeyCode::BackTab => {
@@ -1305,6 +1361,14 @@ fn handle_question_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: boo
                 }
                 Vec::new()
             }
+            KeyCode::PageUp => {
+                state.scroll_question(-PAGE_STEP);
+                Vec::new()
+            }
+            KeyCode::PageDown => {
+                state.scroll_question(PAGE_STEP);
+                Vec::new()
+            }
             KeyCode::Char('s') if ctrl => state.submit_question_modal(),
             KeyCode::Enter if ctrl => {
                 let (all_answered, can_advance) = match &state.modal {
@@ -1403,6 +1467,8 @@ fn handle_online_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool)
                 KeyCode::Esc => state.modal = None,
                 KeyCode::Up | KeyCode::Char('k') => state.move_online_choice(-1),
                 KeyCode::Down | KeyCode::Char('j') => state.move_online_choice(1),
+                KeyCode::PageUp => state.scroll_online(-PAGE_STEP),
+                KeyCode::PageDown => state.scroll_online(PAGE_STEP),
                 KeyCode::Tab | KeyCode::BackTab => state.online_toggle_manual(),
                 KeyCode::Char('e') => state.edit_online_custom(),
                 KeyCode::Enter => return state.confirm_online_modal(),
@@ -1414,6 +1480,8 @@ fn handle_online_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool)
     if state.online.awaiting_callback {
         match key.code {
             KeyCode::Esc => state.modal = None,
+            KeyCode::PageUp => state.scroll_online(-PAGE_STEP),
+            KeyCode::PageDown => state.scroll_online(PAGE_STEP),
             KeyCode::Enter => return state.submit_online_callback(),
             KeyCode::Char('x') if ctrl && !alt => return state.online_logout(),
             _ => {
@@ -1427,6 +1495,8 @@ fn handle_online_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool)
     }
     match key.code {
         KeyCode::Esc => state.modal = None,
+        KeyCode::PageUp => state.scroll_online(-PAGE_STEP),
+        KeyCode::PageDown => state.scroll_online(PAGE_STEP),
         KeyCode::Char('x') if !ctrl && !alt => return state.online_logout(),
         _ => {}
     }
@@ -1660,6 +1730,14 @@ fn handle_normal_key(
                 }
                 return Vec::new();
             }
+            KeyCode::PageDown => {
+                state.page_down_current();
+                return Vec::new();
+            }
+            KeyCode::PageUp => {
+                state.page_up_current();
+                return Vec::new();
+            }
             KeyCode::Char('/') => {
                 state.open_file_tab_search();
                 return Vec::new();
@@ -1744,6 +1822,7 @@ fn handle_normal_key(
     match key.code {
         KeyCode::Char('?') => {
             state.modal = Some(Modal::Help);
+            state.help_scroll = 0;
             Vec::new()
         }
         KeyCode::Char('/') => state.open_command_center(),
@@ -1858,11 +1937,11 @@ fn handle_normal_key(
                     Vec::new()
                 }
                 KeyCode::PageDown => {
-                    state.move_bot_directory_selection(10);
+                    state.move_bot_directory_selection(PAGE_STEP);
                     Vec::new()
                 }
                 KeyCode::PageUp => {
-                    state.move_bot_directory_selection(-10);
+                    state.move_bot_directory_selection(-PAGE_STEP);
                     Vec::new()
                 }
                 KeyCode::Home | KeyCode::Char('g') => {
@@ -1885,6 +1964,8 @@ fn handle_normal_key(
             Focus::Sidebar => match key.code {
                 KeyCode::Char('j') | KeyCode::Down => state.move_selection(1),
                 KeyCode::Char('k') | KeyCode::Up => state.move_selection(-1),
+                KeyCode::PageDown => state.move_selection_page(PAGE_STEP),
+                KeyCode::PageUp => state.move_selection_page(-PAGE_STEP),
                 KeyCode::Enter => {
                     state.focus = Focus::Timeline;
                     Vec::new()
@@ -3517,5 +3598,598 @@ mod tests {
         assert!(actions.is_empty());
         let actions = bot_key(&mut state, KeyCode::Char('d'));
         assert!(actions.is_empty());
+    }
+
+    #[test]
+    fn page_keys_scroll_timeline_with_clamp_and_jk_still_work() {
+        let mut state = AppState::new("ws://example.invalid".to_owned());
+        state.selected_agent = Some("a1".to_owned());
+        state.focus = Focus::Timeline;
+        {
+            let view = state.view_mut("a1");
+            view.height = 11; // page step = height - 1 = 10
+            view.total_lines = 100;
+            view.scroll = 50;
+            view.follow = false;
+        }
+        input_handle_key(&mut state, KeyCode::PageDown);
+        assert_eq!(state.timeline_views["a1"].scroll, 60);
+        input_handle_key(&mut state, KeyCode::PageUp);
+        assert_eq!(state.timeline_views["a1"].scroll, 50);
+
+        for _ in 0..10 {
+            input_handle_key(&mut state, KeyCode::PageDown);
+        }
+        assert_eq!(state.timeline_views["a1"].scroll, 89);
+        assert!(state.timeline_views["a1"].follow);
+        input_handle_key(&mut state, KeyCode::PageDown);
+        assert_eq!(state.timeline_views["a1"].scroll, 89);
+        input_handle_key(&mut state, KeyCode::PageUp);
+        assert_eq!(state.timeline_views["a1"].scroll, 79);
+        assert!(!state.timeline_views["a1"].follow);
+
+        // j/k still scroll one line.
+        input_handle_key(&mut state, KeyCode::Char('j'));
+        assert_eq!(state.timeline_views["a1"].scroll, 80);
+        input_handle_key(&mut state, KeyCode::Char('k'));
+        assert_eq!(state.timeline_views["a1"].scroll, 79);
+
+        for _ in 0..20 {
+            input_handle_key(&mut state, KeyCode::PageUp);
+        }
+        assert_eq!(state.timeline_views["a1"].scroll, 0);
+        input_handle_key(&mut state, KeyCode::PageUp);
+        assert_eq!(state.timeline_views["a1"].scroll, 0);
+    }
+
+    #[test]
+    fn page_keys_move_sidebar_workspace_selection_without_wrapping() {
+        let mut state = AppState::new("ws://example.invalid".to_owned());
+        for index in 0..25 {
+            state
+                .workspaces
+                .push(crate::client::protocol::Workspace {
+                    id: format!("w{index:02}"),
+                    name: format!("ws-{index:02}"),
+                    workspace_directory: format!("/tmp/ws-{index:02}"),
+                    status: "done".to_owned(),
+                    ..Default::default()
+                });
+        }
+        state.focus = Focus::Sidebar;
+        state.mode = InputMode::Normal;
+        let ids = state.ordered_workspace_ids();
+        assert!(ids.len() >= 25, "ordered ids: {ids:?}");
+        let first = ids[0].clone();
+        state.selected_workspace = Some(first);
+        let expected_at = |state: &AppState, ids: &[String], index: usize| {
+            assert_eq!(
+                state.selected_workspace.as_deref(),
+                Some(ids[index.min(ids.len() - 1)].as_str())
+            );
+        };
+
+        input_handle_key(&mut state, KeyCode::PageDown);
+        expected_at(&state, &ids, 10);
+        input_handle_key(&mut state, KeyCode::PageDown);
+        expected_at(&state, &ids, 20);
+        for _ in 0..5 {
+            input_handle_key(&mut state, KeyCode::PageDown);
+        }
+        expected_at(&state, &ids, ids.len() - 1);
+        input_handle_key(&mut state, KeyCode::PageUp);
+        expected_at(&state, &ids, ids.len() - 11);
+
+        let before = state.selected_workspace.clone();
+        input_handle_key(&mut state, KeyCode::Char('j'));
+        assert_ne!(state.selected_workspace, before, "j still moves selection");
+    }
+
+    #[test]
+    fn page_keys_scroll_file_tab_help_usage_and_online_modal() {
+        use crate::state::{FileTabState, OnlineModal, UsageModal};
+
+        let mut state = AppState::new("ws://example.invalid".to_owned());
+        let mut tab = FileTabState::new(
+            "w1".to_owned(),
+            "local".to_owned(),
+            "/tmp".to_owned(),
+            "big.txt".to_owned(),
+            false,
+        );
+        tab.max_scroll_y = 200;
+        tab.viewport_height = 20; // page step = 18
+        let tab_id = tab.id.clone();
+        state.file_tabs.insert(tab_id.clone(), tab);
+        state.selected_agent = Some(tab_id.clone());
+        state.focus = Focus::Timeline;
+        input_handle_key(&mut state, KeyCode::PageDown);
+        assert_eq!(state.active_file_tab().unwrap().scroll_y, 18);
+        input_handle_key(&mut state, KeyCode::PageDown);
+        assert_eq!(state.active_file_tab().unwrap().scroll_y, 36);
+        input_handle_key(&mut state, KeyCode::PageUp);
+        assert_eq!(state.active_file_tab().unwrap().scroll_y, 18);
+        input_handle_key(&mut state, KeyCode::Char('j'));
+        assert_eq!(state.active_file_tab().unwrap().scroll_y, 19);
+        input_handle_key(&mut state, KeyCode::Char('k'));
+        assert_eq!(state.active_file_tab().unwrap().scroll_y, 18);
+        for _ in 0..20 {
+            input_handle_key(&mut state, KeyCode::PageDown);
+        }
+        assert_eq!(state.active_file_tab().unwrap().scroll_y, 200);
+        input_handle_key(&mut state, KeyCode::PageUp);
+        assert_eq!(state.active_file_tab().unwrap().scroll_y, 182);
+
+        // Help modal scrolls and clamps at the top.
+        state.selected_agent = None;
+        state.help_scroll = 0;
+        state.modal = Some(Modal::Help);
+        input_handle_key(&mut state, KeyCode::PageDown);
+        assert_eq!(state.help_scroll, PAGE_SCROLL_LINES as u16);
+        input_handle_key(&mut state, KeyCode::PageUp);
+        assert_eq!(state.help_scroll, 0);
+        input_handle_key(&mut state, KeyCode::PageUp);
+        assert_eq!(state.help_scroll, 0);
+        input_handle_key(&mut state, KeyCode::Esc);
+        assert!(state.modal.is_none());
+
+        // Usage modal scrolls by page; PageUp saturates at 0.
+        state.modal = Some(Modal::Usage(UsageModal::default()));
+        input_handle_key(&mut state, KeyCode::PageDown);
+        let scroll = match &state.modal {
+            Some(Modal::Usage(modal)) => modal.scroll,
+            _ => panic!("usage modal"),
+        };
+        assert_eq!(scroll, PAGE_SCROLL_LINES as u16);
+        input_handle_key(&mut state, KeyCode::PageUp);
+        input_handle_key(&mut state, KeyCode::PageUp);
+        let scroll = match &state.modal {
+            Some(Modal::Usage(modal)) => modal.scroll,
+            _ => panic!("usage modal"),
+        };
+        assert_eq!(scroll, 0);
+
+        // Online modal scrolls its body (e.g. long logged-in host list).
+        state.modal = Some(Modal::Online(OnlineModal::default()));
+        input_handle_key(&mut state, KeyCode::PageDown);
+        let scroll = match &state.modal {
+            Some(Modal::Online(modal)) => modal.scroll,
+            _ => panic!("online modal"),
+        };
+        assert_eq!(scroll, PAGE_SCROLL_LINES as u16);
+        input_handle_key(&mut state, KeyCode::PageUp);
+        let scroll = match &state.modal {
+            Some(Modal::Online(modal)) => modal.scroll,
+            _ => panic!("online modal"),
+        };
+        assert_eq!(scroll, 0);
+    }
+
+    #[test]
+    fn page_keys_move_history_bot_directory_schedules_and_command_center_and_picker() {
+        use crate::client::protocol::{AgentSnapshot, SelectOption};
+        use crate::history::HistoryEntry;
+        use crate::state::{
+            BotDirectoryEntry, BotDirectoryState, HistoryModal, ScheduleDetailState,
+            ScheduleFormState, SchedulesModal, SchedulesView, UsageModal,
+        };
+        use crate::schedules::ScheduleSummary;
+        use serde_json::json;
+
+        // History list (left sidebar).
+        let mut state = AppState::new("ws://example.invalid".to_owned());
+        state.sidebar_visible = true;
+        state.focus = Focus::Sidebar;
+        let entries: Vec<HistoryEntry> = (0..25)
+            .map(|index| HistoryEntry {
+                host_id: "local".to_owned(),
+                agent: AgentSnapshot {
+                    id: format!("h{index:02}"),
+                    status: "idle".to_owned(),
+                    ..Default::default()
+                },
+                placement: Default::default(),
+            })
+            .collect();
+        state.history_panel = Some(Box::new(HistoryModal {
+            entries,
+            ..Default::default()
+        }));
+        input_handle_key(&mut state, KeyCode::PageDown);
+        assert_eq!(state.history_panel.as_ref().unwrap().selected, 10);
+        input_handle_key(&mut state, KeyCode::PageDown);
+        assert_eq!(state.history_panel.as_ref().unwrap().selected, 20);
+        for _ in 0..3 {
+            input_handle_key(&mut state, KeyCode::PageDown);
+        }
+        assert_eq!(state.history_panel.as_ref().unwrap().selected, 24);
+        input_handle_key(&mut state, KeyCode::PageUp);
+        assert_eq!(state.history_panel.as_ref().unwrap().selected, 14);
+        input_handle_key(&mut state, KeyCode::Char('j'));
+        assert_eq!(state.history_panel.as_ref().unwrap().selected, 15);
+        input_handle_key(&mut state, KeyCode::Char('k'));
+        assert_eq!(state.history_panel.as_ref().unwrap().selected, 14);
+        state.history_panel = None;
+
+        // Global Bot directory (left sidebar).
+        state.bot_directory = Some(BotDirectoryState {
+            rows: (0..25)
+                .map(|index| BotDirectoryEntry {
+                    host_label: "Local".to_owned(),
+                    workspace_id: format!("w{index:02}"),
+                    workspace_title: format!("ws-{index:02}"),
+                    bot: Default::default(),
+                })
+                .collect(),
+            ..Default::default()
+        });
+        input_handle_key(&mut state, KeyCode::PageDown);
+        assert_eq!(state.bot_directory.as_ref().unwrap().selected, 10);
+        for _ in 0..3 {
+            input_handle_key(&mut state, KeyCode::PageDown);
+        }
+        assert_eq!(state.bot_directory.as_ref().unwrap().selected, 24);
+        input_handle_key(&mut state, KeyCode::PageUp);
+        assert_eq!(state.bot_directory.as_ref().unwrap().selected, 14);
+        input_handle_key(&mut state, KeyCode::Char('j'));
+        assert_eq!(state.bot_directory.as_ref().unwrap().selected, 15);
+        state.bot_directory = None;
+
+        // Schedules list, detail, and form.
+        let schedule_entry = |index: usize| {
+            let mut schedule = ScheduleSummary::from_value(&json!({
+                "id": format!("s{index:02}"),
+                "workspaceId": "w1",
+                "name": format!("schedule-{index:02}"),
+                "prompt": "run it",
+                "cadence": {"type": "cron", "expression": "0 9 * * *"},
+                "target": {"type": "new-agent", "config": {"provider": "codex"}},
+                "status": "active",
+                "createdAt": "2026-12-19T10:00:00Z",
+                "updatedAt": "2026-12-19T10:00:00Z",
+                "nextRunAt": "2099-12-20T01:00:00Z"
+            }))
+            .expect("schedule");
+            schedule.host_id = "local".to_owned();
+            schedule
+        };
+        state.schedules_panel = Some(Box::new(SchedulesModal {
+            entries: (0..25).map(schedule_entry).collect(),
+            view: SchedulesView::List,
+            ..Default::default()
+        }));
+        input_handle_key(&mut state, KeyCode::PageDown);
+        assert_eq!(state.schedules_panel.as_ref().unwrap().selected, 10);
+        input_handle_key(&mut state, KeyCode::PageDown);
+        assert_eq!(state.schedules_panel.as_ref().unwrap().selected, 20);
+        for _ in 0..3 {
+            input_handle_key(&mut state, KeyCode::PageDown);
+        }
+        assert_eq!(state.schedules_panel.as_ref().unwrap().selected, 24);
+        input_handle_key(&mut state, KeyCode::PageUp);
+        assert_eq!(state.schedules_panel.as_ref().unwrap().selected, 14);
+
+        state.schedules_panel = Some(Box::new(SchedulesModal {
+            view: SchedulesView::Detail,
+            detail: Some(ScheduleDetailState::default()),
+            ..Default::default()
+        }));
+        input_handle_key(&mut state, KeyCode::PageDown);
+        assert_eq!(
+            state.schedules_panel.as_ref().unwrap().detail.as_ref().unwrap().scroll,
+            10
+        );
+        input_handle_key(&mut state, KeyCode::PageUp);
+        assert_eq!(
+            state.schedules_panel.as_ref().unwrap().detail.as_ref().unwrap().scroll,
+            0
+        );
+
+        state.schedules_panel = Some(Box::new(SchedulesModal {
+            view: SchedulesView::Form,
+            form: Some(ScheduleFormState::default()),
+            ..Default::default()
+        }));
+        input_handle_key(&mut state, KeyCode::PageDown);
+        {
+            let form = state.schedules_panel.as_ref().unwrap().form.as_ref().unwrap();
+            assert_eq!(form.scroll, 10);
+            assert!(form.manual_scroll);
+        }
+        input_handle_key(&mut state, KeyCode::PageUp);
+        assert_eq!(
+            state.schedules_panel.as_ref().unwrap().form.as_ref().unwrap().scroll,
+            0
+        );
+        input_handle_key(&mut state, KeyCode::Tab);
+        assert!(
+            !state.schedules_panel.as_ref().unwrap().form.as_ref().unwrap().manual_scroll,
+            "cycling fields resumes focus-following scroll"
+        );
+        state.schedules_panel = None;
+
+        // Command Center result list: PageUp/PageDown clamps without wrapping.
+        for index in 0..6 {
+            state
+                .workspaces
+                .push(crate::client::protocol::Workspace {
+                    id: format!("cmd-w{index}"),
+                    name: format!("cmd-ws-{index}"),
+                    workspace_directory: format!("/tmp/cmd-ws-{index}"),
+                    status: "done".to_owned(),
+                    ..Default::default()
+                });
+            state
+                .agents
+                .push(input_agent(&format!("cmd-a{index}"), &format!("cmd-w{index}")));
+        }
+        state.modal = Some(Modal::CommandCenter(Box::default()));
+        let items_len = state.command_center_flat_items().len();
+        assert!(items_len > 10, "items: {items_len}");
+        input_handle_key(&mut state, KeyCode::PageDown);
+        let selected = state.command_center_selected_index(&state.command_center_flat_items()).unwrap();
+        assert_eq!(selected, 10);
+        for _ in 0..10 {
+            input_handle_key(&mut state, KeyCode::PageDown);
+        }
+        let selected = state.command_center_selected_index(&state.command_center_flat_items()).unwrap();
+        assert_eq!(selected, items_len - 1);
+        input_handle_key(&mut state, KeyCode::PageUp);
+        let selected = state.command_center_selected_index(&state.command_center_flat_items()).unwrap();
+        assert_eq!(selected, items_len.saturating_sub(11));
+
+        // Picker list: PageUp/PageDown clamps; Up/Down still wrap as before.
+        state.modal = Some(Modal::Picker(PickerModal {
+            kind: PickerKind::Model,
+            agent_id: "a1".to_owned(),
+            provider: "codex".to_owned(),
+            current_id: None,
+            title: "Model".to_owned(),
+            options: (0..25)
+                .map(|index| SelectOption {
+                    id: format!("m{index:02}"),
+                    label: format!("model-{index:02}"),
+                })
+                .collect(),
+            selected_idx: 0,
+            loading: false,
+            filter: String::new(),
+            error: None,
+        }));
+        input_handle_key(&mut state, KeyCode::PageDown);
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Picker(picker)) if picker.selected_idx == 10
+        ));
+        for _ in 0..3 {
+            input_handle_key(&mut state, KeyCode::PageDown);
+        }
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Picker(picker)) if picker.selected_idx == 24
+        ));
+        input_handle_key(&mut state, KeyCode::PageUp);
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Picker(picker)) if picker.selected_idx == 14
+        ));
+        input_handle_key(&mut state, KeyCode::Down);
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Picker(picker)) if picker.selected_idx == 15
+        ));
+        input_handle_key(&mut state, KeyCode::Up);
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Picker(picker)) if picker.selected_idx == 14
+        ));
+        // Usage modal page clamp while a modal is open.
+        state.modal = Some(Modal::Usage(UsageModal::default()));
+        input_handle_key(&mut state, KeyCode::PageDown);
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Usage(modal)) if modal.scroll == 10
+        ));
+    }
+
+    #[test]
+    fn page_keys_move_new_agent_lists_and_bot_subviews() {
+        use crate::client::protocol::{ModelInfo, ProviderInfo};
+        use crate::state::{BotEditor, BotEditorField, NewAgentModal};
+
+        let mut state = AppState::new("ws://example.invalid".to_owned());
+        let providers: Vec<ProviderInfo> = (0..25)
+            .map(|index| ProviderInfo {
+                provider: format!("p{index:02}"),
+                available: true,
+                error: None,
+            })
+            .collect();
+        let models: Vec<ModelInfo> = (0..25)
+            .map(|index| ModelInfo {
+                id: format!("m{index:02}"),
+                label: format!("model-{index:02}"),
+                thinking_options: vec![],
+            })
+            .collect();
+        for provider in &providers {
+            state
+                .provider_models_cache
+                .insert(provider.provider.clone(), models.clone());
+        }
+        let mut modal = NewAgentModal {
+            providers: providers.clone(),
+            models: models.clone(),
+            focus: ModalFocus::Provider,
+            ..Default::default()
+        };
+        modal.desired_provider = Some(providers[0].provider.clone());
+        state.modal = Some(Modal::NewAgent(modal));
+
+        // Provider list.
+        input_handle_key(&mut state, KeyCode::PageDown);
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::NewAgent(modal)) if modal.provider_idx == 10
+        ));
+        for _ in 0..3 {
+            input_handle_key(&mut state, KeyCode::PageDown);
+        }
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::NewAgent(modal)) if modal.provider_idx == 24
+        ));
+        input_handle_key(&mut state, KeyCode::PageUp);
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::NewAgent(modal)) if modal.provider_idx == 14
+        ));
+        input_handle_key(&mut state, KeyCode::Char('j'));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::NewAgent(modal)) if modal.provider_idx == 15
+        ));
+        input_handle_key(&mut state, KeyCode::Char('k'));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::NewAgent(modal)) if modal.provider_idx == 14
+        ));
+
+        // Model list.
+        if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+            modal.focus = ModalFocus::Model;
+            modal.models = models.clone();
+            modal.model_idx = 0;
+        }
+        input_handle_key(&mut state, KeyCode::PageDown);
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::NewAgent(modal)) if modal.model_idx == 10
+        ));
+        for _ in 0..3 {
+            input_handle_key(&mut state, KeyCode::PageDown);
+        }
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::NewAgent(modal)) if modal.model_idx == 24
+        ));
+        input_handle_key(&mut state, KeyCode::PageUp);
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::NewAgent(modal)) if modal.model_idx == 14
+        ));
+
+        // Global model search results (one provider so there are 25 matches).
+        if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+            modal.providers = vec![providers[0].clone()];
+            modal.focus = ModalFocus::Search;
+            modal.search_idx = 0;
+            modal.search_filter.clear();
+        }
+        input_handle_key(&mut state, KeyCode::PageDown);
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::NewAgent(modal)) if modal.search_idx == 10
+        ));
+        for _ in 0..10 {
+            input_handle_key(&mut state, KeyCode::PageDown);
+        }
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::NewAgent(modal)) if modal.search_idx == 24
+        ));
+        input_handle_key(&mut state, KeyCode::PageUp);
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::NewAgent(modal)) if modal.search_idx == 14
+        ));
+
+        // Bot Chat / Settings / Setup / MemoryEdit scrolling.
+        let mut state = bot_input_state();
+        state.focus = Focus::Timeline;
+        if let Some(modal) = state.active_bot_mut() {
+            modal.scroll = 20;
+            modal.follow = false;
+        }
+        bot_key(&mut state, KeyCode::PageDown);
+        assert_eq!(state.active_bot().unwrap().scroll, 30);
+        bot_key(&mut state, KeyCode::PageUp);
+        assert_eq!(state.active_bot().unwrap().scroll, 20);
+        bot_key(&mut state, KeyCode::Char('j'));
+        assert_eq!(state.active_bot().unwrap().scroll, 21);
+        bot_key(&mut state, KeyCode::Char('k'));
+        assert_eq!(state.active_bot().unwrap().scroll, 20);
+
+        let _ = state.open_bot_settings();
+        if let Some(modal) = state.active_bot_mut() {
+            modal.scroll = 5;
+        }
+        bot_key(&mut state, KeyCode::PageDown);
+        assert_eq!(state.active_bot().unwrap().scroll, 15);
+        bot_key(&mut state, KeyCode::PageUp);
+        assert_eq!(state.active_bot().unwrap().scroll, 5);
+
+        if let Some(modal) = state.active_bot_mut() {
+            modal.view = BotPane::Setup;
+            modal.editor = Some(BotEditor {
+                providers: providers.clone(),
+                provider_idx: 0,
+                field: BotEditorField::Provider,
+                desired_provider: providers[0].provider.clone(),
+                models: models.clone(),
+                model_idx: 0,
+                ..Default::default()
+            });
+        }
+        bot_key(&mut state, KeyCode::PageDown);
+        assert_eq!(
+            state.active_bot().unwrap().editor.as_ref().unwrap().provider_idx,
+            10
+        );
+        for _ in 0..3 {
+            bot_key(&mut state, KeyCode::PageDown);
+        }
+        assert_eq!(
+            state.active_bot().unwrap().editor.as_ref().unwrap().provider_idx,
+            24
+        );
+        bot_key(&mut state, KeyCode::PageUp);
+        assert_eq!(
+            state.active_bot().unwrap().editor.as_ref().unwrap().provider_idx,
+            14
+        );
+        bot_key(&mut state, KeyCode::Char('j'));
+        assert_eq!(
+            state.active_bot().unwrap().editor.as_ref().unwrap().provider_idx,
+            15
+        );
+        if let Some(modal) = state.active_bot_mut()
+            && let Some(editor) = &mut modal.editor
+        {
+            editor.field = BotEditorField::Model;
+            editor.models = models.clone();
+            editor.model_idx = 0;
+        }
+        bot_key(&mut state, KeyCode::PageDown);
+        assert_eq!(
+            state.active_bot().unwrap().editor.as_ref().unwrap().model_idx,
+            10
+        );
+        bot_key(&mut state, KeyCode::PageUp);
+        assert_eq!(
+            state.active_bot().unwrap().editor.as_ref().unwrap().model_idx,
+            0
+        );
+
+        // Memory editor scroll uses the shared bot scroll state.
+        if let Some(modal) = state.active_bot_mut() {
+            modal.view = BotPane::MemoryEdit;
+            modal.scroll = 30;
+            modal.follow = false;
+        }
+        bot_key(&mut state, KeyCode::PageDown);
+        assert_eq!(state.active_bot().unwrap().scroll, 40);
+        bot_key(&mut state, KeyCode::PageUp);
+        assert_eq!(state.active_bot().unwrap().scroll, 30);
     }
 }

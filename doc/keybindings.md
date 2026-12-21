@@ -109,11 +109,14 @@
 | 焦点 | 按键 | 动作 |
 |---|---|---|
 | Sidebar | `j` / `↓`、`k` / `↑` | 下/上移动选中 |
+| Sidebar | `PgDn` / `PgUp` | 向下/向上翻页移动选中（10 项，首尾 clamp） |
 | Sidebar | `Enter` | 聚焦 Timeline |
 | Timeline | `j` / `↓`、`k` / `↑` | 向下/向上滚动 1 行 |
-| Timeline | `PgDn` / `PgUp` | 翻页 |
+| Timeline | `PgDn` / `PgUp` | 翻页（Timeline/Bot Chat 按可见高度，文件 Tab 按视口高度） |
 | Timeline | `g` / `Home`、`G` / `End` | 跳到顶 / 底 |
 | Timeline | `Enter` / `Space` | 折叠/展开选中工具调用（未选中时取最近工具调用）；对话视图下选中过程折叠占位行时展开/收起该段（状态按折叠段记录） |
+
+所有可上下滚动的视图与弹窗统一支持 `PageUp` / `PageDown`（带 Shift 等修饰同样按 `PageUp`/`PageDown` 处理）：列表/选择类视图每次移动一页（固定 10 项，首尾 clamp，不回绕），内容滚动类视图翻一页（固定 10 行或按当前可见高度），`j`/`k` 的原有行为保持不变。覆盖：Timeline、Bot Chat/Settings/Setup/Memory、Sidebar Workspace 列表、Bot 目录、History、Schedules（列表/详情/表单）、文件预览 Tab、Help、Command Center、Usage、Picker、New Agent（Provider/Model/Search）、Question（Options/TextInput）、Online 弹窗。
 
 ### 3.3 Insert 模式（Composer）
 
@@ -141,6 +144,7 @@
 | 按键 | 动作 |
 |---|---|
 | `Esc` / `?` / `q` / `Enter` | 关闭帮助 |
+| `PgDn` / `PgUp` | 向下/向上滚动帮助内容（10 行，首尾 clamp；两栏同步滚动） |
 | 其他 | 忽略 |
 
 ### 3.5 Modal — Picker（Model / Thinking / Mode / Subagent 选择器）
@@ -150,6 +154,7 @@
 | `Esc` | 关闭 |
 | `Enter` | 确认当前项并关闭 |
 | `↑` / `↓` | 上/下移动选中 |
+| `PgDn` / `PgUp` | 向下/向上翻页移动选中（10 项，首尾 clamp） |
 | `Backspace` | 删除过滤字符 |
 | 非 Ctrl/Alt 可见字符 | 追加到过滤串并重置选中到第 0 项 |
 
@@ -168,6 +173,7 @@
 | 登录中：`Ctrl+Y` | 通过 OSC 52 复制登录 URL 到剪贴板（URL 生成时也会自动复制） |
 | 远程登录：粘贴/输入回调 URL 后 `Enter` | 提交浏览器地址栏中带 `code`、`state` 的重定向 URL |
 | 已登录/等待回调：`x` / `Ctrl+X` | 取消登录或退出登录（清除本地登录状态） |
+| `PgDn` / `PgUp` | 向下/向上滚动在线服务内容（登录后主机列表/长 URL，10 行，首尾 clamp） |
 
 ### 3.7 Modal — NewAgent（新建 Agent）
 
@@ -179,11 +185,14 @@
 | `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 提交创建（任意焦点下优先判断） |
 | `Tab` / `Shift+Tab` | 在 Provider → Model → Search → Prompt 间切换焦点 |
 | Provider 焦点：`↑` / `k`、`↓` / `j` | 切换 Provider 并拉取模型列表 |
+| Provider 焦点：`PgDn` / `PgUp` | 向下/向上翻页移动 Provider（10 项，首尾 clamp） |
 | Provider 焦点：`Enter` | 进入 Model 焦点 |
 | Model 焦点：`↑` / `k`、`↓` / `j` | 切换模型 |
+| Model 焦点：`PgDn` / `PgUp` | 向下/向上翻页移动 Model（10 项，首尾 clamp） |
 | Model 焦点：`Enter` | 进入 Prompt 焦点 |
 | Search 焦点：字符 / `Backspace` / 粘贴 | 按模型名（provider、id、label，忽略大小写）跨全部可用 provider 过滤全局模型列表 |
 | Search 焦点：`↑` / `↓`、滚轮 | 在全局匹配结果中移动选中（结果行显示 `[provider] model`） |
+| Search 焦点：`PgDn` / `PgUp` | 向下/向上翻页移动全局匹配结果（10 项，首尾 clamp） |
 | Search 焦点：`Enter` / 点击结果 | 选中该模型：自动切到对应 provider + model 并进入 Prompt 焦点 |
 | Prompt 焦点：`Enter` | 输入换行 |
 | Prompt 焦点：其他编辑键 | 走 `Composer::apply_edit_key` |
@@ -240,7 +249,9 @@ Bot Chat 复用普通 Agent Tab 的 Normal/Insert 按键路径：全局与 Tab �
 | Chat / Bot Tab | `Ctrl+W` | 仅关闭 Bot Tab 视图并回到当前 Workspace 的 Agent Tab |
 | Chat 共享 Composer | Model / Thinking / Mode / Subagents | 与 Agent Tab 同底栏：Model 打开 Bot 模型编辑；Thinking/Mode 在 Bot 设置中修改；Subagents 打开 Bot 隐藏会话列表 |
 | 设置 | `Esc` / `q` | 返回 Chat |
+| 设置 | `PgDn` / `PgUp` | 向下/向上滚动设置内容（10 行，首尾 clamp） |
 | Setup / 编辑模型 | `↑` / `↓`、`j` / `k` | Provider 焦点切换 Provider 并拉取模型；Model 焦点切换模型 |
+| Setup / 编辑模型 | `PgDn` / `PgUp` | 向下/向上翻页移动 Provider / Model（10 项，首尾 clamp） |
 | Setup / 编辑模型 | `Tab` / `Shift+Tab` | Provider ↔ Model 切换 |
 | Setup / 编辑模型 | `Enter` | Provider 焦点进入 Model；Model 焦点提交 |
 | Setup / 编辑模型 | `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 提交 `bot.setup.request`（新 Bot）或 `bot.update.request`（编辑模型，保留同 provider 的 mode/thinking） |
@@ -249,6 +260,7 @@ Bot Chat 复用普通 Agent Tab 的 Normal/Insert 按键路径：全局与 Tab �
 | 设置 | `Space`、`R`、`d` | 暂停/恢复 / 重置对话确认 / 移除 Bot 确认 |
 | 设置 | `r`、`c`、`s` | 刷新 / 返回对话 / 重新加载 Channel 与记忆 |
 | 记忆编辑 | `Ctrl+S` / `Ctrl+Enter` | 保存记忆（`bot.memory.update.request`），支持粘贴，最长 32 KiB |
+| 记忆编辑 | `PgDn` / `PgUp` | 向下/向上滚动记忆内容（10 行，首尾 clamp） |
 | 记忆编辑 | `Enter` | 换行 |
 | 记忆编辑 | `Esc` | 返回设置 |
 | 确认弹窗 | `Enter` / `y` | 确认移除（`bot.remove.request`）或重置（优先 `bot.context.reset.request`，否则 `bot.conversation.reset.request`） |
@@ -326,6 +338,7 @@ Normal 下按 `S` 或点击侧栏顶部 `计划` 菜单在左侧栏打开（替�
 | 表单：`Tab` / `Shift+Tab` | 切换字段（跳过当前类型不适用字段） |
 | 表单：`←` / `→`、`↑` / `↓`、`Space`、`Enter` | Host / Workspace / 触发方式 / 目标类型 / Provider / Model / Agent / Run on create 等选择字段切换选项 |
 | 表单：文本编辑键 / 粘贴 | 编辑文本字段（统一走 `Composer::apply_edit_key`）；Prompt 多行，`Enter` 换行；其余单行字段 `Enter` 切下一字段 |
+| 表单：`PgDn` / `PgUp` | 向下/向上滚动表单内容（10 行，首尾 clamp；切换字段后恢复自动跟随焦点） |
 | 表单：`Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 校验并提交；校验失败在字段旁折行显示提示 |
 | 鼠标 | 点击列表项打开详情、点击运行记录在右侧打开关联 Agent、悬停高亮；左栏滚轮滚动计划/详情/表单，右栏滚轮仍滚动 Timeline |
 
@@ -365,6 +378,7 @@ Normal 下按 `S` 或点击侧栏顶部 `计划` 菜单在左侧栏打开（替�
 | Options | `PgUp` / `PgDn`、滚轮 | 滚动问题内容 |
 | Options | `Esc` / 点击弹窗外 | 保存草稿并关闭（不发 RPC） |
 | TextInput | 字符 / 粘贴 / 编辑键 | 编辑文本（统一走 `Composer::apply_edit_key`；单行粘贴清换行，multiline 保留换行） |
+| TextInput | `PgUp` / `PgDn` | 滚动问题内容（10 行，首尾 clamp） |
 | TextInput | `Enter` | multiline 插入换行；单行非末题切下一题、末题已答完提交 |
 | TextInput | `Ctrl+Enter` / `Ctrl+S` | 提交表单（multiline 同样用于提交） |
 | TextInput | `Tab` / `Shift+Tab` | 多题间切换；单题有选项时切回 Options |
@@ -381,7 +395,7 @@ Normal 下按 `S` 或点击侧栏顶部 `计划` 菜单在左侧栏打开（替�
 |---|---|
 | `Ctrl+K` / `Esc` | 关闭弹窗（回到原模式） |
 | `↑` / `↓`、`Ctrl+P` / `Ctrl+N`、`Alt+k` / `Alt+j` | 在结果列表间循环移动选中项 |
-| `PgUp` / `PgDn` | 向上/向下快速移动 5 项 |
+| `PgUp` / `PgDn` | 向上/向下翻页移动 10 项（首尾 clamp） |
 | `Enter` | 执行当前选中项（切 Workspace/Agent、执行动作、或打开/聚焦文件 Tab） |
 | `Ctrl+I` | 选中文件项时，向当前 Agent Composer 插入 `@路径 ` 并进入 Insert 模式 |
 | `Tab` / `Shift+Tab` | 在 `[全部]` 与 `[文件]` 搜索范围间切换（切到 `[文件]` 且查询为空时立即拉取当前工作区文件） |

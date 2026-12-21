@@ -334,10 +334,10 @@ pub fn render_command_center(frame: &mut Frame, area: Rect, state: &mut AppState
         };
         let hint = match scope {
             CommandCenterScope::All => {
-                " ↑↓/Alt+jk 选择  Enter 执行/打开  Ctrl+I 插入@路径  Tab 切文件  Esc 关闭"
+                " ↑↓/Alt+jk PgUp/PgDn 选择  Enter 执行/打开  Ctrl+I 插入@路径  Tab 切文件  Esc 关闭"
             }
             CommandCenterScope::Files => {
-                " ↑↓/Alt+jk 选择  Enter 打开文件  Ctrl+I 插入@路径  Tab 返回全部  Esc 关闭"
+                " ↑↓/Alt+jk PgUp/PgDn 选择  Enter 打开文件  Ctrl+I 插入@路径  Tab 返回全部  Esc 关闭"
             }
         };
         frame.render_widget(

@@ -39,18 +39,18 @@ fn hints_for(view: BotPane, pending: bool) -> Vec<&'static str> {
         BotPane::Settings if pending => vec!["正在提交，请稍候…"],
         BotPane::Settings => vec![
             "e 改模型  m 编辑记忆  Space 暂停/恢复  R 重置对话",
-            "d 移除 Bot  c 对话  r 刷新  Esc 返回对话",
+            "d 移除 Bot  c 对话  r 刷新  PgUp/Dn 翻页  Esc 返回对话",
         ],
         BotPane::Setup if pending => vec!["正在保存 Bot，请稍候…"],
         BotPane::Setup => vec![
-            "↑/↓ j/k 选择  Tab 切字段  Enter 确认/保存",
+            "↑/↓ j/k PgUp/Dn 选择  Tab 切字段  Enter 确认/保存",
             "Ctrl+S 保存  Esc 返回",
         ],
         BotPane::ConfirmRemove => vec!["Enter / y 确认移除 Bot  Esc / n 取消"],
         BotPane::ConfirmReset => vec!["Enter / y 确认重置对话  Esc / n 取消"],
         BotPane::MemoryEdit => vec![
             "Ctrl+S 保存记忆  Esc 返回  Enter 换行",
-            "支持粘贴；记忆最长 32 KiB",
+            "PgUp/PgDn 翻页  支持粘贴；记忆最长 32 KiB",
         ],
     }
 }
@@ -782,10 +782,22 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
                 }
                 lines
             };
-            let max = content_area.height as usize;
+            let height = content_area.height as usize;
             let total = lines.len();
-            let start = total.saturating_sub(max);
-            let visible: Vec<Line<'static>> = lines.into_iter().skip(start).collect();
+            let max_scroll = total.saturating_sub(height);
+            let scroll = match state.active_bot_mut() {
+                Some(modal) => {
+                    let scroll = if modal.follow {
+                        max_scroll
+                    } else {
+                        modal.scroll.min(max_scroll)
+                    };
+                    modal.scroll = scroll;
+                    scroll
+                }
+                None => 0,
+            };
+            let visible: Vec<Line<'static>> = lines.into_iter().skip(scroll).take(height).collect();
             frame.render_widget(Paragraph::new(visible), content_area);
         }
         BotPane::Settings => {
