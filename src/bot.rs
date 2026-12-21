@@ -26,6 +26,20 @@ pub const BOT_TURN_CANCEL_METHOD: &str = "bot.turn.cancel.request";
 pub const BOT_MEMORY_GET_METHOD: &str = "bot.memory.get.request";
 pub const BOT_MEMORY_UPDATE_METHOD: &str = "bot.memory.update.request";
 pub const BOT_CHANNEL_LIST_METHOD: &str = "bot.channel.list.request";
+pub const BOT_TICKET_LIST_METHOD: &str = "bot.ticket.list.request";
+pub const BOT_TICKET_GET_METHOD: &str = "bot.ticket.get.request";
+pub const BOT_TICKET_UPDATE_METHOD: &str = "bot.ticket.update.request";
+pub const BOT_TICKET_ANSWER_METHOD: &str = "bot.ticket.answer.request";
+
+pub const BOT_TICKET_OPEN_LIMIT: usize = 50;
+pub const BOT_TICKET_WITH_CLOSED_LIMIT: usize = 64;
+pub const BOT_TICKET_MAX_TEXT_CHARS: usize = 2048;
+
+pub const BOT_TICKET_CAPABILITIES: [&str; 3] = [
+    BOT_TICKET_LIST_METHOD,
+    BOT_TICKET_GET_METHOD,
+    BOT_TICKET_UPDATE_METHOD,
+];
 
 pub const BOT_AGENT_CONFIGS_FEATURE: &str = "workspace-bot-agent-configs-v1";
 pub const PROVIDER_MODES_LIST_METHOD: &str = "provider.modes.list.request";
@@ -725,6 +739,360 @@ impl BotChannel {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BotTicketWaiting {
+    pub reason: String,
+    pub agent_id: String,
+    pub since: String,
+    pub question: Option<String>,
+}
+
+impl BotTicketWaiting {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let reason = str_at(value, "reason")?;
+        let agent_id = str_at(value, "agentId")?;
+        Some(Self {
+            reason,
+            agent_id,
+            since: str_at(value, "since").unwrap_or_default(),
+            question: non_empty(str_at(value, "question")),
+        })
+    }
+
+    pub fn is_blocked(&self) -> bool {
+        self.reason == "blocked"
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BotTicketAssignment {
+    pub agent_id: String,
+    pub workspace_id: String,
+    pub assigned_at: String,
+}
+
+impl BotTicketAssignment {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let agent_id = str_at(value, "agentId")?;
+        Some(Self {
+            agent_id,
+            workspace_id: str_at(value, "workspaceId").unwrap_or_default(),
+            assigned_at: str_at(value, "assignedAt").unwrap_or_default(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BotTicketPullChecks {
+    pub failing: u64,
+    pub pending: u64,
+    pub total: u64,
+}
+
+impl BotTicketPullChecks {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        if !value.is_object() {
+            return None;
+        }
+        Some(Self {
+            failing: value.get("failing").and_then(Value::as_u64).unwrap_or(0),
+            pending: value.get("pending").and_then(Value::as_u64).unwrap_or(0),
+            total: value.get("total").and_then(Value::as_u64).unwrap_or(0),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BotTicketPull {
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    pub bound_by: String,
+    pub agent_id: Option<String>,
+    pub bound_at: String,
+    pub state: String,
+    pub checks: Option<BotTicketPullChecks>,
+    pub polled_at: Option<String>,
+    pub error: Option<String>,
+}
+
+impl BotTicketPull {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let number = value.get("number").and_then(Value::as_u64)?;
+        Some(Self {
+            number,
+            url: str_at(value, "url").unwrap_or_default(),
+            title: str_at(value, "title").unwrap_or_default(),
+            bound_by: str_at(value, "boundBy").unwrap_or_default(),
+            agent_id: non_empty(str_at(value, "agentId")),
+            bound_at: str_at(value, "boundAt").unwrap_or_default(),
+            state: str_at(value, "state").unwrap_or_default(),
+            checks: value
+                .get("checks")
+                .and_then(BotTicketPullChecks::from_value),
+            polled_at: non_empty(str_at(value, "polledAt")),
+            error: non_empty(str_at(value, "error")),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BotTicketReport {
+    pub sequence: u64,
+    pub at: String,
+    pub source: String,
+    pub kind: String,
+    pub agent_id: Option<String>,
+    pub text: String,
+    pub status: Option<String>,
+}
+
+impl BotTicketReport {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let sequence = value.get("sequence").and_then(Value::as_u64)?;
+        Some(Self {
+            sequence,
+            at: str_at(value, "at").unwrap_or_default(),
+            source: str_at(value, "source").unwrap_or_default(),
+            kind: str_at(value, "kind").unwrap_or_default(),
+            agent_id: non_empty(str_at(value, "agentId")),
+            text: str_at(value, "text").unwrap_or_default(),
+            status: non_empty(str_at(value, "status")),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BotTicketSummary {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub waiting: Option<BotTicketWaiting>,
+    pub conversation_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub closed_at: Option<String>,
+    pub outcome: Option<String>,
+    pub assignments: Vec<BotTicketAssignment>,
+    pub pulls: Vec<BotTicketPull>,
+    pub latest_report: Option<BotTicketReport>,
+}
+
+impl BotTicketSummary {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let id = str_at(value, "id")?;
+        Some(Self {
+            id,
+            title: str_at(value, "title").unwrap_or_default(),
+            status: str_at(value, "status").unwrap_or_default(),
+            waiting: value.get("waiting").and_then(BotTicketWaiting::from_value),
+            conversation_id: non_empty(str_at(value, "conversationId")),
+            created_at: str_at(value, "createdAt").unwrap_or_default(),
+            updated_at: str_at(value, "updatedAt").unwrap_or_default(),
+            closed_at: non_empty(str_at(value, "closedAt")),
+            outcome: non_empty(str_at(value, "outcome")),
+            assignments: array_values(value.get("assignments"))
+                .into_iter()
+                .filter_map(BotTicketAssignment::from_value)
+                .collect(),
+            pulls: array_values(value.get("pulls"))
+                .into_iter()
+                .filter_map(BotTicketPull::from_value)
+                .collect(),
+            latest_report: value
+                .get("latestReport")
+                .and_then(BotTicketReport::from_value),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BotTicket {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub waiting: Option<BotTicketWaiting>,
+    pub conversation_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub closed_at: Option<String>,
+    pub outcome: Option<String>,
+    pub assignments: Vec<BotTicketAssignment>,
+    pub pulls: Vec<BotTicketPull>,
+    pub request: String,
+    pub reports: Vec<BotTicketReport>,
+}
+
+impl BotTicket {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let id = str_at(value, "id")?;
+        Some(Self {
+            id,
+            title: str_at(value, "title").unwrap_or_default(),
+            status: str_at(value, "status").unwrap_or_default(),
+            waiting: value.get("waiting").and_then(BotTicketWaiting::from_value),
+            conversation_id: non_empty(str_at(value, "conversationId")),
+            created_at: str_at(value, "createdAt").unwrap_or_default(),
+            updated_at: str_at(value, "updatedAt").unwrap_or_default(),
+            closed_at: non_empty(str_at(value, "closedAt")),
+            outcome: non_empty(str_at(value, "outcome")),
+            assignments: array_values(value.get("assignments"))
+                .into_iter()
+                .filter_map(BotTicketAssignment::from_value)
+                .collect(),
+            pulls: array_values(value.get("pulls"))
+                .into_iter()
+                .filter_map(BotTicketPull::from_value)
+                .collect(),
+            request: str_at(value, "request").unwrap_or_default(),
+            reports: array_values(value.get("reports"))
+                .into_iter()
+                .filter_map(BotTicketReport::from_value)
+                .collect(),
+        })
+    }
+
+    pub fn to_summary(&self) -> BotTicketSummary {
+        BotTicketSummary {
+            id: self.id.clone(),
+            title: self.title.clone(),
+            status: self.status.clone(),
+            waiting: self.waiting.clone(),
+            conversation_id: self.conversation_id.clone(),
+            created_at: self.created_at.clone(),
+            updated_at: self.updated_at.clone(),
+            closed_at: self.closed_at.clone(),
+            outcome: self.outcome.clone(),
+            assignments: self.assignments.clone(),
+            pulls: self.pulls.clone(),
+            latest_report: self.reports.last().cloned(),
+        }
+    }
+
+    /// True when the ticket is waiting on a blocked worker's question.
+    pub fn is_waiting_blocked(&self) -> bool {
+        self.status == "waiting"
+            && self
+                .waiting
+                .as_ref()
+                .is_some_and(BotTicketWaiting::is_blocked)
+    }
+
+    /// True when the owner can close/cancel this ticket (open or waiting).
+    pub fn can_close(&self) -> bool {
+        matches!(self.status.as_str(), "open" | "waiting")
+    }
+}
+
+/// Whether the ticket is in a closed state (`done`, `failed`, or `cancelled`).
+pub fn is_ticket_closed(status: &str) -> bool {
+    matches!(status, "done" | "failed" | "cancelled")
+}
+
+fn ticket_status_rank(status: &str) -> u8 {
+    if status == "waiting" {
+        0
+    } else if is_ticket_closed(status) {
+        2
+    } else {
+        1
+    }
+}
+
+/// Sort tickets with waiting first, then other open ones, then closed ones,
+/// preserving the host's relative order within each bucket.
+pub fn order_tickets(tickets: &[BotTicketSummary]) -> Vec<BotTicketSummary> {
+    let mut indexed: Vec<(usize, BotTicketSummary)> =
+        tickets.iter().cloned().enumerate().collect();
+    indexed.sort_by_key(|(idx, ticket)| (ticket_status_rank(&ticket.status), *idx));
+    indexed.into_iter().map(|(_, ticket)| ticket).collect()
+}
+
+/// Return `(open_count, waiting_count)` for the given ticket summaries.
+pub fn count_open_tickets(tickets: &[BotTicketSummary]) -> (usize, usize) {
+    let mut open = 0usize;
+    let mut waiting = 0usize;
+    for ticket in tickets {
+        if !is_ticket_closed(&ticket.status) {
+            open += 1;
+            if ticket.status == "waiting" {
+                waiting += 1;
+            }
+        }
+    }
+    (open, waiting)
+}
+
+pub fn ticket_status_symbol(status: &str) -> &'static str {
+    match status {
+        "waiting" => "!",
+        "done" => "✓",
+        "failed" => "✕",
+        "cancelled" => "⊘",
+        _ => "●",
+    }
+}
+
+pub fn ticket_status_label(status: &str) -> &str {
+    match status {
+        "open" => "进行中",
+        "waiting" => "等待处理",
+        "done" => "已完成",
+        "failed" => "失败",
+        "cancelled" => "已取消",
+        other if !other.is_empty() => other,
+        _ => "其他",
+    }
+}
+
+pub fn ticket_waiting_label(waiting: Option<&BotTicketWaiting>) -> &str {
+    match waiting.map(|w| w.reason.as_str()) {
+        Some("permission") => "等待权限审批",
+        Some("blocked") => "等待回答问题",
+        Some(other) if !other.is_empty() => other,
+        _ => "等待处理",
+    }
+}
+
+pub fn ticket_report_source_label(source: &str) -> &str {
+    match source {
+        "agent" => "Agent",
+        "bot" => "Bot",
+        "user" => "你",
+        "system" => "系统",
+        other if !other.is_empty() => other,
+        _ => "其他",
+    }
+}
+
+pub fn ticket_report_kind_label(kind: &str) -> &str {
+    match kind {
+        "progress" => "进展",
+        "blocked" => "阻塞提问",
+        "done" => "完成",
+        "failed" => "失败",
+        "agent_finished" => "Agent 已结束",
+        "agent_failed" => "Agent 失败",
+        "agent_permission" => "等待权限",
+        "note" => "备注",
+        "status" => "状态变更",
+        "pull" => "PR 更新",
+        "answer" => "已回答",
+        other if !other.is_empty() => other,
+        _ => "记录",
+    }
+}
+
+pub fn ticket_pull_state_label(state: &str) -> &str {
+    match state {
+        "open" => "开放中",
+        "merged" => "已合并",
+        "closed" => "已关闭",
+        other if !other.is_empty() => other,
+        _ => "未知",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -869,5 +1237,101 @@ mod tests {
         assert_eq!(serialized["modes"], json!({}));
         assert_eq!(serialized["manageScope"], json!("bot"));
         assert_eq!(serialized["agentConfigs"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn parses_bot_tickets_orders_waiting_first_and_counts_open() {
+        let open_summary = BotTicketSummary::from_value(&json!({
+            "id": "t-open",
+            "title": "Build feature",
+            "status": "open",
+            "createdAt": "2026-12-21T01:00:00Z",
+            "updatedAt": "2026-12-21T02:00:00Z",
+            "assignments": [{"agentId": "a1", "workspaceId": "w1", "assignedAt": "2026-12-21T01:01:00Z"}],
+            "pulls": [{
+                "number": 42,
+                "url": "https://github.com/org/repo/pull/42",
+                "title": "feat: add tickets",
+                "boundBy": "agent",
+                "boundAt": "2026-12-21T01:30:00Z",
+                "state": "open",
+                "checks": {"failing": 1, "pending": 0, "total": 3},
+                "error": "rate limited"
+            }],
+            "latestReport": {
+                "sequence": 2,
+                "at": "2026-12-21T02:00:00Z",
+                "source": "agent",
+                "kind": "progress",
+                "agentId": "a1",
+                "text": "Halfway done"
+            }
+        }))
+        .expect("open summary");
+
+        let waiting_summary = BotTicketSummary::from_value(&json!({
+            "id": "t-wait",
+            "title": "Need decision",
+            "status": "waiting",
+            "waiting": {
+                "reason": "blocked",
+                "agentId": "a2",
+                "since": "2026-12-21T02:10:00Z",
+                "question": "Should we keep backward compatibility?"
+            },
+            "createdAt": "2026-12-21T01:00:00Z",
+            "updatedAt": "2026-12-21T02:10:00Z"
+        }))
+        .expect("waiting summary");
+
+        let done_summary = BotTicketSummary::from_value(&json!({
+            "id": "t-done",
+            "title": "Old task",
+            "status": "done",
+            "outcome": "Shipped",
+            "createdAt": "2026-12-20T01:00:00Z",
+            "updatedAt": "2026-12-20T02:00:00Z",
+            "closedAt": "2026-12-20T02:00:00Z"
+        }))
+        .expect("done summary");
+
+        let ordered = order_tickets(&[
+            done_summary.clone(),
+            open_summary.clone(),
+            waiting_summary.clone(),
+        ]);
+        let ids: Vec<&str> = ordered.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["t-wait", "t-open", "t-done"]);
+        assert_eq!(count_open_tickets(&ordered), (2, 1));
+        assert!(is_ticket_closed("done"));
+        assert!(is_ticket_closed("cancelled"));
+        assert!(is_ticket_closed("failed"));
+        assert!(!is_ticket_closed("open"));
+        assert!(!is_ticket_closed("future_status"));
+
+        let detail = BotTicket::from_value(&json!({
+            "id": "t-wait",
+            "title": "Need decision",
+            "status": "waiting",
+            "waiting": {
+                "reason": "blocked",
+                "agentId": "a2",
+                "since": "2026-12-21T02:10:00Z",
+                "question": "Use SQLite or Postgres?"
+            },
+            "request": "Implement storage layer",
+            "createdAt": "2026-12-21T01:00:00Z",
+            "updatedAt": "2026-12-21T02:10:00Z",
+            "reports": [
+                {"sequence": 1, "at": "2026-12-21T02:10:00Z", "source": "agent", "kind": "blocked", "agentId": "a2", "text": "Need DB choice", "status": "waiting"}
+            ]
+        }))
+        .expect("detail");
+        assert!(detail.is_waiting_blocked());
+        assert!(detail.can_close());
+        assert_eq!(detail.reports.len(), 1);
+        assert_eq!(detail.to_summary().latest_report.as_ref().unwrap().sequence, 1);
+        assert_eq!(ticket_waiting_label(detail.waiting.as_ref()), "等待回答问题");
+        assert_eq!(ticket_pull_state_label("merged"), "已合并");
     }
 }

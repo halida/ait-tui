@@ -41,7 +41,7 @@
   3. Composer 上的 Model / Thinking / Mode / Subagents 控件（打开对应 Picker）与右侧上下文窗口/费用指示（打开 `Modal::ContextUsage`）。
   4. Composer 区域（进入 Insert）。
   5. Tab 栏 `+`（新建 Agent）；Tab 关闭 `×`（统一关闭入口：根 Agent 归档；子 Agent 与 Bot Tab 仅关闭视图）；Tab 项（切到该 Tab 并聚焦内容区，含 Bot Tab）。
-  6. Bot 会话框右上角 `[设置]` 按钮（仅 Bot Chat 视图且主机支持 Bot 时显示，与 `s` 共用 `open_bot_settings` 打开 Bot 设置/Setup）。
+  6. Bot 会话框右上角 `[任务]` 与 `[设置]` 按钮（仅 Bot Chat 视图且主机支持时显示，分别打开 Bot Tickets 与 Bot 设置/Setup）。
   7. 侧边栏头（切换分组模式）、分组行（折叠/展开）、Workspace 行（选中）。
   8. 时间线：工具调用行切换折叠，其他行选中。
 - **中键**：点击 Tab 项关闭该 Tab（根 Agent 归档；子 Agent 与 Bot Tab 仅关闭视图；仅无 Modal 时）。
@@ -118,7 +118,7 @@
 | Timeline | `g` / `Home`、`G` / `End` | 跳到顶 / 底 |
 | Timeline | `Enter` / `Space` | 未显式选中 Timeline 条目且当前有待审批权限时，`Enter` 打开权限详情弹窗（Question 打开答题弹窗）；已选中条目时 `Enter` 与 `Space` 折叠/展开选中工具调用或过程折叠段（`Space` 始终折叠/展开） |
 
-所有可上下滚动的视图与弹窗统一支持 `PageUp` / `PageDown`（带 Shift 等修饰同样按 `PageUp`/`PageDown` 处理）：列表/选择类视图每次移动一页（固定 10 项，首尾 clamp，不回绕），内容滚动类视图翻一页（固定 10 行或按当前可见高度），`j`/`k` 的原有行为保持不变。覆盖：Timeline、Bot Chat/Settings/Setup/Memory、Sidebar Workspace 列表、Bot 目录、History、Schedules（列表/详情/表单）、文件预览 Tab、Help、Command Center、Usage、Picker、New Agent（Provider/Model/Search）、Question（Options/TextInput）、Online 弹窗。
+所有可上下滚动的视图与弹窗统一支持 `PageUp` / `PageDown`（带 Shift 等修饰同样按 `PageUp`/`PageDown` 处理）：列表/选择类视图每次移动一页（固定 10 项，首尾 clamp，不回绕），内容滚动类视图翻一页（固定 10 行或按当前可见高度），`j`/`k` 的原有行为保持不变。覆盖：Timeline、Bot Chat/Settings/Tickets/TicketDetail/Setup/Memory、Sidebar Workspace 列表、Bot 目录、History、Schedules（列表/详情/表单）、文件预览 Tab、Help、Command Center、Usage、Picker、New Agent（Provider/Model/Search）、Question（Options/TextInput）、Online 弹窗。
 
 ### 3.3 Insert 模式（Composer）
 
@@ -250,7 +250,7 @@ Bot Chat 复用普通 Agent Tab 的 Normal/Insert 按键路径：全局与 Tab �
 | Chat | `x` | 取消当前运行中的 Bot 回合（`bot.turn.cancel.request`） |
 | Chat | `Space` | 暂停 / 恢复 Bot（`bot.pause.request` / `bot.resume.request`） |
 | Chat | `c` | 打开当前 Bot 会话的子 Agent / Bot 分发任务列表（与普通 Agent Tab 相同，`PickerKind::Subagent`；Bot 分发任务默认不自动开 Tab，按需打开） |
-| Chat | `R`、`s` / 点击右上角 `[设置]`、`r` | 重置对话确认 / 打开设置（与右上角按钮共用 `open_bot_settings`） / 刷新 |
+| Chat | `R`、`s` / 点击右上角 `[设置]`、`t` / 点击右上角 `[任务]`、`r` | 重置对话确认 / 打开设置（与右上角按钮共用 `open_bot_settings`） / 打开 Bot 任务（Tickets，主机支持 `bot.ticket.*` 时可用） / 刷新 |
 | Chat | `h/l`、`1-9` | 在当前 Workspace 的 Tabs（含 Bot Tab）间切换 |
 | Chat | `Esc` | 不关闭 Bot Tab（关闭用 `Ctrl+W` 或 `×`） |
 | Chat / Bot Tab | `Ctrl+W` | 仅关闭 Bot Tab 视图并回到当前 Workspace 的 Agent Tab |
@@ -266,7 +266,16 @@ Bot Chat 复用普通 Agent Tab 的 Normal/Insert 按键路径：全局与 Tab �
 | 设置 | `e` / `m` | 编辑模型 / 编辑记忆（`bot.memory.get.request` / `bot.memory.update.request`，带 revision 防冲突） |
 | 设置 | `a` / `[` `]` / `Enter` `E` / `x` `Delete` / `X` | Bot 可启动的 Agent（`agentConfigs`）：添加 / 切换选中 / 编辑 / 移除 / 清空旧授权（按 `bot.permissions.update.request` 提交，写入时自动清空旧 `modes`；亦支持鼠标点击行与 `[+ 添加 Agent]` / `[编辑]` / `[移除]` / `[清空旧授权]`） |
 | 设置 | `Space`、`R`、`d` | 暂停/恢复 / 重置对话确认 / 移除 Bot 确认 |
-| 设置 | `r`、`c`、`s` | 刷新 / 返回对话 / 重新加载 Channel 与记忆 |
+| 设置 | `r`、`c`、`s`、`t` | 刷新 / 返回对话 / 重新加载 Channel 与记忆 / 打开任务（Tickets） |
+| 任务列表（Tickets） | `↑`/`↓` `j`/`k` `PgUp`/`PgDn` `g`/`G` | 移动选中任务（等待处理优先，其次进行中，最后已关闭） |
+| 任务列表（Tickets） | `Enter` / 点击任务行 | 打开选中任务详情（`bot.ticket.get.request`） |
+| 任务列表（Tickets） | `c` / 点击 `[显示/隐藏已关闭任务]` | 切换加载并显示已关闭任务（`includeClosed: true`） |
+| 任务列表（Tickets） | `r` / `Esc` `q` | 刷新任务列表 / 返回 Chat 或设置 |
+| 任务详情（TicketDetail） | `↑`/`↓` `j`/`k` `PgUp`/`PgDn` `g`/`G` | 滚动详情（状态、waiting 问题、Markdown 请求/结果/报告历史、分配 Agent、PR 与检查状态） |
+| 任务详情（TicketDetail） | `w` | 回答等待中的阻塞 worker 问题（`bot.ticket.answer.request`，主机需支持 `bot.ticket.answer.request`；`Enter`/`Ctrl+S` 提交、`Esc` 取消、支持粘贴与光标移动） |
+| 任务详情（TicketDetail） | `d` / `x` / `f` / `o` | 标记完成（可选结果说明）/ 取消任务（可选说明 + 二次确认）/ 标记失败（可选说明 + 二次确认）/ 重开已关闭任务（`bot.ticket.update.request`） |
+| 任务详情（TicketDetail） | 点击同 Workspace 分配的 Agent | 在右侧打开并跳转到对应 Agent Tab |
+| 任务详情（TicketDetail） | `r` / `Esc` `q` | 刷新详情 / 返回任务列表 |
 | 添加/编辑可启动 Agent | `Tab` / `Shift+Tab` | 在服务提供方 / 模型 / 推理（有选项时）/ 权限模式 / 功能配置间切换字段 |
 | 添加/编辑可启动 Agent | `↑`/`↓` `j`/`k` `←`/`→` `Space` | 切换当前字段选项或开关功能项（联动拉取 `provider.models.list` / `provider.modes.list` / `provider.features.list`） |
 | 添加/编辑可启动 Agent | `Enter` / `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 推进到下一字段，末项或 `Ctrl+S` 校验去重并保存 |

@@ -353,16 +353,17 @@ fn push_entry_lines(
     line_meta.push(None);
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct ConversationAction {
-    pub label: &'static str,
+    pub label: String,
+    pub color: Color,
     pub hovered: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct ConversationFrameLayout {
     pub inner: Rect,
-    pub top_right_action: Option<Rect>,
+    pub top_right_actions: Vec<Option<Rect>>,
 }
 
 pub(crate) fn conversation_trailing_title(
@@ -409,7 +410,7 @@ pub(crate) fn render_conversation_frame(
     latest_prompt: Option<String>,
     animation_tick: u64,
     status_message: &str,
-    top_right_action: Option<ConversationAction>,
+    top_right_actions: &[ConversationAction],
 ) -> ConversationFrameLayout {
     let title_style = Style::default()
         .fg(Color::White)
@@ -421,38 +422,45 @@ pub(crate) fn render_conversation_frame(
     };
     let available = area.width.saturating_sub(2) as usize;
     let mut block = Block::bordered().border_style(border_style);
-    let mut action_rect = None;
+    let mut action_rects: Vec<Option<Rect>> = vec![None; top_right_actions.len()];
 
-    if let Some(action) = top_right_action {
-        let action_width: usize = action.label.chars().map(char_width).sum();
-        if area.height >= 1 && available >= action_width && action_width > 0 {
-            let title_budget = available.saturating_sub(action_width + 1);
-            if title_budget > 0 {
-                block = block.title(Line::from(Span::styled(
-                    fit_text(title, title_budget),
-                    title_style,
-                )));
-            }
+    let total_actions_width: usize = top_right_actions
+        .iter()
+        .map(|action| action.label.chars().map(char_width).sum::<usize>())
+        .sum();
+
+    if !top_right_actions.is_empty()
+        && area.height >= 1
+        && total_actions_width > 0
+        && available >= total_actions_width
+    {
+        let title_budget = available.saturating_sub(total_actions_width + 1);
+        if title_budget > 0 {
+            block = block.title(Line::from(Span::styled(
+                fit_text(title, title_budget),
+                title_style,
+            )));
+        }
+        let mut spans = Vec::with_capacity(top_right_actions.len());
+        let mut cursor_x = area
+            .x
+            .saturating_add(area.width.saturating_sub(1))
+            .saturating_sub(total_actions_width as u16);
+        for (idx, action) in top_right_actions.iter().enumerate() {
+            let width: usize = action.label.chars().map(char_width).sum();
             let mut action_style = Style::default()
-                .fg(Color::Cyan)
+                .fg(action.color)
                 .add_modifier(Modifier::BOLD);
             if action.hovered {
                 action_style.bg = Some(HOVER_BG);
             }
-            block = block.title_top(
-                Line::from(Span::styled(action.label, action_style)).right_aligned(),
-            );
-            let x = area
-                .x
-                .saturating_add(area.width.saturating_sub(1))
-                .saturating_sub(action_width as u16);
-            action_rect = Some(Rect::new(x, area.y, action_width as u16, 1));
-        } else if available > 0 {
-            block = block.title(Line::from(Span::styled(
-                fit_text(title, available),
-                title_style,
-            )));
+            spans.push(Span::styled(action.label.clone(), action_style));
+            if width > 0 {
+                action_rects[idx] = Some(Rect::new(cursor_x, area.y, width as u16, 1));
+                cursor_x = cursor_x.saturating_add(width as u16);
+            }
         }
+        block = block.title_top(Line::from(spans).right_aligned());
     } else if available > 0 {
         block = block.title(Line::from(Span::styled(
             fit_text(title, available),
@@ -467,7 +475,7 @@ pub(crate) fn render_conversation_frame(
     frame.render_widget(block, area);
     ConversationFrameLayout {
         inner,
-        top_right_action: action_rect,
+        top_right_actions: action_rects,
     }
 }
 
@@ -508,7 +516,7 @@ pub fn render_timeline(
         latest_prompt,
         animation_tick,
         status_message,
-        None,
+        &[],
     )
     .inner;
     if inner.width == 0 || inner.height < 1 {

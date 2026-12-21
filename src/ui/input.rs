@@ -617,6 +617,7 @@ fn handle_bot_pane_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: boo
                 Vec::new()
             }
             KeyCode::Char('r') => state.refresh_bot_modal(),
+            KeyCode::Char('t') | KeyCode::Char('T') => state.open_bot_tickets(),
             KeyCode::Char('s') => state.open_bot_settings(),
             KeyCode::Char('c') => {
                 state.open_bot_chat();
@@ -624,6 +625,123 @@ fn handle_bot_pane_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: boo
             }
             _ => Vec::new(),
         },
+        BotPane::Tickets => match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                state.close_bot_tickets();
+                Vec::new()
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                state.bot_tickets_move(1);
+                Vec::new()
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                state.bot_tickets_move(-1);
+                Vec::new()
+            }
+            KeyCode::PageDown => {
+                state.bot_tickets_move(PAGE_STEP);
+                Vec::new()
+            }
+            KeyCode::PageUp => {
+                state.bot_tickets_move(-PAGE_STEP);
+                Vec::new()
+            }
+            KeyCode::Home | KeyCode::Char('g') => {
+                state.bot_tickets_home();
+                Vec::new()
+            }
+            KeyCode::End | KeyCode::Char('G') => {
+                state.bot_tickets_end();
+                Vec::new()
+            }
+            KeyCode::Enter => state.bot_tickets_open_selected(),
+            KeyCode::Char('c') => state.bot_tickets_toggle_closed(),
+            KeyCode::Char('r') => state.bot_tickets_refresh(),
+            _ => Vec::new(),
+        },
+        BotPane::TicketDetail => {
+            if state
+                .active_bot()
+                .is_some_and(|modal| modal.tickets.action_pending)
+            {
+                return Vec::new();
+            }
+            let input_mode = state
+                .active_bot()
+                .and_then(|modal| modal.tickets.input_mode.clone());
+            match input_mode {
+                Some(crate::state::BotTicketInputMode::ConfirmClose { .. }) => match key.code {
+                    KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
+                        state.bot_ticket_submit_input()
+                    }
+                    KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                        state.bot_ticket_cancel_input();
+                        Vec::new()
+                    }
+                    _ => Vec::new(),
+                },
+                Some(
+                    crate::state::BotTicketInputMode::Answer
+                    | crate::state::BotTicketInputMode::CloseOutcome { .. },
+                ) => {
+                    if key.code == KeyCode::Esc {
+                        state.bot_ticket_cancel_input();
+                        return Vec::new();
+                    }
+                    if key.code == KeyCode::Enter
+                        || (ctrl && matches!(key.code, KeyCode::Char('s') | KeyCode::Enter))
+                        || (alt && key.code == KeyCode::Enter)
+                    {
+                        return state.bot_ticket_submit_input();
+                    }
+                    if let Some(modal) = state.active_bot_mut() {
+                        modal.tickets.input.apply_edit_key(&key);
+                        modal.tickets.action_error = None;
+                    }
+                    Vec::new()
+                }
+                None => match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') => {
+                        state.bot_ticket_back_to_list();
+                        Vec::new()
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        state.bot_ticket_detail_scroll(1);
+                        Vec::new()
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        state.bot_ticket_detail_scroll(-1);
+                        Vec::new()
+                    }
+                    KeyCode::PageDown => {
+                        state.bot_ticket_detail_scroll(PAGE_STEP);
+                        Vec::new()
+                    }
+                    KeyCode::PageUp => {
+                        state.bot_ticket_detail_scroll(-PAGE_STEP);
+                        Vec::new()
+                    }
+                    KeyCode::Home | KeyCode::Char('g') => {
+                        state.bot_ticket_detail_home();
+                        Vec::new()
+                    }
+                    KeyCode::End | KeyCode::Char('G') => {
+                        state.bot_ticket_detail_end();
+                        Vec::new()
+                    }
+                    KeyCode::Char('w') => {
+                        state.bot_ticket_start_answer();
+                        Vec::new()
+                    }
+                    KeyCode::Char('d') => state.bot_ticket_start_update("done"),
+                    KeyCode::Char('x') => state.bot_ticket_start_update("cancelled"),
+                    KeyCode::Char('f') => state.bot_ticket_start_update("failed"),
+                    KeyCode::Char('o') => state.bot_ticket_start_update("open"),
+                    KeyCode::Char('r') => state.bot_tickets_refresh(),
+                    _ => Vec::new(),
+                },
+            }
+        }
         BotPane::AgentConfigEdit => {
             if state.active_bot().is_some_and(|modal| modal.pending) {
                 return Vec::new();
@@ -1718,6 +1836,13 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
                     insert_paste_multiline(&mut modal.memory_draft, text);
                     return Vec::new();
                 }
+                BotPane::TicketDetail
+                    if !modal.tickets.action_pending && modal.tickets.is_text_input_active() =>
+                {
+                    insert_paste_single_line(&mut modal.tickets.input, text);
+                    modal.tickets.action_error = None;
+                    return Vec::new();
+                }
                 BotPane::Chat => {}
                 _ => return Vec::new(),
             }
@@ -2071,6 +2196,8 @@ fn handle_normal_key(
             Vec::new()
         }
         KeyCode::Char('m') => state.open_model_picker(),
+        KeyCode::Char('t') if state.is_bot_tab_active() => state.open_bot_tickets(),
+        KeyCode::Char('T') if state.is_bot_tab_active() => state.open_bot_tickets(),
         KeyCode::Char('t') => state.open_thinking_picker(),
         KeyCode::Char('M') => state.open_mode_picker(),
         KeyCode::Char('c') => state.open_subagents_picker(),
@@ -2749,6 +2876,22 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
         ClickKind::BotSettingsButton => {
             state.mode = InputMode::Normal;
             state.open_bot_settings()
+        }
+        ClickKind::BotTicketsButton | ClickKind::BotSettingsTickets => {
+            state.mode = InputMode::Normal;
+            state.open_bot_tickets()
+        }
+        ClickKind::BotTicketRow(index) => {
+            state.mode = InputMode::Normal;
+            state.bot_tickets_open_row(index)
+        }
+        ClickKind::BotTicketToggleClosed => {
+            state.mode = InputMode::Normal;
+            state.bot_tickets_toggle_closed()
+        }
+        ClickKind::BotTicketAgent(agent_id) => {
+            state.mode = InputMode::Normal;
+            state.bot_ticket_open_agent(&agent_id)
         }
         ClickKind::BotAgentConfigRow(index) => {
             state.mode = InputMode::Normal;

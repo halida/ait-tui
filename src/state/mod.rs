@@ -2,6 +2,7 @@ pub mod timeline;
 
 mod autocomplete;
 mod bot_agents;
+mod bot_tickets;
 mod command_center;
 mod file_tab;
 mod history;
@@ -10,6 +11,7 @@ mod question;
 mod schedules;
 pub use autocomplete::*;
 pub use bot_agents::*;
+pub use bot_tickets::*;
 pub use command_center::*;
 pub use file_tab::*;
 pub use history::*;
@@ -30,7 +32,8 @@ use crate::bot::{
     BOT_CONVERSATION_OPEN_METHOD, BOT_CONVERSATION_RESET_METHOD, BOT_CORE_CAPABILITIES,
     BOT_GET_METHOD, BOT_HISTORY_GET_METHOD, BOT_MEMORY_GET_METHOD, BOT_MEMORY_UPDATE_METHOD,
     BOT_MESSAGE_SEND_METHOD, BOT_PAUSE_METHOD, BOT_PERMISSIONS_UPDATE_METHOD, BOT_REMOVE_METHOD,
-    BOT_RESUME_METHOD, BOT_SETUP_METHOD, BOT_TURN_CANCEL_METHOD, BOT_TURN_GET_METHOD,
+    BOT_RESUME_METHOD, BOT_SETUP_METHOD, BOT_TICKET_ANSWER_METHOD, BOT_TICKET_GET_METHOD,
+    BOT_TICKET_LIST_METHOD, BOT_TICKET_UPDATE_METHOD, BOT_TURN_CANCEL_METHOD, BOT_TURN_GET_METHOD,
     BOT_UPDATE_METHOD, BotChannel, BotConversation, BotExecution, BotTurn, BotView,
     PROVIDER_FEATURES_LIST_METHOD, PROVIDER_MODES_LIST_METHOD,
 };
@@ -369,6 +372,11 @@ pub enum ClickKind {
     SidebarSchedules,
     SidebarBot,
     BotSettingsButton,
+    BotTicketsButton,
+    BotSettingsTickets,
+    BotTicketRow(usize),
+    BotTicketToggleClosed,
+    BotTicketAgent(String),
     BotAgentConfigRow(usize),
     BotAgentConfigAdd,
     BotAgentConfigEdit(usize),
@@ -471,6 +479,15 @@ pub struct UiLayout {
     pub timeline: Option<Rect>,
     /// Top-right `[设置]` button on the Bot Chat conversation frame.
     pub bot_settings_button: Option<Rect>,
+    /// Top-right `[任务]` button on the Bot Chat conversation frame.
+    pub bot_tickets_button: Option<Rect>,
+    /// Bot Settings `[查看任务]` button.
+    pub bot_settings_tickets: Option<Rect>,
+    /// Bot Tickets list rows & closed-toggle row.
+    pub bot_ticket_rows: Vec<(Rect, usize)>,
+    pub bot_ticket_toggle_closed: Option<Rect>,
+    /// Bot Ticket detail clickable assigned Agent links.
+    pub bot_ticket_agent_links: Vec<(Rect, String)>,
     /// Bot Settings launchable Agent config rows & action buttons.
     pub bot_agent_config_rows: Vec<(Rect, usize)>,
     pub bot_agent_config_add: Option<Rect>,
@@ -1206,6 +1223,8 @@ pub enum BotPane {
     Chat,
     Setup,
     Settings,
+    Tickets,
+    TicketDetail,
     AgentConfigEdit,
     ConfirmRemove,
     ConfirmReset,
@@ -1294,6 +1313,7 @@ pub struct BotModal {
     /// `(text, revision)` loaded via `bot.memory.get.request`.
     pub memory: Option<(String, String)>,
     pub memory_draft: Composer,
+    pub tickets: BotTicketsState,
     pub last_poll_tick: u64,
     pub markdown_cache: crate::ui::markdown::MarkdownCache,
 }
@@ -3516,7 +3536,7 @@ impl AppState {
                 self.handle_file_rpc_error(&host_id, &method, &text);
                 let mut bot_actions = Vec::new();
                 if method.starts_with("bot.") {
-                    bot_actions = self.handle_bot_rpc_error(&host_id, &method, &text);
+                    bot_actions = self.handle_bot_rpc_error(&host_id, &method, &code, &message, &text);
                 }
                 if method == "agent.update.request"
                     && let Some(Modal::RenameAgent(modal)) = &mut self.modal
@@ -4225,7 +4245,11 @@ impl AppState {
             | BOT_TURN_CANCEL_METHOD
             | BOT_MEMORY_GET_METHOD
             | BOT_MEMORY_UPDATE_METHOD
-            | BOT_CHANNEL_LIST_METHOD => self.handle_bot_rpc_result(host_id, method, &result),
+            | BOT_CHANNEL_LIST_METHOD
+            | BOT_TICKET_LIST_METHOD
+            | BOT_TICKET_GET_METHOD
+            | BOT_TICKET_UPDATE_METHOD
+            | BOT_TICKET_ANSWER_METHOD => self.handle_bot_rpc_result(host_id, method, &result),
             _ => Vec::new(),
         }
     }
@@ -6545,6 +6569,18 @@ impl AppState {
                 json!({ "workspaceId": workspace_id }),
             ));
         }
+        if self.bot_supports_tickets(&host_id) {
+            let include_closed = self
+                .bot_tabs
+                .get(&workspace_id)
+                .is_some_and(|modal| modal.tickets.include_closed);
+            let tick = self.animation_tick;
+            if let Some(modal) = self.bot_tabs.get_mut(&workspace_id) {
+                modal.tickets.loading = true;
+                modal.tickets.last_list_poll_tick = tick;
+            }
+            actions.push(self.bot_ticket_list_action(&host_id, &workspace_id, include_closed));
+        }
         actions
     }
 
@@ -7076,11 +7112,39 @@ impl AppState {
 
     pub fn bot_scroll(&mut self, delta: isize) {
         if let Some(modal) = self.active_bot_mut() {
-            if delta < 0 {
-                modal.follow = false;
-                modal.scroll = modal.scroll.saturating_sub((-delta) as usize);
-            } else if delta > 0 {
-                modal.scroll = modal.scroll.saturating_add(delta as usize);
+            match modal.view {
+                BotPane::Tickets => {
+                    let step = if delta > 0 { 1 } else if delta < 0 { -1 } else { 0 };
+                    let len = modal.tickets.summaries.len();
+                    if len == 0 {
+                        modal.tickets.selected = 0;
+                    } else {
+                        let next = (modal.tickets.selected as isize + step)
+                            .clamp(0, (len - 1) as isize);
+                        modal.tickets.selected = next as usize;
+                    }
+                }
+                BotPane::TicketDetail => {
+                    if delta < 0 {
+                        modal.tickets.detail_scroll = modal
+                            .tickets
+                            .detail_scroll
+                            .saturating_sub((-delta) as usize);
+                    } else if delta > 0 {
+                        modal.tickets.detail_scroll = modal
+                            .tickets
+                            .detail_scroll
+                            .saturating_add(delta as usize);
+                    }
+                }
+                _ => {
+                    if delta < 0 {
+                        modal.follow = false;
+                        modal.scroll = modal.scroll.saturating_sub((-delta) as usize);
+                    } else if delta > 0 {
+                        modal.scroll = modal.scroll.saturating_add(delta as usize);
+                    }
+                }
             }
         }
     }
@@ -7160,6 +7224,7 @@ impl AppState {
                 }),
             ));
         }
+        actions.extend(self.bot_tickets_poll_tick(tick));
         actions
     }
 
@@ -7285,6 +7350,28 @@ impl AppState {
         {
             return Some(key.clone());
         }
+        let result_ticket_id = result
+            .and_then(|result| {
+                result
+                    .get("ticket")
+                    .and_then(|ticket| ticket.get("id"))
+                    .and_then(Value::as_str)
+            })
+            .map(str::to_owned);
+        if let Some(ticket_id) = result_ticket_id
+            && let Some(key) = host_keys.iter().find(|key| {
+                self.bot_tabs.get(*key).is_some_and(|modal| {
+                    modal.tickets.detail_ticket_id.as_deref() == Some(ticket_id.as_str())
+                        || modal
+                            .tickets
+                            .summaries
+                            .iter()
+                            .any(|item| item.id == ticket_id)
+                })
+            })
+        {
+            return Some(key.clone());
+        }
         let wants_response = |modal: &BotModal| match method {
             BOT_GET_METHOD => modal.loading || !modal.loaded,
             BOT_SETUP_METHOD
@@ -7305,6 +7392,16 @@ impl AppState {
             }
             BOT_MEMORY_GET_METHOD | BOT_CHANNEL_LIST_METHOD => {
                 matches!(modal.view, BotPane::Settings | BotPane::MemoryEdit)
+            }
+            BOT_TICKET_LIST_METHOD => {
+                modal.tickets.loading
+                    || matches!(modal.view, BotPane::Tickets | BotPane::TicketDetail)
+            }
+            BOT_TICKET_GET_METHOD => {
+                modal.tickets.detail_loading || modal.view == BotPane::TicketDetail
+            }
+            BOT_TICKET_UPDATE_METHOD | BOT_TICKET_ANSWER_METHOD => {
+                modal.tickets.action_pending || modal.view == BotPane::TicketDetail
             }
             _ => false,
         };
@@ -7378,6 +7475,18 @@ impl AppState {
                 BOT_MEMORY_GET_METHOD,
                 json!({ "workspaceId": workspace_id }),
             ));
+        }
+        if self.bot_supports_tickets(&host_id) {
+            let include_closed = self
+                .bot_tabs
+                .get(&workspace_id)
+                .is_some_and(|modal| modal.tickets.include_closed);
+            let tick = self.animation_tick;
+            if let Some(modal) = self.bot_tabs.get_mut(&workspace_id) {
+                modal.tickets.loading = true;
+                modal.tickets.last_list_poll_tick = tick;
+            }
+            actions.push(self.bot_ticket_list_action(&host_id, &workspace_id, include_closed));
         }
         if history_loading
             && let Some(modal) = self.bot_tabs.get_mut(&workspace_id)
@@ -7493,7 +7602,14 @@ impl AppState {
         }
     }
 
-    fn handle_bot_rpc_error(&mut self, host_id: &str, method: &str, text: &str) -> Vec<Action> {
+    fn handle_bot_rpc_error(
+        &mut self,
+        host_id: &str,
+        method: &str,
+        code: &str,
+        message: &str,
+        text: &str,
+    ) -> Vec<Action> {
         if method == BOT_GET_METHOD
             && self
                 .bot_directory
@@ -7517,6 +7633,15 @@ impl AppState {
         let Some(key) = self.bot_tab_key_for_response(host_id, method, None) else {
             return Vec::new();
         };
+        if matches!(
+            method,
+            BOT_TICKET_LIST_METHOD
+                | BOT_TICKET_GET_METHOD
+                | BOT_TICKET_UPDATE_METHOD
+                | BOT_TICKET_ANSWER_METHOD
+        ) {
+            return self.handle_bot_ticket_rpc_error(&key, method, code, message, text);
+        }
         let Some(modal) = self.bot_tabs.get_mut(&key) else {
             return Vec::new();
         };
@@ -7889,6 +8014,10 @@ impl AppState {
                 }
                 Vec::new()
             }
+            BOT_TICKET_LIST_METHOD
+            | BOT_TICKET_GET_METHOD
+            | BOT_TICKET_UPDATE_METHOD
+            | BOT_TICKET_ANSWER_METHOD => self.handle_bot_ticket_rpc_result(&key, method, result),
             _ => Vec::new(),
         }
     }

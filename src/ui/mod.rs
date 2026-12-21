@@ -325,7 +325,19 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
     push(ClickKind::SidebarHistory, layout.sidebar_history);
     push(ClickKind::SidebarSchedules, layout.sidebar_schedules);
     push(ClickKind::SidebarBot, layout.sidebar_bot);
+    push(ClickKind::BotTicketsButton, layout.bot_tickets_button);
     push(ClickKind::BotSettingsButton, layout.bot_settings_button);
+    push(ClickKind::BotSettingsTickets, layout.bot_settings_tickets);
+    for (rect, index) in &layout.bot_ticket_rows {
+        push(ClickKind::BotTicketRow(*index), Some(*rect));
+    }
+    push(
+        ClickKind::BotTicketToggleClosed,
+        layout.bot_ticket_toggle_closed,
+    );
+    for (rect, agent_id) in &layout.bot_ticket_agent_links {
+        push(ClickKind::BotTicketAgent(agent_id.clone()), Some(*rect));
+    }
     for (rect, index) in &layout.bot_agent_config_edit_btns {
         push(ClickKind::BotAgentConfigEdit(*index), Some(*rect));
     }
@@ -828,7 +840,9 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
 
 fn render_conversation_area(frame: &mut Frame, area: Rect, state: &mut AppState) {
     if state.is_bot_tab_active() {
-        state.layout.bot_settings_button = bot::render_bot_chat(frame, area, state);
+        let (tickets_btn, settings_btn) = bot::render_bot_chat(frame, area, state);
+        state.layout.bot_tickets_button = tickets_btn;
+        state.layout.bot_settings_button = settings_btn;
     } else {
         let timeline_rows = render_timeline_area(frame, area, state);
         state.layout.timeline_rows = timeline_rows.items;
@@ -7020,5 +7034,221 @@ mod tests {
         assert!(state.layout.permission_deny.is_some());
         assert!(state.layout.permission_details.is_some());
         assert!(state.layout.permission_next.is_some());
+    }
+
+    #[test]
+    fn bot_tickets_chat_button_list_detail_answer_and_confirm_cancel() {
+        use crate::bot::{
+            BOT_CORE_CAPABILITIES, BOT_TICKET_ANSWER_METHOD, BOT_TICKET_CAPABILITIES,
+            BOT_TICKET_GET_METHOD, BOT_TICKET_LIST_METHOD, BOT_TICKET_UPDATE_METHOD,
+            BotExecution, BotStateKind, BotTicket, BotTicketSummary, BotView,
+        };
+        use crate::client::LOCAL_HOST_ID;
+        use crate::state::{BotModal, BotPane, BotTicketInputMode};
+        use crossterm::event::{
+            KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        };
+        use serde_json::json;
+
+        let mouse = |kind: MouseEventKind, column: u16, row: u16| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        let mut state = AppState::new("ws://local".to_owned());
+        let mut caps: Vec<String> = BOT_CORE_CAPABILITIES
+            .iter()
+            .map(|m| (*m).to_owned())
+            .collect();
+        caps.extend(BOT_TICKET_CAPABILITIES.iter().map(|m| (*m).to_owned()));
+        caps.push(BOT_TICKET_ANSWER_METHOD.to_owned());
+        state.server_capabilities = caps;
+        state.workspaces.push(Workspace {
+            id: "w1".to_owned(),
+            host_id: LOCAL_HOST_ID.to_owned(),
+            name: "Main".to_owned(),
+            workspace_directory: "/tmp/w1".to_owned(),
+            ..Default::default()
+        });
+        state.selected_workspace = Some("w1".to_owned());
+        let mut modal = BotModal {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            workspace_id: "w1".to_owned(),
+            workspace_title: "Main".to_owned(),
+            supported: true,
+            loaded: true,
+            view: BotPane::Chat,
+            bot: Some(BotView {
+                workspace_id: "w1".to_owned(),
+                execution: BotExecution {
+                    provider: "codex".to_owned(),
+                    model: Some("gpt-5".to_owned()),
+                    ..Default::default()
+                },
+                state: BotStateKind::Active,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        modal.tickets.loaded = true;
+        modal.tickets.summaries = vec![
+            BotTicketSummary::from_value(&json!({
+                "id": "t-wait",
+                "title": "Need API key decision",
+                "status": "waiting",
+                "waiting": {
+                    "reason": "blocked",
+                    "agentId": "w-agent",
+                    "since": "2026-12-21T02:00:00Z",
+                    "question": "Use env var or config file?"
+                },
+                "assignments": [{"agentId": "w-agent", "workspaceId": "w1", "assignedAt": "2026-12-21T01:00:00Z"}]
+            }))
+            .unwrap(),
+            BotTicketSummary::from_value(&json!({
+                "id": "t-open",
+                "title": "Add docs",
+                "status": "open"
+            }))
+            .unwrap(),
+        ];
+        state.bot_tabs.insert("w1".to_owned(), modal);
+        state.selected_agent = Some(crate::state::bot_tab_id("w1"));
+
+        // Bot Chat shows both [任务 1待答·2] and [设置].
+        let chat_text = render_text(&mut state, 110, 28);
+        let chat_compact = chat_text.replace(' ', "");
+        assert!(chat_compact.contains("[任务1待答·2]"), "chat: {chat_text}");
+        assert!(chat_compact.contains("[设置]"), "chat: {chat_text}");
+        let tickets_btn = state
+            .layout
+            .bot_tickets_button
+            .expect("tickets button rect");
+
+        // Clicking [任务] opens BotPane::Tickets and requests list.
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                tickets_btn.x + 1,
+                tickets_btn.y,
+            ),
+        );
+        assert_eq!(state.active_bot().unwrap().view, BotPane::Tickets);
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            crate::state::Action::Request { method, .. } if method == BOT_TICKET_LIST_METHOD
+        )));
+
+        let list_text = render_text(&mut state, 110, 28);
+        let list_compact = list_text.replace(' ', "");
+        assert!(list_text.contains("Need API key decision"), "list: {list_text}");
+        assert!(list_compact.contains("等待回答问题"), "list: {list_text}");
+        assert!(list_compact.contains("[显示已关闭任务]"), "list: {list_text}");
+
+        // Enter opens detail and requests bot.ticket.get.request.
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        assert_eq!(state.active_bot().unwrap().view, BotPane::TicketDetail);
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            crate::state::Action::Request { method, params }
+                if method == BOT_TICKET_GET_METHOD && params["ticketId"] == "t-wait"
+        )));
+
+        // Populate detail with question, PR, and Markdown report history.
+        state.active_bot_mut().unwrap().tickets.detail_loading = false;
+        state.active_bot_mut().unwrap().tickets.detail = BotTicket::from_value(&json!({
+            "id": "t-wait",
+            "title": "Need API key decision",
+            "status": "waiting",
+            "request": "Wire **auth** config",
+            "waiting": {
+                "reason": "blocked",
+                "agentId": "w-agent",
+                "since": "2026-12-21T02:00:00Z",
+                "question": "Use env var or config file?"
+            },
+            "assignments": [{"agentId": "w-agent", "workspaceId": "w1", "assignedAt": "2026-12-21T01:00:00Z"}],
+            "pulls": [{
+                "number": 99,
+                "url": "https://github.com/org/repo/pull/99",
+                "title": "feat: auth",
+                "boundBy": "agent",
+                "boundAt": "2026-12-21T01:30:00Z",
+                "state": "open",
+                "checks": {"failing": 1, "pending": 0, "total": 2}
+            }],
+            "reports": [{
+                "sequence": 1,
+                "at": "2026-12-21T02:00:00Z",
+                "source": "agent",
+                "kind": "blocked",
+                "agentId": "w-agent",
+                "text": "Waiting for **owner** decision",
+                "status": "waiting"
+            }]
+        }));
+        let detail_text = render_text(&mut state, 110, 32);
+        let detail_compact = detail_text.replace(' ', "");
+        assert!(detail_compact.contains("等待回答的问题"), "detail: {detail_text}");
+        assert!(detail_text.contains("Use env var or config file?"), "detail: {detail_text}");
+        assert!(detail_text.contains("#99 feat: auth"), "detail: {detail_text}");
+        assert!(detail_compact.contains("1项检查失败"), "detail: {detail_text}");
+        assert!(detail_text.contains("Waiting for owner decision"), "detail: {detail_text}");
+
+        // Press 'w', paste answer, press Enter -> bot.ticket.answer.request.
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('w'), KeyModifiers::NONE),
+        );
+        assert_eq!(
+            state.active_bot().unwrap().tickets.input_mode,
+            Some(BotTicketInputMode::Answer)
+        );
+        input::handle_paste(&mut state, "Use env var");
+        let answer_render = render_text(&mut state, 110, 32);
+        assert!(answer_render.contains("Use env var"), "answer: {answer_render}");
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            crate::state::Action::Request { method, params }
+                if method == BOT_TICKET_ANSWER_METHOD
+                    && params["agentId"] == "w-agent"
+                    && params["answer"] == "Use env var"
+        )));
+
+        // Reset pending, press 'x' -> outcome -> Enter -> confirm -> 'y' -> bot.ticket.update.request.
+        state.active_bot_mut().unwrap().tickets.action_pending = false;
+        state.active_bot_mut().unwrap().tickets.clear_input();
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+        );
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        let confirm_render = render_text(&mut state, 110, 32);
+        assert!(
+            confirm_render.replace(' ', "").contains("确认取消此任务"),
+            "confirm: {confirm_render}"
+        );
+        let cancel_actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+        );
+        assert!(cancel_actions.iter().any(|a| matches!(
+            a,
+            crate::state::Action::Request { method, params }
+                if method == BOT_TICKET_UPDATE_METHOD && params["status"] == "cancelled"
+        )));
     }
 }

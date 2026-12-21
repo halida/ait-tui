@@ -5,10 +5,16 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 use unicode_width::UnicodeWidthChar;
 
-use crate::bot::{BotAgentFeatureValue, BotPermissions, BotTurn, MAX_BOT_AGENT_CONFIGS};
+use crate::bot::{
+    BotAgentFeatureValue, BotPermissions, BotTicket, BotTicketSummary, BotTurn,
+    MAX_BOT_AGENT_CONFIGS, count_open_tickets, is_ticket_closed, ticket_pull_state_label,
+    ticket_report_kind_label, ticket_report_source_label, ticket_status_label,
+    ticket_status_symbol, ticket_waiting_label,
+};
 use crate::client::protocol::ProviderFeatureKind;
 use crate::state::{
-    AppState, BotAgentConfigField, BotEditorField, BotPane, ClickKind, Focus, ModalLayout,
+    AppState, BotAgentConfigField, BotEditorField, BotPane, BotTicketInputMode, ClickKind, Focus,
+    ModalLayout,
 };
 use crate::ui::apply_line_hover_bg;
 use crate::ui::composer::{cursor_line_spans, display_width};
@@ -18,12 +24,17 @@ use crate::ui::timeline::{
     ConversationAction, render_conversation_frame, role_header_line, wrap_text,
 };
 
-fn bot_title(view: BotPane, editing: bool, workspace: &str) -> String {
+fn bot_title(view: BotPane, editing: bool, workspace: &str, detail_title: Option<&str>) -> String {
     let section = match view {
         BotPane::Chat => "Bot",
         BotPane::Setup if editing => "编辑模型",
         BotPane::Setup => "设置 Bot",
         BotPane::Settings => "设置",
+        BotPane::Tickets => "任务",
+        BotPane::TicketDetail => detail_title
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .unwrap_or("任务详情"),
         BotPane::AgentConfigEdit if editing => "编辑可启动的 Agent",
         BotPane::AgentConfigEdit => "添加可启动的 Agent",
         BotPane::ConfirmRemove => "移除 Bot",
@@ -37,16 +48,50 @@ fn bot_title(view: BotPane, editing: bool, workspace: &str) -> String {
     }
 }
 
-fn hints_for(view: BotPane, pending: bool) -> Vec<&'static str> {
+fn hints_for(
+    view: BotPane,
+    pending: bool,
+    ticket_input: Option<&BotTicketInputMode>,
+    ticket_closed: bool,
+    ticket_answerable: bool,
+) -> Vec<&'static str> {
     match view {
         // Chat renders through the shared Agent Tab layout (shared composer),
         // so it has no Bot-only hint block here.
         BotPane::Chat => Vec::new(),
         BotPane::Settings if pending => vec!["正在提交，请稍候…"],
         BotPane::Settings => vec![
-            "e 改模型  m 编辑记忆  a 添加Agent  [/] 选Agent  Enter/E 编  x 删",
+            "t 任务  e 改模型  m 编辑记忆  a 添加Agent  [/] 选Agent  Enter/E 编  x 删",
             "Space 暂停/恢复  R 重置对话  d 移除 Bot  c 对话  r 刷新  PgUp/Dn 翻页  Esc 返回",
         ],
+        BotPane::Tickets => vec![
+            "↑/↓ j/k PgUp/Dn 选择  Enter 查看详情  c 显示/隐藏已关闭  r 刷新  Esc 返回",
+        ],
+        BotPane::TicketDetail if pending => vec!["正在提交任务操作，请稍候…"],
+        BotPane::TicketDetail => match ticket_input {
+            Some(BotTicketInputMode::Answer) => {
+                vec!["Enter / Ctrl+S 发送回答  Esc 取消输入  支持粘贴与光标移动"]
+            }
+            Some(BotTicketInputMode::CloseOutcome { status }) => {
+                if matches!(*status, "cancelled" | "failed") {
+                    vec!["输入结果说明（可选）  Enter 下一步确认  Esc 取消"]
+                } else {
+                    vec!["输入完成说明（可选）  Enter / Ctrl+S 提交  Esc 取消"]
+                }
+            }
+            Some(BotTicketInputMode::ConfirmClose { .. }) => {
+                vec!["Enter / y 确认操作  Esc / n 取消"]
+            }
+            None if ticket_closed => vec![
+                "o 重开任务  ↑/↓ j/k PgUp/Dn 滚动  r 刷新  Esc 返回列表",
+            ],
+            None if ticket_answerable => vec![
+                "w 回答问题  d 标记完成  x 取消任务  f 标记失败  ↑/↓ PgUp/Dn 滚动  r 刷新  Esc 返回",
+            ],
+            None => vec![
+                "d 标记完成  x 取消任务  f 标记失败  ↑/↓ j/k PgUp/Dn 滚动  r 刷新  Esc 返回列表",
+            ],
+        },
         BotPane::Setup if pending => vec!["正在保存 Bot，请稍候…"],
         BotPane::Setup => vec![
             "↑/↓ j/k PgUp/Dn 选择  Tab 切字段  Enter 确认/保存",
@@ -309,6 +354,7 @@ enum SettingsLineTag {
     },
     Add,
     ClearLegacy,
+    Tickets,
 }
 
 struct SettingsLines {
@@ -503,6 +549,7 @@ fn push_launchable_agents(
 
 fn build_settings_lines(
     modal: &crate::state::BotModal,
+    supports_tickets: bool,
     supports_agent_configs: bool,
     can_edit_agent_configs: bool,
     hovered: Option<&ClickKind>,
@@ -544,6 +591,27 @@ fn build_settings_lines(
             format!("  通知唤醒范围: {label}"),
             Style::default().fg(Color::Gray),
         )));
+    }
+    if supports_tickets {
+        let (open, waiting) = count_open_tickets(&modal.tickets.summaries);
+        let summary = if waiting > 0 {
+            format!("  任务 (Tickets): 进行中 {open} 个 · {waiting} 个等待处理")
+        } else {
+            format!("  任务 (Tickets): 进行中 {open} 个")
+        };
+        let mut style = Style::default()
+            .fg(if waiting > 0 { Color::Yellow } else { Color::Cyan })
+            .add_modifier(Modifier::BOLD);
+        if hovered == Some(&ClickKind::BotSettingsTickets) {
+            style = style.add_modifier(Modifier::UNDERLINED);
+        }
+        out.push_tagged(
+            Line::from(Span::styled(
+                fit_text(&format!("{summary}  [查看任务] (t)"), width),
+                style,
+            )),
+            SettingsLineTag::Tickets,
+        );
     }
     out.push(Line::from(""));
     out.push_section("权限");
@@ -1148,15 +1216,593 @@ fn latest_bot_user_prompt(turns: &[BotTurn]) -> Option<String> {
         .find(|text| !text.is_empty())
 }
 
-pub fn render_bot_chat(frame: &mut Frame, area: Rect, state: &mut AppState) -> Option<Rect> {
-    let (workspace_title, supported, running, initializing, latest_prompt) = {
-        let modal = state.active_bot()?;
+fn ticket_status_color(status: &str) -> Color {
+    match status {
+        "waiting" => Color::Yellow,
+        "done" => Color::Green,
+        "failed" => Color::Red,
+        "cancelled" => Color::DarkGray,
+        _ => Color::Cyan,
+    }
+}
+
+#[derive(Debug, Clone)]
+enum TicketListTag {
+    Row(usize),
+    ToggleClosed,
+}
+
+struct TicketListBuilt {
+    lines: Vec<Line<'static>>,
+    tags: Vec<Option<TicketListTag>>,
+    selected_line_range: Option<(usize, usize)>,
+}
+
+fn push_ticket_summary_rows(
+    out: &mut TicketListBuilt,
+    index: usize,
+    ticket: &BotTicketSummary,
+    selected: bool,
+    hovered: Option<&ClickKind>,
+    width: usize,
+) {
+    let start_line = out.lines.len();
+    let mark = if selected { "❯ " } else { "  " };
+    let symbol = ticket_status_symbol(&ticket.status);
+    let color = ticket_status_color(&ticket.status);
+    let title_budget = width.saturating_sub(display_width(mark) + 2).max(1);
+    let title_text = fit_text(&ticket.title, title_budget);
+    let title_style = if selected {
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD)
+    } else if ticket.status == "waiting" {
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::White)
+    };
+    let mut header = Line::from(vec![
+        Span::styled(mark, title_style),
+        Span::styled(
+            format!("{symbol} "),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(title_text, title_style),
+    ]);
+    if hovered == Some(&ClickKind::BotTicketRow(index)) {
+        apply_line_hover_bg(&mut header, width, false);
+    }
+    out.lines.push(header);
+    out.tags.push(Some(TicketListTag::Row(index)));
+
+    let state_text = if ticket.status == "waiting" {
+        ticket_waiting_label(ticket.waiting.as_ref())
+    } else {
+        ticket_status_label(&ticket.status)
+    };
+    let facts = format!(
+        "    {state_text} · {} 个 Agent{}",
+        ticket.assignments.len(),
+        if ticket.pulls.is_empty() {
+            String::new()
+        } else {
+            format!(" · {} 个 PR", ticket.pulls.len())
+        }
+    );
+    let facts_style = if ticket.status == "waiting" {
+        Style::default().fg(Color::Yellow)
+    } else {
+        Style::default().fg(Color::Gray)
+    };
+    out.lines.push(Line::from(Span::styled(
+        fit_text(&facts, width),
+        facts_style,
+    )));
+    out.tags.push(Some(TicketListTag::Row(index)));
+
+    if let Some(latest) = &ticket.latest_report {
+        let body = latest.text.trim();
+        let preview = if body.is_empty() {
+            ticket_report_kind_label(&latest.kind).to_owned()
+        } else {
+            body.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        let line_text = format!(
+            "    {}: {preview}",
+            ticket_report_source_label(&latest.source)
+        );
+        out.lines.push(Line::from(Span::styled(
+            fit_text(&line_text, width),
+            Style::default().fg(Color::DarkGray),
+        )));
+        out.tags.push(Some(TicketListTag::Row(index)));
+    }
+    if selected {
+        out.selected_line_range = Some((start_line, out.lines.len()));
+    }
+}
+
+fn build_tickets_list_lines(
+    modal: &crate::state::BotModal,
+    supported: bool,
+    hovered: Option<&ClickKind>,
+    width: usize,
+) -> TicketListBuilt {
+    let mut out = TicketListBuilt {
+        lines: Vec::new(),
+        tags: Vec::new(),
+        selected_line_range: None,
+    };
+
+    if !supported {
+        out.lines.push(Line::from(Span::styled(
+            fit_text("  此主机不支持 Bot 任务（请升级 Host）", width),
+            Style::default().fg(Color::Yellow),
+        )));
+        out.tags.push(None);
+        return out;
+    }
+    if let Some(error) = modal.tickets.error.as_deref() {
+        let mut buf = Vec::new();
+        push_wrapped_styled(&mut buf, "! ", error, width, Style::default().fg(Color::Red));
+        for line in buf {
+            out.lines.push(line);
+            out.tags.push(None);
+        }
+        out.lines.push(Line::from(""));
+        out.tags.push(None);
+    }
+    if modal.tickets.loading && !modal.tickets.loaded {
+        out.lines.push(Line::from(Span::styled(
+            "  加载任务中…",
+            Style::default().fg(Color::Gray),
+        )));
+        out.tags.push(None);
+        return out;
+    }
+
+    let ordered = modal.tickets.ordered_summaries();
+    let open: Vec<(usize, &BotTicketSummary)> = ordered
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| !is_ticket_closed(&t.status))
+        .collect();
+    let closed: Vec<(usize, &BotTicketSummary)> = ordered
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| is_ticket_closed(&t.status))
+        .collect();
+
+    let (open_count, waiting_count) = count_open_tickets(&ordered);
+    let header_title = if waiting_count > 0 {
+        format!("进行中（{open_count}，{waiting_count} 个等待处理）")
+    } else {
+        format!("进行中（{open_count}）")
+    };
+    let mut sec = Vec::new();
+    push_section_title(&mut sec, &header_title);
+    for line in sec {
+        out.lines.push(line);
+        out.tags.push(None);
+    }
+
+    if open.is_empty() {
+        out.lines.push(Line::from(Span::styled(
+            "  暂无进行中的任务",
+            Style::default().fg(Color::DarkGray),
+        )));
+        out.tags.push(None);
+    } else {
+        for (idx, ticket) in open {
+            push_ticket_summary_rows(
+                &mut out,
+                idx,
+                ticket,
+                idx == modal.tickets.selected,
+                hovered,
+                width,
+            );
+        }
+    }
+
+    if modal.tickets.include_closed {
+        out.lines.push(Line::from(""));
+        out.tags.push(None);
+        let mut sec = Vec::new();
+        push_section_title(&mut sec, &format!("已关闭（{}）", closed.len()));
+        for line in sec {
+            out.lines.push(line);
+            out.tags.push(None);
+        }
+        if closed.is_empty() {
+            out.lines.push(Line::from(Span::styled(
+                if modal.tickets.loading {
+                    "  加载已关闭任务中…"
+                } else {
+                    "  暂无已关闭的任务"
+                },
+                Style::default().fg(Color::DarkGray),
+            )));
+            out.tags.push(None);
+        } else {
+            for (idx, ticket) in closed {
+                push_ticket_summary_rows(
+                    &mut out,
+                    idx,
+                    ticket,
+                    idx == modal.tickets.selected,
+                    hovered,
+                    width,
+                );
+            }
+        }
+    }
+
+    out.lines.push(Line::from(""));
+    out.tags.push(None);
+    let toggle_label = if modal.tickets.include_closed {
+        "  [隐藏已关闭任务] (c)"
+    } else {
+        "  [显示已关闭任务] (c)"
+    };
+    let mut toggle_style = Style::default()
+        .fg(Color::Cyan)
+        .add_modifier(Modifier::BOLD);
+    if hovered == Some(&ClickKind::BotTicketToggleClosed) {
+        toggle_style = toggle_style.add_modifier(Modifier::UNDERLINED);
+    }
+    out.lines.push(Line::from(Span::styled(toggle_label, toggle_style)));
+    out.tags.push(Some(TicketListTag::ToggleClosed));
+
+    out
+}
+
+struct TicketDetailBuilt {
+    lines: Vec<Line<'static>>,
+    agent_links: Vec<Option<String>>,
+}
+
+fn push_detail_line(
+    out: &mut TicketDetailBuilt,
+    line: Line<'static>,
+    agent_link: Option<String>,
+) {
+    out.lines.push(line);
+    out.agent_links.push(agent_link);
+}
+
+fn push_detail_markdown(
+    out: &mut TicketDetailBuilt,
+    cache: &mut MarkdownCache,
+    text: &str,
+    width: usize,
+    prefix: &str,
+    prefix_style: Style,
+) {
+    let before = out.lines.len();
+    render_with_prefix(&mut out.lines, cache, text, width, prefix, prefix_style);
+    out.agent_links.resize(out.lines.len(), None);
+    if out.lines.len() == before {
+        push_detail_line(out, Line::from(""), None);
+    }
+}
+
+fn build_ticket_detail_lines(
+    ticket: &BotTicket,
+    workspace_id: &str,
+    agent_names: &[(String, String)],
+    markdown_cache: &mut MarkdownCache,
+    hovered: Option<&ClickKind>,
+    width: usize,
+) -> TicketDetailBuilt {
+    let mut out = TicketDetailBuilt {
+        lines: Vec::new(),
+        agent_links: Vec::new(),
+    };
+    let resolve_agent = |id: &str| -> String {
+        agent_names
+            .iter()
+            .find(|(aid, _)| aid == id)
+            .map(|(_, name)| name.clone())
+            .unwrap_or_else(|| format!("Agent {}", id.chars().take(8).collect::<String>()))
+    };
+
+    // Status line
+    let status_color = ticket_status_color(&ticket.status);
+    let status_text = if ticket.status == "waiting" {
+        format!(
+            "{} · {}",
+            ticket_status_label(&ticket.status),
+            ticket_waiting_label(ticket.waiting.as_ref())
+        )
+    } else {
+        ticket_status_label(&ticket.status).to_owned()
+    };
+    push_detail_line(
+        &mut out,
+        Line::from(vec![
+            Span::styled(
+                format!(" {} ", ticket_status_symbol(&ticket.status)),
+                Style::default()
+                    .fg(status_color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                status_text,
+                Style::default()
+                    .fg(status_color)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]),
+        None,
+    );
+    push_detail_line(&mut out, Line::from(""), None);
+
+    // Waiting question (highlighted)
+    if ticket.status == "waiting"
+        && let Some(question) = ticket
+            .waiting
+            .as_ref()
+            .and_then(|w| w.question.as_deref())
+    {
+        let mut sec = Vec::new();
+        push_section_title(&mut sec, "等待回答的问题");
+        for line in sec {
+            push_detail_line(&mut out, line, None);
+        }
+        push_detail_markdown(
+            &mut out,
+            markdown_cache,
+            question,
+            width,
+            "┃ ",
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        );
+        push_detail_line(&mut out, Line::from(""), None);
+    }
+
+    // Outcome (when closed)
+    if is_ticket_closed(&ticket.status) {
+        let mut sec = Vec::new();
+        push_section_title(&mut sec, "结果");
+        for line in sec {
+            push_detail_line(&mut out, line, None);
+        }
+        if let Some(outcome) = ticket.outcome.as_deref() {
+            push_detail_markdown(
+                &mut out,
+                markdown_cache,
+                outcome,
+                width,
+                "│ ",
+                Style::default().fg(Color::Green),
+            );
+        } else {
+            push_detail_line(
+                &mut out,
+                Line::from(Span::styled(
+                    "  （无结果说明）",
+                    Style::default().fg(Color::DarkGray),
+                )),
+                None,
+            );
+        }
+        push_detail_line(&mut out, Line::from(""), None);
+    }
+
+    // Request
+    {
+        let mut sec = Vec::new();
+        push_section_title(&mut sec, "任务请求");
+        for line in sec {
+            push_detail_line(&mut out, line, None);
+        }
+        let body = if ticket.request.trim().is_empty() {
+            ticket.title.as_str()
+        } else {
+            ticket.request.as_str()
+        };
+        push_detail_markdown(
+            &mut out,
+            markdown_cache,
+            body,
+            width,
+            "  ",
+            Style::default().fg(Color::Gray),
+        );
+        push_detail_line(&mut out, Line::from(""), None);
+    }
+
+    // Assigned Agents
+    {
+        let mut sec = Vec::new();
+        push_section_title(&mut sec, "分配的 Agent");
+        for line in sec {
+            push_detail_line(&mut out, line, None);
+        }
+        if ticket.assignments.is_empty() {
+            push_detail_line(
+                &mut out,
+                Line::from(Span::styled(
+                    "  （暂无分配）",
+                    Style::default().fg(Color::DarkGray),
+                )),
+                None,
+            );
+        } else {
+            for assignment in &ticket.assignments {
+                let name = resolve_agent(&assignment.agent_id);
+                let in_workspace = assignment.workspace_id == workspace_id;
+                if in_workspace {
+                    let mut style = Style::default().fg(Color::Cyan);
+                    if hovered == Some(&ClickKind::BotTicketAgent(assignment.agent_id.clone())) {
+                        style = style.add_modifier(Modifier::UNDERLINED | Modifier::BOLD);
+                    }
+                    push_detail_line(
+                        &mut out,
+                        Line::from(Span::styled(
+                            fit_text(&format!("  ↳ {name} [打开]"), width),
+                            style,
+                        )),
+                        Some(assignment.agent_id.clone()),
+                    );
+                } else {
+                    push_detail_line(
+                        &mut out,
+                        Line::from(Span::styled(
+                            fit_text(&format!("  · {name}"), width),
+                            Style::default().fg(Color::White),
+                        )),
+                        None,
+                    );
+                }
+            }
+        }
+        push_detail_line(&mut out, Line::from(""), None);
+    }
+
+    // Followed Pull Requests
+    if !ticket.pulls.is_empty() {
+        let mut sec = Vec::new();
+        push_section_title(&mut sec, "跟踪的 PR");
+        for line in sec {
+            push_detail_line(&mut out, line, None);
+        }
+        for pull in &ticket.pulls {
+            let mut facts = vec![ticket_pull_state_label(&pull.state).to_owned()];
+            if let Some(checks) = &pull.checks {
+                if checks.failing > 0 {
+                    facts.push(format!("{} 项检查失败", checks.failing));
+                } else if checks.pending > 0 {
+                    facts.push(format!("{} 项检查运行中", checks.pending));
+                } else if checks.total > 0 {
+                    facts.push(format!("{} 项检查通过", checks.total));
+                }
+            }
+            push_detail_line(
+                &mut out,
+                Line::from(Span::styled(
+                    fit_text(&format!("  #{} {}", pull.number, pull.title), width),
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                None,
+            );
+            push_detail_line(
+                &mut out,
+                Line::from(Span::styled(
+                    fit_text(&format!("    {}", facts.join(" · ")), width),
+                    Style::default().fg(Color::Gray),
+                )),
+                None,
+            );
+            if !pull.url.is_empty() {
+                push_detail_line(
+                    &mut out,
+                    Line::from(Span::styled(
+                        fit_text(&format!("    {}", pull.url), width),
+                        Style::default().fg(Color::DarkGray),
+                    )),
+                    None,
+                );
+            }
+            if let Some(error) = pull.error.as_deref() {
+                let mut buf = Vec::new();
+                push_wrapped_styled(
+                    &mut buf,
+                    "    ! ",
+                    error,
+                    width,
+                    Style::default().fg(Color::Red),
+                );
+                for line in buf {
+                    push_detail_line(&mut out, line, None);
+                }
+            }
+        }
+        push_detail_line(&mut out, Line::from(""), None);
+    }
+
+    // Report History
+    {
+        let mut sec = Vec::new();
+        push_section_title(&mut sec, "报告历史");
+        for line in sec {
+            push_detail_line(&mut out, line, None);
+        }
+        if ticket.reports.is_empty() {
+            push_detail_line(
+                &mut out,
+                Line::from(Span::styled(
+                    "  （暂无报告记录）",
+                    Style::default().fg(Color::DarkGray),
+                )),
+                None,
+            );
+        } else {
+            for report in &ticket.reports {
+                let who = ticket_report_source_label(&report.source);
+                let author = match report.agent_id.as_deref() {
+                    Some(aid) => format!("{who} · {}", resolve_agent(aid)),
+                    None => who.to_owned(),
+                };
+                let kind = ticket_report_kind_label(&report.kind);
+                let moved = report
+                    .status
+                    .as_deref()
+                    .map(|s| format!(" · 变更为 {}", ticket_status_label(s)))
+                    .unwrap_or_default();
+                let meta = format!("  {author} · {} · {kind}{moved}", report.at);
+                push_detail_line(
+                    &mut out,
+                    Line::from(Span::styled(
+                        fit_text(&meta, width),
+                        Style::default().fg(Color::DarkGray),
+                    )),
+                    None,
+                );
+                if !report.text.trim().is_empty() {
+                    push_detail_markdown(
+                        &mut out,
+                        markdown_cache,
+                        &report.text,
+                        width,
+                        "  │ ",
+                        Style::default().fg(Color::Gray),
+                    );
+                }
+            }
+        }
+    }
+
+    out
+}
+
+pub fn render_bot_chat(
+    frame: &mut Frame,
+    area: Rect,
+    state: &mut AppState,
+) -> (Option<Rect>, Option<Rect>) {
+    let (host_id, workspace_title, supported, has_bot, running, initializing, latest_prompt, open_tickets, waiting_tickets) = {
+        let Some(modal) = state.active_bot() else {
+            return (None, None);
+        };
+        let (open, waiting) = count_open_tickets(&modal.tickets.summaries);
         (
+            modal.host_id.clone(),
             modal.workspace_title.clone(),
             modal.supported,
+            modal.bot.is_some(),
             modal.turns.iter().any(|turn| turn.is_pending()),
             !modal.loaded && modal.loading,
             latest_bot_user_prompt(&modal.turns),
+            open,
+            waiting,
         )
     };
     let (provider, status) = state
@@ -1168,10 +1814,48 @@ pub fn render_bot_chat(frame: &mut Frame, area: Rect, state: &mut AppState) -> O
     } else {
         format!(" Bot: {workspace_title} [{provider} · {status}] ")
     };
-    let settings_action = supported.then(|| ConversationAction {
-        label: " [设置] ",
-        hovered: state.is_hovered(&ClickKind::BotSettingsButton),
-    });
+
+    let mut actions = Vec::new();
+    let show_tickets = supported && has_bot && state.bot_supports_tickets(&host_id);
+    let settings_label = " [设置] ";
+    let available = area.width.saturating_sub(2) as usize;
+    let tickets_action = if show_tickets {
+        let label = if waiting_tickets > 0 {
+            format!(" [任务 {waiting_tickets}待答·{open_tickets}] ")
+        } else if open_tickets > 0 {
+            format!(" [任务 {open_tickets}] ")
+        } else {
+            " [任务] ".to_owned()
+        };
+        let total = display_width(&label) + display_width(settings_label);
+        if available >= total {
+            Some(ConversationAction {
+                label,
+                color: if waiting_tickets > 0 {
+                    Color::Yellow
+                } else {
+                    Color::Cyan
+                },
+                hovered: state.is_hovered(&ClickKind::BotTicketsButton),
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let has_tickets_action = tickets_action.is_some();
+    if let Some(action) = tickets_action {
+        actions.push(action);
+    }
+    if supported {
+        actions.push(ConversationAction {
+            label: settings_label.to_owned(),
+            color: Color::Cyan,
+            hovered: state.is_hovered(&ClickKind::BotSettingsButton),
+        });
+    }
+
     let frame_layout = render_conversation_frame(
         frame,
         area,
@@ -1182,11 +1866,22 @@ pub fn render_bot_chat(frame: &mut Frame, area: Rect, state: &mut AppState) -> O
         latest_prompt,
         state.animation_tick,
         &state.status_message,
-        settings_action,
+        &actions,
     );
+    let (tickets_rect, settings_rect) = if has_tickets_action {
+        (
+            frame_layout.top_right_actions.first().copied().flatten(),
+            frame_layout.top_right_actions.get(1).copied().flatten(),
+        )
+    } else {
+        (
+            None,
+            frame_layout.top_right_actions.first().copied().flatten(),
+        )
+    };
     let inner = frame_layout.inner;
     if inner.width == 0 || inner.height == 0 {
-        return frame_layout.top_right_action;
+        return (tickets_rect, settings_rect);
     }
     let width = inner.width as usize;
     let lines = state
@@ -1196,7 +1891,7 @@ pub fn render_bot_chat(frame: &mut Frame, area: Rect, state: &mut AppState) -> O
     let height = inner.height as usize;
     let max_scroll = lines.len().saturating_sub(height);
     let Some(modal) = state.active_bot_mut() else {
-        return frame_layout.top_right_action;
+        return (tickets_rect, settings_rect);
     };
     let scroll = if modal.follow {
         max_scroll
@@ -1206,7 +1901,7 @@ pub fn render_bot_chat(frame: &mut Frame, area: Rect, state: &mut AppState) -> O
     modal.scroll = scroll;
     let visible: Vec<Line<'static>> = lines.into_iter().skip(scroll).take(height).collect();
     frame.render_widget(Paragraph::new(visible), inner);
-    frame_layout.top_right_action
+    (tickets_rect, settings_rect)
 }
 
 pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalLayout {
@@ -1230,9 +1925,32 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
             .is_some_and(|editor| editor.edit_index.is_some()),
         _ => false,
     };
-    let pending = modal.pending;
-    let title = bot_title(view, editing, &modal.workspace_title);
-    let hints = hints_for(view, pending);
+    let pending = if view == BotPane::TicketDetail {
+        modal.tickets.action_pending
+    } else {
+        modal.pending
+    };
+    let detail_title = modal.tickets.detail.as_ref().map(|t| t.title.clone());
+    let ticket_input = modal.tickets.input_mode.clone();
+    let ticket_closed = modal
+        .tickets
+        .detail
+        .as_ref()
+        .is_some_and(|t| is_ticket_closed(&t.status));
+    let ticket_answerable = modal
+        .tickets
+        .detail
+        .as_ref()
+        .is_some_and(BotTicket::is_waiting_blocked)
+        && state.bot_supports_ticket_answers(&modal.host_id);
+    let title = bot_title(view, editing, &modal.workspace_title, detail_title.as_deref());
+    let hints = hints_for(
+        view,
+        pending,
+        ticket_input.as_ref(),
+        ticket_closed,
+        ticket_answerable,
+    );
     frame.render_widget(Clear, area);
     let border_color = if view == BotPane::ConfirmRemove {
         Color::Red
@@ -1367,23 +2085,25 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
             frame.render_widget(Paragraph::new(visible), content_area);
         }
         BotPane::Settings => {
-            let (supports_agent_configs, can_edit_agent_configs) = state
+            let (supports_tickets, supports_agent_configs, can_edit_agent_configs) = state
                 .active_bot()
                 .and_then(|modal| {
                     modal.bot.as_ref().map(|bot| {
                         (
+                            state.bot_supports_tickets(&modal.host_id),
                             state.bot_supports_agent_configs(&modal.host_id, bot),
                             state.bot_can_edit_agent_configs(&modal.host_id, bot),
                         )
                     })
                 })
-                .unwrap_or((false, false));
+                .unwrap_or((false, false, false));
             let hovered = state.hover_target.clone();
             let built = state
                 .active_bot()
                 .map(|modal| {
                     build_settings_lines(
                         modal,
+                        supports_tickets,
                         supports_agent_configs,
                         can_edit_agent_configs,
                         hovered.as_ref(),
@@ -1457,11 +2177,282 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
                     SettingsLineTag::ClearLegacy => {
                         state.layout.bot_agent_config_clear_legacy = Some(row_rect);
                     }
+                    SettingsLineTag::Tickets => {
+                        state.layout.bot_settings_tickets = Some(row_rect);
+                    }
                 }
             }
             let visible: Vec<Line<'static>> =
                 built.lines.into_iter().skip(scroll).take(height).collect();
             frame.render_widget(Paragraph::new(visible), content_area);
+        }
+        BotPane::Tickets => {
+            let host_id = state
+                .active_bot()
+                .map(|modal| modal.host_id.clone())
+                .unwrap_or_default();
+            let supported = state.bot_supports_tickets(&host_id);
+            let hovered = state.hover_target.clone();
+            let built = state
+                .active_bot()
+                .map(|modal| build_tickets_list_lines(modal, supported, hovered.as_ref(), width))
+                .unwrap_or(TicketListBuilt {
+                    lines: Vec::new(),
+                    tags: Vec::new(),
+                    selected_line_range: None,
+                });
+            let total = built.lines.len();
+            let height = content_area.height as usize;
+            let max_scroll = total.saturating_sub(height);
+            let scroll = match state.active_bot_mut() {
+                Some(modal) => {
+                    let mut scroll = modal.scroll.min(max_scroll);
+                    if let Some((sel_start, sel_end)) = built.selected_line_range {
+                        if sel_start < scroll {
+                            scroll = sel_start;
+                        } else if sel_end > scroll + height {
+                            scroll = sel_end.saturating_sub(height);
+                        }
+                    }
+                    scroll = scroll.min(max_scroll);
+                    modal.scroll = scroll;
+                    scroll
+                }
+                None => 0,
+            };
+            for (row_offset, tag) in built.tags.into_iter().skip(scroll).take(height).enumerate() {
+                let Some(tag) = tag else {
+                    continue;
+                };
+                let rect = Rect {
+                    x: content_area.x,
+                    y: content_area.y + row_offset as u16,
+                    width: content_area.width,
+                    height: 1,
+                };
+                match tag {
+                    TicketListTag::Row(idx) => {
+                        state.layout.bot_ticket_rows.push((rect, idx));
+                    }
+                    TicketListTag::ToggleClosed => {
+                        state.layout.bot_ticket_toggle_closed = Some(rect);
+                    }
+                }
+            }
+            let visible: Vec<Line<'static>> =
+                built.lines.into_iter().skip(scroll).take(height).collect();
+            frame.render_widget(Paragraph::new(visible), content_area);
+        }
+        BotPane::TicketDetail => {
+            // Prepare bottom action/input panel lines first so we know how much height to reserve.
+            let mut footer_lines: Vec<Line<'static>> = Vec::new();
+            if let Some(modal) = state.active_bot() {
+                if let Some(err) = modal.tickets.action_error.as_deref() {
+                    push_wrapped_styled(
+                        &mut footer_lines,
+                        "! ",
+                        err,
+                        width,
+                        Style::default().fg(Color::Red),
+                    );
+                }
+                if modal.tickets.answer_queued_notice {
+                    footer_lines.push(Line::from(Span::styled(
+                        fit_text("回答已记录，worker 空闲后将自动投递。", width),
+                        Style::default().fg(Color::Yellow),
+                    )));
+                }
+                if modal.tickets.action_pending {
+                    footer_lines.push(Line::from(Span::styled(
+                        "  正在提交…",
+                        Style::default().fg(Color::Yellow),
+                    )));
+                }
+                match &modal.tickets.input_mode {
+                    Some(BotTicketInputMode::Answer) => {
+                        footer_lines.push(Line::from(Span::styled(
+                            "回答 worker 问题：",
+                            Style::default()
+                                .fg(Color::Yellow)
+                                .add_modifier(Modifier::BOLD),
+                        )));
+                        let text = modal.tickets.input.text().replace('\n', " ");
+                        let prefix = "› ";
+                        let budget = width.saturating_sub(display_width(prefix)).max(1);
+                        let style = Style::default().fg(Color::White);
+                        let mut spans = vec![Span::styled(prefix, style)];
+                        spans.extend(cursor_line_spans(
+                            &text,
+                            modal.tickets.input.cursor(),
+                            budget,
+                            style,
+                        ));
+                        footer_lines.push(Line::from(spans));
+                    }
+                    Some(BotTicketInputMode::CloseOutcome { status }) => {
+                        let prompt = match *status {
+                            "done" => "完成说明（可选，直接 Enter 提交）：",
+                            "cancelled" => "取消原因（可选，Enter 进入确认）：",
+                            "failed" => "失败说明（可选，Enter 进入确认）：",
+                            _ => "说明（可选）：",
+                        };
+                        footer_lines.push(Line::from(Span::styled(
+                            prompt,
+                            Style::default()
+                                .fg(Color::Cyan)
+                                .add_modifier(Modifier::BOLD),
+                        )));
+                        let text = modal.tickets.input.text().replace('\n', " ");
+                        let prefix = "› ";
+                        let budget = width.saturating_sub(display_width(prefix)).max(1);
+                        let style = Style::default().fg(Color::White);
+                        let mut spans = vec![Span::styled(prefix, style)];
+                        spans.extend(cursor_line_spans(
+                            &text,
+                            modal.tickets.input.cursor(),
+                            budget,
+                            style,
+                        ));
+                        footer_lines.push(Line::from(spans));
+                    }
+                    Some(BotTicketInputMode::ConfirmClose { status, outcome }) => {
+                        let label = if *status == "cancelled" {
+                            "确认取消此任务？"
+                        } else {
+                            "确认将此任务标记为失败？"
+                        };
+                        footer_lines.push(Line::from(Span::styled(
+                            label,
+                            Style::default()
+                                .fg(Color::Red)
+                                .add_modifier(Modifier::BOLD),
+                        )));
+                        if !outcome.is_empty() {
+                            footer_lines.push(Line::from(Span::styled(
+                                fit_text(&format!("  说明: {outcome}"), width),
+                                Style::default().fg(Color::Gray),
+                            )));
+                        }
+                    }
+                    None => {}
+                }
+            }
+
+            let footer_height = (footer_lines.len() as u16)
+                .min(content_area.height.saturating_sub(1));
+            let body_height = content_area.height.saturating_sub(footer_height);
+            let body_area = Rect {
+                height: body_height,
+                ..content_area
+            };
+            let footer_area = Rect {
+                y: content_area.y + body_height,
+                height: footer_height,
+                ..content_area
+            };
+
+            let (host_id, workspace_id, detail_opt, detail_loading, detail_error) =
+                match state.active_bot() {
+                    Some(modal) => (
+                        modal.host_id.clone(),
+                        modal.workspace_id.clone(),
+                        modal.tickets.detail.clone(),
+                        modal.tickets.detail_loading,
+                        modal.tickets.detail_error.clone(),
+                    ),
+                    None => (String::new(), String::new(), None, false, None),
+                };
+            let hovered = state.hover_target.clone();
+            let built = if let Some(ticket) = detail_opt {
+                let mut agent_names = Vec::new();
+                for a in &ticket.assignments {
+                    agent_names.push((
+                        a.agent_id.clone(),
+                        state.bot_ticket_agent_name(&host_id, &a.agent_id),
+                    ));
+                }
+                for r in &ticket.reports {
+                    if let Some(aid) = r.agent_id.as_deref()
+                        && !agent_names.iter().any(|(id, _)| id == aid)
+                    {
+                        agent_names
+                            .push((aid.to_owned(), state.bot_ticket_agent_name(&host_id, aid)));
+                    }
+                }
+                state
+                    .active_bot_mut()
+                    .map(|modal| {
+                        build_ticket_detail_lines(
+                            &ticket,
+                            &workspace_id,
+                            &agent_names,
+                            &mut modal.markdown_cache,
+                            hovered.as_ref(),
+                            width,
+                        )
+                    })
+                    .unwrap_or(TicketDetailBuilt {
+                        lines: Vec::new(),
+                        agent_links: Vec::new(),
+                    })
+            } else {
+                let mut lines = Vec::new();
+                if let Some(err) = detail_error.as_deref() {
+                    push_wrapped_styled(&mut lines, "! ", err, width, Style::default().fg(Color::Red));
+                } else if detail_loading {
+                    lines.push(Line::from(Span::styled(
+                        "  加载任务详情中…",
+                        Style::default().fg(Color::Gray),
+                    )));
+                } else {
+                    lines.push(Line::from(Span::styled(
+                        "  未找到任务详情",
+                        Style::default().fg(Color::DarkGray),
+                    )));
+                }
+                let len = lines.len();
+                TicketDetailBuilt {
+                    lines,
+                    agent_links: vec![None; len],
+                }
+            };
+
+            let total = built.lines.len();
+            let height = body_area.height as usize;
+            let max_scroll = total.saturating_sub(height);
+            let scroll = match state.active_bot_mut() {
+                Some(modal) => {
+                    let scroll = modal.tickets.detail_scroll.min(max_scroll);
+                    modal.tickets.detail_scroll = scroll;
+                    scroll
+                }
+                None => 0,
+            };
+            for (row_offset, link) in built
+                .agent_links
+                .into_iter()
+                .skip(scroll)
+                .take(height)
+                .enumerate()
+            {
+                if let Some(agent_id) = link {
+                    state.layout.bot_ticket_agent_links.push((
+                        Rect {
+                            x: body_area.x,
+                            y: body_area.y + row_offset as u16,
+                            width: body_area.width,
+                            height: 1,
+                        },
+                        agent_id,
+                    ));
+                }
+            }
+            let visible: Vec<Line<'static>> =
+                built.lines.into_iter().skip(scroll).take(height).collect();
+            frame.render_widget(Paragraph::new(visible), body_area);
+            if footer_height > 0 {
+                frame.render_widget(Paragraph::new(footer_lines), footer_area);
+            }
         }
         BotPane::Chat => {
             let _ = render_bot_chat(frame, content_area, state);

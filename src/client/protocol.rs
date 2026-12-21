@@ -1,6 +1,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+/// Required hello capability enabling the single-socket daemon transport
+/// (`ait-rust-single-v1`), raising the offered capabilities limit from 64 to 512.
+pub const SINGLE_CONNECTION_CAPABILITY: &str = "connection.single.v1";
+
 pub const CAPABILITIES: &[&str] = &[
     "server.info",
     "connection.ping",
@@ -64,6 +68,10 @@ pub const CAPABILITIES: &[&str] = &[
     crate::bot::BOT_MEMORY_UPDATE_METHOD,
     crate::bot::BOT_CHANNEL_LIST_METHOD,
     "bot.channel.status.request",
+    crate::bot::BOT_TICKET_LIST_METHOD,
+    crate::bot::BOT_TICKET_GET_METHOD,
+    crate::bot::BOT_TICKET_UPDATE_METHOD,
+    crate::bot::BOT_TICKET_ANSWER_METHOD,
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,7 +113,7 @@ impl ClientMessage {
             },
             client_id: client_id.to_owned(),
             capabilities: CAPABILITIES.iter().map(|s| (*s).to_owned()).collect(),
-            required_capabilities: Vec::new(),
+            required_capabilities: vec![SINGLE_CONNECTION_CAPABILITY.to_owned()],
         }
     }
 
@@ -1376,7 +1384,11 @@ mod tests {
         assert!(caps.iter().any(|c| c == "file.upload.request"));
         assert!(caps.iter().any(|c| c == "schedule.list.request"));
         assert!(caps.iter().any(|c| c == "schedule.create.request"));
-        assert_eq!(value["required_capabilities"], json!([]));
+        assert!(caps.len() <= 512);
+        assert_eq!(
+            value["required_capabilities"],
+            json!([SINGLE_CONNECTION_CAPABILITY])
+        );
         let roundtrip: ClientMessage = serde_json::from_value(value).unwrap();
         assert_eq!(roundtrip, msg);
     }
