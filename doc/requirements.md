@@ -114,6 +114,8 @@
 
 | 2026-12-20 | 视觉/交互 | 用户追加：百分比宽度太大，改成一个字符（调研字符表示百分比）；不同账户名字用唯一缩写标出以减少空间；鼠标点击用度角标进入用度详细 | 已实现，工作区未提交（分支 `feat/tui-usage-badge`，worktree `.worktree/tui-usage-badge`）；调研后采用 Unicode Braille 单字符 9 级进度符号（`·`/`⠁`/`⠃`/`⠇`/`⠏`/`⠟`/`⠿`/`⡿`/`⣿` 对应 0–8/8，一个字符宽表示百分比，`usage::percent_glyph`），角标改为 `账户缩写 + 进度符号 + [短标签]`（如 `CO ⠇ wk`），按 tone 着色并随 `t` 已用/剩余切换；`UsageBadge` 新增 `account`，`unique_account_tags` 按 displayName 生成 2–3 字符唯一缩写（多词取首字母、单词取前两字符，冲突用 accountLabel/扩展/数字后缀保证唯一）；新增 `ClickKind::StatusUsageBadge` / `UiLayout.status_usage_badge`，鼠标点击底栏角标打开 Usage 详情（hover 高亮），`?` 帮助面板补充提示；更新 `status_bar_usage_badge...`、`usage_modal_pin_selection...` 期望并新增 `percent_glyph_is_single_cell_and_monotonic`、`account_tags_are_short_and_unique_across_reports`、`clicking_status_usage_badge_opens_usage_modal` 测试；doc/keybindings.md、readme.md、doc/requirements.md 已同步；`cargo test` 203 passed，`cargo clippy --all-targets -- -D warnings` 通过 |
 
+| 2026-12-21 | 布局/交互 | 「B键的Bot, 应该替换左栏，它不需要全屏。实现一下，直接合并到主线。」 | 已实现；移除全屏 `Modal::BotDirectory` 及 `ui::bot::render_bot_directory`，将全局 Bot 目录迁入 `AppState.bot_directory: Option<BotDirectoryState>` 并在左侧栏渲染（复用顶部 `历史`/`计划`/`Bot` 菜单行，`Bot` 高亮表示激活，右侧 Tab/Timeline/Composer 保持可见）；`B` 或点击侧栏 `Bot` 按钮切换开关（侧栏隐藏时自动展开并聚焦），`Esc` 返回 Workspace 列表；Sidebar 焦点支持 `j/k`、`PgUp/PgDn`、`g/G`、`r` 刷新、`Enter` 打开对应 Workspace Bot Tab（并切焦点到 Timeline），鼠标支持左键点击条目（`ClickKind::SidebarBotEntry`）、hover 高亮与侧栏滚轮；Bot 目录仅消费自身 in-flight 的 `bot.get.request`，不拦截右侧 Bot Tab 的并发 RPC；同步帮助面板、`doc/keybindings.md`、`readme.md` 与状态/输入/渲染测试 |
+
 ## 维护约定
 
 - 新增或变更需求时，先在表末追加一行（或更新原行状态），保留用户原话/核心意图与对应提交/文件。

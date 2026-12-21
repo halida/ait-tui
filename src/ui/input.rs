@@ -112,10 +112,6 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
         return handle_history_key(state, key);
     }
 
-    if matches!(state.modal, Some(Modal::BotDirectory(_))) {
-        return handle_bot_directory_key(state, key);
-    }
-
     if matches!(state.modal, Some(Modal::RenameAgent(_))) {
         return handle_rename_key(state, key);
     }
@@ -287,42 +283,6 @@ fn handle_usage_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
         _ => {}
     }
     Vec::new()
-}
-
-fn handle_bot_directory_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
-    match key.code {
-        KeyCode::Esc | KeyCode::Char('q') => {
-            state.modal = None;
-            Vec::new()
-        }
-        KeyCode::Down | KeyCode::Char('j') => {
-            state.move_bot_directory_selection(1);
-            Vec::new()
-        }
-        KeyCode::Up | KeyCode::Char('k') => {
-            state.move_bot_directory_selection(-1);
-            Vec::new()
-        }
-        KeyCode::PageDown => {
-            state.move_bot_directory_selection(10);
-            Vec::new()
-        }
-        KeyCode::PageUp => {
-            state.move_bot_directory_selection(-10);
-            Vec::new()
-        }
-        KeyCode::Home | KeyCode::Char('g') => {
-            state.bot_directory_home();
-            Vec::new()
-        }
-        KeyCode::End | KeyCode::Char('G') => {
-            state.bot_directory_end();
-            Vec::new()
-        }
-        KeyCode::Enter => state.open_selected_bot_directory_entry(),
-        KeyCode::Char('r') => state.refresh_bot_directory(),
-        _ => Vec::new(),
-    }
 }
 
 fn handle_history_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
@@ -1183,7 +1143,6 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
         }
         Some(Modal::Schedules(_)) => {}
         Some(Modal::History(_)) => {}
-        Some(Modal::BotDirectory(_)) => {}
         // Help / Usage / ArchiveWorkspace / ShareFile have no text field.
         Some(
             Modal::Help
@@ -1216,7 +1175,11 @@ fn handle_normal_key(state: &mut AppState, key: KeyEvent, _shift: bool, alt: boo
         KeyCode::Char('u') => state.open_usage_modal(),
         KeyCode::Char('S') if !alt => state.open_schedules_modal(),
         KeyCode::Char('b') => state.open_bot_tab(),
-        KeyCode::Char('B') => state.open_bot_directory(),
+        KeyCode::Char('B') => state.toggle_bot_directory(),
+        KeyCode::Esc if state.is_bot_directory_open() => {
+            state.close_bot_directory();
+            Vec::new()
+        }
         KeyCode::Char('f') => state.open_share_file_modal(),
         KeyCode::Char('q') => {
             state.should_quit = true;
@@ -1249,6 +1212,9 @@ fn handle_normal_key(state: &mut AppState, key: KeyEvent, _shift: bool, alt: boo
             }
         }
         KeyCode::Char('p') => state.select_next_pending(),
+        KeyCode::Char('r') if state.focus == Focus::Sidebar && state.is_bot_directory_open() => {
+            state.refresh_bot_directory()
+        }
         KeyCode::Char('r') => state.refresh_actions(),
         KeyCode::Char('v') => {
             state.toggle_timeline_mode();
@@ -1285,6 +1251,40 @@ fn handle_normal_key(state: &mut AppState, key: KeyEvent, _shift: bool, alt: boo
         KeyCode::Char('[') => cycle_entry(state, -1),
         KeyCode::Char(']') => cycle_entry(state, 1),
         _ => match state.focus {
+            Focus::Sidebar if state.is_bot_directory_open() => match key.code {
+                KeyCode::Char('j') | KeyCode::Down => {
+                    state.move_bot_directory_selection(1);
+                    Vec::new()
+                }
+                KeyCode::Char('k') | KeyCode::Up => {
+                    state.move_bot_directory_selection(-1);
+                    Vec::new()
+                }
+                KeyCode::PageDown => {
+                    state.move_bot_directory_selection(10);
+                    Vec::new()
+                }
+                KeyCode::PageUp => {
+                    state.move_bot_directory_selection(-10);
+                    Vec::new()
+                }
+                KeyCode::Home | KeyCode::Char('g') => {
+                    state.bot_directory_home();
+                    Vec::new()
+                }
+                KeyCode::End | KeyCode::Char('G') => {
+                    state.bot_directory_end();
+                    Vec::new()
+                }
+                KeyCode::Enter => {
+                    let actions = state.open_selected_bot_directory_entry();
+                    if !actions.is_empty() || state.is_bot_tab_active() {
+                        state.focus = Focus::Timeline;
+                    }
+                    actions
+                }
+                _ => Vec::new(),
+            },
             Focus::Sidebar => match key.code {
                 KeyCode::Char('j') | KeyCode::Down => state.move_selection(1),
                 KeyCode::Char('k') | KeyCode::Up => state.move_selection(-1),
@@ -1561,10 +1561,6 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                 state.move_history_selection(-1);
                 return Vec::new();
             }
-            if matches!(state.modal, Some(Modal::BotDirectory(_))) {
-                state.move_bot_directory_selection(-1);
-                return Vec::new();
-            }
             if let Some(Modal::Picker(picker)) = &mut state.modal {
                 picker.move_selection(-1);
             } else if matches!(state.modal, Some(Modal::NewAgent(_))) {
@@ -1614,6 +1610,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             } else if rect_contains(state.layout.tab_bar, pos) {
                 return state.move_agent_tab(-1);
             } else if rect_contains(state.layout.sidebar, pos) {
+                if state.is_bot_directory_open() {
+                    state.move_bot_directory_selection(-1);
+                    return Vec::new();
+                }
                 return state.move_selection(-1);
             } else {
                 state.scroll_current_up(3);
@@ -1631,10 +1631,6 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             }
             if matches!(state.modal, Some(Modal::History(_))) {
                 state.move_history_selection(1);
-                return Vec::new();
-            }
-            if matches!(state.modal, Some(Modal::BotDirectory(_))) {
-                state.move_bot_directory_selection(1);
                 return Vec::new();
             }
             if let Some(Modal::Picker(picker)) = &mut state.modal {
@@ -1686,6 +1682,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             } else if rect_contains(state.layout.tab_bar, pos) {
                 return state.move_agent_tab(1);
             } else if rect_contains(state.layout.sidebar, pos) {
+                if state.is_bot_directory_open() {
+                    state.move_bot_directory_selection(1);
+                    return Vec::new();
+                }
                 return state.move_selection(1);
             } else {
                 state.scroll_current_down(3);
@@ -1785,7 +1785,7 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.modal = None;
             state.focus = Focus::Sidebar;
             state.mode = InputMode::Normal;
-            state.open_bot_directory()
+            state.toggle_bot_directory()
         }
         ClickKind::HeaderStatus | ClickKind::OnlineHeader => {
             state.mode = InputMode::Normal;
@@ -1861,6 +1861,11 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.mode = InputMode::Normal;
             state.focus = Focus::Sidebar;
             state.select_workspace(workspace_id)
+        }
+        ClickKind::SidebarBotEntry(index) => {
+            state.mode = InputMode::Normal;
+            state.focus = Focus::Sidebar;
+            state.select_bot_directory_entry(index)
         }
         ClickKind::TimelineCollapsed { start, end } => {
             state.mode = InputMode::Normal;
@@ -2312,7 +2317,7 @@ mod tests {
     #[test]
     fn uppercase_b_opens_global_bot_directory_and_enter_opens_selected_bot() {
         use crate::bot::{BotExecution, BotStateKind, BotView};
-        use crate::state::{BotDirectoryEntry, BotDirectoryModal};
+        use crate::state::{BotDirectoryEntry, BotDirectoryState};
 
         let mut state = AppState::new("ws://example.invalid".to_owned());
         state.workspaces = vec![
@@ -2342,7 +2347,8 @@ mod tests {
             state: BotStateKind::Active,
             ..Default::default()
         };
-        state.modal = Some(Modal::BotDirectory(Box::new(BotDirectoryModal {
+        state.focus = Focus::Sidebar;
+        state.bot_directory = Some(BotDirectoryState {
             rows: vec![
                 BotDirectoryEntry {
                     host_label: "Local".to_owned(),
@@ -2361,27 +2367,46 @@ mod tests {
             loading: false,
             loaded: true,
             ..Default::default()
-        })));
+        });
         bot_key(&mut state, KeyCode::Char('j'));
         let actions = bot_key(&mut state, KeyCode::Enter);
         assert!(matches!(state.active_bot(), Some(modal) if modal.workspace_id == "w2"));
+        assert_eq!(state.focus, Focus::Timeline);
         assert!(actions.iter().any(|action| matches!(
             action,
             Action::Request { method, params }
                 if method == crate::bot::BOT_GET_METHOD && params["workspaceId"] == "w2"
         )));
 
-        // B from Normal opens the directory and requests bots for every workspace.
-        state.modal = None;
+        // B again closes the sidebar Bot directory.
         let actions = bot_key(&mut state, KeyCode::Char('B'));
-        assert!(matches!(&state.modal, Some(Modal::BotDirectory(_))));
+        assert!(actions.is_empty());
+        assert!(!state.is_bot_directory_open());
+
+        // B from hidden sidebar opens the directory, reveals sidebar, focuses it, and requests bots.
+        state.sidebar_visible = false;
+        let actions = bot_key(&mut state, KeyCode::Char('B'));
+        assert!(state.modal.is_none());
+        assert!(state.is_bot_directory_open());
+        assert!(state.sidebar_visible);
+        assert_eq!(state.focus, Focus::Sidebar);
         assert!(actions.iter().any(|action| matches!(
             action,
             Action::Request { method, params }
                 if method == crate::bot::BOT_GET_METHOD && params["workspaceId"] == "w1"
         )));
+
+        // r while focused in sidebar Bot directory refreshes it.
+        let refresh = bot_key(&mut state, KeyCode::Char('r'));
+        assert!(refresh.iter().any(|action| matches!(
+            action,
+            Action::Request { method, params }
+                if method == crate::bot::BOT_GET_METHOD && params["workspaceId"] == "w1"
+        )));
+
+        // Esc closes the sidebar Bot directory and restores workspaces.
         bot_key(&mut state, KeyCode::Esc);
-        assert!(state.modal.is_none());
+        assert!(!state.is_bot_directory_open());
     }
 
     fn input_agent(id: &str, workspace_id: &str) -> crate::client::protocol::AgentSnapshot {

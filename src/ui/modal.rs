@@ -43,9 +43,6 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> Opti
     if matches!(state.modal, Some(Modal::Schedules(_))) {
         return Some(crate::ui::schedules::render_schedules(frame, area, state));
     }
-    if matches!(state.modal, Some(Modal::BotDirectory(_))) {
-        return Some(crate::ui::bot::render_bot_directory(frame, area, state));
-    }
     let modal = state.modal.as_ref()?;
     match modal {
         Modal::Help => Some(render_help(frame, area)),
@@ -62,7 +59,6 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> Opti
         Modal::Usage(_) => None,
         Modal::History(_) => None,
         Modal::Schedules(_) => None,
-        Modal::BotDirectory(_) => None,
         Modal::RenameAgent(modal) => Some(render_rename(frame, area, modal)),
     }
 }
@@ -1052,7 +1048,7 @@ const HELP_KEY_WIDTH: usize = 15;
 fn help_left_rows() -> Vec<HelpRow> {
     vec![
         HelpRow::Section("全局（任意位置）"),
-        HelpRow::Entry("o/u/f/S/b/B", "在线·用量·分享·计划·Bot Tab·全局Bot"),
+        HelpRow::Entry("o/u/f/S/b/B", "在线·用量·分享·计划·Bot Tab·左栏Bot"),
         HelpRow::Entry("N", "新建 Workspace"),
         HelpRow::Entry("A", "归档当前 Workspace"),
         HelpRow::Entry("Ctrl+Q / Ctrl+C", "退出 / 取消运行 / ? 帮助"),

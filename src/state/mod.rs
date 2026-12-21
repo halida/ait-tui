@@ -331,6 +331,7 @@ pub enum ClickKind {
     SidebarHeader,
     SidebarGroup(String),
     SidebarWorkspace(String),
+    SidebarBotEntry(usize),
     TimelineCollapsed { start: usize, end: usize },
     TimelineEntry { index: usize, is_tool: bool },
     OnlineChoice(usize),
@@ -377,6 +378,7 @@ pub struct UiLayout {
     pub sidebar_bot: Option<Rect>,
     pub sidebar_group_rows: Vec<(u16, String)>,
     pub sidebar_rows: Vec<(u16, String)>,
+    pub sidebar_bot_rows: Vec<(u16, usize)>,
     pub tab_bar: Option<Rect>,
     pub tab_items: Vec<(Rect, String)>,
     pub tab_close_buttons: Vec<(Rect, String)>,
@@ -1148,7 +1150,7 @@ pub struct BotDirectoryEntry {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct BotDirectoryModal {
+pub struct BotDirectoryState {
     pub rows: Vec<BotDirectoryEntry>,
     pub selected: usize,
     pub loading: bool,
@@ -1184,7 +1186,6 @@ pub enum Modal {
     Usage(UsageModal),
     History(Box<HistoryModal>),
     Schedules(Box<SchedulesModal>),
-    BotDirectory(Box<BotDirectoryModal>),
     RenameAgent(RenameAgentModal),
 }
 
@@ -1325,6 +1326,8 @@ pub struct AppState {
     pub local_server_id: String,
     /// Cached provider quota data shared by the Usage modal and status badge.
     pub usage: UsageState,
+    /// Global Bot directory shown in the left sidebar when toggled via `B` or the sidebar `Bot` button.
+    pub bot_directory: Option<BotDirectoryState>,
     pub modal: Option<Modal>,
     /// Files attached to the current composer draft (sent with the next message).
     pub draft_attachments: Vec<DraftAttachment>,
@@ -1385,6 +1388,7 @@ impl AppState {
             }],
             local_server_id: String::new(),
             usage: UsageState::default(),
+            bot_directory: None,
             modal: None,
             draft_attachments: Vec::new(),
             pending_send: None,
@@ -5687,8 +5691,25 @@ impl AppState {
             })
     }
 
+    pub fn is_bot_directory_open(&self) -> bool {
+        self.bot_directory.is_some()
+    }
+
+    pub fn close_bot_directory(&mut self) {
+        self.bot_directory = None;
+    }
+
+    pub fn toggle_bot_directory(&mut self) -> Vec<Action> {
+        if self.bot_directory.is_some() {
+            self.close_bot_directory();
+            Vec::new()
+        } else {
+            self.open_bot_directory()
+        }
+    }
+
     pub fn open_bot_directory(&mut self) -> Vec<Action> {
-        let mut modal = BotDirectoryModal::default();
+        let mut dir = BotDirectoryState::default();
         let mut host_order: Vec<String> = vec![LOCAL_HOST_ID.to_owned()];
         for host in &self.hosts {
             if !host_order.contains(&host.id) {
@@ -5718,20 +5739,22 @@ impl AppState {
                 continue;
             }
             if !self.supports_bot_for_host(&host_id) {
-                modal.errors.push(format!(
+                dir.errors.push(format!(
                     "{}: 此主机不支持 Bot（需更新主机或连接支持 Bot 的 Host）",
                     self.host_display_label(&host_id)
                 ));
                 continue;
             }
-            modal.queried_workspaces += workspace_ids.len();
+            dir.queried_workspaces += workspace_ids.len();
             for workspace_id in workspace_ids {
-                modal.pending.push_back((host_id.clone(), workspace_id));
+                dir.pending.push_back((host_id.clone(), workspace_id));
             }
         }
-        modal.loading = !modal.pending.is_empty();
-        modal.loaded = modal.pending.is_empty();
-        self.modal = Some(Modal::BotDirectory(Box::new(modal)));
+        dir.loading = !dir.pending.is_empty();
+        dir.loaded = dir.pending.is_empty();
+        self.sidebar_visible = true;
+        self.focus = Focus::Sidebar;
+        self.bot_directory = Some(dir);
         self.bot_directory_next_actions()
     }
 
@@ -5741,16 +5764,16 @@ impl AppState {
 
     fn bot_directory_next_actions(&mut self) -> Vec<Action> {
         let mut actions = Vec::new();
-        if let Some(Modal::BotDirectory(modal)) = &mut self.modal {
+        if let Some(dir) = &mut self.bot_directory {
             let mut index = 0;
-            while index < modal.pending.len() {
-                let (host_id, workspace_id) = modal.pending[index].clone();
-                if modal.inflight.contains_key(&host_id) {
+            while index < dir.pending.len() {
+                let (host_id, workspace_id) = dir.pending[index].clone();
+                if dir.inflight.contains_key(&host_id) {
                     index += 1;
                     continue;
                 }
-                modal.pending.remove(index);
-                modal.inflight.insert(host_id.clone(), workspace_id.clone());
+                dir.pending.remove(index);
+                dir.inflight.insert(host_id.clone(), workspace_id.clone());
                 let params = json!({ "workspaceId": workspace_id });
                 if host_id == LOCAL_HOST_ID {
                     actions.push(Action::Request {
@@ -5765,58 +5788,66 @@ impl AppState {
                     });
                 }
             }
-            modal.loading = !(modal.pending.is_empty() && modal.inflight.is_empty());
-            modal.loaded = !modal.loading;
+            dir.loading = !(dir.pending.is_empty() && dir.inflight.is_empty());
+            dir.loaded = !dir.loading;
         }
         actions
     }
 
     pub fn move_bot_directory_selection(&mut self, delta: isize) {
-        if let Some(Modal::BotDirectory(modal)) = &mut self.modal {
-            let len = modal.rows.len() as isize;
+        if let Some(dir) = &mut self.bot_directory {
+            let len = dir.rows.len() as isize;
             if len == 0 {
-                modal.selected = 0;
+                dir.selected = 0;
                 return;
             }
-            let next = (modal.selected as isize + delta).clamp(0, len - 1);
-            modal.selected = next as usize;
+            let next = (dir.selected as isize + delta).clamp(0, len - 1);
+            dir.selected = next as usize;
         }
     }
 
     pub fn bot_directory_home(&mut self) {
-        if let Some(Modal::BotDirectory(modal)) = &mut self.modal {
-            modal.selected = 0;
+        if let Some(dir) = &mut self.bot_directory {
+            dir.selected = 0;
         }
     }
 
     pub fn bot_directory_end(&mut self) {
-        if let Some(Modal::BotDirectory(modal)) = &mut self.modal {
-            modal.selected = modal.rows.len().saturating_sub(1);
+        if let Some(dir) = &mut self.bot_directory {
+            dir.selected = dir.rows.len().saturating_sub(1);
         }
     }
 
-    pub fn open_selected_bot_directory_entry(&mut self) -> Vec<Action> {
-        let workspace_id = match &self.modal {
-            Some(Modal::BotDirectory(modal)) => modal
-                .rows
-                .get(modal.selected)
-                .map(|entry| entry.workspace_id.clone()),
-            _ => None,
+    pub fn select_bot_directory_entry(&mut self, index: usize) -> Vec<Action> {
+        let Some(dir) = &mut self.bot_directory else {
+            return Vec::new();
         };
+        if index >= dir.rows.len() {
+            return Vec::new();
+        }
+        dir.selected = index;
+        self.open_selected_bot_directory_entry()
+    }
+
+    pub fn open_selected_bot_directory_entry(&mut self) -> Vec<Action> {
+        let workspace_id = self
+            .bot_directory
+            .as_ref()
+            .and_then(|dir| dir.rows.get(dir.selected))
+            .map(|entry| entry.workspace_id.clone());
         let Some(workspace_id) = workspace_id else {
             return Vec::new();
         };
-        self.modal = None;
         let mut actions = self.select_workspace(workspace_id);
         actions.extend(self.open_bot_tab());
         actions
     }
 
     fn handle_bot_directory_get_result(&mut self, host_id: &str, result: &Value) -> Vec<Action> {
-        let workspace_id = match &mut self.modal {
-            Some(Modal::BotDirectory(modal)) => modal.inflight.remove(host_id),
-            _ => None,
-        };
+        let workspace_id = self
+            .bot_directory
+            .as_mut()
+            .and_then(|dir| dir.inflight.remove(host_id));
         let bot = result
             .get("bot")
             .filter(|bot| bot.is_object())
@@ -5839,10 +5870,10 @@ impl AppState {
             workspace_id,
             bot,
         });
-        if let Some(Modal::BotDirectory(modal)) = &mut self.modal {
+        if let Some(dir) = &mut self.bot_directory {
             if let Some(entry) = entry {
-                modal.rows.push(entry);
-                modal.rows.sort_by(|left, right| {
+                dir.rows.push(entry);
+                dir.rows.sort_by(|left, right| {
                     let left_paused = !left.bot.state.is_active();
                     let right_paused = !right.bot.state.is_active();
                     left_paused
@@ -5851,12 +5882,12 @@ impl AppState {
                         .then_with(|| left.workspace_title.cmp(&right.workspace_title))
                         .then_with(|| left.workspace_id.cmp(&right.workspace_id))
                 });
-                if modal.selected >= modal.rows.len() {
-                    modal.selected = modal.rows.len().saturating_sub(1);
+                if dir.selected >= dir.rows.len() {
+                    dir.selected = dir.rows.len().saturating_sub(1);
                 }
             }
-            modal.loading = !(modal.pending.is_empty() && modal.inflight.is_empty());
-            modal.loaded = !modal.loading;
+            dir.loading = !(dir.pending.is_empty() && dir.inflight.is_empty());
+            dir.loaded = !dir.loading;
         }
         self.bot_directory_next_actions()
     }
@@ -6828,24 +6859,25 @@ impl AppState {
     }
 
     fn handle_bot_rpc_error(&mut self, host_id: &str, method: &str, text: &str) -> Vec<Action> {
-        if matches!(self.modal, Some(Modal::BotDirectory(_))) {
-            if method == BOT_GET_METHOD {
-                let workspace_id = match &mut self.modal {
-                    Some(Modal::BotDirectory(modal)) => modal.inflight.remove(host_id),
-                    _ => None,
-                };
-                if let Some(workspace_id) = workspace_id
-                    && let Some(Modal::BotDirectory(modal)) = &mut self.modal
-                {
-                    modal
-                        .errors
-                        .push(format!("{workspace_id}: 加载 Bot 失败（{text}）"));
-                    modal.loading = !(modal.pending.is_empty() && modal.inflight.is_empty());
-                    modal.loaded = !modal.loading;
-                }
-                return self.bot_directory_next_actions();
+        if method == BOT_GET_METHOD
+            && self
+                .bot_directory
+                .as_ref()
+                .is_some_and(|dir| dir.inflight.contains_key(host_id))
+        {
+            let workspace_id = self
+                .bot_directory
+                .as_mut()
+                .and_then(|dir| dir.inflight.remove(host_id));
+            if let Some(workspace_id) = workspace_id
+                && let Some(dir) = &mut self.bot_directory
+            {
+                dir.errors
+                    .push(format!("{workspace_id}: 加载 Bot 失败（{text}）"));
+                dir.loading = !(dir.pending.is_empty() && dir.inflight.is_empty());
+                dir.loaded = !dir.loading;
             }
-            return Vec::new();
+            return self.bot_directory_next_actions();
         }
         let Some(key) = self.bot_tab_key_for_response(host_id, method, None) else {
             return Vec::new();
@@ -6887,11 +6919,13 @@ impl AppState {
         method: &str,
         result: &Value,
     ) -> Vec<Action> {
-        if matches!(self.modal, Some(Modal::BotDirectory(_))) {
-            if method == BOT_GET_METHOD {
-                return self.handle_bot_directory_get_result(host_id, result);
-            }
-            return Vec::new();
+        if method == BOT_GET_METHOD
+            && self
+                .bot_directory
+                .as_ref()
+                .is_some_and(|dir| dir.inflight.contains_key(host_id))
+        {
+            return self.handle_bot_directory_get_result(host_id, result);
         }
         let Some(key) = self.bot_tab_key_for_response(host_id, method, Some(result)) else {
             return Vec::new();
@@ -9375,7 +9409,10 @@ mod tests {
             Action::RequestTo { host_id, method, params }
                 if host_id == "node-1" && method == BOT_GET_METHOD && params["workspaceId"] == "w2"
         )));
-        assert!(matches!(&state.modal, Some(Modal::BotDirectory(modal)) if modal.loading));
+        assert!(state.modal.is_none(), "bot directory lives in sidebar, not modal");
+        assert!(matches!(&state.bot_directory, Some(dir) if dir.loading));
+        assert!(state.sidebar_visible);
+        assert_eq!(state.focus, Focus::Sidebar);
 
         // Local active bot response queues the next local workspace.
         let actions = state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
@@ -9400,26 +9437,45 @@ mod tests {
         // Empty workspace response finishes loading.
         let actions = state.on_rpc_result(BOT_GET_METHOD, json!({"bot": null}));
         assert!(actions.is_empty());
-        let Some(Modal::BotDirectory(modal)) = &state.modal else {
-            panic!("directory modal");
+        let Some(dir) = &state.bot_directory else {
+            panic!("directory state");
         };
-        assert!(modal.loaded && !modal.loading);
-        assert_eq!(modal.rows.len(), 2);
-        assert_eq!(modal.rows[0].workspace_id, "w1");
-        assert_eq!(modal.rows[0].host_label, "Local");
-        assert_eq!(modal.rows[1].workspace_id, "w2");
-        assert_eq!(modal.rows[1].host_label, "Remote");
-        assert_eq!(modal.rows[1].workspace_title, "remote-workspace");
-        assert!(modal.rows[1].bot.state.is_paused());
+        assert!(dir.loaded && !dir.loading);
+        assert_eq!(dir.rows.len(), 2);
+        assert_eq!(dir.rows[0].workspace_id, "w1");
+        assert_eq!(dir.rows[0].host_label, "Local");
+        assert_eq!(dir.rows[1].workspace_id, "w2");
+        assert_eq!(dir.rows[1].host_label, "Remote");
+        assert_eq!(dir.rows[1].workspace_title, "remote-workspace");
+        assert!(dir.rows[1].bot.state.is_paused());
 
         state.move_bot_directory_selection(1);
         let actions = state.open_selected_bot_directory_entry();
+        assert!(state.is_bot_directory_open(), "opening a bot keeps the left directory open");
         assert!(matches!(state.active_bot(), Some(modal) if modal.workspace_id == "w2"));
         assert!(actions.iter().any(|action| matches!(
             action,
             Action::RequestTo { host_id, method, params }
                 if host_id == "node-1" && method == BOT_GET_METHOD && params["workspaceId"] == "w2"
         )));
+
+        // Bot Tab RPC responses still reach the active Bot tab while the sidebar directory is open.
+        let _ = state.on_rpc_result_for_host(
+            BOT_GET_METHOD,
+            json!({"bot": {
+                "workspaceId": "w2",
+                "execution": {"provider": "opencode", "model": "m1", "modeId": null, "thinking": null},
+                "builtinChannelId": "chan-2",
+                "state": {"kind": "paused", "reason": "user"},
+                "createdAt": "t"
+            }}),
+            "node-1",
+        );
+        assert!(matches!(state.active_bot(), Some(modal) if modal.loaded && modal.bot.is_some()));
+
+        // Toggle closes the directory and restores workspaces sidebar.
+        assert!(state.toggle_bot_directory().is_empty());
+        assert!(!state.is_bot_directory_open());
     }
     #[test]
     fn bot_tab_is_preserved_per_workspace_and_routes_responses_after_switching() {

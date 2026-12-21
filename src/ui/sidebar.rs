@@ -6,7 +6,9 @@ use ratatui::widgets::{Block, Paragraph};
 use unicode_width::UnicodeWidthChar;
 
 use crate::client::protocol::AgentSnapshot;
-use crate::state::{AppState, ClickKind, SidebarWorkspaceItem, StatusBucket};
+use crate::state::{
+    AppState, BotDirectoryEntry, BotDirectoryState, ClickKind, SidebarWorkspaceItem, StatusBucket,
+};
 use crate::ui::{HOVER_BG, apply_line_hover_bg};
 
 #[derive(Debug, Clone, Default)]
@@ -14,6 +16,7 @@ pub struct SidebarRenderResult {
     pub header: Rect,
     pub group_rows: Vec<(u16, String)>,
     pub workspace_rows: Vec<(u16, String)>,
+    pub bot_rows: Vec<(u16, usize)>,
     pub history_button: Option<Rect>,
     pub schedules_button: Option<Rect>,
     pub bot_button: Option<Rect>,
@@ -98,38 +101,12 @@ enum SidebarRowKind {
     Empty,
 }
 
-pub fn render_sidebar(
+fn render_top_menu(
     frame: &mut Frame,
-    area: Rect,
+    inner: Rect,
     state: &AppState,
-    focused: bool,
-) -> SidebarRenderResult {
-    let header = Rect::new(area.x, area.y, area.width, 1.min(area.height));
-    let border_style = if focused {
-        Style::default().fg(Color::Cyan)
-    } else {
-        Style::default().fg(Color::DarkGray)
-    };
-    let title = format!(" Workspaces [s:{}] ", state.sidebar_group_mode.label());
-    let mut title_style = Style::default()
-        .fg(Color::White)
-        .add_modifier(Modifier::BOLD);
-    if state.is_hovered(&ClickKind::SidebarHeader) {
-        title_style = title_style.add_modifier(Modifier::UNDERLINED);
-    }
-    let block = Block::bordered()
-        .title(Span::styled(title, title_style))
-        .border_style(border_style);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    if inner.width == 0 || inner.height == 0 {
-        return SidebarRenderResult {
-            header,
-            ..Default::default()
-        };
-    }
-
-    // Fixed top menu row: clicking opens History / Schedules / global Bot directly.
+    bot_active: bool,
+) -> (Option<Rect>, Option<Rect>, Option<Rect>) {
     let menu_style = Style::default()
         .fg(Color::Cyan)
         .add_modifier(Modifier::BOLD);
@@ -141,9 +118,19 @@ pub fn render_sidebar(
     if state.is_hovered(&ClickKind::SidebarSchedules) {
         schedules_style.bg = Some(HOVER_BG);
     }
-    let mut bot_style = menu_style;
+    let mut bot_style = if bot_active {
+        Style::default()
+            .fg(Color::Black)
+            .bg(Color::Cyan)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        menu_style
+    };
     if state.is_hovered(&ClickKind::SidebarBot) {
         bot_style.bg = Some(HOVER_BG);
+        if bot_active {
+            bot_style.fg = Some(Color::White);
+        }
     }
     let history_label = " 历史 ";
     let schedules_label = " 计划 ";
@@ -188,6 +175,47 @@ pub fn render_sidebar(
         schedules_button = allocate(schedules_width);
         bot_button = allocate(bot_width);
     }
+    (history_button, schedules_button, bot_button)
+}
+
+pub fn render_sidebar(
+    frame: &mut Frame,
+    area: Rect,
+    state: &AppState,
+    focused: bool,
+) -> SidebarRenderResult {
+    if let Some(dir) = state.bot_directory.as_ref() {
+        return render_bot_directory_sidebar(frame, area, state, dir, focused);
+    }
+
+    let header = Rect::new(area.x, area.y, area.width, 1.min(area.height));
+    let border_style = if focused {
+        Style::default().fg(Color::Cyan)
+    } else {
+        Style::default().fg(Color::DarkGray)
+    };
+    let title = format!(" Workspaces [s:{}] ", state.sidebar_group_mode.label());
+    let mut title_style = Style::default()
+        .fg(Color::White)
+        .add_modifier(Modifier::BOLD);
+    if state.is_hovered(&ClickKind::SidebarHeader) {
+        title_style = title_style.add_modifier(Modifier::UNDERLINED);
+    }
+    let block = Block::bordered()
+        .title(Span::styled(title, title_style))
+        .border_style(border_style);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width == 0 || inner.height == 0 {
+        return SidebarRenderResult {
+            header,
+            ..Default::default()
+        };
+    }
+
+    // Fixed top menu row: clicking opens History / Schedules / global Bot directly.
+    let (history_button, schedules_button, bot_button) =
+        render_top_menu(frame, inner, state, false);
     let mut result = SidebarRenderResult {
         header,
         history_button,
@@ -272,6 +300,244 @@ pub fn render_sidebar(
     result.group_rows = group_rows;
     result.workspace_rows = workspace_rows;
     result
+}
+
+fn render_bot_directory_sidebar(
+    frame: &mut Frame,
+    area: Rect,
+    state: &AppState,
+    dir: &BotDirectoryState,
+    focused: bool,
+) -> SidebarRenderResult {
+    let header = Rect::new(area.x, area.y, area.width, 1.min(area.height));
+    let border_style = if focused {
+        Style::default().fg(Color::Cyan)
+    } else {
+        Style::default().fg(Color::DarkGray)
+    };
+    let raw_title = if dir.loading {
+        " Bots · 加载中… ".to_owned()
+    } else {
+        format!(" Bots ({}) ", dir.rows.len())
+    };
+    let title = fit_text(&raw_title, area.width.saturating_sub(2) as usize);
+    let block = Block::bordered()
+        .title(Span::styled(
+            title,
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .border_style(border_style);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    if inner.width == 0 || inner.height == 0 {
+        return SidebarRenderResult {
+            header,
+            ..Default::default()
+        };
+    }
+
+    let (history_button, schedules_button, bot_button) =
+        render_top_menu(frame, inner, state, true);
+    let mut result = SidebarRenderResult {
+        header,
+        history_button,
+        schedules_button,
+        bot_button,
+        ..Default::default()
+    };
+    if inner.height <= 1 {
+        return result;
+    }
+
+    let body_area = Rect {
+        x: inner.x,
+        y: inner.y + 1,
+        width: inner.width,
+        height: inner.height - 1,
+    };
+    let width = body_area.width as usize;
+    let show_hint = body_area.height >= 4;
+    let hint_height = u16::from(show_hint);
+    let content_area = Rect {
+        height: body_area.height.saturating_sub(hint_height).max(1),
+        ..body_area
+    };
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut row_entries: Vec<Option<usize>> = Vec::new();
+    for error in &dir.errors {
+        lines.push(Line::from(Span::styled(
+            fit_text(&format!(" ! {error}"), width),
+            Style::default().fg(Color::Yellow),
+        )));
+        row_entries.push(None);
+    }
+
+    if dir.loading && dir.rows.is_empty() {
+        lines.push(Line::from(Span::styled(
+            fit_text("  加载 Bot 列表中…", width),
+            Style::default().fg(Color::Gray),
+        )));
+        row_entries.push(None);
+    } else if dir.rows.is_empty() && dir.loaded {
+        lines.push(Line::from(Span::styled(
+            fit_text("  暂无 Bot（按 b 创建）", width),
+            Style::default().fg(Color::Gray),
+        )));
+        row_entries.push(None);
+    }
+
+    if !dir.rows.is_empty() {
+        let reserved = lines.len();
+        let avail = (content_area.height as usize).saturating_sub(reserved);
+        let row_height = 2usize;
+        let window = (avail.saturating_sub(1) / row_height).max(1);
+        let selected = dir.selected.min(dir.rows.len() - 1);
+        let start = selected
+            .saturating_sub(window.saturating_sub(1))
+            .min(dir.rows.len().saturating_sub(window));
+        if start > 0 {
+            lines.push(Line::from(Span::styled(
+                fit_text(&format!("  ↑ 还有 {start} 个"), width),
+                Style::default().fg(Color::DarkGray),
+            )));
+            row_entries.push(None);
+        }
+        for (index, entry) in dir.rows.iter().enumerate().skip(start).take(window) {
+            let is_selected = index == selected;
+            let hovered = state.is_hovered(&ClickKind::SidebarBotEntry(index));
+            let (first, second) = bot_directory_lines(entry, width, is_selected, hovered);
+            lines.push(first);
+            row_entries.push(Some(index));
+            lines.push(second);
+            row_entries.push(Some(index));
+        }
+        let remaining = dir.rows.len().saturating_sub(start + window);
+        if remaining > 0 {
+            lines.push(Line::from(Span::styled(
+                fit_text(&format!("  ↓ 还有 {remaining} 个"), width),
+                Style::default().fg(Color::DarkGray),
+            )));
+            row_entries.push(None);
+        }
+    }
+
+    let max = content_area.height as usize;
+    lines.truncate(max);
+    row_entries.truncate(max);
+    frame.render_widget(Paragraph::new(lines), content_area);
+
+    for (offset, entry_idx) in row_entries.into_iter().enumerate() {
+        if let Some(index) = entry_idx {
+            result.bot_rows.push((content_area.y + offset as u16, index));
+        }
+    }
+
+    if show_hint {
+        let hint_area = Rect {
+            x: body_area.x,
+            y: body_area.y + content_area.height,
+            width: body_area.width,
+            height: 1,
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                fit_text(" Enter打开 r刷新 B/Esc返回", width),
+                Style::default().fg(Color::DarkGray),
+            ))),
+            hint_area,
+        );
+    }
+
+    result
+}
+
+fn bot_directory_lines(
+    entry: &BotDirectoryEntry,
+    width: usize,
+    selected: bool,
+    hovered: bool,
+) -> (Line<'static>, Line<'static>) {
+    let state_color = if entry.bot.state.is_active() {
+        Color::Green
+    } else {
+        Color::Yellow
+    };
+    let prefix = if selected { "▶ " } else { "  " };
+    let state_badge = if entry.bot.state.is_active() {
+        String::new()
+    } else {
+        format!(" [{}]", entry.bot.state.label())
+    };
+    let head = format!(
+        "{prefix}{} {}{state_badge}",
+        entry.bot.state.symbol(),
+        entry.workspace_title
+    );
+    let fitted_head = fit_text(&head, width);
+    let base_style = if selected {
+        Style::default()
+            .bg(Color::DarkGray)
+            .fg(Color::White)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(state_color)
+    };
+    let mut head_spans = vec![Span::styled(fitted_head.clone(), base_style)];
+    if !entry.host_label.trim().is_empty() {
+        let used: usize = fitted_head.chars().map(char_width).sum();
+        let remaining = width.saturating_sub(used);
+        if remaining > 0 {
+            let suffix = fit_text(&format!(" · {}", entry.host_label.trim()), remaining);
+            if suffix != "…" {
+                let mut host_style = Style::default().fg(if selected {
+                    Color::Gray
+                } else {
+                    Color::DarkGray
+                });
+                if selected {
+                    host_style.bg = Some(Color::DarkGray);
+                }
+                head_spans.push(Span::styled(suffix, host_style));
+            }
+        }
+    }
+    let mut first = Line::from(head_spans);
+    let mut exec_style = Style::default().fg(if selected {
+        Color::White
+    } else {
+        Color::Gray
+    });
+    if selected {
+        exec_style.bg = Some(Color::DarkGray);
+    }
+    let mut second = Line::from(Span::styled(
+        fit_text(&format!("    {}", entry.bot.execution.display()), width),
+        exec_style,
+    ));
+    if hovered {
+        apply_line_hover_bg(&mut first, width, false);
+        apply_line_hover_bg(&mut second, width, false);
+    } else if selected {
+        let pad_line = |line: &mut Line<'static>| {
+            let used: usize = line
+                .spans
+                .iter()
+                .map(|span| span.content.chars().map(char_width).sum::<usize>())
+                .sum();
+            if used < width {
+                line.spans.push(Span::styled(
+                    " ".repeat(width - used),
+                    Style::default().bg(Color::DarkGray),
+                ));
+            }
+        };
+        pad_line(&mut first);
+        pad_line(&mut second);
+    }
+    (first, second)
 }
 
 fn workspace_line(

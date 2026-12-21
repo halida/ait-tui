@@ -60,7 +60,7 @@
 
 ### 3.1.1 左侧栏顶部菜单行
 
-左侧 Sidebar 顶部固定一行菜单：`历史`、`计划`、`Bot`（同一行，青色高亮），鼠标点击分别打开 History 弹窗、Schedules 弹窗与全局 Bot 列表（等同 `B`）；在 Bot Tab 打开时同样可点击打开全局 Bot 列表。菜单始终固定在侧栏内容区第一行，不随 Workspace 列表滚动。
+左侧 Sidebar 顶部固定一行菜单：`历史`、`计划`、`Bot`（同一行，青色高亮），鼠标点击分别打开 History 弹窗、Schedules 弹窗与切换左侧栏全局 Bot 目录（等同 `B`，再次点击恢复 Workspace 列表）；在 Bot Tab 打开时同样可点击切换。菜单始终固定在侧栏内容区第一行，不随列表滚动。
 
 ### 3.2 Normal 模式
 
@@ -74,7 +74,7 @@
 | `n` | 打开新建 Agent 弹窗 |
 | `N` | 打开新建 Workspace 弹窗（Directory / Worktree） |
 | `b` | 打开并跳转当前 Workspace 的 Bot Tab（追加在 Tab 栏末尾；重复按保持已有聊天/滚动/草稿并跳回；不覆盖 Tab 栏与侧边栏） |
-| `B` | 打开全局 Bot 列表（跨本机与在线主机列出所有 Workspace Bot）；`Enter` 切到对应 Workspace 并打开其 Bot Tab |
+| `B` | 在左侧栏切换全局 Bot 目录（替换 Workspace 列表，不覆盖右侧 Timeline/Composer；跨本机与在线主机列出所有 Workspace Bot）；`j/k`、`PgUp/PgDn`、`g/G`、滚轮浏览，`Enter`/点击在右侧打开对应 Workspace 的 Bot Tab，`r` 刷新，`B`/`Esc` 返回 Workspace 列表 |
 | `A` | 打开归档当前 Workspace 的确认弹窗（需已选中真实 Workspace） |
 | `x` | 取消当前运行中的 Agent |
 | `y` / `d` | 有待审批权限时：同意/继续（允许）/ 拒绝当前审批（按权限 `actions` 选动作，回退仅 `behavior`）；否则当前 Tab（Agent 或 Bot Chat）等待用户确认（非 running/initializing/error/failed/closed）时：直接快速回复 `yes, continue` / `no, deny`，无需按 `i` 进入输入且不改动草稿；Insert、Modal、Bot 子视图不触发 |

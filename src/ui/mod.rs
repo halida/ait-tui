@@ -65,6 +65,7 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         state.layout.sidebar_bot = sidebar_result.bot_button;
         state.layout.sidebar_group_rows = sidebar_result.group_rows;
         state.layout.sidebar_rows = sidebar_result.workspace_rows;
+        state.layout.sidebar_bot_rows = sidebar_result.bot_rows;
     }
 
     let [tab_bar_area, below_tabs_area] =
@@ -287,7 +288,9 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
         push(ClickKind::TabSelect(agent_id.clone()), Some(*rect));
     }
     if let Some(sidebar) = layout.sidebar {
-        push(ClickKind::SidebarHeader, layout.sidebar_header);
+        if !state.is_bot_directory_open() {
+            push(ClickKind::SidebarHeader, layout.sidebar_header);
+        }
         for (y, group_key) in &layout.sidebar_group_rows {
             push(
                 ClickKind::SidebarGroup(group_key.clone()),
@@ -297,6 +300,12 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
         for (y, workspace_id) in &layout.sidebar_rows {
             push(
                 ClickKind::SidebarWorkspace(workspace_id.clone()),
+                Some(inner_row_rect(sidebar, *y)),
+            );
+        }
+        for (y, index) in &layout.sidebar_bot_rows {
+            push(
+                ClickKind::SidebarBotEntry(*index),
                 Some(inner_row_rect(sidebar, *y)),
             );
         }
@@ -869,6 +878,9 @@ fn render_status(frame: &mut Frame, area: Rect, state: &mut AppState) {
         }
         InputMode::Insert => {
             " [Enter]发送 [Ctrl+Enter]暂存 [Shift+Enter]换行 [Esc]导航 [Ctrl+Q]退出 "
+        }
+        InputMode::Normal if state.focus == Focus::Sidebar && state.is_bot_directory_open() => {
+            " [j/k]选择Bot [Enter]打开Bot [r]刷新 [B/Esc]返回工作区 [Tab]切焦点 [?]帮助 [q]退出 "
         }
         InputMode::Normal if running => {
             " [i]输入 [j/k]工作区 [H/L]切Tab [s]分组 [n]新建 [x/Ctrl+C]停止 [b]侧栏 [r]刷新 [?]帮助 [q]退出 "
@@ -4178,17 +4190,21 @@ mod tests {
         )));
         state.modal = None;
 
-        // Click Bot -> global Bot directory page.
+        // Click Bot -> toggles global Bot directory in the left sidebar (not a modal).
         let actions = input::handle_mouse(&mut state, left_click(bot.x + 1, bot.y));
-        assert!(matches!(&state.modal, Some(Modal::BotDirectory(_))));
+        assert!(state.modal.is_none());
+        assert!(state.is_bot_directory_open());
         assert!(actions.iter().any(|action| matches!(
             action,
             crate::state::Action::Request { method, params }
                 if method == crate::bot::BOT_GET_METHOD && params["workspaceId"] == "wks_1"
         )));
+        // Clicking Bot again restores the Workspace sidebar.
+        let actions = input::handle_mouse(&mut state, left_click(bot.x + 1, bot.y));
+        assert!(actions.is_empty());
+        assert!(!state.is_bot_directory_open());
 
         // Workspace Bot pane (b) keeps the sidebar; clicking Schedules switches to Schedules.
-        state.modal = None;
         input::handle_key(
             &mut state,
             crossterm::event::KeyEvent::new(
@@ -4598,11 +4614,16 @@ mod tests {
     }
 
     #[test]
-    fn global_bot_directory_renders_all_bots() {
+    fn global_bot_directory_renders_in_left_sidebar_without_covering_right_pane() {
         use crate::bot::{BotExecution, BotStateKind, BotView};
-        use crate::state::{BotDirectoryEntry, BotDirectoryModal};
+        use crate::state::{BotDirectoryEntry, BotDirectoryState};
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
         let mut state = sample_state();
+        state.server_capabilities = crate::bot::BOT_CORE_CAPABILITIES
+            .iter()
+            .map(|method| (*method).to_owned())
+            .collect();
         let entry = |workspace_id: &str, title: &str, host: &str, active: bool| BotDirectoryEntry {
             host_label: host.to_owned(),
             workspace_id: workspace_id.to_owned(),
@@ -4625,7 +4646,7 @@ mod tests {
                 ..Default::default()
             },
         };
-        state.modal = Some(Modal::BotDirectory(Box::new(BotDirectoryModal {
+        state.bot_directory = Some(BotDirectoryState {
             rows: vec![
                 entry("wks_1", "ait", "Local", true),
                 entry("wks_2", "ait-docs", "Remote", false),
@@ -4634,26 +4655,83 @@ mod tests {
             loading: false,
             loaded: true,
             ..Default::default()
-        })));
+        });
         for (width, height) in [(120, 36), (80, 24)] {
             let backend = TestBackend::new(width, height);
             let mut terminal = Terminal::new(backend).unwrap();
             terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+            assert!(state.layout.modal.is_none(), "no fullscreen modal");
+            let sidebar = state.layout.sidebar.expect("sidebar rect");
+            let timeline = state.layout.timeline.expect("timeline rect");
+            let composer = state.layout.composer.expect("composer rect");
+            assert!(sidebar.x + sidebar.width <= timeline.x);
+            assert!(sidebar.x + sidebar.width <= composer.x);
+
             let buffer = terminal.backend().buffer();
-            let mut text = String::new();
-            for y in 0..height {
-                for x in 0..width {
-                    text.push_str(buffer[(x, y)].symbol());
+            let mut left_text = String::new();
+            let mut right_text = String::new();
+            for y in sidebar.y..sidebar.y + sidebar.height {
+                for x in sidebar.x..sidebar.x + sidebar.width {
+                    left_text.push_str(buffer[(x, y)].symbol());
                 }
-                text.push('\n');
+                left_text.push('\n');
+                for x in timeline.x..width {
+                    right_text.push_str(buffer[(x, y)].symbol());
+                }
+                right_text.push('\n');
             }
-            let flat: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
-            assert!(flat.contains("Bots·全局·2个Bot"), "{text}");
-            assert!(flat.contains("ait-docs"), "{text}");
-            assert!(flat.contains("Remote"), "{text}");
-            assert!(flat.contains("已暂停"), "{text}");
-            assert!(flat.contains("codex·gpt-5"), "{text}");
+            let flat_left: String = left_text.chars().filter(|ch| !ch.is_whitespace()).collect();
+            assert!(flat_left.contains("Bots(2)"), "{left_text}");
+            assert!(flat_left.contains("ait-docs"), "{left_text}");
+            assert!(flat_left.contains("codex·gpt-5"), "{left_text}");
+            assert!(
+                right_text.contains("Composer"),
+                "right pane Composer stays visible:\n{right_text}"
+            );
         }
+
+        // Clicking a Bot entry in the sidebar opens that workspace's Bot tab.
+        let (row_y, _) = state
+            .layout
+            .sidebar_bot_rows
+            .iter()
+            .find(|(_, idx)| *idx == 0)
+            .copied()
+            .expect("bot row 0 click target");
+        let sidebar = state.layout.sidebar.expect("sidebar rect");
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: sidebar.x + 2,
+            row: row_y,
+            modifiers: KeyModifiers::NONE,
+        };
+        let actions = input::handle_mouse(&mut state, click);
+        assert!(matches!(state.active_bot(), Some(modal) if modal.workspace_id == "wks_1"));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            crate::state::Action::Request { method, params }
+                if method == crate::bot::BOT_GET_METHOD && params["workspaceId"] == "wks_1"
+        )));
+
+        // Mouse scroll over sidebar moves Bot directory selection.
+        let scroll_down = MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: sidebar.x + 2,
+            row: row_y,
+            modifiers: KeyModifiers::NONE,
+        };
+        input::handle_mouse(&mut state, scroll_down);
+        assert_eq!(state.bot_directory.as_ref().unwrap().selected, 1);
+
+        // Hovering a Bot entry highlights it via ClickKind::SidebarBotEntry.
+        let moved = MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: sidebar.x + 2,
+            row: row_y,
+            modifiers: KeyModifiers::NONE,
+        };
+        input::handle_mouse(&mut state, moved);
+        assert_eq!(state.hover_target, Some(ClickKind::SidebarBotEntry(0)));
     }
 
     #[test]
