@@ -431,11 +431,18 @@ impl AppState {
                 .and_then(|id| workspace_title_by_id.get(id))
                 .map(String::as_str);
             let host_label = show_host.then(|| self.host_display_label(&agent.host_id));
-            let is_subagent = agent.parent_agent_id.is_some();
+            let is_subagent = !self.is_workspace_root_agent(agent);
+            let role_tag = if agent.parent_agent_id.is_some() {
+                Some("subagent")
+            } else if agent.is_bot_dispatched() {
+                Some("bot")
+            } else {
+                None
+            };
             let subtitle = join_subtitle_parts([
                 host_label.as_deref(),
                 ws_title,
-                is_subagent.then_some("subagent"),
+                role_tag,
                 (!agent.provider.is_empty()).then_some(agent.provider.as_str()),
             ]);
             let activity_at = agent.updated_at.clone().unwrap_or_default();
@@ -604,12 +611,15 @@ impl AppState {
                 .and_then(|wid| workspace_title_by_id.get(wid))
                 .map(String::as_str);
             let host_label = show_host.then(|| self.host_display_label(&agent.host_id));
-            let is_subagent = agent.parent_agent_id.is_some();
-            let subtitle = join_subtitle_parts([
-                host_label.as_deref(),
-                ws_title,
-                is_subagent.then_some("subagent"),
-            ]);
+            let is_subagent = !self.is_workspace_root_agent(agent);
+            let role_tag = if agent.parent_agent_id.is_some() {
+                Some("subagent")
+            } else if agent.is_bot_dispatched() {
+                Some("bot")
+            } else {
+                None
+            };
+            let subtitle = join_subtitle_parts([host_label.as_deref(), ws_title, role_tag]);
             return Some(CommandCenterItem::Agent {
                 id: format!("recent:agent:{}", agent.id),
                 agent_id: agent.id.clone(),
@@ -852,6 +862,8 @@ mod tests {
             active_turn: None,
             host_id: host_id.to_owned(),
             parent_agent_id: parent.map(ToOwned::to_owned),
+            bot_scope: None,
+            bot_dispatched: false,
             archived_at: None,
         }
     }
@@ -902,6 +914,44 @@ mod tests {
             item,
             CommandCenterItem::Workspace { workspace_id, .. } if workspace_id == "ws_1"
         )));
+    }
+
+    #[test]
+    fn command_center_opens_bot_dispatched_task_as_explicit_tab() {
+        let mut state = test_state();
+        let mut bot_task = make_agent(
+            "ag_bot_task",
+            "ws_1",
+            "Bot dispatched task",
+            None,
+            LOCAL_HOST_ID,
+            "2026-12-21T06:13:00Z",
+        );
+        bot_task.bot_scope = Some("ws_1".to_owned());
+        bot_task.bot_dispatched = true;
+        state.agents.push(bot_task);
+        assert!(
+            !state
+                .tab_agents_in_workspace("ws_1")
+                .iter()
+                .any(|a| a.id == "ag_bot_task")
+        );
+
+        state.open_command_center();
+        let item = state
+            .command_center_flat_items()
+            .into_iter()
+            .find(|i| matches!(i, CommandCenterItem::Agent { agent_id, .. } if agent_id == "ag_bot_task"))
+            .expect("bot task item");
+        let _ = state.execute_command_center_item(item);
+        assert_eq!(state.selected_agent.as_deref(), Some("ag_bot_task"));
+        assert!(state.open_subagent_tabs.contains("ag_bot_task"));
+        assert!(
+            state
+                .tab_agents_in_workspace("ws_1")
+                .iter()
+                .any(|a| a.id == "ag_bot_task")
+        );
     }
 
     #[test]

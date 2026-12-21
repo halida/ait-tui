@@ -544,6 +544,11 @@ pub struct AgentSnapshot {
     pub host_id: String,
     /// Parent agent id for subagents (top-level `parentAgentId`, with label fallbacks).
     pub parent_agent_id: Option<String>,
+    /// Bot root workspace id from daemon-reserved `labels["ait.bot.scope"]`, if any.
+    pub bot_scope: Option<String>,
+    /// Whether this agent carries any daemon-reserved `ait.bot.*` label
+    /// (`ait.bot.scope`, `ait.bot.ticket`, `ait.bot.conversation`, etc.).
+    pub bot_dispatched: bool,
     /// Archived timestamp; history still lists archived Agents with this set.
     pub archived_at: Option<String>,
 }
@@ -577,10 +582,11 @@ impl AgentSnapshot {
                 .map(|m| m.label.clone())
                 .unwrap_or_else(|| id.clone())
         });
+        let labels = value.get("labels").and_then(Value::as_object);
         let parent_agent_id = val_str(value, "parentAgentId")
             .filter(|s| !s.trim().is_empty())
             .or_else(|| {
-                let labels = value.get("labels")?;
+                let labels = labels?;
                 ["ait.agent.parent-id", "paseo.parent-agent-id"]
                     .into_iter()
                     .find_map(|key| {
@@ -591,6 +597,18 @@ impl AgentSnapshot {
                             .map(str::to_owned)
                     })
             });
+        let bot_scope = labels
+            .and_then(|map| map.get("ait.bot.scope"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let bot_dispatched = labels.is_some_and(|map| {
+            map.iter().any(|(key, val)| {
+                key.starts_with("ait.bot.")
+                    && val.as_str().is_some_and(|s| !s.trim().is_empty())
+            })
+        });
         Some(Self {
             id,
             provider: val_str(value, "provider").unwrap_or_default(),
@@ -611,8 +629,14 @@ impl AgentSnapshot {
             active_turn: value.get("activeTurn").cloned().filter(|v| !v.is_null()),
             host_id: String::new(),
             parent_agent_id,
+            bot_scope,
+            bot_dispatched,
             archived_at: val_str(value, "archivedAt").filter(|value| !value.trim().is_empty()),
         })
+    }
+
+    pub fn is_bot_dispatched(&self) -> bool {
+        self.bot_dispatched || self.bot_scope.is_some()
     }
 
     pub fn is_archived(&self) -> bool {
@@ -1142,6 +1166,51 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(root.parent_agent_id, None);
+    }
+
+    #[test]
+    fn agent_snapshot_parses_bot_dispatched_labels() {
+        let ticket_task = AgentSnapshot::from_value(&json!({
+            "id": "bot-task-1",
+            "workspaceId": "wks_1",
+            "labels": {
+                "ait.bot.scope": "wks_1",
+                "ait.bot.conversation": "conv-1",
+                "ait.bot.ticket": "ticket-1"
+            }
+        }))
+        .unwrap();
+        assert_eq!(ticket_task.parent_agent_id, None);
+        assert_eq!(ticket_task.bot_scope.as_deref(), Some("wks_1"));
+        assert!(ticket_task.is_bot_dispatched());
+
+        let ticket_only = AgentSnapshot::from_value(&json!({
+            "id": "bot-task-2",
+            "labels": {
+                "ait.bot.ticket": "ticket-2"
+            }
+        }))
+        .unwrap();
+        assert_eq!(ticket_only.bot_scope, None);
+        assert!(ticket_only.is_bot_dispatched());
+
+        let empty_bot_label = AgentSnapshot::from_value(&json!({
+            "id": "normal-1",
+            "labels": {
+                "ait.bot.scope": "   ",
+                "team": "web"
+            }
+        }))
+        .unwrap();
+        assert_eq!(empty_bot_label.bot_scope, None);
+        assert!(!empty_bot_label.is_bot_dispatched());
+
+        let plain = AgentSnapshot::from_value(&json!({
+            "id": "normal-2",
+            "labels": {}
+        }))
+        .unwrap();
+        assert!(!plain.is_bot_dispatched());
     }
 
     #[test]

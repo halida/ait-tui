@@ -633,7 +633,7 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
         .enumerate()
         .map(|(idx, agent)| {
             let (sym, color) = status_symbol(agent);
-            let prefix = if agent.parent_agent_id.is_some() {
+            let prefix = if agent.parent_agent_id.is_some() || agent.is_bot_dispatched() {
                 "↳ "
             } else {
                 ""
@@ -1218,6 +1218,8 @@ mod tests {
                 active_turn: None,
                 host_id: String::new(),
                 parent_agent_id: None,
+                bot_scope: None,
+                bot_dispatched: false,
                 archived_at: None,
             },
             AgentSnapshot {
@@ -1240,6 +1242,8 @@ mod tests {
                 active_turn: None,
                 host_id: String::new(),
                 parent_agent_id: None,
+                bot_scope: None,
+                bot_dispatched: false,
                 archived_at: None,
             },
             AgentSnapshot {
@@ -1262,6 +1266,8 @@ mod tests {
                 active_turn: None,
                 host_id: String::new(),
                 parent_agent_id: None,
+                bot_scope: None,
+                bot_dispatched: false,
                 archived_at: None,
             },
         ];

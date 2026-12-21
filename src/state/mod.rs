@@ -2240,12 +2240,23 @@ impl AppState {
         self.agents_in_workspace(ws_id)
     }
 
-    /// Whether `agent` is a workspace root. Only agents without a parent are
-    /// roots; every subagent (same workspace, cross-workspace, orphaned, or
-    /// spawned by a hidden Bot session) stays out of the tab bar until the user
-    /// explicitly opens it.
+    /// Whether `agent` is a workspace root that opens a tab by default.
+    /// Only agents without a parent and not dispatched by a Workspace Bot
+    /// (`ait.bot.*` labels) are roots; every subagent (same workspace,
+    /// cross-workspace, orphaned, or spawned by a hidden Bot session) and every
+    /// Bot-dispatched task stays out of the tab bar until the user explicitly
+    /// opens it.
     pub fn is_workspace_root_agent(&self, agent: &AgentSnapshot) -> bool {
-        agent.parent_agent_id.is_none()
+        agent.parent_agent_id.is_none() && !agent.is_bot_dispatched()
+    }
+
+    fn bot_agent_owner_workspace(&self, agent: &AgentSnapshot) -> String {
+        if let Some(scope) = agent.bot_scope.as_deref()
+            && !scope.trim().is_empty()
+        {
+            return scope.to_owned();
+        }
+        self.agent_workspace_id(agent)
     }
 
     /// Whether `agent` occupies a workspace tab: root agents, explicitly
@@ -2401,15 +2412,24 @@ impl AppState {
         self.subagents_of(parent_id)
     }
 
-    /// Direct children of `parent_agent_id`, active/running/needs-input first,
-    /// closed last, then newest `updated_at` and id ascending.
+    /// Direct children of `parent_agent_id` (and for a Workspace Bot tab,
+    /// top-level tasks dispatched by that Bot), active/running/needs-input
+    /// first, closed last, then newest `updated_at` and id ascending.
     pub fn subagents_of(&self, parent_agent_id: &str) -> Vec<&AgentSnapshot> {
+        let bot_workspace = bot_tab_workspace(parent_agent_id);
         let mut seen = HashSet::new();
         let mut list: Vec<&AgentSnapshot> = self
             .agents
             .iter()
             .chain(self.synthetic_agents.values())
-            .filter(|agent| agent.parent_agent_id.as_deref() == Some(parent_agent_id))
+            .filter(|agent| {
+                agent.parent_agent_id.as_deref() == Some(parent_agent_id)
+                    || bot_workspace.is_some_and(|ws_id| {
+                        agent.parent_agent_id.is_none()
+                            && agent.is_bot_dispatched()
+                            && self.bot_agent_owner_workspace(agent) == ws_id
+                    })
+            })
             .filter(|agent| seen.insert(agent.id.as_str()))
             .collect();
         let rank = |agent: &AgentSnapshot| -> u8 {
@@ -4498,7 +4518,7 @@ impl AppState {
         }
         if self
             .agent_by_id(&next)
-            .is_some_and(|agent| agent.parent_agent_id.is_some())
+            .is_some_and(|agent| !self.is_workspace_root_agent(agent))
         {
             self.open_subagent_tabs.insert(next.clone());
         }
@@ -4553,8 +4573,12 @@ impl AppState {
                 .map(|a| a.id)
                 .filter(|id| id != &agent_id)
                 .collect();
-            let parent = agent
-                .parent_agent_id
+            let preferred_parent = agent.parent_agent_id.clone().or_else(|| {
+                agent
+                    .is_bot_dispatched()
+                    .then(|| bot_tab_id(&self.bot_agent_owner_workspace(&agent)))
+            });
+            let parent = preferred_parent
                 .as_deref()
                 .filter(|parent_id| tabs.iter().any(|id| id == parent_id))
                 .map(str::to_owned);
@@ -10259,6 +10283,217 @@ mod tests {
             .map(|agent| agent.id.clone())
             .collect();
         assert_eq!(child_tabs, ["bot-child"]);
+    }
+
+    #[test]
+    fn bot_dispatched_tasks_do_not_auto_open_tabs_and_open_on_demand() {
+        let mut state = bot_test_state();
+        state.workspaces.push(Workspace {
+            id: "w2".to_owned(),
+            name: "worktree-2".to_owned(),
+            workspace_directory: "/tmp/w2".to_owned(),
+            status: "done".to_owned(),
+            ..Default::default()
+        });
+        let tab_ids = |state: &AppState, ws_id: &str| -> Vec<String> {
+            state
+                .tab_agents_in_workspace(ws_id)
+                .into_iter()
+                .map(|agent| agent.id)
+                .collect()
+        };
+
+        // 1. Initial agent.list containing ONLY Bot-dispatched tasks (real payload:
+        // no parentAgentId, daemon-reserved ait.bot.* labels) must not auto-open or
+        // auto-select any tab.
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [
+                    {
+                        "id": "bot-task-1",
+                        "title": "Bot dispatched task 1",
+                        "provider": "antigravity",
+                        "cwd": "/tmp/w1",
+                        "workspaceId": "w1",
+                        "status": "running",
+                        "labels": {
+                            "ait.bot.scope": "w1",
+                            "ait.bot.conversation": "conv-1",
+                            "ait.bot.ticket": "ticket-1"
+                        },
+                        "updatedAt": "2026-12-21T06:13:10Z"
+                    },
+                    {
+                        "id": "bot-task-wt",
+                        "title": "Bot worktree task",
+                        "provider": "antigravity",
+                        "cwd": "/tmp/w2",
+                        "workspaceId": "w2",
+                        "status": "idle",
+                        "labels": {
+                            "ait.bot.scope": "w1",
+                            "ait.bot.conversation": "conv-1",
+                            "ait.bot.ticket": "ticket-2"
+                        },
+                        "updatedAt": "2026-12-21T06:12:00Z"
+                    }
+                ]
+            }),
+        );
+        assert!(tab_ids(&state, "w1").is_empty());
+        assert!(tab_ids(&state, "w2").is_empty());
+        assert_eq!(state.selected_agent, None);
+        state.select_workspace("w1".to_owned());
+        assert_eq!(state.selected_agent, None);
+
+        // 2. Subsequent agent.update for a new Bot-dispatched task must also stay
+        // hidden and not auto-select, even when selected_agent is None.
+        state.on_event(
+            "agent.update",
+            &json!({
+                "kind": "upsert",
+                "agent": {
+                    "id": "bot-task-2",
+                    "title": "Bot dispatched task 2",
+                    "provider": "codex",
+                    "cwd": "/tmp/w1",
+                    "workspaceId": "w1",
+                    "status": "running",
+                    "labels": {
+                        "ait.bot.scope": "w1",
+                        "ait.bot.ticket": "ticket-3"
+                    },
+                    "pendingPermissions": [{
+                        "id": "perm-bot-2",
+                        "provider": "codex",
+                        "name": "bash",
+                        "kind": "tool"
+                    }],
+                    "updatedAt": "2026-12-21T06:14:00Z"
+                }
+            }),
+        );
+        assert!(tab_ids(&state, "w1").is_empty());
+        assert_eq!(state.selected_agent, None);
+
+        // 3. Normal user-created agent arriving via agent.update still opens and selects.
+        state.on_event(
+            "agent.update",
+            &json!({
+                "kind": "upsert",
+                "agent": {
+                    "id": "user-root",
+                    "title": "User root agent",
+                    "provider": "antigravity",
+                    "cwd": "/tmp/w1",
+                    "workspaceId": "w1",
+                    "status": "idle",
+                    "labels": {},
+                    "updatedAt": "2026-12-21T06:10:00Z"
+                }
+            }),
+        );
+        assert_eq!(tab_ids(&state, "w1"), ["user-root"]);
+        assert_eq!(state.selected_agent.as_deref(), Some("user-root"));
+
+        // 4. Bot Tab lists Bot-dispatched tasks in its Subagents picker (c key),
+        // and explicitly opening one shows its tab and survives agent.list refreshes.
+        state.open_bot_tab();
+        let bot_tab = bot_tab_id("w1");
+        assert_eq!(state.selected_agent.as_deref(), Some(bot_tab.as_str()));
+        state.open_subagents_picker();
+        let task1_idx = match &state.modal {
+            Some(Modal::Picker(picker)) => {
+                assert_eq!(picker.title, "Subagents (3)");
+                picker
+                    .options
+                    .iter()
+                    .position(|option| option.id == "bot-task-1")
+                    .expect("bot-task-1 in Bot picker")
+            }
+            other => panic!("expected Bot subagent picker, got {other:?}"),
+        };
+        if let Some(Modal::Picker(picker)) = &mut state.modal {
+            picker.selected_idx = task1_idx;
+        }
+        state.confirm_picker_selection();
+        assert!(state.open_subagent_tabs.contains("bot-task-1"));
+        assert_eq!(state.selected_agent.as_deref(), Some("bot-task-1"));
+        assert!(tab_ids(&state, "w1").contains(&"bot-task-1".to_owned()));
+
+        // Refreshing agent.list keeps the explicitly opened Bot task tab and keeps
+        // unopened Bot tasks hidden.
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [
+                    {
+                        "id": "user-root",
+                        "title": "User root agent",
+                        "provider": "antigravity",
+                        "cwd": "/tmp/w1",
+                        "workspaceId": "w1",
+                        "status": "idle",
+                        "labels": {}
+                    },
+                    {
+                        "id": "bot-task-1",
+                        "title": "Bot dispatched task 1",
+                        "provider": "antigravity",
+                        "cwd": "/tmp/w1",
+                        "workspaceId": "w1",
+                        "status": "running",
+                        "labels": {
+                            "ait.bot.scope": "w1",
+                            "ait.bot.ticket": "ticket-1"
+                        }
+                    },
+                    {
+                        "id": "bot-task-2",
+                        "title": "Bot dispatched task 2",
+                        "provider": "codex",
+                        "cwd": "/tmp/w1",
+                        "workspaceId": "w1",
+                        "status": "running",
+                        "labels": {
+                            "ait.bot.scope": "w1",
+                            "ait.bot.ticket": "ticket-3"
+                        },
+                        "pendingPermissions": [{
+                            "id": "perm-bot-2",
+                            "provider": "codex",
+                            "name": "bash",
+                            "kind": "tool"
+                        }]
+                    }
+                ]
+            }),
+        );
+        let tabs_after_refresh = tab_ids(&state, "w1");
+        assert!(tabs_after_refresh.contains(&"user-root".to_owned()));
+        assert!(tabs_after_refresh.contains(&"bot-task-1".to_owned()));
+        assert!(tabs_after_refresh.contains(&bot_tab));
+        assert!(!tabs_after_refresh.contains(&"bot-task-2".to_owned()));
+        assert_eq!(state.selected_agent.as_deref(), Some("bot-task-1"));
+
+        // 5. Closing an explicitly opened Bot task tab only closes the view (no
+        // ArchiveAgent) and returns focus to its Bot tab.
+        let close_actions = state.close_agent_tab("bot-task-1".to_owned());
+        assert!(
+            !close_actions
+                .iter()
+                .any(|action| matches!(action, Action::ArchiveAgent { .. })),
+            "closing a Bot task tab must not archive the agent"
+        );
+        assert!(!state.open_subagent_tabs.contains("bot-task-1"));
+        assert_eq!(state.selected_agent.as_deref(), Some(bot_tab.as_str()));
+
+        // 6. Explicit pending-approval jump opens a hidden Bot task tab on demand.
+        state.select_next_pending();
+        assert_eq!(state.selected_agent.as_deref(), Some("bot-task-2"));
+        assert!(state.open_subagent_tabs.contains("bot-task-2"));
+        assert!(tab_ids(&state, "w1").contains(&"bot-task-2".to_owned()));
     }
 
     #[test]

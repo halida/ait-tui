@@ -123,6 +123,8 @@
 
 | 2026-12-21 | 布局/交互 | 「历史，计划，里面的内容不需要很宽，都放在左侧，而不是全屏。」将 History（历史）和 Schedules（计划）从全屏 Modal 改为左侧栏面板（替换左栏 Workspace 列表，类似全局 Bot 目录），保留右侧 Timeline/Composer 始终可见可交互 | 已实现；移除 `Modal::History` / `Modal::Schedules`，在 `AppState` 新增 `history_panel` / `schedules_panel` 与统一分类 `SidebarPanelKind`（与 `bot_directory` 互斥，打开自动展开并聚焦左栏，关闭/toggle 恢复 Workspace 列表）；`ui::sidebar::render_top_menu` 改为按当前激活面板反色高亮 `历史` / `计划` / `Bot`，History 与 Schedules 在左栏复用该菜单行；左栏默认保持 28% 宽度（与 Bot 目录一致），Schedules 进入详情/表单时柔和加宽至 36%（右侧保底 `Min(20)` 不遮挡、绝不退回全屏）；History 与 Schedules 列表/详情/表单/归档与删除确认框均适配窄宽折行/截断/双行选择字段与滚动，补齐 Schedules 列表项（`ClickKind::ScheduleRow`）与运行记录（`ClickKind::ScheduleRunRow`）点击与 hover，左栏/右栏独立滚轮、点击右侧直接交互并切焦点；同步 `?` 帮助面板、状态栏提示、`doc/keybindings.md`、`readme.md` 及 120×36 / 80×24 渲染与交互回归测试 |
 
+| 2026-12-21 | 缺陷/交互 | 「Bot分发任务好像开启了一堆tab, 可以不要默认开启吗？」要求 Bot 分发任务（含 ticket/scope/conversation 任务 Agent）默认不自动生成或选中 Tab，仅在用户显式打开时显示；普通用户创建的 Agent 行为不变，已手动打开的 Tab 保留 | 已实现；根因：Bot 通过 MCP `agent_create` 分发的任务 Agent 无 `parentAgentId`（daemon 拒绝把隐藏 Bot session 作为 `callerAgentId`），而是带保留命名空间 `labels["ait.bot.*"]`（`ait.bot.scope` / `ait.bot.conversation` / `ait.bot.ticket`），`AgentSnapshot` 原未解析该标签，导致 `is_workspace_root_agent` 将其误判为普通根 Tab；修复：`AgentSnapshot` 解析 `bot_scope` 与 `bot_dispatched`（任意非空 `ait.bot.*` 标签），统一 `is_workspace_root_agent` 排除 Bot 分发任务，覆盖 `agent.list`/`agent.update`/`select_workspace`/`first_tab_agent_id` 等全部自动打开与回退路径；`subagents_of` 在 Bot Tab 下纳入归属该 Workspace 的顶层 Bot 分发任务（支持 `c` 键与 Composer `Subagents` 控件显式打开），同步待审批跳转、`Command Center` 与 `History` 显式打开、`close_agent_tab` 仅关闭视图并优先切回 Bot Tab 及 `↳ ` Tab 前缀；补充协议解析、状态与 Command Center 回归测试 |
+
 ## 维护约定
 
 - 新增或变更需求时，先在表末追加一行（或更新原行状态），保留用户原话/核心意图与对应提交/文件。

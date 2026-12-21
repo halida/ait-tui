@@ -233,7 +233,7 @@ Bot Chat 复用普通 Agent Tab 的 Normal/Insert 按键路径：全局与 Tab �
 | Chat | `y` / `d` | 复用快速回复：向 Bot 对话发送 `yes, continue` / `no, deny`（不改动草稿） |
 | Chat | `x` | 取消当前运行中的 Bot 回合（`bot.turn.cancel.request`） |
 | Chat | `Space` | 暂停 / 恢复 Bot（`bot.pause.request` / `bot.resume.request`） |
-| Chat | `c` | 打开当前 Bot 会话的子 Agent 列表（与普通 Agent Tab 相同，`PickerKind::Subagent`） |
+| Chat | `c` | 打开当前 Bot 会话的子 Agent / Bot 分发任务列表（与普通 Agent Tab 相同，`PickerKind::Subagent`；Bot 分发任务默认不自动开 Tab，按需打开） |
 | Chat | `R`、`s` / 点击右上角 `[设置]`、`r` | 重置对话确认 / 打开设置（与右上角按钮共用 `open_bot_settings`） / 刷新 |
 | Chat | `h/l`、`1-9` | 在当前 Workspace 的 Tabs（含 Bot Tab）间切换 |
 | Chat | `Esc` | 不关闭 Bot Tab（关闭用 `Ctrl+W` 或 `×`） |
