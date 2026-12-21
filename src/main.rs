@@ -415,6 +415,7 @@ async fn tui_loop(
                     state.animation_tick = state.animation_tick.wrapping_add(1);
                     state.poll_share_file();
                     state.poll_question_timeout();
+                    state.poll_permission_detail_timeout();
                     sync_online_state(
                         &online_account,
                         state,

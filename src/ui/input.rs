@@ -209,6 +209,10 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
         return handle_question_key(state, key, ctrl, alt);
     }
 
+    if matches!(state.modal, Some(Modal::PermissionDetail(_))) {
+        return handle_permission_detail_key(state, key);
+    }
+
     if matches!(state.modal, Some(Modal::Picker(_))) {
         match key.code {
             KeyCode::Esc => {
@@ -1253,6 +1257,74 @@ fn handle_share_file_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
     }
 }
 
+fn handle_permission_detail_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
+    let can_submit = match &state.modal {
+        Some(Modal::PermissionDetail(modal)) => modal.can_submit(),
+        _ => return Vec::new(),
+    };
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('q') => {
+            state.close_permission_detail_modal();
+            Vec::new()
+        }
+        KeyCode::Char('j') => {
+            state.scroll_permission_detail(1);
+            Vec::new()
+        }
+        KeyCode::Char('k') => {
+            state.scroll_permission_detail(-1);
+            Vec::new()
+        }
+        KeyCode::PageDown => {
+            state.scroll_permission_detail(PAGE_STEP);
+            Vec::new()
+        }
+        KeyCode::PageUp => {
+            state.scroll_permission_detail(-PAGE_STEP);
+            Vec::new()
+        }
+        KeyCode::Home | KeyCode::Char('g') => {
+            if let Some(Modal::PermissionDetail(modal)) = &mut state.modal {
+                modal.scroll = 0;
+            }
+            Vec::new()
+        }
+        KeyCode::End | KeyCode::Char('G') => {
+            if let Some(Modal::PermissionDetail(modal)) = &mut state.modal {
+                modal.scroll = usize::MAX;
+            }
+            Vec::new()
+        }
+        KeyCode::Char(' ') => {
+            state.toggle_permission_detail_plan();
+            Vec::new()
+        }
+        KeyCode::Char('r') => state.check_permission_detail_status(),
+        KeyCode::Char('p') | KeyCode::Char(']') => state.cycle_permission_detail(1),
+        KeyCode::Char('P') | KeyCode::Char('[') => state.cycle_permission_detail(-1),
+        KeyCode::Up | KeyCode::Left | KeyCode::BackTab if can_submit => {
+            if let Some(Modal::PermissionDetail(modal)) = &mut state.modal {
+                modal.move_action_cursor(-1);
+            }
+            Vec::new()
+        }
+        KeyCode::Down | KeyCode::Right | KeyCode::Tab if can_submit => {
+            if let Some(Modal::PermissionDetail(modal)) = &mut state.modal {
+                modal.move_action_cursor(1);
+            }
+            Vec::new()
+        }
+        KeyCode::Enter if can_submit => state.submit_permission_detail_selected(),
+        KeyCode::Char(ch @ '1'..='9') if can_submit => {
+            let idx = (ch as u8 - b'1') as usize;
+            state.submit_permission_detail_action(idx)
+        }
+        KeyCode::Char('y') if can_submit => state.submit_permission_detail_preferred(true),
+        KeyCode::Char('d') if can_submit => state.submit_permission_detail_preferred(false),
+        _ => Vec::new(),
+    }
+}
+
 fn handle_question_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) -> Vec<Action> {
     let (submitting, uncertain, focus) = match &state.modal {
         Some(Modal::Question(modal)) => (modal.submitting, modal.uncertain, modal.focus),
@@ -1738,13 +1810,14 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
                 modal.on_query_changed();
             }
         }
-        // Help / Usage / ContextUsage / ArchiveWorkspace / ShareFile have no text field.
+        // Help / Usage / ContextUsage / ArchiveWorkspace / ShareFile / PermissionDetail have no text field.
         Some(
             Modal::Help
             | Modal::Usage(_)
             | Modal::ContextUsage
             | Modal::ArchiveWorkspace(_)
-            | Modal::ShareFile(_),
+            | Modal::ShareFile(_)
+            | Modal::PermissionDetail(_),
         )
         | None => {}
     }
@@ -1980,6 +2053,10 @@ fn handle_normal_key(
             }
         }
         KeyCode::Char('p') => state.select_next_pending(),
+        KeyCode::Char('P') => {
+            state.open_permission_detail_modal();
+            Vec::new()
+        }
         KeyCode::Char('r') if state.focus == Focus::Sidebar && state.is_bot_directory_open() => {
             state.refresh_bot_directory()
         }
@@ -2093,7 +2170,22 @@ fn handle_normal_key(
                     state.end_current();
                     Vec::new()
                 }
-                KeyCode::Enter | KeyCode::Char(' ') => toggle_selected_tool(state),
+                KeyCode::Enter => {
+                    let has_explicit_selection = state
+                        .selected_agent
+                        .as_deref()
+                        .and_then(|id| state.timeline_views.get(id))
+                        .is_some_and(|view| {
+                            view.selected_entry.is_some() || view.selected_collapsed.is_some()
+                        });
+                    if state.current_permission().is_some() && !has_explicit_selection {
+                        state.open_permission_detail_modal();
+                        Vec::new()
+                    } else {
+                        toggle_selected_tool(state)
+                    }
+                }
+                KeyCode::Char(' ') => toggle_selected_tool(state),
                 _ => Vec::new(),
             },
         },
@@ -2331,6 +2423,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                 modal.scroll = modal.scroll.saturating_sub(3);
                 return Vec::new();
             }
+            if matches!(state.modal, Some(Modal::PermissionDetail(_))) {
+                state.scroll_permission_detail(-3);
+                return Vec::new();
+            }
             if matches!(state.modal, Some(Modal::CommandCenter(_))) {
                 state.move_command_center_selection(-1);
                 return Vec::new();
@@ -2422,6 +2518,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             }
             if let Some(Modal::Question(modal)) = &mut state.modal {
                 modal.scroll = modal.scroll.saturating_add(3);
+                return Vec::new();
+            }
+            if matches!(state.modal, Some(Modal::PermissionDetail(_))) {
+                state.scroll_permission_detail(3);
                 return Vec::new();
             }
             if matches!(state.modal, Some(Modal::CommandCenter(_))) {
@@ -2692,11 +2792,24 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.mode = InputMode::Normal;
             state.resolve_current_permission(false)
         }
+        ClickKind::PermissionDetails => {
+            state.mode = InputMode::Normal;
+            state.open_permission_detail_modal();
+            Vec::new()
+        }
         ClickKind::PermissionQuestionOpen => {
             state.mode = InputMode::Normal;
             state.open_question_modal();
             Vec::new()
         }
+        ClickKind::PermissionModalPrev => state.cycle_permission_detail(-1),
+        ClickKind::PermissionModalNext => state.cycle_permission_detail(1),
+        ClickKind::PermissionModalPlanToggle => {
+            state.toggle_permission_detail_plan();
+            Vec::new()
+        }
+        ClickKind::PermissionModalCheckStatus => state.check_permission_detail_status(),
+        ClickKind::PermissionModalAction(idx) => state.submit_permission_detail_action(idx),
         ClickKind::QuestionTab(idx) => {
             if let Some(Modal::Question(modal)) = &mut state.modal
                 && modal.can_edit()
@@ -4471,5 +4584,213 @@ mod tests {
         assert_eq!(state.mode, InputMode::Insert);
         let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert_eq!(state.mode, InputMode::Normal);
+    }
+
+    #[test]
+    fn permission_detail_keys_select_non_primary_action_and_avoid_timeline_enter_conflict() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.agents.push(crate::client::protocol::AgentSnapshot {
+            id: "a1".to_owned(),
+            host_id: crate::client::LOCAL_HOST_ID.to_owned(),
+            provider: "claude".to_owned(),
+            status: "running".to_owned(),
+            title: Some("Worker".to_owned()),
+            pending_permissions: vec![
+                crate::client::protocol::PendingPermission::from_value(&serde_json::json!({
+                    "id": "p1",
+                    "provider": "claude",
+                    "name": "Bash",
+                    "kind": "tool",
+                    "detail": {"type": "shell", "command": "cargo test", "cwd": "/repo"},
+                    "actions": [
+                        {"id": "deny", "label": "Deny", "behavior": "deny", "intent": "dismiss"},
+                        {"id": "once", "label": "Allow once", "behavior": "allow", "variant": "primary"},
+                        {"id": "session", "label": "Allow session", "behavior": "allow", "variant": "outline"}
+                    ]
+                }))
+                .unwrap(),
+                crate::client::protocol::PendingPermission::from_value(&serde_json::json!({
+                    "id": "p2",
+                    "provider": "codex",
+                    "name": "CodexPlanApproval",
+                    "kind": "plan",
+                    "metadata": {"planText": "# Plan\n\n- step 1"}
+                }))
+                .unwrap(),
+            ],
+            ..Default::default()
+        });
+        state.selected_agent = Some("a1".to_owned());
+        state.focus = Focus::Timeline;
+        // Put a tool entry in timeline to test Enter conflict avoidance.
+        let tl = state.timelines.entry("a1".to_owned()).or_default();
+        let tool_entry = crate::client::protocol::TimelineEntry {
+            provider: "claude".to_owned(),
+            item: serde_json::json!({
+                "type": "tool_call",
+                "callId": "call-1",
+                "name": "Bash"
+            }),
+            seq_start: 1,
+            seq_end: 1,
+            ..Default::default()
+        };
+        let tool_key = tool_entry.entry_key();
+        tl.entries.push(tool_entry);
+
+        // When a timeline entry is explicitly selected, Enter toggles tool instead of opening modal.
+        state.view_mut("a1").selected_entry = Some(0);
+        let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(state.modal.is_none());
+        assert!(state.view_mut("a1").expanded.contains(&tool_key));
+
+        // Uppercase P always opens PermissionDetail regardless of timeline selection.
+        let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Char('P'), KeyModifiers::NONE));
+        assert!(matches!(state.modal, Some(Modal::PermissionDetail(_))));
+        let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(state.modal.is_none());
+
+        // Without explicit timeline selection, Enter opens PermissionDetail.
+        state.view_mut("a1").selected_entry = None;
+        let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(state.modal, Some(Modal::PermissionDetail(_))));
+
+        // Cycle to p2 (plan), toggle plan collapse with Space, then cycle back with P.
+        let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::PermissionDetail(m)) if m.permission.id == "p2" && m.plan_expanded
+        ));
+        let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::PermissionDetail(m)) if !m.plan_expanded
+        ));
+        let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Char('P'), KeyModifiers::NONE));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::PermissionDetail(m)) if m.permission.id == "p1"
+        ));
+
+        // Scroll with j/k/PgDn/PgUp.
+        let _ = handle_key(&mut state, KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::PermissionDetail(m)) if m.scroll == PAGE_STEP as usize
+        ));
+        let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::PermissionDetail(m)) if m.scroll == 0
+        ));
+
+        // Number key 3 submits non-primary action ("session").
+        let actions = handle_key(&mut state, KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE));
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::ResolvePermission {
+                request_id,
+                behavior,
+                selected_action_id,
+                ..
+            }] if request_id == "p1"
+                && behavior == "allow"
+                && selected_action_id.as_deref() == Some("session")
+        ));
+    }
+
+    #[test]
+    fn permission_detail_mouse_click_bar_actions_plan_toggle_and_outside_close() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.agents.push(crate::client::protocol::AgentSnapshot {
+            id: "a1".to_owned(),
+            host_id: crate::client::LOCAL_HOST_ID.to_owned(),
+            provider: "codex".to_owned(),
+            status: "running".to_owned(),
+            title: Some("Planner".to_owned()),
+            pending_permissions: vec![
+                crate::client::protocol::PendingPermission::from_value(&serde_json::json!({
+                    "id": "p-plan",
+                    "provider": "codex",
+                    "name": "CodexPlanApproval",
+                    "kind": "plan",
+                    "metadata": {"planText": "# Plan\n\n- step 1"},
+                    "actions": [
+                        {"id": "dismiss", "label": "Dismiss", "behavior": "deny", "intent": "dismiss"},
+                        {"id": "implement", "label": "Implement", "behavior": "allow", "variant": "primary", "intent": "implement"},
+                        {"id": "implement_clean", "label": "Clear & implement", "behavior": "allow", "variant": "outline"}
+                    ]
+                }))
+                .unwrap(),
+            ],
+            ..Default::default()
+        });
+        state.selected_agent = Some("a1".to_owned());
+        state.focus = Focus::Timeline;
+
+        let backend = ratatui::backend::TestBackend::new(100, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|frame| crate::ui::draw(frame, &mut state)).unwrap();
+
+        // Click permission bar top row (details) to open modal.
+        let details_rect = state.layout.permission_details.expect("permission_details");
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: details_rect.x + 1,
+            row: details_rect.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        let _ = handle_mouse(&mut state, click);
+        assert!(matches!(state.modal, Some(Modal::PermissionDetail(_))));
+
+        // Render modal to populate click targets.
+        terminal.draw(|frame| crate::ui::draw(frame, &mut state)).unwrap();
+        let modal_layout = state.layout.modal.clone().expect("modal layout");
+        let plan_toggle = modal_layout.permission_plan_toggle.expect("plan toggle");
+        let _ = handle_mouse(
+            &mut state,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: plan_toggle.x + 1,
+                row: plan_toggle.y,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::PermissionDetail(m)) if !m.plan_expanded
+        ));
+
+        // Click the 3rd action chip ("Clear & implement").
+        let (btn_rect, idx) = modal_layout.permission_actions[2];
+        assert_eq!(idx, 2);
+        let actions = handle_mouse(
+            &mut state,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: btn_rect.x + 1,
+                row: btn_rect.y,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::ResolvePermission {
+                selected_action_id,
+                ..
+            }] if selected_action_id.as_deref() == Some("implement_clean")
+        ));
+
+        // Click outside modal closes it.
+        let _ = handle_mouse(
+            &mut state,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert!(state.modal.is_none());
     }
 }

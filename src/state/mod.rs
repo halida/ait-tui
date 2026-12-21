@@ -5,6 +5,7 @@ mod bot_agents;
 mod command_center;
 mod file_tab;
 mod history;
+mod permission;
 mod question;
 mod schedules;
 pub use autocomplete::*;
@@ -12,6 +13,7 @@ pub use bot_agents::*;
 pub use command_center::*;
 pub use file_tab::*;
 pub use history::*;
+pub use permission::*;
 pub use question::*;
 pub use schedules::*;
 
@@ -350,6 +352,12 @@ pub struct ModalLayout {
     pub question_other_input: Option<Rect>,
     pub question_dismiss: Option<Rect>,
     pub question_primary: Option<Rect>,
+    /// Permission detail modal click regions.
+    pub permission_prev: Option<Rect>,
+    pub permission_next: Option<Rect>,
+    pub permission_plan_toggle: Option<Rect>,
+    pub permission_check_status: Option<Rect>,
+    pub permission_actions: Vec<(Rect, usize)>,
 }
 
 /// A clickable region and the action it triggers. Produced by `ui::draw` once
@@ -372,8 +380,14 @@ pub enum ClickKind {
     PendingBadge,
     PermissionAllow,
     PermissionDeny,
+    PermissionDetails,
     PermissionNext,
     PermissionQuestionOpen,
+    PermissionModalPrev,
+    PermissionModalNext,
+    PermissionModalPlanToggle,
+    PermissionModalCheckStatus,
+    PermissionModalAction(usize),
     ComposerModel,
     ComposerThinking,
     ComposerMode,
@@ -469,6 +483,7 @@ pub struct UiLayout {
     pub permission_bar: Option<Rect>,
     pub permission_allow: Option<Rect>,
     pub permission_deny: Option<Rect>,
+    pub permission_details: Option<Rect>,
     pub permission_next: Option<Rect>,
     pub permission_question_open: Option<Rect>,
     pub composer: Option<Rect>,
@@ -1338,6 +1353,7 @@ pub enum Modal {
     CommandCenter(Box<CommandCenterModal>),
     RenameAgent(RenameAgentModal),
     Question(Box<QuestionModal>),
+    PermissionDetail(Box<PermissionDetailModal>),
 }
 
 #[derive(Debug, Clone)]
@@ -3419,6 +3435,7 @@ impl AppState {
             ClientEvent::Disconnected { host_id, reason } => {
                 self.handle_question_host_disconnected(&host_id, &reason);
                 self.clear_autocomplete_cache_for_host(&host_id);
+                self.handle_permission_detail_host_disconnected(&host_id, &reason);
                 if host_id != LOCAL_HOST_ID {
                     // Drop the remote host's records; reselect if needed.
                     self.remove_host_records(&host_id);
@@ -3522,6 +3539,7 @@ impl AppState {
                 }
                 if method == "agent.permission.resolve.request" {
                     self.handle_question_rpc_error(text.clone());
+                    self.handle_permission_detail_rpc_error(text.clone());
                 }
                 let mut actions = bot_actions;
                 if method == usage::USAGE_LIST_METHOD {
@@ -3644,6 +3662,7 @@ impl AppState {
                     }
                 }
                 self.reconcile_question_modal();
+                self.reconcile_permission_detail_modal();
                 actions
             }
             "agent.get.request" => {
@@ -3658,6 +3677,7 @@ impl AppState {
                     self.upsert_agent(agent);
                 }
                 self.reconcile_question_modal();
+                self.reconcile_permission_detail_modal();
                 Vec::new()
             }
             "agent.timeline.get.request" => {
@@ -4062,6 +4082,7 @@ impl AppState {
                     self.remove_permission(&agent_id, &request_id);
                 }
                 self.reconcile_question_modal();
+                self.reconcile_permission_detail_modal();
                 self.status_message = "Permission resolved".to_owned();
                 Vec::new()
             }
@@ -4313,6 +4334,7 @@ impl AppState {
                     } => {
                         self.remove_permission(&agent_id, &request_id);
                         self.reconcile_question_modal();
+                        self.reconcile_permission_detail_modal();
                     }
                     LiveEvent::TurnStatus {
                         agent_id,
@@ -4353,11 +4375,13 @@ impl AppState {
                     if let Some(next) = self.first_tab_agent_id() {
                         let actions = self.select_agent(next);
                         self.reconcile_question_modal();
+                        self.reconcile_permission_detail_modal();
                         return actions;
                     }
                 }
             }
             self.reconcile_question_modal();
+            self.reconcile_permission_detail_modal();
             return Vec::new();
         }
         let mut actions = Vec::new();
@@ -4372,6 +4396,7 @@ impl AppState {
             }
         }
         self.reconcile_question_modal();
+        self.reconcile_permission_detail_modal();
         actions
     }
 

@@ -82,6 +82,7 @@
 | `x` | 取消当前运行中的 Agent |
 | `y` / `d` | 有待审批权限时：普通权限同意/拒绝（按权限 `actions` 选动作，回退仅 `behavior`）；Question 表单类权限 `y` 打开答题弹窗、`d` 不直接拒绝并提示在弹窗内作答/忽略；无待审批且当前 Tab（Agent 或 Bot Chat）等待用户确认（非 running/initializing/error/failed/closed）时：直接快速回复 `yes, continue` / `no, deny`，无需按 `i` 进入输入且不改动草稿；Insert、Modal、Bot 子视图不触发 |
 | `p` | 跳到下一个有待审批的 Agent（当前 Agent 有多条待审批时先在当前 Agent 内轮换） |
+| `P` | 打开当前待审批权限的详情弹窗（`Modal::PermissionDetail`；若当前为 Question 类权限则直接打开 `Modal::Question`） |
 | `r` | 刷新列表与当前 Timeline |
 | `v` | 切换 Timeline 视图：`全部`（默认）/ `对话`（只显示对话与关键事件，过程条目折叠为一行占位）；当前模式显示在 Timeline 标题 |
 | `o` | 打开在线服务弹窗（浏览器登录 / 账号与在线主机 / 退出登录） |
@@ -115,7 +116,7 @@
 | Timeline | `j` / `↓`、`k` / `↑` | 向下/向上滚动 1 行 |
 | Timeline | `PgDn` / `PgUp` | 翻页（Timeline/Bot Chat 按可见高度，文件 Tab 按视口高度） |
 | Timeline | `g` / `Home`、`G` / `End` | 跳到顶 / 底 |
-| Timeline | `Enter` / `Space` | 折叠/展开选中工具调用（未选中时取最近工具调用）；对话视图下选中过程折叠占位行时展开/收起该段（状态按折叠段记录） |
+| Timeline | `Enter` / `Space` | 未显式选中 Timeline 条目且当前有待审批权限时，`Enter` 打开权限详情弹窗（Question 打开答题弹窗）；已选中条目时 `Enter` 与 `Space` 折叠/展开选中工具调用或过程折叠段（`Space` 始终折叠/展开） |
 
 所有可上下滚动的视图与弹窗统一支持 `PageUp` / `PageDown`（带 Shift 等修饰同样按 `PageUp`/`PageDown` 处理）：列表/选择类视图每次移动一页（固定 10 项，首尾 clamp，不回绕），内容滚动类视图翻一页（固定 10 行或按当前可见高度），`j`/`k` 的原有行为保持不变。覆盖：Timeline、Bot Chat/Settings/Setup/Memory、Sidebar Workspace 列表、Bot 目录、History、Schedules（列表/详情/表单）、文件预览 Tab、Help、Command Center、Usage、Picker、New Agent（Provider/Model/Search）、Question（Options/TextInput）、Online 弹窗。
 
@@ -444,11 +445,28 @@ Normal 下按 `C` 或点击 Composer 底边框右侧的上下文指示（如 `�
 | `u` | 关闭并切换到账号级 Usage 额度弹窗 |
 | 鼠标 | 点击弹窗外关闭 |
 
+### 3.20 Modal — Permission Details（权限审批详情、Plan 卡片与多动作选择）
+
+当当前 Agent 有普通权限或 Plan 审批待处理时，权限审批条标题区分 `! PLAN APPROVAL` 与 `! PERMISSION · <kind>`，显示主 allow/deny 动作标签、额外动作计数 `[Enter] Details (+N)` 及队列位置 `(pos/count, total pending)`。Normal 下按 `P`、Timeline 未显式选中条目时按 `Enter` 或点击权限条摘要/`[Enter] Details` 打开 `Modal::PermissionDetail`（Question 类权限仍直达 `Modal::Question`）。弹窗展示 `Agent` / `Kind` / `Tool`、`title` / `description`、完整 `detail`（`shell` 命令+`cwd`、`edit` 路径与着色 diff、`write`/`read`/`search`/`fetch`/`worktree_setup`/`sub_agent`/`unknown` JSON）以及 Plan Markdown（复用 `src/ui/markdown.rs` `MarkdownCache`，支持折叠/展开与状态文本 `Pending approval` / `Proposed plan` / `Submitting…` / `Waiting for host…` / `Response unconfirmed`），底部自动折行列出全部 `actions` 供选择并提交 `selectedActionId`（无 `actions` 时回退 Allow/Deny 不发合成 ID）；5 秒无响应进入 slow/uncertain 态可按 `r`/点击 `[r] Check status` 刷新，RPC 报错或主机断开自动解锁重试。
+
+| 按键 | 动作 |
+|---|---|
+| `↑` / `↓`、`←` / `→`、`Tab` / `Shift+Tab` | 在全部动作按钮间循环移动高亮选中 |
+| `Enter` | 提交当前高亮选中的动作（发送对应 `selectedActionId`） |
+| `1`–`9` | 直接选择并提交第 N 个动作（可提交非主动作） |
+| `y` / `d` | 触发主 allow / 次主 deny 动作（与权限条一致） |
+| `j` / `k`、`PgUp` / `PgDn`、`g` / `Home`、`G` / `End`、滚轮 | 滚动详情正文（Plan Markdown / diff / 命令 / JSON） |
+| `Space` | 折叠 / 展开 Plan 卡片 |
+| `p` / `]`、`P` / `[` | 在多个待审批权限队列间切到下一条 / 上一条（含跨 Agent；切到 Question 时自动进入 `Modal::Question`） |
+| `r` | 检查状态（向对应主机发 `agent.list.request`，uncertain 态同样可点击 `[r] Check status`） |
+| `Esc` / `q` / 点击弹窗外 | 关闭弹窗 |
+| 鼠标 | 点击 `[‹ Prev]`/`[Next ›]` 切队列、点击 Plan 标题行折叠/展开、点击任意动作按钮提交、点击 `[r] Check status` 检查状态、hover 高亮 |
+
 ## 4. 新增/修改按键的规范
 
 1. **先定层级**：全局动作放进 `handle_key` 顶部 `Ctrl+<key>` 分支；模式内动作放进对应 `handle_*_key`；不要跨层重复绑定同一组合键。
 2. **Ctrl 留给全局与文本编辑**：新全局键统一用 `Ctrl+<小写字母>`，在 Modal 打开时也生效；若像 `Ctrl+W` 这样会破坏/归档上下文的动作，必须加 `state.modal.is_none()` 保护。
-3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u f S n N A x y d p r s m t g k j h l R H L M G v b B c C` 以及 `? / [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode；`n`/`N`：新建 Agent/Workspace），新键优先复用这组语义。
+3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u f S n N A x y d p P r s m t g k j h l R H L M G v b B c C` 以及 `? / [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode；`n`/`N`：新建 Agent/Workspace；`p`/`P`：下一待审批/权限详情），新键优先复用这组语义。
 4. **破坏性操作需显式键且不复用 Enter**：取消、归档、拒绝用专门字母（`x`、`d`、`Ctrl+W`），并且未选中对象时走 `status_message` 提示而不是 panic。
 5. **列表交互统一**：上下选择 `j/k` 或 `↑/↓`，确认 `Enter`，多焦点切换 `Tab/Shift+Tab`；主界面 `Tab` 固定用于 Sidebar↔Timeline 焦点切换，Modal 内才用于字段切换。
 6. **文本输入只走 Composer**：所有输入框统一调用 `Composer::apply_edit_key`，不要另写编辑逻辑；输入态 `Esc` 必须能退回 Normal。

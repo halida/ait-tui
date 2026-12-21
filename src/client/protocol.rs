@@ -411,6 +411,75 @@ impl PendingPermission {
         self.question_form.as_ref()
     }
 
+    pub fn is_plan(&self) -> bool {
+        self.kind == "plan"
+    }
+
+    /// Extract Plan Markdown text following ait `PermissionRequestCard` precedence:
+    /// `metadata.planText` -> `input.plan` -> `detail.text` (when detail.type == "plan").
+    pub fn plan_markdown(&self) -> Option<String> {
+        if let Some(plan) = self
+            .raw
+            .get("metadata")
+            .and_then(|meta| val_str(meta, "planText"))
+            .filter(|text| !text.trim().is_empty())
+        {
+            return Some(plan);
+        }
+        if let Some(plan) = val_str(self.input(), "plan").filter(|text| !text.trim().is_empty()) {
+            return Some(plan);
+        }
+        if let Some(detail) = &self.detail
+            && val_str(detail, "type").as_deref() == Some("plan")
+            && let Some(plan) = val_str(detail, "text").filter(|text| !text.trim().is_empty())
+        {
+            return Some(plan);
+        }
+        None
+    }
+
+    /// Resolve effective structured detail, synthesizing a `shell` detail for
+    /// `commandExecution` requests whose input only carries shell metadata keys.
+    pub fn effective_detail(&self) -> Option<Value> {
+        if self.name == "commandExecution"
+            && let Some(obj) = self.input().as_object()
+            && let Some(command) = obj.get("command").and_then(Value::as_str)
+            && obj
+                .keys()
+                .all(|key| matches!(key.as_str(), "command" | "cwd" | "threadId" | "turnId" | "itemId"))
+        {
+            let mut synthesized = serde_json::Map::new();
+            synthesized.insert("type".to_owned(), Value::String("shell".to_owned()));
+            synthesized.insert("command".to_owned(), Value::String(command.to_owned()));
+            if let Some(cwd) = obj.get("cwd").and_then(Value::as_str) {
+                synthesized.insert("cwd".to_owned(), Value::String(cwd.to_owned()));
+            }
+            return Some(Value::Object(synthesized));
+        }
+        self.detail.clone()
+    }
+
+    /// Human-friendly title for cards and modals.
+    pub fn header_title(&self) -> String {
+        if self.is_plan() {
+            return self
+                .title
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Plan approval")
+                .to_owned();
+        }
+        if self.name == "commandExecution"
+            && self
+                .title
+                .as_deref()
+                .is_none_or(|t| t.trim().is_empty() || t == self.name)
+        {
+            return "Run command".to_owned();
+        }
+        self.display_title()
+    }
+
     pub fn display_title(&self) -> String {
         if let Some(title) = self.title.as_deref().filter(|s| !s.trim().is_empty()) {
             return title.to_owned();
@@ -499,6 +568,22 @@ impl PendingPermission {
             }
         }
         best.map(|(_, action)| action)
+    }
+
+    /// Count actions beyond the single preferred allow and deny shortcuts.
+    pub fn extra_action_count(&self) -> usize {
+        let actions = self.actions();
+        if actions.is_empty() {
+            return 0;
+        }
+        let allow_id = self.preferred_action(true).map(|a| a.id);
+        let deny_id = self.preferred_action(false).map(|a| a.id);
+        actions
+            .iter()
+            .filter(|action| {
+                Some(&action.id) != allow_id.as_ref() && Some(&action.id) != deny_id.as_ref()
+            })
+            .count()
     }
 }
 
@@ -1687,5 +1772,71 @@ mod tests {
         }))
         .expect("agent");
         assert!(blank.prompt_suggestion.is_none());
+    }
+
+    #[test]
+    fn pending_permission_resolves_plan_markdown_shell_fallback_and_extra_actions() {
+        let cmd = PendingPermission::from_value(&json!({
+            "id": "p-cmd",
+            "provider": "codex",
+            "name": "commandExecution",
+            "kind": "tool",
+            "input": {"command": "git status", "cwd": "/repo", "threadId": "t1"}
+        }))
+        .expect("cmd");
+        assert_eq!(cmd.header_title(), "Run command");
+        let detail = cmd.effective_detail().expect("shell detail");
+        assert_eq!(detail["type"], "shell");
+        assert_eq!(detail["command"], "git status");
+        assert_eq!(detail["cwd"], "/repo");
+
+        // Unrecognized keys keep raw input instead of synthesizing shell detail.
+        let cmd_extra = PendingPermission::from_value(&json!({
+            "id": "p-cmd-2",
+            "provider": "codex",
+            "name": "commandExecution",
+            "kind": "tool",
+            "input": {"command": "git status", "extraFlag": true}
+        }))
+        .expect("cmd_extra");
+        assert!(cmd_extra.effective_detail().is_none());
+
+        // Plan markdown precedence: metadata.planText -> input.plan -> detail.text.
+        let plan_meta = PendingPermission::from_value(&json!({
+            "id": "p-plan-1",
+            "provider": "codex",
+            "name": "Plan",
+            "kind": "plan",
+            "metadata": {"planText": "# From meta"},
+            "input": {"plan": "# From input"}
+        }))
+        .expect("plan_meta");
+        assert_eq!(plan_meta.plan_markdown().as_deref(), Some("# From meta"));
+        assert_eq!(plan_meta.header_title(), "Plan approval");
+
+        let plan_input = PendingPermission::from_value(&json!({
+            "id": "p-plan-2",
+            "provider": "claude",
+            "name": "ExitPlanMode",
+            "kind": "plan",
+            "input": {"plan": "# From input"}
+        }))
+        .expect("plan_input");
+        assert_eq!(plan_input.plan_markdown().as_deref(), Some("# From input"));
+
+        let multi = PendingPermission::from_value(&json!({
+            "id": "p-multi",
+            "provider": "claude",
+            "name": "Bash",
+            "kind": "tool",
+            "actions": [
+                {"id": "deny", "label": "Deny", "behavior": "deny", "intent": "dismiss"},
+                {"id": "once", "label": "Allow once", "behavior": "allow", "variant": "primary"},
+                {"id": "session", "label": "Allow session", "behavior": "allow", "variant": "outline"},
+                {"id": "always", "label": "Allow always", "behavior": "allow", "variant": "outline"}
+            ]
+        }))
+        .expect("multi");
+        assert_eq!(multi.extra_action_count(), 2);
     }
 }

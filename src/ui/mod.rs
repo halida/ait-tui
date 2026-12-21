@@ -6,6 +6,7 @@ pub mod history;
 pub mod input;
 pub mod markdown;
 pub mod modal;
+pub mod permission;
 pub mod question;
 pub mod schedules;
 pub mod sidebar;
@@ -288,6 +289,21 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
                 push(ClickKind::QuestionDismiss, modal_layout.question_dismiss);
                 push(ClickKind::QuestionPrimary, modal_layout.question_primary);
             }
+            Modal::PermissionDetail(_) => {
+                push(ClickKind::PermissionModalPrev, modal_layout.permission_prev);
+                push(ClickKind::PermissionModalNext, modal_layout.permission_next);
+                push(
+                    ClickKind::PermissionModalPlanToggle,
+                    modal_layout.permission_plan_toggle,
+                );
+                push(
+                    ClickKind::PermissionModalCheckStatus,
+                    modal_layout.permission_check_status,
+                );
+                for (rect, index) in &modal_layout.permission_actions {
+                    push(ClickKind::PermissionModalAction(*index), Some(*rect));
+                }
+            }
             Modal::CommandCenter(_) => {
                 push(ClickKind::CommandCenterScope, modal_layout.command_center_scope);
                 push(ClickKind::CommandCenterSearch, modal_layout.search_area);
@@ -333,6 +349,7 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
     push(ClickKind::PermissionAllow, layout.permission_allow);
     push(ClickKind::PermissionDeny, layout.permission_deny);
     push(ClickKind::PermissionNext, layout.permission_next);
+    push(ClickKind::PermissionDetails, layout.permission_details);
     push(
         ClickKind::PermissionQuestionOpen,
         layout.permission_question_open,
@@ -948,16 +965,48 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
             }
             return;
         }
-        let detail_title = permission.display_title();
+        let is_plan = permission.is_plan();
+        let detail_title = permission.header_title();
         let detail_desc = permission.description.clone();
+        let extra_actions = permission.extra_action_count();
+        let allow_action_label = permission
+            .preferred_action(true)
+            .map(|a| a.label)
+            .filter(|l| !l.trim().is_empty())
+            .unwrap_or_else(|| {
+                if is_plan {
+                    "Implement".to_owned()
+                } else {
+                    "Allow".to_owned()
+                }
+            });
+        let deny_action_label = permission
+            .preferred_action(false)
+            .map(|a| a.label)
+            .filter(|l| !l.trim().is_empty())
+            .unwrap_or_else(|| {
+                if is_plan {
+                    "Dismiss".to_owned()
+                } else {
+                    "Deny".to_owned()
+                }
+            });
+        let border_color = if is_plan { Color::Cyan } else { Color::Yellow };
+        let bar_title = if is_plan {
+            " ! PLAN APPROVAL ".to_owned()
+        } else if !permission.kind.is_empty() && permission.kind != "other" {
+            format!(" ! PERMISSION · {} ", permission.kind)
+        } else {
+            " ! PERMISSION REQUIRED ".to_owned()
+        };
         let block = Block::bordered()
             .title(Span::styled(
-                " ! PERMISSION REQUIRED ",
+                bar_title,
                 Style::default()
-                    .fg(Color::Yellow)
+                    .fg(border_color)
                     .add_modifier(Modifier::BOLD),
             ))
-            .border_style(Style::default().fg(Color::Yellow));
+            .border_style(Style::default().fg(border_color));
         let inner = block.inner(area);
         frame.render_widget(block, area);
         if inner.height == 0 || inner.width == 0 {
@@ -965,6 +1014,9 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
         }
         let width = inner.width as usize;
         let mut detail = detail_title;
+        if is_plan {
+            detail.push_str(" [Pending approval]");
+        }
         if let Some(description) = detail_desc
             .as_deref()
             .filter(|d| !d.trim().is_empty() && !detail.contains(*d))
@@ -972,25 +1024,31 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
             detail.push_str(" — ");
             detail.push_str(description);
         }
+        let mut summary_style = Style::default()
+            .fg(border_color)
+            .add_modifier(Modifier::BOLD);
+        if state.is_hovered(&ClickKind::PermissionDetails) {
+            summary_style.bg = Some(HOVER_BG);
+        }
         let line1 = Line::from(vec![
             Span::styled(
                 "!",
                 Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
             ),
             Span::raw(" "),
-            Span::styled(
-                fit_text(&detail, width.saturating_sub(2)),
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(fit_text(&detail, width.saturating_sub(2)), summary_style),
         ]);
-        let allow_label = "[y] Allow";
-        let deny_label = "[d] Deny";
-        let next_label = "[p] Next pending";
+        let allow_label = format!("[y] {allow_action_label}");
+        let deny_label = format!("[d] {deny_action_label}");
+        let details_label = if extra_actions > 0 {
+            format!("[Enter] Details (+{extra_actions})")
+        } else {
+            "[Enter] Details".to_owned()
+        };
+        let next_label = "[p] Next".to_owned();
         let plain_style = Style::default().fg(Color::White);
-        let button_style = |kind: ClickKind| {
-            let mut style = plain_style;
+        let button_style = |kind: ClickKind, base: Style| {
+            let mut style = base;
             if state.is_hovered(&kind) {
                 style.bg = Some(HOVER_BG);
             }
@@ -998,27 +1056,60 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
         };
         let count_suffix = match current_pos {
             Some((pos, count)) if count > 1 => {
-                format!("   Agent: {agent_title} ({pos}/{count}, {total} pending)")
+                format!("  Agent: {agent_title} ({pos}/{count}, {total} pending)")
             }
-            _ => format!("   Agent: {agent_title} ({total} pending)"),
+            _ => format!("  Agent: {agent_title} ({total} pending)"),
         };
-        let segments = [
-            (allow_label.to_owned(), button_style(ClickKind::PermissionAllow)),
-            ("   ".to_owned(), plain_style),
-            (deny_label.to_owned(), button_style(ClickKind::PermissionDeny)),
-            ("   ".to_owned(), plain_style),
-            (next_label.to_owned(), button_style(ClickKind::PermissionNext)),
-            (count_suffix, plain_style),
+        let segments: [(String, Style, Option<ClickKind>); 8] = [
+            (
+                allow_label,
+                button_style(ClickKind::PermissionAllow, Style::default().fg(Color::Green)),
+                Some(ClickKind::PermissionAllow),
+            ),
+            ("  ".to_owned(), plain_style, None),
+            (
+                deny_label,
+                button_style(ClickKind::PermissionDeny, Style::default().fg(Color::Red)),
+                Some(ClickKind::PermissionDeny),
+            ),
+            ("  ".to_owned(), plain_style, None),
+            (
+                details_label,
+                button_style(
+                    ClickKind::PermissionDetails,
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                None,
+            ),
+            ("  ".to_owned(), plain_style, None),
+            (
+                next_label,
+                button_style(ClickKind::PermissionNext, plain_style),
+                Some(ClickKind::PermissionNext),
+            ),
+            (count_suffix, plain_style, None),
         ];
         let mut line2_spans = Vec::new();
         let mut used = 0usize;
-        for (text, style) in segments {
+        let btn_y = inner.y + 1;
+        for (text, style, click_kind) in segments {
             if used >= width {
                 break;
             }
             let clipped = fit_text(&text, width - used);
             let w = display_width(&clipped);
             let truncated = clipped != text && clipped.ends_with('…');
+            if inner.height >= 2 && w > 0 {
+                let rect = Rect::new(inner.x.saturating_add(used as u16), btn_y, w as u16, 1);
+                match click_kind {
+                    Some(ClickKind::PermissionAllow) => state.layout.permission_allow = Some(rect),
+                    Some(ClickKind::PermissionDeny) => state.layout.permission_deny = Some(rect),
+                    Some(ClickKind::PermissionNext) => state.layout.permission_next = Some(rect),
+                    _ => {}
+                }
+            }
             line2_spans.push(Span::styled(clipped, style));
             used += w;
             if truncated {
@@ -1027,22 +1118,9 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
         }
         let line2 = Line::from(line2_spans);
         frame.render_widget(Paragraph::new(vec![line1, line2]), inner);
-        if inner.height >= 2 {
-            let btn_y = inner.y + 1;
-            let allow_x = inner.x;
-            let allow_w = (allow_label.len() as u16).min(inner.width);
-            state.layout.permission_allow = Some(Rect::new(allow_x, btn_y, allow_w, 1));
-            let deny_x = allow_x.saturating_add(allow_label.len() as u16 + 3);
-            if deny_x < inner.x + inner.width {
-                let deny_w = (deny_label.len() as u16).min(inner.x + inner.width - deny_x);
-                state.layout.permission_deny = Some(Rect::new(deny_x, btn_y, deny_w, 1));
-            }
-            let next_x = deny_x.saturating_add(deny_label.len() as u16 + 3);
-            if next_x < inner.x + inner.width {
-                let next_w = (next_label.len() as u16).min(inner.x + inner.width - next_x);
-                state.layout.permission_next = Some(Rect::new(next_x, btn_y, next_w, 1));
-            }
-        }
+        // Whole bar opens the details modal; Allow/Deny/Next are registered
+        // ahead of it in click_targets so those buttons still trigger directly.
+        state.layout.permission_details = Some(inner);
     } else if total > 0 {
         let block = Block::bordered()
             .title(Span::styled(
@@ -6894,5 +6972,53 @@ mod tests {
         assert_eq!(state.composer.text(), "/review ");
         assert_eq!(state.mode, InputMode::Insert);
         assert!(!state.composer_autocomplete_visible());
+    }
+
+    #[test]
+    fn permission_bar_shows_plan_badge_extra_action_count_and_details_hotspot() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.agents.push(AgentSnapshot {
+            id: "a1".to_owned(),
+            provider: "codex".to_owned(),
+            status: "running".to_owned(),
+            title: Some("Planner".to_owned()),
+            pending_permissions: vec![
+                PendingPermission::from_value(&serde_json::json!({
+                    "id": "p-plan",
+                    "provider": "codex",
+                    "name": "CodexPlanApproval",
+                    "kind": "plan",
+                    "metadata": {"planText": "# Plan"},
+                    "actions": [
+                        {"id": "dismiss", "label": "Dismiss", "behavior": "deny", "intent": "dismiss"},
+                        {"id": "implement", "label": "Implement", "behavior": "allow", "variant": "primary", "intent": "implement"},
+                        {"id": "implement_clean", "label": "Clear & implement", "behavior": "allow", "variant": "outline"}
+                    ]
+                }))
+                .unwrap(),
+            ],
+            ..Default::default()
+        });
+        state.selected_agent = Some("a1".to_owned());
+
+        let backend = TestBackend::new(110, 26);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+        let buf = terminal.backend().buffer();
+        let mut text = String::new();
+        for y in 0..26 {
+            for x in 0..110 {
+                text.push_str(buf[(x, y)].symbol());
+            }
+            text.push('\n');
+        }
+        assert!(text.contains("PLAN APPROVAL"), "{text}");
+        assert!(text.contains("[y] Implement"), "{text}");
+        assert!(text.contains("[d] Dismiss"), "{text}");
+        assert!(text.contains("[Enter] Details (+1)"), "{text}");
+        assert!(state.layout.permission_allow.is_some());
+        assert!(state.layout.permission_deny.is_some());
+        assert!(state.layout.permission_details.is_some());
+        assert!(state.layout.permission_next.is_some());
     }
 }

@@ -43,6 +43,11 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> Opti
     if matches!(state.modal, Some(Modal::Question(_))) {
         return Some(crate::ui::question::render_question(frame, area, state));
     }
+    if matches!(state.modal, Some(Modal::PermissionDetail(_))) {
+        return Some(crate::ui::permission::render_permission_detail(
+            frame, area, state,
+        ));
+    }
     if matches!(state.modal, Some(Modal::CommandCenter(_))) {
         return Some(crate::ui::command_center::render_command_center(
             frame, area, state,
@@ -72,6 +77,7 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> Opti
         Modal::CommandCenter(_) => None,
         Modal::RenameAgent(modal) => Some(render_rename(frame, area, modal)),
         Modal::Question(_) => None,
+        Modal::PermissionDetail(_) => None,
     }
 }
 
@@ -1083,6 +1089,7 @@ fn help_left_rows() -> Vec<HelpRow> {
         HelpRow::Entry("s / Ctrl+B", "分组·Bot设置(a/E/x) / 显隐侧栏"),
         HelpRow::Section("权限审批条（Timeline 下方）"),
         HelpRow::Entry("y / d / p", "同意·答题 / 拒绝 / 下一个审批"),
+        HelpRow::Entry("P / Enter", "权限详情·Plan·多动作选择"),
         HelpRow::Section("文件预览 Tab（只读 + 本地编辑）"),
         HelpRow::Entry("j/k ←/→ w", "上下/横向滚动 · 切换折行"),
         HelpRow::Entry("/ : n/N v r", "搜索·跳行·匹配·MD/源码·刷新"),
@@ -1120,8 +1127,9 @@ fn help_right_rows() -> Vec<HelpRow> {
         HelpRow::Entry("↑/↓ j/k  Space", "选额度窗口 / toggle pin"),
         HelpRow::Entry("r / t / PgUp PgDn", "刷新 / 已用剩余 / 翻页"),
         HelpRow::Entry("点击底栏用度角标", "打开 Usage 详情"),
-        HelpRow::Section("弹窗：帮助 / 问答 / 在线"),
-        HelpRow::Entry("PgUp / PgDn", "帮助·问答·在线内容翻页"),
+        HelpRow::Section("弹窗：帮助 / 问答 / 权限 / 在线"),
+        HelpRow::Entry("↑/↓ 1-9 Space", "权限选动作 / 提交 / 折叠Plan"),
+        HelpRow::Entry("PgUp / PgDn", "帮助·问答·权限·在线内容翻页"),
         HelpRow::Entry("Esc", "关闭弹窗 / 返回"),
     ]
 }
