@@ -1,6 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+use chrono::{DateTime, Local};
 use ratatui::text::Line;
 use serde_json::Value;
 
@@ -181,6 +182,157 @@ impl Timeline {
     }
 }
 
+
+/// End time and optional duration for one completed assistant turn, derived
+/// from the timeline entry timestamps with the same turn-boundary semantics as
+/// ait's `deriveStreamTurnTiming`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnEndMeta {
+    /// Local wall-clock completion time (`HH:MM`).
+    pub end_time: String,
+    /// Human-readable elapsed duration from the turn's user message, when known.
+    pub duration: Option<String>,
+}
+
+impl TurnEndMeta {
+    pub fn full_text(&self) -> String {
+        match &self.duration {
+            Some(duration) => format!("{duration} · {}", self.end_time),
+            None => self.end_time.clone(),
+        }
+    }
+}
+
+fn parse_entry_time(timestamp: &str) -> Option<DateTime<Local>> {
+    let timestamp = timestamp.trim();
+    if timestamp.is_empty() {
+        return None;
+    }
+    DateTime::parse_from_rfc3339(timestamp)
+        .ok()
+        .map(|time| time.with_timezone(&Local))
+}
+
+/// Mirrors ait `formatDuration`: whole seconds under a minute, then `2m 12s`
+/// and `1h 5m`.
+pub fn format_turn_duration(duration_ms: i64) -> String {
+    let total_seconds = duration_ms.max(0) / 1000;
+    if total_seconds < 60 {
+        return format!("{total_seconds}s");
+    }
+    let total_minutes = total_seconds / 60;
+    if total_minutes < 60 {
+        let seconds = total_seconds % 60;
+        return if seconds == 0 {
+            format!("{total_minutes}m")
+        } else {
+            format!("{total_minutes}m {seconds}s")
+        };
+    }
+    let hours = total_minutes / 60;
+    let minutes = total_minutes % 60;
+    if minutes == 0 {
+        format!("{hours}h")
+    } else {
+        format!("{hours}h {minutes}m")
+    }
+}
+
+fn continues_turn(previous: &TimelineEntry, next: &TimelineEntry) -> bool {
+    let previous_kind = previous.item_type();
+    let next_kind = next.item_type();
+    if previous_kind == "voice" || next_kind == "voice" {
+        return false;
+    }
+    let previous_turn = previous
+        .turn_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|turn| !turn.is_empty());
+    let next_turn = next
+        .turn_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|turn| !turn.is_empty());
+    if let (Some(previous_turn), Some(next_turn)) = (previous_turn, next_turn) {
+        return previous_turn == next_turn;
+    }
+    next_kind != "user_message"
+}
+
+fn close_turn(
+    result: &mut [Option<TurnEndMeta>],
+    assistant_idxs: &[usize],
+    last_at: Option<&DateTime<Local>>,
+    user_at: Option<&DateTime<Local>>,
+) {
+    let Some(last_at) = last_at else {
+        return;
+    };
+    if assistant_idxs.is_empty() {
+        return;
+    }
+    let end_time = last_at.format("%H:%M").to_string();
+    let duration = user_at.and_then(|user_at| {
+        let duration_ms = (*last_at - *user_at).num_milliseconds();
+        (duration_ms >= 0).then(|| format_turn_duration(duration_ms))
+    });
+    for &index in assistant_idxs {
+        if let Some(slot) = result.get_mut(index) {
+            *slot = Some(TurnEndMeta {
+                end_time: end_time.clone(),
+                duration: duration.clone(),
+            });
+        }
+    }
+}
+
+/// Compute completion metadata per assistant message index. The final open
+/// turn is left without timing while the Agent is running, matching ait's
+/// in-flight turn footer. Missing/invalid timestamps simply hide the label.
+pub fn assistant_turn_end_meta(
+    entries: &[TimelineEntry],
+    running: bool,
+) -> Vec<Option<TurnEndMeta>> {
+    let mut result = vec![None; entries.len()];
+    let mut user_at: Option<DateTime<Local>> = None;
+    let mut last_at: Option<DateTime<Local>> = None;
+    let mut assistant_idxs: Vec<usize> = Vec::new();
+    let mut previous: Option<&TimelineEntry> = None;
+    for (index, entry) in entries.iter().enumerate() {
+        let starts_new_turn = previous.is_none_or(|previous| !continues_turn(previous, entry));
+        if starts_new_turn {
+            close_turn(
+                &mut result,
+                &assistant_idxs,
+                last_at.as_ref(),
+                user_at.as_ref(),
+            );
+            user_at = (entry.item_type() == "user_message")
+                .then(|| parse_entry_time(&entry.timestamp))
+                .flatten();
+            last_at = None;
+            assistant_idxs.clear();
+        }
+        if let Some(time) = parse_entry_time(&entry.timestamp) {
+            last_at = Some(time);
+        }
+        if entry.item_type() == "assistant_message" {
+            assistant_idxs.push(index);
+        }
+        previous = Some(entry);
+    }
+    if !running {
+        close_turn(
+            &mut result,
+            &assistant_idxs,
+            last_at.as_ref(),
+            user_at.as_ref(),
+        );
+    }
+    result
+}
+
 fn text_of(item: &Value) -> String {
     item.get("text")
         .and_then(Value::as_str)
@@ -294,6 +446,7 @@ pub struct TimelineLinesKey {
     pub selected_entry: Option<usize>,
     pub selected_collapsed: Option<usize>,
     pub can_rewind: bool,
+    pub can_fork: bool,
 }
 
 /// Cached wrapped lines and per-line click metadata for one timeline view.
@@ -306,6 +459,8 @@ pub struct TimelineLinesCache {
     pub generation: u64,
     pub lines: Vec<Line<'static>>,
     pub line_meta: Vec<Option<TimelineLineTarget>>,
+    /// Clickable fork badge column/width per timeline entry index.
+    pub fork_badge_cols: HashMap<usize, (usize, usize)>,
     /// Survives layout-cache misses so streaming/selection frames only parse
     /// Markdown entries whose text or width actually changed.
     pub markdown_cache: crate::ui::markdown::MarkdownCache,
@@ -1247,4 +1402,87 @@ mod tests {
         assert_eq!(cache.cached_prefix_len(), 6);
         assert_eq!(rows, (0..entries.len()).map(Row::Item).collect::<Vec<_>>());
     }
+    #[test]
+    fn turn_duration_format_matches_ait_compact_style() {
+        assert_eq!(format_turn_duration(0), "0s");
+        assert_eq!(format_turn_duration(14_900), "14s");
+        assert_eq!(format_turn_duration(60_000), "1m");
+        assert_eq!(format_turn_duration(132_000), "2m 12s");
+        assert_eq!(format_turn_duration(3_600_000), "1h");
+        assert_eq!(format_turn_duration(3_900_000), "1h 5m");
+    }
+
+    #[test]
+    fn assistant_end_meta_uses_turn_boundaries_and_local_time() {
+        use chrono::TimeZone;
+        let at = |hour: u32, minute: u32, second: u32| -> String {
+            Local
+                .with_ymd_and_hms(2026, 12, 21, hour, minute, second)
+                .single()
+                .expect("local time")
+                .to_rfc3339()
+        };
+        let make = |seq: u64, kind: &str, timestamp: String, turn: &str| TimelineEntry {
+            provider: "codex".to_owned(),
+            item: json!({"type": kind, "text": kind, "messageId": format!("m{seq}")}),
+            timestamp,
+            turn_id: Some(turn.to_owned()),
+            seq_start: seq,
+            seq_end: seq,
+        };
+        let entries = vec![
+            make(1, "user_message", at(10, 0, 0), "turn-1"),
+            make(2, "assistant_message", at(10, 0, 7), "turn-1"),
+            // A trailing tool item belongs to the same turn and moves the end time.
+            make(3, "tool_call", at(10, 0, 9), "turn-1"),
+            make(4, "user_message", at(10, 1, 0), "turn-2"),
+            make(5, "assistant_message", at(10, 1, 5), "turn-2"),
+            // Missing/invalid timestamps safely hide the label.
+            make(6, "user_message", "not-a-time".to_owned(), "turn-3"),
+            make(7, "assistant_message", "not-a-time".to_owned(), "turn-3"),
+        ];
+        let meta = assistant_turn_end_meta(&entries, false);
+        assert!(meta[0].is_none());
+        let first = meta[1].as_ref().expect("first assistant meta");
+        assert_eq!(first.end_time, "10:00");
+        assert_eq!(first.duration.as_deref(), Some("9s"));
+        assert_eq!(first.full_text(), "9s · 10:00");
+        let second = meta[4].as_ref().expect("second assistant meta");
+        assert_eq!(second.end_time, "10:01");
+        assert_eq!(second.duration.as_deref(), Some("5s"));
+        assert!(meta[6].is_none());
+
+        // A running Agent keeps its final open turn unlabelled (in-flight footer).
+        let running_entries = entries[..5].to_vec();
+        let running = assistant_turn_end_meta(&running_entries, true);
+        assert_eq!(
+            running[1].as_ref().map(|meta| meta.end_time.as_str()),
+            Some("10:00")
+        );
+        assert!(running[4].is_none());
+    }
+
+    #[test]
+    fn assistant_end_meta_without_user_start_still_shows_end_time() {
+        use chrono::TimeZone;
+        let timestamp = Local
+            .with_ymd_and_hms(2026, 12, 21, 8, 30, 0)
+            .single()
+            .expect("local time")
+            .to_rfc3339();
+        let entries = vec![TimelineEntry {
+            provider: "codex".to_owned(),
+            item: json!({"type": "assistant_message", "text": "hello", "messageId": "m1"}),
+            timestamp,
+            turn_id: None,
+            seq_start: 1,
+            seq_end: 1,
+        }];
+        let meta = assistant_turn_end_meta(&entries, false);
+        let meta = meta[0].as_ref().expect("meta");
+        assert_eq!(meta.end_time, "08:30");
+        assert!(meta.duration.is_none());
+        assert_eq!(meta.full_text(), "08:30");
+    }
+
 }

@@ -375,6 +375,9 @@ pub struct ModalLayout {
     pub rewind_confirm: Option<Rect>,
     pub rewind_back: Option<Rect>,
     pub rewind_cancel: Option<Rect>,
+    /// Fork modal click regions.
+    pub fork_confirm: Option<Rect>,
+    pub fork_cancel: Option<Rect>,
     /// Git Changes / Diff modal click & scroll regions.
     pub git_diff_files_area: Option<Rect>,
     pub git_diff_content_area: Option<Rect>,
@@ -440,6 +443,7 @@ pub enum ClickKind {
     TimelineCollapsed { start: usize, end: usize },
     TimelineEntry { index: usize, is_tool: bool },
     TimelineRewind(usize),
+    TimelineFork(usize),
     OnlineChoice(usize),
     PickerChoice(usize),
     CommandCenterSearch,
@@ -460,6 +464,8 @@ pub enum ClickKind {
     RewindConfirm,
     RewindBack,
     RewindCancel,
+    ForkConfirm,
+    ForkCancel,
     GitDiffFileRow(usize),
     GitDiffContent,
     GitDiffMode,
@@ -535,6 +541,8 @@ pub struct UiLayout {
     pub timeline_collapsed_rows: Vec<(u16, usize, usize)>,
     /// Inline `[z 回退]` button on the currently selected rewindable user message.
     pub timeline_rewind_button: Option<(Rect, usize)>,
+    /// Inline `[F 分叉]` button on the currently selected forkable assistant message.
+    pub timeline_fork_button: Option<(Rect, usize)>,
     pub permission_bar: Option<Rect>,
     pub permission_allow: Option<Rect>,
     pub permission_deny: Option<Rect>,
@@ -1414,6 +1422,7 @@ pub enum Modal {
     Question(Box<QuestionModal>),
     PermissionDetail(Box<PermissionDetailModal>),
     Rewind(crate::rewind::RewindModal),
+    Fork(crate::fork::ForkModal),
     GitDiff(Box<GitDiffModal>),
 }
 
@@ -1581,6 +1590,8 @@ pub struct AppState {
     pub help_page_rows: u16,
     /// Files attached to the current composer draft (sent with the next message).
     pub draft_attachments: Vec<DraftAttachment>,
+    /// Fork chat-history attachments waiting for the forked Agent's first message.
+    pub pending_fork_contexts: HashMap<String, crate::fork::PendingForkContext>,
     /// A send blocked on file uploads; resolved by the upload results.
     pub pending_send: Option<PendingSend>,
     /// Tracks whether each in-flight `agent.message.send.request` was queued (`activeTurnBehavior: "queue"`).
@@ -1655,6 +1666,7 @@ impl AppState {
             help_scroll: 0,
             help_page_rows: 0,
             draft_attachments: Vec::new(),
+            pending_fork_contexts: HashMap::new(),
             pending_send: None,
             in_flight_send_queued: std::collections::VecDeque::new(),
             status_message: "Connecting…".to_owned(),
@@ -3503,6 +3515,14 @@ impl AppState {
                 actions
             }
             ClientEvent::Disconnected { host_id, reason } => {
+                if let Some(Modal::Fork(modal)) = &mut self.modal
+                    && modal.pending
+                    && effective_host_id(&modal.host_id) == effective_host_id(&host_id)
+                {
+                    modal.pending = false;
+                    modal.stage = crate::fork::ForkStage::Confirm;
+                    modal.error = Some(format!("Host disconnected: {reason}"));
+                }
                 self.handle_question_host_disconnected(&host_id, &reason);
                 self.clear_autocomplete_cache_for_host(&host_id);
                 self.handle_permission_detail_host_disconnected(&host_id, &reason);
@@ -3622,6 +3642,15 @@ impl AppState {
                 ) {
                     self.handle_task_board_rpc_error(&method, &text.clone());
                 }
+                if (method == crate::fork::AGENT_FORK_CONTEXT_METHOD
+                    || method == crate::fork::AGENT_CREATE_METHOD)
+                    && let Some(Modal::Fork(modal)) = &mut self.modal
+                    && modal.pending
+                {
+                    modal.pending = false;
+                    modal.stage = crate::fork::ForkStage::Confirm;
+                    modal.error = Some(text.clone());
+                }
                 if method == "agent.permission.resolve.request" {
                     self.handle_question_rpc_error(text.clone());
                     self.handle_permission_detail_rpc_error(text.clone());
@@ -3687,6 +3716,9 @@ impl AppState {
             return Vec::new();
         }
         match method {
+            crate::fork::AGENT_FORK_CONTEXT_METHOD => {
+                self.handle_fork_context_result(host_id, &result)
+            }
             "workspace.list.request" => {
                 let mut parsed = WorkspaceListResult::from_value(&result);
                 for workspace in &mut parsed.entries {
@@ -4154,6 +4186,13 @@ impl AppState {
                 actions
             }
             "agent.create.request" => {
+                if matches!(
+                    &self.modal,
+                    Some(Modal::Fork(modal))
+                        if modal.pending && modal.stage == crate::fork::ForkStage::CreatingAgent
+                ) {
+                    return self.handle_fork_create_result(host_id, &result);
+                }
                 let mut actions = Vec::new();
                 if let Some(agent) = result.get("agent").and_then(AgentSnapshot::from_value) {
                     self.upsert_agent(agent);
@@ -4788,6 +4827,7 @@ impl AppState {
 
     /// Drops an agent's draft, live or saved, including attachment files.
     fn discard_agent_draft(&mut self, agent_id: &str) {
+        self.pending_fork_contexts.remove(agent_id);
         self.clear_autocomplete_cache_for_agent(agent_id);
         if self.selected_agent.as_deref() == Some(agent_id) {
             self.reset_active_draft();
@@ -5444,6 +5484,238 @@ impl AppState {
         true
     }
 
+    pub fn can_fork_agent(&self, agent: &AgentSnapshot) -> bool {
+        !is_bot_tab_id(&agent.id)
+            && !is_file_tab_id(&agent.id)
+            && self.host_supports_method(&agent.host_id, crate::fork::AGENT_FORK_CONTEXT_METHOD)
+    }
+
+    pub fn current_fork_context(&self) -> Option<&crate::fork::PendingForkContext> {
+        self.selected_agent
+            .as_deref()
+            .and_then(|id| self.pending_fork_contexts.get(id))
+    }
+
+    pub fn open_fork_modal(&mut self) -> Vec<Action> {
+        let Some(agent) = self.current_agent().cloned() else {
+            self.status_message = "No agent selected".to_owned();
+            return Vec::new();
+        };
+        if is_bot_tab_id(&agent.id) || is_file_tab_id(&agent.id) {
+            self.status_message = "当前 Tab 不支持 Fork".to_owned();
+            return Vec::new();
+        }
+        if !self.can_fork_agent(&agent) {
+            self.status_message = "当前 Agent 或主机不支持 Fork 消息".to_owned();
+            return Vec::new();
+        }
+        let selected = self
+            .timeline_views
+            .get(&agent.id)
+            .and_then(|view| view.selected_entry);
+        let Some(index) = selected else {
+            self.status_message = "请先用 [ / ] 或点击选中一条 Assistant 消息".to_owned();
+            return Vec::new();
+        };
+        self.open_fork_modal_for_entry(index)
+    }
+
+    pub fn open_fork_modal_for_entry(&mut self, index: usize) -> Vec<Action> {
+        let Some(agent) = self.current_agent().cloned() else {
+            self.status_message = "No agent selected".to_owned();
+            return Vec::new();
+        };
+        if is_bot_tab_id(&agent.id) || is_file_tab_id(&agent.id) {
+            self.status_message = "当前 Tab 不支持 Fork".to_owned();
+            return Vec::new();
+        }
+        if !self.can_fork_agent(&agent) {
+            self.status_message = "当前 Agent 或主机不支持 Fork 消息".to_owned();
+            return Vec::new();
+        }
+        if agent.provider.trim().is_empty() || agent.cwd.trim().is_empty() {
+            self.status_message = "当前 Agent 缺少 provider 或工作目录，无法分叉".to_owned();
+            return Vec::new();
+        }
+        let Some(entry) = self
+            .timelines
+            .get(&agent.id)
+            .and_then(|timeline| timeline.entries.get(index))
+            .cloned()
+        else {
+            self.status_message = "请先用 [ / ] 或点击选中一条 Assistant 消息".to_owned();
+            return Vec::new();
+        };
+        if entry.item_type() != "assistant_message" {
+            self.status_message = "只能分叉 Assistant 消息".to_owned();
+            return Vec::new();
+        }
+        let Some(message_id) = entry.message_id().map(str::to_owned) else {
+            self.status_message = "该消息缺少 messageId，无法分叉".to_owned();
+            return Vec::new();
+        };
+        let host_id = self.host_for_agent(&agent.id);
+        let preview = crate::fork::compact_preview(&timeline::item_text(&entry.item), 120);
+        self.modal = Some(Modal::Fork(crate::fork::ForkModal::new(
+            &agent,
+            host_id,
+            message_id,
+            preview,
+        )));
+        Vec::new()
+    }
+
+    pub fn submit_fork_modal(&mut self) -> Vec<Action> {
+        let Some(Modal::Fork(modal)) = &self.modal else {
+            return Vec::new();
+        };
+        if modal.pending {
+            return Vec::new();
+        }
+        let host_id = modal.host_id.clone();
+        if modal.attachment.is_some() {
+            let params = crate::fork::build_fork_create_params(modal);
+            if let Some(Modal::Fork(modal)) = &mut self.modal {
+                modal.pending = true;
+                modal.stage = crate::fork::ForkStage::CreatingAgent;
+                modal.error = None;
+            }
+            self.status_message = crate::fork::ForkStage::CreatingAgent.label().to_owned();
+            return vec![Action::RequestTo {
+                host_id,
+                method: crate::fork::AGENT_CREATE_METHOD.to_owned(),
+                params,
+            }];
+        }
+        let agent_id = modal.agent_id.clone();
+        let boundary_message_id = modal.boundary_message_id.clone();
+        if let Some(Modal::Fork(modal)) = &mut self.modal {
+            modal.pending = true;
+            modal.stage = crate::fork::ForkStage::RequestingContext;
+            modal.error = None;
+        }
+        self.status_message = crate::fork::ForkStage::RequestingContext.label().to_owned();
+        vec![Action::RequestTo {
+            host_id,
+            method: crate::fork::AGENT_FORK_CONTEXT_METHOD.to_owned(),
+            params: crate::fork::build_fork_context_params(&agent_id, &boundary_message_id),
+        }]
+    }
+
+    fn handle_fork_context_result(&mut self, _host_id: &str, result: &Value) -> Vec<Action> {
+        let Some(Modal::Fork(modal)) = &self.modal else {
+            return Vec::new();
+        };
+        if !modal.pending || modal.stage != crate::fork::ForkStage::RequestingContext {
+            return Vec::new();
+        }
+        match crate::fork::parse_fork_context_response(result) {
+            Err(error) => {
+                if let Some(Modal::Fork(modal)) = &mut self.modal {
+                    modal.pending = false;
+                    modal.stage = crate::fork::ForkStage::Confirm;
+                    modal.error = Some(error.clone());
+                }
+                self.status_message = error;
+                Vec::new()
+            }
+            Ok(payload) => {
+                let params = match &mut self.modal {
+                    Some(Modal::Fork(modal)) => {
+                        modal.attachment = Some(payload.attachment);
+                        modal.item_count = payload.item_count;
+                        modal.stage = crate::fork::ForkStage::CreatingAgent;
+                        modal.error = None;
+                        (modal.host_id.clone(), crate::fork::build_fork_create_params(modal))
+                    }
+                    _ => return Vec::new(),
+                };
+                self.status_message = crate::fork::ForkStage::CreatingAgent.label().to_owned();
+                vec![Action::RequestTo {
+                    host_id: params.0,
+                    method: crate::fork::AGENT_CREATE_METHOD.to_owned(),
+                    params: params.1,
+                }]
+            }
+        }
+    }
+
+    fn handle_fork_create_result(&mut self, host_id: &str, result: &Value) -> Vec<Action> {
+        let Some(Modal::Fork(modal)) = &self.modal else {
+            return Vec::new();
+        };
+        let modal = modal.clone();
+        match crate::fork::parse_create_agent_response(result) {
+            Err(error) => {
+                if let Some(Modal::Fork(modal)) = &mut self.modal {
+                    modal.pending = false;
+                    modal.stage = crate::fork::ForkStage::Confirm;
+                    modal.error = Some(error.clone());
+                }
+                self.status_message = error;
+                Vec::new()
+            }
+            Ok(created) => {
+                let mut agent = created.agent.unwrap_or_else(|| AgentSnapshot {
+                    id: created.agent_id.clone(),
+                    provider: modal.provider.clone(),
+                    cwd: modal.cwd.clone(),
+                    workspace_id: modal.workspace_id.clone(),
+                    model: modal.model.clone(),
+                    thinking: modal.thinking_option_id.clone(),
+                    mode: modal.mode_id.clone(),
+                    mode_id: modal.mode_id.clone(),
+                    status: "idle".to_owned(),
+                    title: Some(modal.new_title.clone()),
+                    host_id: modal.host_id.clone(),
+                    ..Default::default()
+                });
+                if agent.host_id.is_empty() {
+                    agent.host_id = if modal.host_id.is_empty() {
+                        host_id.to_owned()
+                    } else {
+                        modal.host_id.clone()
+                    };
+                }
+                if agent.workspace_id.is_none() {
+                    agent.workspace_id = modal.workspace_id.clone();
+                }
+                if agent.title.is_none() {
+                    agent.title = Some(modal.new_title.clone());
+                }
+                let agent_id = agent.id.clone();
+                let Some(attachment) = modal.attachment.clone() else {
+                    let error = "分叉失败：缺少对话上下文附件".to_owned();
+                    if let Some(Modal::Fork(modal)) = &mut self.modal {
+                        modal.pending = false;
+                        modal.stage = crate::fork::ForkStage::Confirm;
+                        modal.error = Some(error.clone());
+                    }
+                    self.status_message = error;
+                    return Vec::new();
+                };
+                self.upsert_agent(agent);
+                self.pending_fork_contexts.insert(
+                    agent_id.clone(),
+                    crate::fork::PendingForkContext {
+                        attachment,
+                        item_count: modal.item_count,
+                        source_agent_id: modal.agent_id.clone(),
+                    },
+                );
+                self.modal = None;
+                self.mode = InputMode::Normal;
+                self.status_message = format!(
+                    "已分叉到新 Tab（{} 条上下文将在下一条消息附带）",
+                    modal.item_count
+                );
+                let actions = self.select_agent(agent_id);
+                self.focus = Focus::Timeline;
+                actions
+            }
+        }
+    }
+
     fn remove_workspace_and_reselect(&mut self, workspace_id: &str) -> Vec<Action> {
         if workspace_id == OTHER_WORKSPACE_ID {
             return Vec::new();
@@ -6007,12 +6279,18 @@ impl AppState {
             self.clear_draft_attachments();
             self.in_flight_send_queued.push_back(queued);
             self.status_message = verb.to_owned();
+            let attachments = self
+                .pending_fork_contexts
+                .remove(&agent_id)
+                .map(|context| context.attachment)
+                .into_iter()
+                .collect();
             return vec![Action::SendMessage {
                 agent_id,
                 text,
                 active_turn_behavior,
                 images,
-                attachments: Vec::new(),
+                attachments,
             }];
         }
         self.draft_attachments.clear();
@@ -6063,12 +6341,16 @@ impl AppState {
         } else {
             "Sending message…".to_owned()
         };
+        let mut attachments = pending.uploaded;
+        if let Some(context) = self.pending_fork_contexts.remove(&pending.agent_id) {
+            attachments.push(context.attachment);
+        }
         vec![Action::SendMessage {
             agent_id: pending.agent_id,
             text: pending.text,
             active_turn_behavior: pending.active_turn_behavior,
             images: pending.images,
-            attachments: pending.uploaded,
+            attachments,
         }]
     }
 
@@ -12043,6 +12325,333 @@ mod tests {
         // 8) Agent 无 rewind 能力时 can_rewind_agent 为 false。
         agent.rewind = RewindCapabilities::default();
         assert!(!state.can_rewind_agent(&agent));
+    }
+
+    #[test]
+    fn fork_state_flow_capabilities_requests_errors_create_and_first_message_attachment() {
+        use crate::client::protocol::{TimelineEntry, Workspace};
+        use crate::fork::{
+            AGENT_CREATE_METHOD, AGENT_FORK_CONTEXT_METHOD, ForkStage, PendingForkContext,
+        };
+
+        let mut state = AppState::new("ws://127.0.0.1:7316/v1/ws".to_owned());
+        state.workspaces.push(Workspace {
+            id: "ws-1".to_owned(),
+            title: Some("Repo".to_owned()),
+            workspace_directory: "/repo".to_owned(),
+            ..Default::default()
+        });
+        let agent = AgentSnapshot {
+            id: "a1".to_owned(),
+            provider: "claude".to_owned(),
+            cwd: "/repo".to_owned(),
+            workspace_id: Some("ws-1".to_owned()),
+            model: Some("sonnet".to_owned()),
+            thinking: Some("high".to_owned()),
+            mode_id: Some("plan".to_owned()),
+            mode: Some("Plan".to_owned()),
+            status: "idle".to_owned(),
+            title: Some("Fix login".to_owned()),
+            ..Default::default()
+        };
+        state.agents = vec![agent.clone()];
+        state.selected_workspace = Some("ws-1".to_owned());
+        state.selected_agent = Some("a1".to_owned());
+        state.timelines.insert(
+            "a1".to_owned(),
+            Timeline {
+                epoch: Some("ep-1".to_owned()),
+                entries: vec![
+                    TimelineEntry::from_item(
+                        "claude".to_owned(),
+                        json!({"type": "assistant_message", "text": "no id"}),
+                        String::new(),
+                        None,
+                        1,
+                    ),
+                    TimelineEntry::from_item(
+                        "claude".to_owned(),
+                        json!({"type": "user_message", "text": "hello", "messageId": "u-1"}),
+                        String::new(),
+                        None,
+                        2,
+                    ),
+                    TimelineEntry::from_item(
+                        "claude".to_owned(),
+                        json!({"type": "assistant_message", "text": "done analyzing login", "messageId": "msg-a1"}),
+                        String::new(),
+                        None,
+                        3,
+                    ),
+                ],
+                ..Default::default()
+            },
+        );
+        state.timeline_views.insert(
+            "a1".to_owned(),
+            TimelineView {
+                selected_entry: Some(2),
+                ..Default::default()
+            },
+        );
+
+        // 1) Old daemon without agent.fork_context.request hides/rejects the action.
+        assert!(!state.can_fork_agent(&agent));
+        let _ = state.open_fork_modal();
+        assert!(state.modal.is_none());
+        assert!(state.status_message.contains("不支持 Fork"));
+
+        // 2) Capability enabled: only assistant messages with messageId can be forked.
+        state.server_capabilities = vec![AGENT_FORK_CONTEXT_METHOD.to_owned()];
+        assert!(state.can_fork_agent(&agent));
+        state.timeline_views.get_mut("a1").unwrap().selected_entry = Some(0);
+        let _ = state.open_fork_modal();
+        assert!(state.modal.is_none());
+        assert!(state.status_message.contains("messageId"));
+        state.timeline_views.get_mut("a1").unwrap().selected_entry = Some(1);
+        let _ = state.open_fork_modal();
+        assert!(state.modal.is_none());
+        assert!(state.status_message.contains("Assistant"));
+
+        // 3) Valid assistant message opens the confirm modal.
+        state.timeline_views.get_mut("a1").unwrap().selected_entry = Some(2);
+        let _ = state.open_fork_modal();
+        let (idempotency_key, boundary_preview) = match &state.modal {
+            Some(Modal::Fork(modal)) => {
+                assert_eq!(modal.agent_id, "a1");
+                assert_eq!(modal.host_id, LOCAL_HOST_ID);
+                assert_eq!(modal.boundary_message_id, "msg-a1");
+                assert_eq!(modal.source_title, "Fix login");
+                assert_eq!(modal.provider, "claude");
+                assert_eq!(modal.model.as_deref(), Some("sonnet"));
+                assert_eq!(modal.workspace_id.as_deref(), Some("ws-1"));
+                assert_eq!(modal.mode_id.as_deref(), Some("plan"));
+                assert_eq!(modal.thinking_option_id.as_deref(), Some("high"));
+                assert_eq!(modal.new_title, "Fork · Fix login");
+                assert!(!modal.pending);
+                assert_eq!(modal.stage, ForkStage::Confirm);
+                (modal.idempotency_key.clone(), modal.boundary_preview.clone())
+            }
+            other => panic!("expected fork modal, got {other:?}"),
+        };
+        assert_eq!(boundary_preview, "done analyzing login");
+
+        // 4) Submit requests fork context, locks duplicate submits, and surfaces errors.
+        let actions = state.submit_fork_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::RequestTo { host_id, method, params }]
+                if host_id == LOCAL_HOST_ID
+                    && method == AGENT_FORK_CONTEXT_METHOD
+                    && params == &json!({"agentId": "a1", "boundaryMessageId": "msg-a1"})
+        ));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Fork(m)) if m.pending && m.stage == ForkStage::RequestingContext
+        ));
+        assert!(state.submit_fork_modal().is_empty());
+
+        // Context error unlocks the modal for retry.
+        let _ = state.on_rpc_result(
+            AGENT_FORK_CONTEXT_METHOD,
+            json!({"attachment": null, "error": "boundary not found"}),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Fork(m)) if !m.pending
+                && m.stage == ForkStage::Confirm
+                && m.error.as_deref().is_some_and(|e| e.contains("boundary not found"))
+        ));
+        let retry = state.submit_fork_modal();
+        assert!(matches!(
+            retry.as_slice(),
+            [Action::RequestTo { method, .. }] if method == AGENT_FORK_CONTEXT_METHOD
+        ));
+
+        // 5) Context success immediately creates the fork Agent (no initial prompt).
+        let attachment = json!({
+            "type": "text",
+            "mimeType": "text/plain",
+            "contextKind": "chat_history",
+            "title": "Chat history",
+            "text": "<chat-history-summary>done analyzing login</chat-history-summary>"
+        });
+        let actions = state.on_rpc_result(
+            AGENT_FORK_CONTEXT_METHOD,
+            json!({
+                "requestId": "r1",
+                "agentId": "a1",
+                "attachment": attachment,
+                "itemCount": 2,
+                "boundaryMessageId": "msg-a1",
+                "error": null
+            }),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::RequestTo { host_id, method, params }]
+                if host_id == LOCAL_HOST_ID
+                    && method == AGENT_CREATE_METHOD
+                    && params["config"]["provider"] == "claude"
+                    && params["config"]["cwd"] == "/repo"
+                    && params["config"]["model"] == "sonnet"
+                    && params["config"]["modeId"] == "plan"
+                    && params["config"]["thinkingOptionId"] == "high"
+                    && params["config"]["title"] == "Fork · Fix login"
+                    && params["workspaceId"] == "ws-1"
+                    && params["idempotencyKey"] == idempotency_key
+                    && params.get("initialPrompt").is_none()
+                    && params.get("attachments").is_none()
+        ));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Fork(m)) if m.pending && m.stage == ForkStage::CreatingAgent
+        ));
+
+        // Create error keeps the fetched attachment; retry goes straight to create.
+        let _ = state.on_rpc_result(
+            AGENT_CREATE_METHOD,
+            json!({"agent": null, "error": "provider busy"}),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Fork(m)) if !m.pending
+                && m.stage == ForkStage::Confirm
+                && m.attachment.is_some()
+                && m.error.as_deref().is_some_and(|e| e.contains("provider busy"))
+        ));
+        let retry = state.submit_fork_modal();
+        assert!(matches!(
+            retry.as_slice(),
+            [Action::RequestTo { method, params, .. }]
+                if method == AGENT_CREATE_METHOD && params["idempotencyKey"] == idempotency_key
+        ));
+
+        // 6) Create success upserts/selects the new Agent Tab and holds the context attachment.
+        let actions = state.on_rpc_result(
+            AGENT_CREATE_METHOD,
+            json!({
+                "agentId": "a2",
+                "agent": {
+                    "id": "a2",
+                    "provider": "claude",
+                    "cwd": "/repo",
+                    "workspaceId": "ws-1",
+                    "model": "sonnet",
+                    "status": "idle",
+                    "title": "Fork · Fix login"
+                },
+                "error": null
+            }),
+        );
+        assert!(state.modal.is_none());
+        assert_eq!(state.selected_agent.as_deref(), Some("a2"));
+        assert_eq!(state.selected_workspace.as_deref(), Some("ws-1"));
+        assert!(state.agents.iter().any(|agent| agent.id == "a2"));
+        assert!(actions.iter().any(
+            |action| matches!(action, Action::FetchTimeline { agent_id, .. } if agent_id == "a2")
+        ));
+        assert!(matches!(
+            state.pending_fork_contexts.get("a2"),
+            Some(PendingForkContext { attachment: stored, item_count: 2, source_agent_id })
+                if stored == &attachment && source_agent_id == "a1"
+        ));
+        assert_eq!(
+            state.current_fork_context().map(|context| context.item_count),
+            Some(2)
+        );
+
+        // 7) The first message of the forked Agent sends the chat_history attachment once.
+        state.composer.set_text("continue from here".to_owned());
+        let actions = state.send_current_composer();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::SendMessage { agent_id, text, attachments, .. }]
+                if agent_id == "a2"
+                    && text == "continue from here"
+                    && attachments.len() == 1
+                    && attachments[0]["contextKind"] == "chat_history"
+        ));
+        assert!(!state.pending_fork_contexts.contains_key("a2"));
+        let actions = state.send_current_composer();
+        assert!(actions.is_empty());
+        assert!(state.pending_fork_contexts.is_empty());
+    }
+
+    #[test]
+    fn fork_routes_remote_host_and_removing_agent_clears_pending_context() {
+        use crate::client::protocol::TimelineEntry;
+        use crate::fork::{AGENT_CREATE_METHOD, AGENT_FORK_CONTEXT_METHOD};
+        let mut state = AppState::new("ws://127.0.0.1:7316/v1/ws".to_owned());
+        let host = "node-remote";
+        state.host_capabilities.insert(
+            host.to_owned(),
+            vec![AGENT_FORK_CONTEXT_METHOD.to_owned()],
+        );
+        state.agents = vec![AgentSnapshot {
+            id: "remote-a1".to_owned(),
+            provider: "claude".to_owned(),
+            cwd: "/repo".to_owned(),
+            status: "idle".to_owned(),
+            host_id: host.to_owned(),
+            ..Default::default()
+        }];
+        state.selected_agent = Some("remote-a1".to_owned());
+        state.timelines.insert(
+            "remote-a1".to_owned(),
+            Timeline {
+                entries: vec![TimelineEntry::from_item(
+                    "claude".to_owned(),
+                    json!({"type":"assistant_message","text":"hi","messageId":"m1"}),
+                    String::new(),
+                    None,
+                    1,
+                )],
+                ..Default::default()
+            },
+        );
+        state.timeline_views.insert(
+            "remote-a1".to_owned(),
+            TimelineView {
+                selected_entry: Some(0),
+                ..Default::default()
+            },
+        );
+        assert!(state.can_fork_agent(&state.agents[0]));
+        let _ = state.open_fork_modal();
+        let actions = state.submit_fork_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::RequestTo { host_id, method, .. }]
+                if host_id == host && method == AGENT_FORK_CONTEXT_METHOD
+        ));
+        let actions = state.on_rpc_result_for_host(
+            AGENT_FORK_CONTEXT_METHOD,
+            json!({
+                "attachment": {"type":"text","mimeType":"text/plain","text":"ctx"},
+                "itemCount": 1,
+                "error": null
+            }),
+            host,
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::RequestTo { host_id, method, .. }]
+                if host_id == host && method == AGENT_CREATE_METHOD
+        ));
+        let _ = state.on_rpc_result_for_host(
+            AGENT_CREATE_METHOD,
+            json!({
+                "agent": {"id":"remote-a2","provider":"claude","cwd":"/repo","status":"idle"},
+                "error": null
+            }),
+            host,
+        );
+        assert_eq!(state.agent_by_id("remote-a2").map(|a| a.host_id.as_str()), Some(host));
+        assert!(state.pending_fork_contexts.contains_key("remote-a2"));
+        // Removing the Agent drops its pending context attachment.
+        let _ = state.remove_agent_and_reselect("remote-a2");
+        assert!(!state.pending_fork_contexts.contains_key("remote-a2"));
     }
 
 }

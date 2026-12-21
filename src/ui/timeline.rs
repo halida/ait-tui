@@ -8,9 +8,12 @@ use unicode_width::UnicodeWidthChar;
 use crate::client::protocol::{AgentSnapshot, TimelineEntry};
 use crate::state::timeline::{
     ItemCategory, Row, Timeline, TimelineLineTarget as LineTarget, TimelineLinesCache,
-    TimelineLinesKey, TimelineMode, collapsed_segment_key, item_category, item_role_label,
-    item_text, item_type, tool_detail_lines, tool_summary, truncate_chars,
+    TimelineLinesKey, TimelineMode, TurnEndMeta, assistant_turn_end_meta, collapsed_segment_key,
+    item_category, item_role_label, item_text, item_type, tool_detail_lines, tool_summary,
+    truncate_chars,
 };
+use std::collections::HashMap;
+
 use crate::state::{ClickKind, TimelineView};
 use crate::ui::{HOVER_BG, apply_line_hover_bg};
 use crate::ui::markdown::{MarkdownCache, render_with_prefix};
@@ -139,6 +142,7 @@ pub(crate) fn with_bottom_titles<'a>(
 }
 
 const REWIND_BADGE: &str = " [z 回退]";
+const FORK_BADGE: &str = "[F 分叉]";
 
 fn role_header_line_with_badge(
     selection_marker: &str,
@@ -196,6 +200,114 @@ pub(crate) fn role_header_line(
     role_header_line_with_badge(selection_marker, role, color, width, None)
 }
 
+fn display_width(text: &str) -> usize {
+    text.chars().map(char_width).sum()
+}
+
+/// Assistant header with a right-aligned turn end time/duration and an optional
+/// clickable fork badge. Extras degrade (drop duration, then time, then badge)
+/// instead of overflowing narrow terminals. Returns the line and the fork
+/// badge `(start_column, width)` when it was rendered.
+fn assistant_header_line(
+    selection_marker: &str,
+    role: &str,
+    color: Color,
+    width: usize,
+    meta: Option<&TurnEndMeta>,
+    show_fork: bool,
+) -> (Line<'static>, Option<(usize, usize)>) {
+    let label = format!(" {role} ");
+    let base_width = display_width(selection_marker) + display_width(&label);
+    let available_right = width.saturating_sub(base_width + 1);
+    let meta_full = meta.map(TurnEndMeta::full_text);
+    let meta_short = meta.map(|meta| meta.end_time.clone());
+    let fork_width = display_width(FORK_BADGE);
+    let mut chosen_meta: Option<String> = None;
+    let mut chosen_fork = false;
+    let fits = |total: usize| total > 0 && total <= available_right;
+    let meta_block = |width: usize| 1 + width;
+    let badge_block = 1 + fork_width;
+    let combined = |width: usize| meta_block(width) + badge_block;
+
+    if show_fork {
+        if let Some(full) = meta_full.as_ref()
+            && fits(combined(display_width(full)))
+        {
+            chosen_meta = Some(full.clone());
+            chosen_fork = true;
+        } else if let Some(short) = meta_short.as_ref()
+            && fits(combined(display_width(short)))
+        {
+            chosen_meta = Some(short.clone());
+            chosen_fork = true;
+        } else if fits(badge_block) {
+            chosen_fork = true;
+        } else if let Some(short) = meta_short.as_ref()
+            && fits(meta_block(display_width(short)))
+        {
+            chosen_meta = Some(short.clone());
+        } else if let Some(full) = meta_full.as_ref()
+            && fits(meta_block(display_width(full)))
+        {
+            chosen_meta = Some(full.clone());
+        }
+    } else if let Some(full) = meta_full.as_ref()
+        && fits(meta_block(display_width(full)))
+    {
+        chosen_meta = Some(full.clone());
+    } else if let Some(short) = meta_short.as_ref()
+        && fits(meta_block(display_width(short)))
+    {
+        chosen_meta = Some(short.clone());
+    }
+
+    let meta_width = chosen_meta
+        .as_ref()
+        .map(|meta| 1 + display_width(meta))
+        .unwrap_or(0);
+    let fork_block_width = if chosen_fork { badge_block } else { 0 };
+    let right_width = meta_width + fork_block_width;
+    let rule = width.saturating_sub(base_width + right_width);
+
+    let mut spans = Vec::with_capacity(6);
+    spans.push(Span::styled(
+        selection_marker.to_owned(),
+        Style::default().fg(color).add_modifier(Modifier::BOLD),
+    ));
+    spans.push(Span::styled(
+        label,
+        Style::default()
+            .bg(color)
+            .fg(Color::Black)
+            .add_modifier(Modifier::BOLD),
+    ));
+    if rule > 0 {
+        spans.push(Span::styled(
+            "─".repeat(rule),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ));
+    }
+    let mut fork_col = None;
+    if let Some(meta) = chosen_meta {
+        spans.push(Span::styled(
+            format!(" {meta}"),
+            Style::default().fg(Color::DarkGray),
+        ));
+    }
+    if chosen_fork {
+        let col = base_width + rule + meta_width + 1;
+        fork_col = Some((col, fork_width));
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(
+            FORK_BADGE.to_owned(),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    (Line::from(spans), fork_col)
+}
+
 fn latest_user_prompt(entries: &[TimelineEntry]) -> Option<String> {
     entries
         .iter()
@@ -211,6 +323,7 @@ pub struct TimelineRenderRows {
     pub items: Vec<(u16, usize, bool)>,
     pub collapsed: Vec<(u16, usize, usize)>,
     pub rewind_button: Option<(Rect, usize)>,
+    pub fork_button: Option<(Rect, usize)>,
 }
 
 fn line_is_hovered(meta: &Option<LineTarget>, hover_target: &ClickKind) -> bool {
@@ -247,6 +360,9 @@ fn push_entry_lines(
     width: usize,
     compact_key_event: bool,
     can_rewind: bool,
+    can_fork: bool,
+    turn_meta: Option<&TurnEndMeta>,
+    fork_badge_cols: &mut HashMap<usize, (usize, usize)>,
     markdown_cache: &mut MarkdownCache,
 ) {
     let selection_marker = if selected { "▌" } else { " " };
@@ -282,18 +398,33 @@ fn push_entry_lines(
     }
     match kind {
         "user_message" | "assistant_message" => {
-            let show_rewind = kind == "user_message"
-                && selected
-                && can_rewind
-                && entry.message_id().is_some();
-            let badge = show_rewind.then_some(REWIND_BADGE);
-            lines.push(role_header_line_with_badge(
-                selection_marker,
-                role,
-                role_color,
-                width,
-                badge,
-            ));
+            if kind == "assistant_message" {
+                let show_fork = selected && can_fork && entry.message_id().is_some();
+                let (line, badge_cols) = assistant_header_line(
+                    selection_marker,
+                    role,
+                    role_color,
+                    width,
+                    turn_meta,
+                    show_fork,
+                );
+                lines.push(line);
+                if let Some(cols) = badge_cols {
+                    fork_badge_cols.insert(index, cols);
+                }
+            } else {
+                let show_rewind = selected
+                    && can_rewind
+                    && entry.message_id().is_some();
+                let badge = show_rewind.then_some(REWIND_BADGE);
+                lines.push(role_header_line_with_badge(
+                    selection_marker,
+                    role,
+                    role_color,
+                    width,
+                    badge,
+                ));
+            }
             let text = item_text(&entry.item);
             if !text.trim().is_empty() {
                 let bar = if kind == "user_message" { "┃" } else { "│" };
@@ -530,6 +661,7 @@ pub fn render_timeline(
     view: &mut TimelineView,
     focused: bool,
     can_rewind: bool,
+    can_fork: bool,
     animation_tick: u64,
     hover_target: Option<&ClickKind>,
     status_message: &str,
@@ -598,6 +730,7 @@ pub fn render_timeline(
         selected_entry: view.selected_entry,
         selected_collapsed: view.selected_collapsed,
         can_rewind,
+        can_fork,
     };
     let cache_hit = view
         .lines_cache
@@ -614,6 +747,8 @@ pub fn render_timeline(
             .unwrap_or_default();
         let mut lines: Vec<Line<'static>> = Vec::new();
         let mut line_meta: Vec<Option<LineTarget>> = Vec::new();
+        let mut fork_badge_cols: HashMap<usize, (usize, usize)> = HashMap::new();
+        let turn_metas = assistant_turn_end_meta(entries, running);
         {
             let rows = view.projection.rows(entries, mode, running);
             for row in rows {
@@ -636,6 +771,9 @@ pub fn render_timeline(
                             width,
                             compact,
                             can_rewind,
+                            can_fork,
+                            turn_metas.get(index).and_then(Option::as_ref),
+                            &mut fork_badge_cols,
                             &mut markdown_cache,
                         );
                     }
@@ -682,6 +820,9 @@ pub fn render_timeline(
                                     width,
                                     false,
                                     can_rewind,
+                                    can_fork,
+                                    turn_metas.get(index).and_then(Option::as_ref),
+                                    &mut fork_badge_cols,
                                     &mut markdown_cache,
                                 );
                             }
@@ -698,6 +839,7 @@ pub fn render_timeline(
             generation,
             lines,
             line_meta,
+            fork_badge_cols,
             markdown_cache,
         });
     }
@@ -779,6 +921,35 @@ pub fn render_timeline(
         }
     }
 
+    let mut fork_button = None;
+    if can_fork
+        && view.selected_collapsed.is_none()
+        && let Some(selected_idx) = view.selected_entry
+        && let Some((col, badge_w)) = cache.fork_badge_cols.get(&selected_idx).copied()
+        && let Some(first_line_idx) = cache.line_meta.iter().position(|meta| {
+            matches!(
+                meta,
+                Some(LineTarget::Entry { index, is_tool: false }) if *index == selected_idx
+            )
+        })
+        && first_line_idx >= start
+        && first_line_idx < end
+        && col + badge_w <= width
+    {
+        let offset = first_line_idx - start;
+        let btn_x = inner.x + col as u16;
+        let btn_y = inner.y + offset as u16;
+        fork_button = Some((Rect::new(btn_x, btn_y, badge_w as u16, 1), selected_idx));
+        if hover_target == Some(&ClickKind::TimelineFork(selected_idx))
+            && let Some(last_span) = visible[offset].spans.last_mut()
+        {
+            last_span.style = last_span
+                .style
+                .bg(HOVER_BG)
+                .add_modifier(Modifier::UNDERLINED);
+        }
+    }
+
     if let Some(hover_target) = hover_target {
         for (line, meta) in visible.iter_mut().zip(meta_slice.iter()) {
             if line_is_hovered(meta, hover_target) {
@@ -790,6 +961,7 @@ pub fn render_timeline(
 
     let mut rendered = TimelineRenderRows {
         rewind_button,
+        fork_button,
         ..Default::default()
     };
     for (offset, meta) in meta_slice.iter().enumerate() {
@@ -836,4 +1008,65 @@ mod tests {
         );
         assert_eq!(wrap_text("", 10), vec![String::new()]);
     }
+    #[test]
+    fn assistant_header_degrades_end_time_and_fork_badge_on_narrow_widths() {
+        let meta = TurnEndMeta {
+            end_time: "10:05".to_owned(),
+            duration: Some("7s".to_owned()),
+        };
+        let render = |width: usize, meta: Option<&TurnEndMeta>, fork: bool| {
+            let (line, badge) =
+                assistant_header_line(" ", "Assistant", Color::Green, width, meta, fork);
+            let text: String = line.spans.iter().map(|span| span.content.as_ref()).collect();
+            let mut used = 0usize;
+            for span in &line.spans {
+                used += display_width(&span.content);
+            }
+            (text, badge, used)
+        };
+
+        // Wide: full duration + end time + fork badge.
+        let (text, badge, used) = render(60, Some(&meta), true);
+        assert!(text.contains("7s · 10:05"), "{text}");
+        assert!(text.contains(FORK_BADGE), "{text}");
+        assert!(badge.is_some());
+        assert_eq!(used, 60, "{text}");
+
+        // Medium: drops duration before the end time.
+        let (text, badge, used) = render(32, Some(&meta), true);
+        assert!(!text.contains("7s"), "{text}");
+        assert!(text.contains("10:05"), "{text}");
+        assert!(text.contains(FORK_BADGE), "{text}");
+        assert!(badge.is_some());
+        assert_eq!(used, 32, "{text}");
+
+        // Narrower: keeps the clickable fork badge, hides time first.
+        let (text, badge, used) = render(22, Some(&meta), true);
+        assert!(!text.contains("10:05"), "{text}");
+        assert!(text.contains(FORK_BADGE), "{text}");
+        assert!(badge.is_some());
+        assert_eq!(used, 22, "{text}");
+
+        // Even narrower: badge cannot fit, fall back to end time only.
+        let (text, badge, used) = render(20, Some(&meta), true);
+        assert!(text.contains("10:05"), "{text}");
+        assert!(!text.contains("[F"), "{text}");
+        assert!(badge.is_none());
+        assert_eq!(used, 20, "{text}");
+
+        // Tiny: neither extra fits; header never overflows.
+        let (text, badge, used) = render(15, Some(&meta), true);
+        assert!(!text.contains("10:05"), "{text}");
+        assert!(!text.contains("[F"), "{text}");
+        assert!(badge.is_none());
+        assert_eq!(used, 15, "{text}");
+
+        // Missing timestamp hides time cleanly; fork badge still fits.
+        let (text, badge, used) = render(40, None, true);
+        assert!(!text.contains("10:05"), "{text}");
+        assert!(text.contains(FORK_BADGE), "{text}");
+        assert!(badge.is_some());
+        assert_eq!(used, 40, "{text}");
+    }
+
 }

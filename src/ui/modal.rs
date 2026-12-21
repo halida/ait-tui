@@ -3,6 +3,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
+use serde_json::Value;
 
 use crate::online::Phase as OnlinePhase;
 use crate::state::{
@@ -87,6 +88,7 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> Opti
         Modal::Question(_) => None,
         Modal::PermissionDetail(_) => None,
         Modal::Rewind(modal) => Some(render_rewind(frame, area, modal, state.hover_target.as_ref())),
+        Modal::Fork(modal) => Some(render_fork(frame, area, modal, state.hover_target.as_ref())),
         Modal::GitDiff(_) => None,
     }
 }
@@ -1346,6 +1348,8 @@ fn help_right_sections() -> &'static [HelpSection] {
                 ),
                 ("v / r / x", "全部·对话视图 / 刷新 / 取消运行"),
                 ("z / [z 回退]", "回退选中 user_message（Rewind，两步确认）"),
+                ("F / [F 分叉]", "分叉选中 assistant 消息到新 Tab（Fork 确认）"),
+                ("标题行右侧", "回合耗时 · 结束时间 HH:MM（窄屏降级隐藏）"),
             ],
         },
         HelpSection {
@@ -1607,6 +1611,20 @@ fn help_right_sections() -> &'static [HelpSection] {
                 ),
                 ("确认：Backspace / n / 点击返回", "返回模式选择"),
                 ("Esc / 点击取消或窗外", "关闭弹窗（非 pending）"),
+            ],
+        },
+        HelpSection {
+            title: "弹窗：Fork（F，分叉消息到新 Tab）",
+            entries: &[
+                (
+                    "Enter / y / 点击确认",
+                    "先取上下文再创建分叉 Agent（幂等，pending 锁定）",
+                ),
+                ("Esc / 点击取消或窗外", "取消并关闭弹窗（非 pending）"),
+                (
+                    "F / 点击 [F 分叉]",
+                    "打开 Fork 确认弹窗（需 agent.fork_context.request）",
+                ),
             ],
         },
         HelpSection {
@@ -2695,6 +2713,160 @@ fn render_context_usage(frame: &mut Frame, area: Rect, state: &AppState) -> Moda
     } else if lines.len() < max_lines {
         lines.push(footer);
     } else {
+        lines.truncate(max_lines);
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+    layout
+}
+
+fn render_fork(
+    frame: &mut Frame,
+    area: Rect,
+    modal: &crate::fork::ForkModal,
+    hover_target: Option<&ClickKind>,
+) -> ModalLayout {
+    let rect = centered_rect(area, 76, 18);
+    let mut layout = ModalLayout {
+        rect,
+        ..Default::default()
+    };
+    frame.render_widget(Clear, rect);
+    let pending = modal.pending;
+    let border_color = if pending { Color::Yellow } else { Color::Cyan };
+    let block = Block::bordered()
+        .title(Span::styled(
+            " 分叉消息 (Fork) ",
+            Style::default()
+                .fg(border_color)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .border_style(Style::default().fg(border_color));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    if inner.width == 0 || inner.height == 0 {
+        return layout;
+    }
+    let width = inner.width as usize;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    lines.push(Line::from(Span::styled(
+        fit_text(&format!("源 Agent: {}", modal.source_title), width),
+        Style::default()
+            .fg(Color::White)
+            .add_modifier(Modifier::BOLD),
+    )));
+    lines.push(Line::from(Span::styled(
+        fit_text(&format!("新 Tab 标题: {}", modal.new_title), width),
+        Style::default().fg(Color::Cyan),
+    )));
+    let config = match (&modal.model, &modal.mode_id) {
+        (Some(model), Some(mode)) => format!(
+            "沿用配置: {} · {} · {} · {}",
+            modal.provider, model, mode, modal.cwd
+        ),
+        (Some(model), None) => {
+            format!("沿用配置: {} · {} · {}", modal.provider, model, modal.cwd)
+        }
+        (None, Some(mode)) => format!(
+            "沿用配置: {} · {} · {}",
+            modal.provider, mode, modal.cwd
+        ),
+        (None, None) => format!("沿用配置: {} · {}", modal.provider, modal.cwd),
+    };
+    lines.push(Line::from(Span::styled(
+        fit_text(&config, width),
+        Style::default().fg(Color::Gray),
+    )));
+    lines.push(Line::from(""));
+    let preview = if modal.boundary_preview.is_empty() {
+        "(空消息)"
+    } else {
+        modal.boundary_preview.as_str()
+    };
+    lines.push(Line::from(Span::styled(
+        fit_text(&format!("分叉位置: 截至该 Assistant 消息 “{preview}”"), width),
+        Style::default().fg(Color::White),
+    )));
+    lines.push(Line::from(Span::styled(
+        fit_text(
+            "将在当前 Workspace 新建 Agent Tab，并携带截至该消息的对话上下文；",
+            width,
+        ),
+        Style::default().fg(Color::Gray),
+    )));
+    lines.push(Line::from(Span::styled(
+        fit_text("新 Tab 的下一条消息会附带 chat_history 上下文。", width),
+        Style::default().fg(Color::Gray),
+    )));
+    if let Some(attachment) = modal.attachment.as_ref() {
+        let text_len = attachment
+            .get("text")
+            .and_then(Value::as_str)
+            .map(|text| text.chars().count())
+            .unwrap_or(0);
+        lines.push(Line::from(Span::styled(
+            fit_text(
+                &format!("已获取上下文: {} 条消息 · {} 字符", modal.item_count, text_len),
+                width,
+            ),
+            Style::default().fg(Color::Green),
+        )));
+    }
+    if let Some(error) = &modal.error {
+        lines.push(Line::from(Span::styled(
+            fit_text(&format!("! {error}"), width),
+            Style::default().fg(Color::Red),
+        )));
+    }
+    lines.push(Line::from(""));
+    if pending {
+        lines.push(Line::from(Span::styled(
+            fit_text(modal.stage.label(), width),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        )));
+    } else {
+        let btn_y = inner.y + lines.len() as u16;
+        let confirm_label = modal.submit_label();
+        let cancel_label = "[取消 (Esc)]";
+        let confirm_w = display_width(confirm_label);
+        let cancel_w = display_width(cancel_label);
+        let mut confirm_style = Style::default()
+            .bg(Color::Cyan)
+            .fg(Color::Black)
+            .add_modifier(Modifier::BOLD);
+        if hover_target == Some(&ClickKind::ForkConfirm) {
+            confirm_style = confirm_style.add_modifier(Modifier::UNDERLINED);
+        }
+        let mut cancel_style = Style::default().fg(Color::Gray);
+        if hover_target == Some(&ClickKind::ForkCancel) {
+            cancel_style = cancel_style.bg(HOVER_BG).add_modifier(Modifier::UNDERLINED);
+        }
+        if btn_y < inner.y + inner.height {
+            let mut x = inner.x;
+            layout.fork_confirm = Some(Rect::new(x, btn_y, confirm_w as u16, 1));
+            x = x.saturating_add(confirm_w as u16 + 2);
+            if x < inner.x + inner.width {
+                layout.fork_cancel = Some(Rect::new(
+                    x,
+                    btn_y,
+                    (cancel_w as u16).min(inner.x + inner.width - x),
+                    1,
+                ));
+            }
+        }
+        lines.push(Line::from(vec![
+            Span::styled(confirm_label, confirm_style),
+            Span::raw("  "),
+            Span::styled(cancel_label, cancel_style),
+        ]));
+        lines.push(Line::from(Span::styled(
+            fit_text("Enter / y 确认 · Esc 取消 · 新建 Tab 后切换过去", width),
+            Style::default().fg(Color::DarkGray),
+        )));
+    }
+    let max_lines = inner.height as usize;
+    if lines.len() > max_lines {
         lines.truncate(max_lines);
     }
     frame.render_widget(Paragraph::new(lines), inner);

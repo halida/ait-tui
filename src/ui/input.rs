@@ -227,6 +227,10 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
         return handle_rewind_key(state, key);
     }
 
+    if matches!(state.modal, Some(Modal::Fork(_))) {
+        return handle_fork_key(state, key);
+    }
+
     if matches!(state.modal, Some(Modal::ShareFile(_))) {
         return handle_share_file_key(state, key);
     }
@@ -1680,6 +1684,21 @@ fn handle_rewind_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
     }
 }
 
+fn handle_fork_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
+    let pending = matches!(&state.modal, Some(Modal::Fork(modal)) if modal.pending);
+    if pending {
+        return Vec::new();
+    }
+    match key.code {
+        KeyCode::Esc => {
+            state.modal = None;
+            Vec::new()
+        }
+        KeyCode::Enter | KeyCode::Char('y' | 'Y') => state.submit_fork_modal(),
+        _ => Vec::new(),
+    }
+}
+
 fn handle_share_file_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
     match key.code {
         KeyCode::Esc => state.close_share_file_modal(),
@@ -2261,6 +2280,7 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
             | Modal::ShareFile(_)
             | Modal::PermissionDetail(_)
             | Modal::Rewind(_)
+            | Modal::Fork(_)
             | Modal::GitDiff(_),
         )
         | None => {}
@@ -2560,6 +2580,7 @@ fn handle_normal_key(
         KeyCode::Char('[') => cycle_entry(state, -1),
         KeyCode::Char(']') => cycle_entry(state, 1),
         KeyCode::Char('z') if !ctrl && !alt => state.open_rewind_modal(),
+        KeyCode::Char('F') if !ctrl && !alt => state.open_fork_modal(),
         _ => match state.focus {
             Focus::Sidebar if state.is_bot_directory_open() => match key.code {
                 KeyCode::Char('j') | KeyCode::Down => {
@@ -2884,6 +2905,9 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                 state.scroll_usage(-3);
                 return Vec::new();
             }
+            if matches!(state.modal, Some(Modal::Fork(_))) {
+                return Vec::new();
+            }
             if let Some(Modal::GitDiff(modal)) = &mut state.modal {
                 let on_files = state
                     .layout
@@ -3007,6 +3031,9 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             }
             if matches!(state.modal, Some(Modal::Usage(_))) {
                 state.scroll_usage(3);
+                return Vec::new();
+            }
+            if matches!(state.modal, Some(Modal::Fork(_))) {
                 return Vec::new();
             }
             if let Some(Modal::GitDiff(modal)) = &mut state.modal {
@@ -3174,6 +3201,9 @@ fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
             return Vec::new();
         }
         if matches!(&state.modal, Some(Modal::Rewind(modal)) if modal.pending) {
+            return Vec::new();
+        }
+        if matches!(&state.modal, Some(Modal::Fork(modal)) if modal.pending) {
             return Vec::new();
         }
         if !modal_layout.rect.contains(pos) {
@@ -3504,6 +3534,18 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.mode = InputMode::Normal;
             state.focus = Focus::Timeline;
             state.open_rewind_modal_for_entry(index)
+        }
+        ClickKind::TimelineFork(index) => {
+            state.mode = InputMode::Normal;
+            state.focus = Focus::Timeline;
+            state.open_fork_modal_for_entry(index)
+        }
+        ClickKind::ForkConfirm => state.submit_fork_modal(),
+        ClickKind::ForkCancel => {
+            if !matches!(&state.modal, Some(Modal::Fork(modal)) if modal.pending) {
+                state.modal = None;
+            }
+            Vec::new()
         }
         ClickKind::RewindOption(index) => {
             let selected = if let Some(Modal::Rewind(modal)) = &mut state.modal {

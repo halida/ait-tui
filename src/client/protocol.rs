@@ -24,6 +24,7 @@ pub const CAPABILITIES: &[&str] = &[
     "agent.archive.request",
     crate::task_board::AGENT_ATTENTION_CLEAR_METHOD,
     crate::rewind::AGENT_REWIND_METHOD,
+    crate::fork::AGENT_FORK_CONTEXT_METHOD,
     "agent.model.set.request",
     "agent.thinking.set.request",
     "agent.mode.set.request",
@@ -1870,6 +1871,7 @@ mod tests {
     #[test]
     fn agent_snapshot_parses_rewind_capabilities_and_entry_message_id() {
         assert!(CAPABILITIES.contains(&crate::rewind::AGENT_REWIND_METHOD));
+        assert!(CAPABILITIES.contains(&crate::fork::AGENT_FORK_CONTEXT_METHOD));
 
         let with_caps = AgentSnapshot::from_value(&json!({
             "id": "a1",

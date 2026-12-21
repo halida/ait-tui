@@ -104,6 +104,9 @@
 | `Tab` / `Shift+Tab` | 在 Sidebar 与 Timeline 之间切焦点 |
 | `[` / `]` | 选择上一条/下一条 Timeline 条目 |
 | `z` | 对当前选中的 `user_message` 打开 Rewind 回退弹窗（需主机支持 `agent.rewind.request` 且 Agent 具备 `supportsRewindConversation`/`Files`/`Both` 至少一项；也可点击选中用户消息标题行右侧 `[z 回退]` 按钮；旧 daemon 或无能力时隐藏入口） |
+| `F` | 对当前选中的 Assistant 消息（需带 `messageId`、所在主机握手支持 `agent.fork_context.request`）打开 Fork 分叉确认弹窗；也可点击选中 Assistant 消息标题行右侧 `[F 分叉]` 按钮；旧 daemon 或无能力时隐藏入口并提示 |
+
+普通 Agent Timeline 中每条已完成的 Assistant 回合在标题行右侧显示本地结束时间 `HH:MM` 与耗时（如 `7s · 10:00`；耗时按 ait `deriveStreamTurnTiming` 语义从回合 `user_message` 到该回合最后一条时间戳计算，运行中的未完成回合不显示结束时间）。窄终端优先去掉耗时，再隐藏时间、最后隐藏 `[F 分叉]` 徽标，不挤占正文；缺少/非法时间戳时安全隐藏。
 
 子 Agent Tab 策略：
 - 只要 Agent 带 `parent_agent_id`（普通 Agent 的子 Agent 或 Bot 会话创建的子 Agent，无论同 Workspace、跨 Workspace、父 Agent 不在列表还是 Working directory 未匹配到 Workspace），默认都不在 Tab 栏占位，也不会被自动选中；只有没有父 Agent 的根 Agent 默认占 Tab。侧边栏状态与 Agent 计数仍包含隐藏子 Agent（running / pending permission 会反映到 Workspace 状态分组）。
@@ -123,7 +126,7 @@
 | Timeline | `g` / `Home`、`G` / `End` | 跳到顶 / 底 |
 | Timeline | `Enter` / `Space` | 未显式选中 Timeline 条目且当前有待审批权限时，`Enter` 打开权限详情弹窗（Question 打开答题弹窗）；已选中条目时 `Enter` 与 `Space` 折叠/展开选中工具调用或过程折叠段（`Space` 始终折叠/展开） |
 
-所有可上下滚动的视图与弹窗统一支持 `PageUp` / `PageDown`（带 Shift 等修饰同样按 `PageUp`/`PageDown` 处理）：列表/选择类视图每次移动一页（固定 10 项，首尾 clamp，不回绕），内容滚动类视图翻一页（固定 10 行或按当前可见高度），`j`/`k` 的原有行为保持不变。覆盖：Timeline、Bot Chat/Settings/Tickets/TicketDetail/Setup/Memory、Sidebar Workspace 列表、Bot 目录、History、Schedules（列表/详情/表单）、Task Board（列表）、文件预览 Tab、Git Changes / Diff 弹窗、Help、Command Center、Usage、Picker、New Agent（Provider/Model/Search）、Question（Options/TextInput）、Rewind、Online 弹窗。
+所有可上下滚动的视图与弹窗统一支持 `PageUp` / `PageDown`（带 Shift 等修饰同样按 `PageUp`/`PageDown` 处理）：列表/选择类视图每次移动一页（固定 10 项，首尾 clamp，不回绕），内容滚动类视图翻一页（固定 10 行或按当前可见高度），`j`/`k` 的原有行为保持不变。覆盖：Timeline、Bot Chat/Settings/Tickets/TicketDetail/Setup/Memory、Sidebar Workspace 列表、Bot 目录、History、Schedules（列表/详情/表单）、Task Board（列表）、文件预览 Tab、Git Changes / Diff 弹窗、Help、Command Center、Usage、Picker、New Agent（Provider/Model/Search）、Question（Options/TextInput）、Rewind、Fork、Online 弹窗。
 
 ### 3.3 Insert 模式（Composer）
 
@@ -544,11 +547,23 @@ Normal 下按 `K` 或点击侧栏顶部 `任务` 菜单在左侧栏打开/切换
 | 确认框：`Esc` / `n` | 取消归档并关闭确认框 |
 | 鼠标 | 侧栏内滚轮移动列表选中；hover 高亮任务行/搜索行；点击任务行直接打开对应 Agent Tab；点击搜索行聚焦搜索；点击 `任务` 菜单切换面板；点击右侧保留 Timeline/Composer 交互并切焦点 |
 
+### 3.24 Modal — Fork（分叉消息到新 Tab）
+
+Normal 下选中带 `messageId` 的 Assistant 消息按 `F` 或点击标题行右侧 `[F 分叉]` 打开（主机能力 `agent.fork_context.request` 门禁，旧 daemon 或无能力隐藏入口并提示）。弹窗显示源 Agent、沿用配置、新 Tab 标题、分叉位置预览与说明；确认后按主机路由发 `agent.fork_context.request`（`agentId` + `boundaryMessageId`），成功后立即发 `agent.create.request`（沿用源 Agent 的 provider/model/cwd/mode/thinking 与 workspaceId，带幂等键与固定标题，不启动初始回合）创建新 Agent；创建成功后在当前 Workspace 打开并选中新 Tab，把返回的 `chat_history` 附件挂到新 Agent 的下一条发送消息（`agent.message.send.request` 的 `attachments`，成功后清除），Composer 标题显示 `Fork 上下文: N 条`。错误、pending 与取消均在弹窗内处理，pending 期间锁定按键与点击，失败保留已获取上下文供重试。
+
+| 按键 / 鼠标 | 动作 |
+|---|---|
+| `Enter` / `y` / 点击 `[确认分叉]` | 开始分叉（先取上下文，再创建新 Agent；pending 期间重复提交被忽略） |
+| `Esc` / 点击 `[取消]` 或弹窗外 | 取消并关闭弹窗（仅非 pending 时；回滚错误后取消也关闭） |
+| `F`（Normal 选中可分叉 Assistant 消息） / 点击 `[F 分叉]` | 打开 Fork 确认弹窗 |
+| pending | 显示 `正在获取分叉上下文…` / `正在创建分叉 Agent…`，忽略按键与弹窗外点击 |
+
+
 ## 4. 新增/修改按键的规范
 
 1. **先定层级**：全局动作放进 `handle_key` 顶部 `Ctrl+<key>` 分支；模式内动作放进对应 `handle_*_key`；不要跨层重复绑定同一组合键。
 2. **Ctrl 留给全局与文本编辑**：新全局键统一用 `Ctrl+<小写字母>`，在 Modal 打开时也生效；若像 `Ctrl+W` 这样会破坏/归档上下文的动作，必须加 `state.modal.is_none()` 保护。
-3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u f S n N A x y d D p P r s m t g k j h l R H L M G v b B K c C z` 以及 `? / [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode；`n`/`N`：新建 Agent/Workspace；`p`/`P`：下一待审批/权限详情），新键优先复用这组语义。
+3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u f F S n N A x y d D p P r s m t g k j h l R H L M G v b B K c C z` 以及 `? / [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode；`n`/`N`：新建 Agent/Workspace；`p`/`P`：下一待审批/权限详情），新键优先复用这组语义。
 4. **破坏性操作需显式键且不复用 Enter**：取消、归档、拒绝用专门字母（`x`、`d`、`Ctrl+W`），并且未选中对象时走 `status_message` 提示而不是 panic。
 5. **列表交互统一**：上下选择 `j/k` 或 `↑/↓`，确认 `Enter`，多焦点切换 `Tab/Shift+Tab`；主界面 `Tab` 固定用于 Sidebar↔Timeline 焦点切换，Modal 内才用于字段切换。
 6. **文本输入只走 Composer**：所有输入框统一调用 `Composer::apply_edit_key`，不要另写编辑逻辑；输入态 `Esc` 必须能退回 Normal。

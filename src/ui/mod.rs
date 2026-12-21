@@ -139,7 +139,7 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
             }
             InputMode::Normal => "Composer · Normal (按 i/a 或点击输入)".to_owned(),
         };
-        let composer_title = if state.draft_attachments.is_empty() {
+        let mut composer_title = if state.draft_attachments.is_empty() {
             composer_title
         } else {
             let names: Vec<String> = state
@@ -149,6 +149,12 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
                 .collect();
             format!("{composer_title} · 附件: {}", names.join("、"))
         };
+        if let Some(context) = state.current_fork_context() {
+            composer_title = format!(
+                "{composer_title} · Fork 上下文: {} 条（下一条消息附带）",
+                context.item_count
+            );
+        }
         let current_agent = state.current_agent().cloned();
         let subagents = state.current_subagents();
         let prompt_suggestion = state.current_prompt_suggestion().map(str::to_owned);
@@ -330,6 +336,10 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
                 push(ClickKind::RewindBack, modal_layout.rewind_back);
                 push(ClickKind::RewindCancel, modal_layout.rewind_cancel);
             }
+            Modal::Fork(_) => {
+                push(ClickKind::ForkConfirm, modal_layout.fork_confirm);
+                push(ClickKind::ForkCancel, modal_layout.fork_cancel);
+            }
             Modal::GitDiff(_) => {
                 push(ClickKind::GitDiffMode, modal_layout.git_diff_mode_btn);
                 push(ClickKind::GitDiffRefresh, modal_layout.git_diff_refresh_btn);
@@ -472,6 +482,9 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
     if let Some(timeline) = layout.timeline {
         if let Some((rect, index)) = layout.timeline_rewind_button {
             push(ClickKind::TimelineRewind(index), Some(rect));
+        }
+        if let Some((rect, index)) = layout.timeline_fork_button {
+            push(ClickKind::TimelineFork(index), Some(rect));
         }
         for (y, start, end) in &layout.timeline_collapsed_rows {
             push(
@@ -888,6 +901,7 @@ fn render_conversation_area(frame: &mut Frame, area: Rect, state: &mut AppState)
         state.layout.timeline_rows = timeline_rows.items;
         state.layout.timeline_collapsed_rows = timeline_rows.collapsed;
         state.layout.timeline_rewind_button = timeline_rows.rewind_button;
+        state.layout.timeline_fork_button = timeline_rows.fork_button;
     }
 }
 
@@ -904,6 +918,9 @@ fn render_timeline_area(
     let can_rewind = state
         .current_agent()
         .is_some_and(|agent| state.can_rewind_agent(agent));
+    let can_fork = state
+        .current_agent()
+        .is_some_and(|agent| state.can_fork_agent(agent));
     let rows = timeline::render_timeline(
         frame,
         area,
@@ -913,6 +930,7 @@ fn render_timeline_area(
         &mut view,
         state.focus == Focus::Timeline,
         can_rewind,
+        can_fork,
         state.animation_tick,
         state.hover_target.as_ref(),
         &state.status_message,
@@ -7630,4 +7648,200 @@ mod tests {
         );
         assert!(state.modal.is_none());
     }
+    #[test]
+    fn timeline_shows_turn_end_time_fork_modal_and_sends_create_flow() {
+        use crate::fork::{AGENT_CREATE_METHOD, AGENT_FORK_CONTEXT_METHOD};
+        use crate::state::{Action, TimelineView};
+        use chrono::TimeZone;
+        use crossterm::event::{
+            KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        };
+        let mouse = |kind: MouseEventKind, column: u16, row: u16| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        let key = |code: KeyCode| KeyEvent::new(code, KeyModifiers::NONE);
+        let local_ts = |hour: u32, minute: u32, second: u32| {
+            chrono::Local
+                .with_ymd_and_hms(2026, 12, 21, hour, minute, second)
+                .single()
+                .expect("local time")
+                .to_rfc3339()
+        };
+        let squash = |text: &str| text.chars().filter(|ch| !ch.is_whitespace()).collect::<String>();
+
+        let mut state = sample_state();
+        state.focus = Focus::Timeline;
+        state.agents[0].status = "idle".to_owned();
+        state.timelines.insert(
+            "agent-1".to_owned(),
+            Timeline {
+                entries: vec![
+                    TimelineEntry {
+                        provider: "codex".to_owned(),
+                        item: json!({"type":"user_message","text":"修复登录"}),
+                        timestamp: local_ts(10, 0, 0),
+                        turn_id: Some("turn-1".to_owned()),
+                        seq_start: 1,
+                        seq_end: 1,
+                    },
+                    TimelineEntry {
+                        provider: "codex".to_owned(),
+                        item: json!({"type":"assistant_message","text":"修复完成","messageId":"msg-a1"}),
+                        timestamp: local_ts(10, 0, 7),
+                        turn_id: Some("turn-1".to_owned()),
+                        seq_start: 2,
+                        seq_end: 2,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        state.timeline_views.insert(
+            "agent-1".to_owned(),
+            TimelineView {
+                selected_entry: Some(1),
+                follow: false,
+                ..Default::default()
+            },
+        );
+
+        // Missing capability: the end time still renders, but the fork entry is hidden.
+        let text = render_text(&mut state, 120, 36);
+        assert!(text.contains("7s · 10:00"), "end time missing:\n{text}");
+        assert!(!text.contains("[F "), "fork badge should be hidden:\n{text}");
+        assert!(state.layout.timeline_fork_button.is_none());
+
+        // With capability: selected assistant header shows end time + clickable fork badge.
+        state.server_capabilities = vec![AGENT_FORK_CONTEXT_METHOD.to_owned()];
+        let text = render_text(&mut state, 120, 36);
+        assert!(text.contains("7s · 10:00"), "end time missing:\n{text}");
+        let (btn_rect, btn_idx) = state
+            .layout
+            .timeline_fork_button
+            .expect("fork badge rect");
+        assert_eq!(btn_idx, 1);
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Moved, btn_rect.x + 1, btn_rect.y),
+        );
+        assert_eq!(state.hover_target, Some(ClickKind::TimelineFork(1)));
+
+        // Clicking the badge opens the Fork confirm modal.
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                btn_rect.x + 1,
+                btn_rect.y,
+            ),
+        );
+        assert!(matches!(state.modal, Some(Modal::Fork(_))));
+        let modal_text = render_text(&mut state, 120, 36);
+        assert!(modal_text.contains("(Fork)"), "{modal_text}");
+        assert!(modal_text.contains("Fork ·"), "{modal_text}");
+        assert!(squash(&modal_text).contains(&squash("修复完成")), "{modal_text}");
+
+        // Esc cancels before submitting; Normal F opens it again.
+        input::handle_key(&mut state, key(KeyCode::Esc));
+        assert!(state.modal.is_none());
+        input::handle_key(&mut state, key(KeyCode::Char('F')));
+        assert!(matches!(state.modal, Some(Modal::Fork(_))));
+
+        // Clicking confirm sends fork_context, enters pending and locks input/outside click.
+        render(&mut state, 120, 36);
+        let confirm_rect = state
+            .layout
+            .modal
+            .as_ref()
+            .and_then(|modal| modal.fork_confirm)
+            .expect("fork confirm rect");
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                confirm_rect.x + 1,
+                confirm_rect.y,
+            ),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::RequestTo { method, params, .. }]
+                if method == AGENT_FORK_CONTEXT_METHOD
+                    && params["agentId"] == "agent-1"
+                    && params["boundaryMessageId"] == "msg-a1"
+        ));
+        let pending_text = render_text(&mut state, 120, 36);
+        assert!(
+            squash(&pending_text).contains(&squash("正在获取分叉上下文")),
+            "{pending_text}"
+        );
+        input::handle_key(&mut state, key(KeyCode::Esc));
+        assert!(matches!(state.modal, Some(Modal::Fork(_))));
+        input::handle_key(&mut state, key(KeyCode::Enter));
+        assert!(matches!(state.modal, Some(Modal::Fork(_))));
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), 0, 0),
+        );
+        assert!(matches!(state.modal, Some(Modal::Fork(_))));
+
+        // Context response triggers agent.create; pending modal shows creating stage.
+        let attachment = json!({
+            "type": "text",
+            "mimeType": "text/plain",
+            "contextKind": "chat_history",
+            "title": "Chat history",
+            "text": "<chat-history-summary>修复完成</chat-history-summary>"
+        });
+        let actions = state.on_rpc_result(
+            AGENT_FORK_CONTEXT_METHOD,
+            json!({
+                "agentId": "agent-1",
+                "attachment": attachment,
+                "itemCount": 2,
+                "boundaryMessageId": "msg-a1",
+                "error": null
+            }),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::RequestTo { method, .. }] if method == AGENT_CREATE_METHOD
+        ));
+        let creating_text = render_text(&mut state, 120, 36);
+        assert!(
+            squash(&creating_text).contains(&squash("正在创建分叉 Agent")),
+            "{creating_text}"
+        );
+
+        // Create success selects the new Agent Tab and shows the pending context indicator.
+        let actions = state.on_rpc_result(
+            AGENT_CREATE_METHOD,
+            json!({
+                "agentId": "agent-fork",
+                "agent": {
+                    "id": "agent-fork",
+                    "provider": "codex",
+                    "cwd": "/tmp/ait",
+                    "workspaceId": "wks_1",
+                    "status": "idle",
+                    "title": "Fork · fix-login-bug"
+                },
+                "error": null
+            }),
+        );
+        assert!(state.modal.is_none());
+        assert_eq!(state.selected_agent.as_deref(), Some("agent-fork"));
+        assert!(actions.iter().any(
+            |action| matches!(action, Action::FetchTimeline { agent_id, .. } if agent_id == "agent-fork")
+        ));
+        let after = render_text(&mut state, 120, 36);
+        assert!(
+            squash(&after).contains(&squash("Fork 上下文: 2 条")),
+            "fork context indicator missing:\n{after}"
+        );
+    }
+
 }
