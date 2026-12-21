@@ -46,6 +46,11 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> Opti
     if matches!(state.modal, Some(Modal::Question(_))) {
         return Some(crate::ui::question::render_question(frame, area, state));
     }
+    if matches!(state.modal, Some(Modal::CommandCenter(_))) {
+        return Some(crate::ui::command_center::render_command_center(
+            frame, area, state,
+        ));
+    }
     let modal = state.modal.as_ref()?;
     match modal {
         Modal::Help => Some(render_help(frame, area)),
@@ -62,6 +67,7 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> Opti
         Modal::Usage(_) => None,
         Modal::History(_) => None,
         Modal::Schedules(_) => None,
+        Modal::CommandCenter(_) => None,
         Modal::RenameAgent(modal) => Some(render_rename(frame, area, modal)),
         Modal::Question(_) => None,
     }
@@ -1052,6 +1058,7 @@ const HELP_KEY_WIDTH: usize = 15;
 fn help_left_rows() -> Vec<HelpRow> {
     vec![
         HelpRow::Section("全局（任意位置）"),
+        HelpRow::Entry("Ctrl+K / /", "全局搜索 / 命令面板"),
         HelpRow::Entry("o/u/f/S/b/B", "在线·用量·分享·计划·Bot Tab·左栏Bot"),
         HelpRow::Entry("N", "新建 Workspace"),
         HelpRow::Entry("A", "归档当前 Workspace"),
@@ -1066,7 +1073,7 @@ fn help_left_rows() -> Vec<HelpRow> {
         HelpRow::Section("左侧 Sidebar"),
         HelpRow::Entry("j / k", "移动选中（↑/↓）"),
         HelpRow::Entry("Enter", "聚焦 Timeline"),
-        HelpRow::Entry("点击菜单", "历史 / 计划 / Bot"),
+        HelpRow::Entry("点击菜单", "搜索 / 历史 / 计划 / Bot"),
         HelpRow::Entry("s / Ctrl+B", "切换分组 / 显隐侧栏"),
         HelpRow::Section("权限审批条（Timeline 下方）"),
         HelpRow::Entry("y / d / p", "同意·答题 / 拒绝 / 下一个审批"),
@@ -1095,6 +1102,9 @@ fn help_right_rows() -> Vec<HelpRow> {
         HelpRow::Entry("↑/↓ Tab", "选择 / 切焦点"),
         HelpRow::Entry("Enter / Esc", "下一步 / 取消"),
         HelpRow::Entry("Ctrl+S / 搜索", "创建 / 打字全局搜模型"),
+        HelpRow::Section("弹窗：搜索 / 命令面板（Ctrl+K 或 /）"),
+        HelpRow::Entry("↑/↓ Alt+j/k", "选择结果（Tab 切文件搜索）"),
+        HelpRow::Entry("Enter / Esc", "执行或插入 @路径 / 关闭"),
         HelpRow::Section("弹窗：Usage（u）"),
         HelpRow::Entry("↑/↓ j/k  Space", "选额度窗口 / toggle pin"),
         HelpRow::Entry("r / t / PgUp PgDn", "刷新 / 已用剩余 / 翻页"),

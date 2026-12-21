@@ -1,5 +1,6 @@
 mod bot;
 mod client;
+mod command_center;
 mod config;
 mod history;
 mod online;
@@ -60,6 +61,7 @@ async fn run_tui(cfg: config::ResolvedConfig, logger: Logger) -> Result<()> {
 
     let mut state = AppState::new(cfg.url.clone());
     state.online_saved = online::load_saved_entry();
+    state.command_center_recent = command_center::load_recent();
     let terminal = init_terminal()?;
     let mut terminal = terminal;
     let mut guard = TerminalGuard { active: true };
@@ -314,6 +316,7 @@ async fn tui_loop(
                     );
                     let mut actions = state.poll_bot();
                     actions.extend(state.poll_usage());
+                    actions.extend(state.poll_command_center());
                     let mut online_changed = false;
                     let quit = run_actions(
                         actions,

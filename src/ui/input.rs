@@ -3,8 +3,8 @@ use ratatui::layout::{Position, Rect};
 
 use crate::state::timeline::{Row, TimelineMode, collapsed_segment_key, project_rows};
 use crate::state::{
-    Action, AppState, BotEditorField, BotPane, ClickKind, Focus, HistoryFocus, InputMode, Modal,
-    ModalFocus, QuestionFocus, ScheduleField, SchedulesView, WorkspaceField,
+    Action, AppState, BotEditorField, BotPane, ClickKind, CommandCenterScope, Focus, HistoryFocus,
+    InputMode, Modal, ModalFocus, QuestionFocus, ScheduleField, SchedulesView, WorkspaceField,
 };
 use crate::ui::composer::Composer;
 use crate::usage::UsageRange;
@@ -21,6 +21,12 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
     if ctrl && key.code == KeyCode::Char('b') {
         state.sidebar_visible = !state.sidebar_visible;
         return Vec::new();
+    }
+    if ctrl
+        && key.code == KeyCode::Char('k')
+        && (state.modal.is_none() || matches!(state.modal, Some(Modal::CommandCenter(_))))
+    {
+        return state.toggle_command_center();
     }
     if ctrl && key.code == KeyCode::Char('w') && state.modal.is_none() {
         return state.archive_current();
@@ -110,6 +116,10 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
 
     if matches!(state.modal, Some(Modal::History(_))) {
         return handle_history_key(state, key);
+    }
+
+    if matches!(state.modal, Some(Modal::CommandCenter(_))) {
+        return handle_command_center_key(state, key, ctrl, alt);
     }
 
     if matches!(state.modal, Some(Modal::RenameAgent(_))) {
@@ -287,6 +297,93 @@ fn handle_usage_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
         _ => {}
     }
     Vec::new()
+}
+
+fn handle_command_center_key(
+    state: &mut AppState,
+    key: KeyEvent,
+    ctrl: bool,
+    alt: bool,
+) -> Vec<Action> {
+    match key.code {
+        KeyCode::Esc => {
+            state.modal = None;
+            Vec::new()
+        }
+        KeyCode::Enter => state.confirm_command_center_selection(),
+        KeyCode::Tab | KeyCode::BackTab => {
+            if let Some(Modal::CommandCenter(modal)) = &mut state.modal {
+                let next = modal.scope.toggle();
+                modal.set_scope(next);
+                if modal.pending_debounce_ticks == Some(0) {
+                    modal.pending_debounce_ticks = None;
+                    return state.dispatch_command_center_file_search();
+                }
+            }
+            Vec::new()
+        }
+        KeyCode::Up => {
+            state.move_command_center_selection(-1);
+            Vec::new()
+        }
+        KeyCode::Down => {
+            state.move_command_center_selection(1);
+            Vec::new()
+        }
+        KeyCode::Char('p') if ctrl => {
+            state.move_command_center_selection(-1);
+            Vec::new()
+        }
+        KeyCode::Char('n') if ctrl => {
+            state.move_command_center_selection(1);
+            Vec::new()
+        }
+        KeyCode::Char('k' | 'K') if alt => {
+            state.move_command_center_selection(-1);
+            Vec::new()
+        }
+        KeyCode::Char('j' | 'J') if alt => {
+            state.move_command_center_selection(1);
+            Vec::new()
+        }
+        KeyCode::PageUp => {
+            state.move_command_center_selection(-5);
+            Vec::new()
+        }
+        KeyCode::PageDown => {
+            state.move_command_center_selection(5);
+            Vec::new()
+        }
+        KeyCode::Backspace => {
+            let switched_back = if let Some(Modal::CommandCenter(modal)) = &mut state.modal {
+                if modal.query.is_empty() && modal.scope == CommandCenterScope::Files {
+                    modal.set_scope(CommandCenterScope::All);
+                    true
+                } else {
+                    let before = modal.query.text().to_owned();
+                    modal.query.apply_edit_key(&key);
+                    if modal.query.text() != before {
+                        modal.on_query_changed();
+                    }
+                    false
+                }
+            } else {
+                false
+            };
+            let _ = switched_back;
+            Vec::new()
+        }
+        _ => {
+            if let Some(Modal::CommandCenter(modal)) = &mut state.modal {
+                let before = modal.query.text().to_owned();
+                modal.query.apply_edit_key(&key);
+                if modal.query.text() != before {
+                    modal.on_query_changed();
+                }
+            }
+            Vec::new()
+        }
+    }
 }
 
 fn handle_history_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
@@ -1444,6 +1541,13 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
         }
         Some(Modal::Schedules(_)) => {}
         Some(Modal::History(_)) => {}
+        Some(Modal::CommandCenter(modal)) => {
+            let before = modal.query.text().to_owned();
+            insert_paste_single_line(&mut modal.query, text);
+            if modal.query.text() != before {
+                modal.on_query_changed();
+            }
+        }
         // Help / Usage / ArchiveWorkspace / ShareFile have no text field.
         Some(
             Modal::Help
@@ -1469,6 +1573,7 @@ fn handle_normal_key(state: &mut AppState, key: KeyEvent, _shift: bool, alt: boo
             state.modal = Some(Modal::Help);
             Vec::new()
         }
+        KeyCode::Char('/') => state.open_command_center(),
         KeyCode::Char('o') => {
             state.open_online_modal();
             Vec::new()
@@ -1866,6 +1971,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                 modal.scroll = modal.scroll.saturating_sub(3);
                 return Vec::new();
             }
+            if matches!(state.modal, Some(Modal::CommandCenter(_))) {
+                state.move_command_center_selection(-1);
+                return Vec::new();
+            }
             if let Some(Modal::Picker(picker)) = &mut state.modal {
                 picker.move_selection(-1);
             } else if matches!(state.modal, Some(Modal::NewAgent(_))) {
@@ -1940,6 +2049,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             }
             if matches!(state.modal, Some(Modal::History(_))) {
                 state.move_history_selection(1);
+                return Vec::new();
+            }
+            if matches!(state.modal, Some(Modal::CommandCenter(_))) {
+                state.move_command_center_selection(1);
                 return Vec::new();
             }
             if let Some(Modal::Picker(picker)) = &mut state.modal {
@@ -2070,6 +2183,25 @@ fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
 
 fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
     match kind {
+        ClickKind::SidebarSearch => {
+            state.modal = None;
+            state.focus = Focus::Sidebar;
+            state.mode = InputMode::Normal;
+            state.open_command_center()
+        }
+        ClickKind::CommandCenterSearch => Vec::new(),
+        ClickKind::CommandCenterScope => {
+            if let Some(Modal::CommandCenter(modal)) = &mut state.modal {
+                let next = modal.scope.toggle();
+                modal.set_scope(next);
+                if modal.pending_debounce_ticks == Some(0) {
+                    modal.pending_debounce_ticks = None;
+                    return state.dispatch_command_center_file_search();
+                }
+            }
+            Vec::new()
+        }
+        ClickKind::CommandCenterRow(index) => state.execute_command_center_index(index),
         ClickKind::SidebarHistory => {
             state.modal = None;
             state.focus = Focus::Sidebar;

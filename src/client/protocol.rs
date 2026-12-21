@@ -28,6 +28,7 @@ pub const CAPABILITIES: &[&str] = &[
     "provider.models.list.request",
     "provider.usage.list.request",
     "provider.usage.ledger.request",
+    "directory.suggestions.request",
     "file.upload.request",
     "schedule.list.request",
     "schedule.inspect.request",

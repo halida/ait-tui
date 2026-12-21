@@ -56,11 +56,12 @@
 | `Ctrl+Q` | 退出 |
 | `Ctrl+C` | 当前 Agent 运行中则取消运行；否则退出 |
 | `Ctrl+B` | 折叠/展开侧边栏 |
+| `Ctrl+K`（无其他弹窗或 Command Center 打开时） | 打开/关闭全局搜索与命令面板（Command Center） |
 | `Ctrl+W`（无弹窗时） | 关闭当前 Tab：Bot Tab 仅关闭视图（切回 Agent Tab，不发 `bot.remove`）；根 Agent 归档；子 Agent 仅关闭视图 |
 
 ### 3.1.1 左侧栏顶部菜单行
 
-左侧 Sidebar 顶部固定一行菜单：`历史`、`计划`、`Bot`（同一行，青色高亮），鼠标点击分别打开 History 弹窗、Schedules 弹窗与切换左侧栏全局 Bot 目录（等同 `B`，再次点击恢复 Workspace 列表）；在 Bot Tab 打开时同样可点击切换。菜单始终固定在侧栏内容区第一行，不随列表滚动。
+左侧 Sidebar 顶部固定一行菜单：`搜索`、`历史`、`计划`、`Bot`（同一行，青色高亮，侧栏较窄时自动切换为紧凑间距），鼠标点击分别打开 Command Center、History 弹窗、Schedules 弹窗与切换左侧栏全局 Bot 目录（等同 `B`，再次点击恢复 Workspace 列表）；在 Bot Tab 打开时同样可点击切换。菜单始终固定在侧栏内容区第一行，不随列表滚动。
 
 ### 3.2 Normal 模式
 
@@ -69,6 +70,7 @@
 | 按键 | 动作 |
 |---|---|
 | `?` | 打开/关闭帮助 |
+| `/` | 打开全局搜索与命令面板（Command Center，等同 `Ctrl+K`） |
 | `q` | 退出 |
 | `i` / `a` | 进入 Insert（需已选中 Agent，否则状态栏提示 `No agent selected`） |
 | `n` | 打开新建 Agent 弹窗 |
@@ -370,11 +372,27 @@ Normal 下按 `S` 打开全屏弹窗，对应 ait 桌面/移动端的「计划�
 | 超时不确定态（5s） | `r` / `Enter` / `d` / `Esc` | 刷新状态（`agent.list.request`）/ 重试提交 / Dismiss / 保存关闭 |
 | 鼠标 | 点击标签 / 选项 / 输入框 / 按钮 | 切题 / 选选项 / 聚焦输入 / Dismiss / Next 或 Submit |
 
+### 3.17 Modal — Command Center（全局搜索 / 命令面板）
+
+全局 `Ctrl+K`（任意模式 toggle，若无其他弹窗则打开、已打开则关闭）、Normal 下 `/` 或点击侧栏顶部菜单 `搜索` 打开。参考 `ait` Command Center 语义，复用当前已加载的 Workspace、Agent（含子 Agent）与固定动作（新建 Workspace/Agent、打开历史/计划/全局 Bot/当前 Bot/用量/在线服务/帮助、切换侧栏显隐与分组、切换 Timeline 视图、刷新、重命名 Tab、归档 Workspace、投递文件、切文件搜索），并接入 `directory.suggestions.request`（`includeFiles: true`, `includeDirectories: false`, `limit: 100`，防抖 1 tick ≈ 120ms，按当前 Workspace/Agent 所属主机路由，旧 daemon 缺失该能力时隐藏文件结果并在文件模式提示升级）。空查询时在顶部展示「最近使用」（本地持久化至 `~/.config/ait-tui/command-center-recent.json`，仅保存项 ID 不存敏感信息，最多 20 条）与最近活跃的 Workspace / Agent（每类默认最多 5 条）。输入时按空白分词匹配，可见字段优先于隐藏关键词。选中 Workspace 切换工作区并聚焦 Timeline；选中 Agent/子 Agent 切换或按子 Agent Tab 策略打开；选中动作直接执行；选中文件向当前 Agent 的 Composer 草稿插入 `@<相对路径> ` 并切到 Insert 模式（无选中 Agent 时状态栏提示路径）。
+
+| 按键 | 动作 |
+|---|---|
+| `Ctrl+K` / `Esc` | 关闭弹窗（回到原模式） |
+| `↑` / `↓`、`Ctrl+P` / `Ctrl+N`、`Alt+k` / `Alt+j` | 在结果列表间循环移动选中项 |
+| `PgUp` / `PgDn` | 向上/向下快速移动 5 项 |
+| `Enter` | 执行当前选中项（切 Workspace/Agent、执行动作、或插入 `@路径`） |
+| `Tab` / `Shift+Tab` | 在 `[全部]` 与 `[文件]` 搜索范围间切换（切到 `[文件]` 且查询为空时立即拉取当前工作区文件） |
+| `Backspace` | `[文件]` 范围且查询为空时返回 `[全部]`；否则删除前一个字符 |
+| `Ctrl+U` | 清空搜索框 |
+| 字符 / 粘贴 / 光标移动键 | 统一走 `Composer::apply_edit_key`（单行输入） |
+| 鼠标 | 点击 `[全部]`/`[文件]` 切换范围、点击结果行执行、滚轮移动选中、hover 高亮、点击弹窗外关闭 |
+
 ## 4. 新增/修改按键的规范
 
 1. **先定层级**：全局动作放进 `handle_key` 顶部 `Ctrl+<key>` 分支；模式内动作放进对应 `handle_*_key`；不要跨层重复绑定同一组合键。
 2. **Ctrl 留给全局与文本编辑**：新全局键统一用 `Ctrl+<小写字母>`，在 Modal 打开时也生效；若像 `Ctrl+W` 这样会破坏/归档上下文的动作，必须加 `state.modal.is_none()` 保护。
-3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u f S n N A x y d p r s m t g k j h l R H L M G v b B` 以及 `? [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode；`n`/`N`：新建 Agent/Workspace），新键优先复用这组语义。
+3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u f S n N A x y d p r s m t g k j h l R H L M G v b B` 以及 `? / [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode；`n`/`N`：新建 Agent/Workspace），新键优先复用这组语义。
 4. **破坏性操作需显式键且不复用 Enter**：取消、归档、拒绝用专门字母（`x`、`d`、`Ctrl+W`），并且未选中对象时走 `status_message` 提示而不是 panic。
 5. **列表交互统一**：上下选择 `j/k` 或 `↑/↓`，确认 `Enter`，多焦点切换 `Tab/Shift+Tab`；主界面 `Tab` 固定用于 Sidebar↔Timeline 焦点切换，Modal 内才用于字段切换。
 6. **文本输入只走 Composer**：所有输入框统一调用 `Composer::apply_edit_key`，不要另写编辑逻辑；输入态 `Esc` 必须能退回 Normal。

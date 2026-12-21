@@ -1,4 +1,5 @@
 pub mod bot;
+pub mod command_center;
 pub mod composer;
 pub mod history;
 pub mod input;
@@ -61,6 +62,7 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
             sidebar::render_sidebar(frame, sidebar_area, state, state.focus == Focus::Sidebar);
         state.layout.sidebar = Some(sidebar_area);
         state.layout.sidebar_header = Some(sidebar_result.header);
+        state.layout.sidebar_search = sidebar_result.search_button;
         state.layout.sidebar_history = sidebar_result.history_button;
         state.layout.sidebar_schedules = sidebar_result.schedules_button;
         state.layout.sidebar_bot = sidebar_result.bot_button;
@@ -268,6 +270,16 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
                 push(ClickKind::QuestionDismiss, modal_layout.question_dismiss);
                 push(ClickKind::QuestionPrimary, modal_layout.question_primary);
             }
+            Modal::CommandCenter(_) => {
+                push(ClickKind::CommandCenterScope, modal_layout.command_center_scope);
+                push(ClickKind::CommandCenterSearch, modal_layout.search_area);
+                for (y, index) in &modal_layout.command_center_rows {
+                    push(
+                        ClickKind::CommandCenterRow(*index),
+                        Some(modal_row_rect(modal_layout, *y)),
+                    );
+                }
+            }
             _ => {}
         }
         return targets;
@@ -275,6 +287,7 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
 
     // Priority matches click dispatch: smaller controls before the areas
     // that contain them (close × before tab, composer controls before body).
+    push(ClickKind::SidebarSearch, layout.sidebar_search);
     push(ClickKind::SidebarHistory, layout.sidebar_history);
     push(ClickKind::SidebarSchedules, layout.sidebar_schedules);
     push(ClickKind::SidebarBot, layout.sidebar_bot);
@@ -5472,5 +5485,159 @@ mod tests {
         let left = cursor_cell(&mut state, 120, 36, area);
         assert_eq!(left.1, end.1);
         assert_eq!(left.0 + 1, end.0);
+    }
+
+    #[test]
+    fn command_center_keyboard_toggle_filter_scope_and_narrow_render() {
+        use crate::state::CommandCenterScope;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut state = sample_state();
+        state.server_capabilities = vec![crate::command_center::DIRECTORY_SUGGESTIONS_METHOD.to_owned()];
+
+        // Ctrl+K toggles Command Center even from Insert mode and preserves mode.
+        state.mode = InputMode::Insert;
+        input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        assert!(matches!(state.modal, Some(Modal::CommandCenter(_))));
+        assert_eq!(state.mode, InputMode::Insert);
+
+        let text = render_text(&mut state, 110, 32);
+        let squashed: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(squashed.contains("搜索/命令面板"), "{text}");
+        assert!(squashed.contains("[全部]"), "{text}");
+        assert!(squashed.contains("动作"), "{text}");
+
+        // Narrow terminal renders safely without panicking.
+        let narrow = render_text(&mut state, 48, 16);
+        let narrow_squashed: String = narrow.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(narrow_squashed.contains("搜索"), "{narrow}");
+
+        // Ctrl+K again closes it, preserving Insert mode.
+        input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        assert!(state.modal.is_none());
+        assert_eq!(state.mode, InputMode::Insert);
+
+        // Normal `/` opens Command Center; Tab switches to Files scope; Backspace on empty returns to All.
+        state.mode = InputMode::Normal;
+        input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        assert!(matches!(state.modal, Some(Modal::CommandCenter(_))));
+
+        let actions = input::handle_key(&mut state, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert!(matches!(
+            state.modal,
+            Some(Modal::CommandCenter(ref m)) if m.scope == CommandCenterScope::Files
+        ));
+        assert!(
+            actions.iter().any(|a| matches!(
+                a,
+                crate::state::Action::Request { method, .. }
+                    if method == crate::command_center::DIRECTORY_SUGGESTIONS_METHOD
+            )),
+            "expected immediate file search request on Files scope: {actions:?}"
+        );
+        let files_loading = render_text(&mut state, 100, 28);
+        let files_squashed: String = files_loading
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        assert!(files_squashed.contains("搜索·文件"), "{files_loading}");
+
+        // Backspace on empty query in Files scope returns to All.
+        input::handle_key(&mut state, KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        assert!(matches!(
+            state.modal,
+            Some(Modal::CommandCenter(ref m)) if m.scope == CommandCenterScope::All
+        ));
+
+        // Alt+j moves selection down; Esc closes modal.
+        let before = match &state.modal {
+            Some(Modal::CommandCenter(m)) => m.selected_id.clone(),
+            _ => None,
+        };
+        input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('j'), KeyModifiers::ALT));
+        let after = match &state.modal {
+            Some(Modal::CommandCenter(m)) => m.selected_id.clone(),
+            _ => None,
+        };
+        assert_ne!(before, after);
+
+        input::handle_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(state.modal.is_none());
+    }
+
+    #[test]
+    fn command_center_sidebar_click_scope_click_row_click_and_outside_close() {
+        use crate::state::CommandCenterScope;
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+        let mut state = sample_state();
+        render(&mut state, 120, 34);
+        let search_btn = state.layout.sidebar_search.expect("sidebar search button");
+
+        // Click sidebar Search menu button opens Command Center.
+        input::handle_mouse(
+            &mut state,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: search_btn.x,
+                row: search_btn.y,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            },
+        );
+        assert!(matches!(state.modal, Some(Modal::CommandCenter(_))));
+
+        render(&mut state, 120, 34);
+        let modal_layout = state.layout.modal.clone().expect("modal layout");
+        let scope_rect = modal_layout.command_center_scope.expect("scope badge rect");
+        assert!(!modal_layout.command_center_rows.is_empty());
+
+        // Hover over first row sets CommandCenterRow hover target.
+        let (row_y, row_idx) = modal_layout.command_center_rows[0];
+        input::handle_mouse(
+            &mut state,
+            MouseEvent {
+                kind: MouseEventKind::Moved,
+                column: modal_layout.rect.x + 2,
+                row: row_y,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            },
+        );
+        assert_eq!(state.hover_target, Some(ClickKind::CommandCenterRow(row_idx)));
+
+        // Click scope badge switches to Files scope (unsupported host shows hint).
+        input::handle_mouse(
+            &mut state,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: scope_rect.x,
+                row: scope_rect.y,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            },
+        );
+        assert!(matches!(
+            state.modal,
+            Some(Modal::CommandCenter(ref m)) if m.scope == CommandCenterScope::Files
+        ));
+        let unsupported_text = render_text(&mut state, 120, 34);
+        let unsupported_squashed: String = unsupported_text
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        assert!(
+            unsupported_squashed.contains("当前主机不支持文件搜索"),
+            "{unsupported_text}"
+        );
+
+        // Clicking outside modal closes it.
+        input::handle_mouse(
+            &mut state,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 0,
+                row: 0,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            },
+        );
+        assert!(state.modal.is_none());
     }
 }

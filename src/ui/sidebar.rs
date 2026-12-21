@@ -17,6 +17,7 @@ pub struct SidebarRenderResult {
     pub group_rows: Vec<(u16, String)>,
     pub workspace_rows: Vec<(u16, String)>,
     pub bot_rows: Vec<(u16, usize)>,
+    pub search_button: Option<Rect>,
     pub history_button: Option<Rect>,
     pub schedules_button: Option<Rect>,
     pub bot_button: Option<Rect>,
@@ -106,10 +107,14 @@ fn render_top_menu(
     inner: Rect,
     state: &AppState,
     bot_active: bool,
-) -> (Option<Rect>, Option<Rect>, Option<Rect>) {
+) -> (Option<Rect>, Option<Rect>, Option<Rect>, Option<Rect>) {
     let menu_style = Style::default()
         .fg(Color::Cyan)
         .add_modifier(Modifier::BOLD);
+    let mut search_style = menu_style;
+    if state.is_hovered(&ClickKind::SidebarSearch) {
+        search_style.bg = Some(HOVER_BG);
+    }
     let mut history_style = menu_style;
     if state.is_hovered(&ClickKind::SidebarHistory) {
         history_style.bg = Some(HOVER_BG);
@@ -132,13 +137,19 @@ fn render_top_menu(
             bot_style.fg = Some(Color::White);
         }
     }
-    let history_label = " 历史 ";
-    let schedules_label = " 计划 ";
-    let bot_label = " Bot ";
+    let compact_menu = (inner.width as usize) < 26;
+    let (search_label, history_label, schedules_label, bot_label) = if compact_menu {
+        ("搜索", "历史", "计划", "Bot")
+    } else {
+        (" 搜索 ", " 历史 ", " 计划 ", " Bot ")
+    };
+    let search_width = search_label.chars().map(char_width).sum::<usize>();
     let history_width = history_label.chars().map(char_width).sum::<usize>();
     let schedules_width = schedules_label.chars().map(char_width).sum::<usize>();
     let bot_width = bot_label.chars().map(char_width).sum::<usize>();
     let menu_line = Line::from(vec![
+        Span::styled(search_label, search_style),
+        Span::raw(" "),
         Span::styled(history_label, history_style),
         Span::raw(" "),
         Span::styled(schedules_label, schedules_style),
@@ -154,6 +165,7 @@ fn render_top_menu(
             height: 1,
         },
     );
+    let mut search_button = None;
     let mut history_button = None;
     let mut schedules_button = None;
     let mut bot_button = None;
@@ -171,11 +183,12 @@ fn render_top_menu(
             x = x.saturating_add(label_width + 1);
             Some(rect)
         };
+        search_button = allocate(search_width);
         history_button = allocate(history_width);
         schedules_button = allocate(schedules_width);
         bot_button = allocate(bot_width);
     }
-    (history_button, schedules_button, bot_button)
+    (search_button, history_button, schedules_button, bot_button)
 }
 
 pub fn render_sidebar(
@@ -213,11 +226,12 @@ pub fn render_sidebar(
         };
     }
 
-    // Fixed top menu row: clicking opens History / Schedules / global Bot directly.
-    let (history_button, schedules_button, bot_button) =
+    // Fixed top menu row: clicking opens Search / History / Schedules / global Bot directly.
+    let (search_button, history_button, schedules_button, bot_button) =
         render_top_menu(frame, inner, state, false);
     let mut result = SidebarRenderResult {
         header,
+        search_button,
         history_button,
         schedules_button,
         bot_button,
@@ -338,10 +352,11 @@ fn render_bot_directory_sidebar(
         };
     }
 
-    let (history_button, schedules_button, bot_button) =
+    let (search_button, history_button, schedules_button, bot_button) =
         render_top_menu(frame, inner, state, true);
     let mut result = SidebarRenderResult {
         header,
+        search_button,
         history_button,
         schedules_button,
         bot_button,

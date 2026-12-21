@@ -1,8 +1,10 @@
 pub mod timeline;
 
+mod command_center;
 mod history;
 mod question;
 mod schedules;
+pub use command_center::*;
 pub use history::*;
 pub use question::*;
 pub use schedules::*;
@@ -307,6 +309,9 @@ pub struct ModalLayout {
     pub picker_rows: Vec<(u16, usize)>,
     /// Visible History modal rows: `(y, entry_index)`.
     pub history_rows: Vec<(u16, usize)>,
+    /// Visible Command Center rows: `(y, flat_item_index)`.
+    pub command_center_rows: Vec<(u16, usize)>,
+    pub command_center_scope: Option<Rect>,
     pub prompt_area: Option<Rect>,
     /// Question modal click regions.
     pub question_tabs: Vec<(Rect, usize)>,
@@ -320,6 +325,7 @@ pub struct ModalLayout {
 /// per frame; click dispatch and hover styling both consume this same list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClickKind {
+    SidebarSearch,
     SidebarHistory,
     SidebarSchedules,
     SidebarBot,
@@ -349,6 +355,9 @@ pub enum ClickKind {
     PickerChoice(usize),
     HistoryRow(usize),
     HistorySearch,
+    CommandCenterSearch,
+    CommandCenterScope,
+    CommandCenterRow(usize),
     NewAgentSearchArea,
     NewAgentSearchRow(usize),
     NewAgentProviderRow(usize),
@@ -388,7 +397,8 @@ pub struct UiLayout {
     pub status_usage_badge: Option<Rect>,
     pub sidebar: Option<Rect>,
     pub sidebar_header: Option<Rect>,
-    /// Sidebar top menu buttons: click opens History / Schedules / global Bot.
+    /// Sidebar top menu buttons: click opens Search / History / Schedules / global Bot.
+    pub sidebar_search: Option<Rect>,
     pub sidebar_history: Option<Rect>,
     pub sidebar_schedules: Option<Rect>,
     pub sidebar_bot: Option<Rect>,
@@ -1203,6 +1213,7 @@ pub enum Modal {
     Usage(UsageModal),
     History(Box<HistoryModal>),
     Schedules(Box<SchedulesModal>),
+    CommandCenter(Box<CommandCenterModal>),
     RenameAgent(RenameAgentModal),
     Question(Box<QuestionModal>),
 }
@@ -1350,6 +1361,8 @@ pub struct AppState {
     pub usage: UsageState,
     /// Global Bot directory shown in the left sidebar when toggled via `B` or the sidebar `Bot` button.
     pub bot_directory: Option<BotDirectoryState>,
+    /// Recently selected Command Center items (persisted locally without secrets).
+    pub command_center_recent: crate::command_center::RecentHistory,
     pub modal: Option<Modal>,
     /// Files attached to the current composer draft (sent with the next message).
     pub draft_attachments: Vec<DraftAttachment>,
@@ -1413,6 +1426,7 @@ impl AppState {
             local_server_id: String::new(),
             usage: UsageState::default(),
             bot_directory: None,
+            command_center_recent: crate::command_center::RecentHistory::default(),
             modal: None,
             draft_attachments: Vec::new(),
             pending_send: None,
@@ -3230,6 +3244,9 @@ impl AppState {
                     self.handle_schedule_rpc_error(&host_id, &method, &text);
                 }
                 self.handle_history_rpc_error(&host_id, &method, &text);
+                if method == crate::command_center::DIRECTORY_SUGGESTIONS_METHOD {
+                    self.on_directory_suggestions_error(&host_id, text.clone());
+                }
                 let mut bot_actions = Vec::new();
                 if method.starts_with("bot.") {
                     bot_actions = self.handle_bot_rpc_error(&host_id, &method, &text);
@@ -3851,6 +3868,10 @@ impl AppState {
             }
             crate::history::AGENT_HISTORY_METHOD => {
                 self.handle_history_result(host_id, &result);
+                Vec::new()
+            }
+            crate::command_center::DIRECTORY_SUGGESTIONS_METHOD => {
+                self.on_directory_suggestions_result(host_id, result);
                 Vec::new()
             }
             crate::history::AGENT_REFRESH_METHOD => {
