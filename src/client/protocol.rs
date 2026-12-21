@@ -508,7 +508,8 @@ impl PendingPermission {
     }
 
     pub fn detail_summary(&self) -> String {
-        let Some(detail) = &self.detail else {
+        let effective = self.effective_detail();
+        let Some(detail) = effective.as_ref() else {
             return self.description.clone().unwrap_or_default();
         };
         let kind = val_str(detail, "type").unwrap_or_default();
@@ -524,6 +525,87 @@ impl PendingPermission {
             "plan" | "plain_text" => val_str(detail, "text").unwrap_or_default(),
             _ => self.description.clone().unwrap_or_default(),
         }
+    }
+
+    /// Compact summary for the bottom permission approval bar, prioritizing the
+    /// actual action target (shell command + cwd, file path, URL, query) over
+    /// generic provider titles like "Run Bash command on host".
+    pub fn bar_summary(&self) -> String {
+        if self.is_plan() {
+            return self.header_title();
+        }
+        let effective = self.effective_detail();
+        if let Some(detail) = effective.as_ref() {
+            let kind = val_str(detail, "type").unwrap_or_default();
+            match kind.as_str() {
+                "shell" => {
+                    if let Some(cmd) = val_str(detail, "command").map(|s| collapse_ws(&s)).filter(|s| !s.is_empty()) {
+                        let cwd = val_str(detail, "cwd")
+                            .map(|s| collapse_ws(&s))
+                            .filter(|s| !s.is_empty());
+                        return match cwd {
+                            Some(cwd) => format!("{cmd} (in {cwd})"),
+                            None => cmd,
+                        };
+                    }
+                }
+                "read" | "edit" | "write" => {
+                    if let Some(path) = val_str(detail, "filePath").map(|s| collapse_ws(&s)).filter(|s| !s.is_empty()) {
+                        return format!("{kind}: {path}");
+                    }
+                }
+                "search" => {
+                    let query = val_str(detail, "query").map(|s| collapse_ws(&s)).unwrap_or_default();
+                    let path = val_str(detail, "path").map(|s| collapse_ws(&s)).unwrap_or_default();
+                    let combined = format!("{query} {path}").trim().to_owned();
+                    if !combined.is_empty() {
+                        return format!("search: {combined}");
+                    }
+                }
+                "fetch" => {
+                    if let Some(url) = val_str(detail, "url").map(|s| collapse_ws(&s)).filter(|s| !s.is_empty()) {
+                        return format!("fetch: {url}");
+                    }
+                }
+                "plain_text" => {
+                    if let Some(text) = val_str(detail, "text").map(|s| collapse_ws(&s)).filter(|s| !s.is_empty()) {
+                        return text;
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Fallback to raw input fields when structured `detail` is absent or unknown.
+        let input = self.input();
+        if let Some(cmd) = val_str(input, "command")
+            .map(|s| collapse_ws(&s))
+            .filter(|s| !s.is_empty())
+        {
+            let cwd = val_str(input, "cwd")
+                .map(|s| collapse_ws(&s))
+                .filter(|s| !s.is_empty());
+            return match cwd {
+                Some(cwd) => format!("{cmd} (in {cwd})"),
+                None => cmd,
+            };
+        }
+        for key in ["filePath", "file_path", "path", "url", "query", "text"] {
+            if let Some(val) = val_str(input, key)
+                .map(|s| collapse_ws(&s))
+                .filter(|s| !s.is_empty())
+            {
+                return val;
+            }
+        }
+        if let Some(desc) = self
+            .description
+            .as_deref()
+            .map(collapse_ws)
+            .filter(|s| !s.is_empty())
+        {
+            return desc;
+        }
+        self.header_title()
     }
 
     pub fn action_agent_id<'a>(&'a self, fallback: &'a str) -> &'a str {
@@ -1380,6 +1462,10 @@ pub fn hello_json(client_id: &str) -> Value {
     serde_json::to_value(ClientMessage::hello(client_id)).unwrap_or_else(|_| json!({}))
 }
 
+fn collapse_ws(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1924,5 +2010,47 @@ mod tests {
         }))
         .expect("entry");
         assert_eq!(no_id.message_id(), None);
+    }
+
+    #[test]
+    fn pending_permission_bar_summary_prioritizes_real_command_and_cwd() {
+        let bash = PendingPermission::from_value(&json!({
+            "id": "p-bash",
+            "provider": "claude",
+            "name": "Bash",
+            "kind": "tool",
+            "title": "Run Bash command on host",
+            "description": "Review carefully before approving",
+            "detail": {
+                "type": "shell",
+                "command": "rm -rf\n  /tmp/demo",
+                "cwd": "/repo/app"
+            }
+        }))
+        .expect("bash");
+        assert_eq!(bash.bar_summary(), "rm -rf /tmp/demo (in /repo/app)");
+        assert_eq!(bash.detail_summary(), "rm -rf\n  /tmp/demo");
+
+        let cmd_exec = PendingPermission::from_value(&json!({
+            "id": "p-cmd-exec",
+            "provider": "codex",
+            "name": "commandExecution",
+            "kind": "tool",
+            "input": {"command": "git status", "cwd": "/repo"}
+        }))
+        .expect("cmd_exec");
+        assert_eq!(cmd_exec.detail_summary(), "git status");
+        assert_eq!(cmd_exec.bar_summary(), "git status (in /repo)");
+
+        let edit = PendingPermission::from_value(&json!({
+            "id": "p-edit",
+            "provider": "claude",
+            "name": "Edit",
+            "kind": "tool",
+            "title": "Edit file",
+            "detail": {"type": "edit", "filePath": "src/main.rs"}
+        }))
+        .expect("edit");
+        assert_eq!(edit.bar_summary(), "edit: src/main.rs");
     }
 }

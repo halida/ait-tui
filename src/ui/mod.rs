@@ -106,10 +106,17 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
     } else if bot_subview {
         let _ = bot::render_bot(frame, below_tabs_area, state);
     } else {
-        let current_has_permission = state.current_permission().is_some();
         let total_pending = state.total_pending_permissions();
-        let permission_height = if current_has_permission {
-            4
+        let permission_height = if let Some((_, permission)) = state.current_permission() {
+            if permission.question_form.is_some() || permission.is_plan() {
+                4
+            } else {
+                let inner_width = below_tabs_area.width.saturating_sub(2) as usize;
+                let max_summary_lines = if below_tabs_area.height >= 14 { 2 } else { 1 };
+                let lines =
+                    permission_bar_summary_lines(permission, inner_width, max_summary_lines);
+                (lines.len() as u16).saturating_add(3)
+            }
         } else if total_pending > 0 {
             3
         } else {
@@ -994,6 +1001,41 @@ fn render_timeline_area(
     rows
 }
 
+fn permission_bar_summary_lines(
+    permission: &crate::client::protocol::PendingPermission,
+    inner_width: usize,
+    max_lines: usize,
+) -> Vec<String> {
+    let text_width = inner_width.saturating_sub(2).max(1);
+    let max_lines = max_lines.max(1);
+    let summary = if permission.is_plan() {
+        let mut detail = permission.header_title();
+        detail.push_str(" [Pending approval]");
+        if let Some(description) = permission
+            .description
+            .as_deref()
+            .filter(|d| !d.trim().is_empty() && !detail.contains(*d))
+        {
+            detail.push_str(" — ");
+            detail.push_str(description);
+        }
+        detail
+    } else {
+        permission.bar_summary()
+    };
+    let wrapped = crate::ui::timeline::wrap_text(&summary, text_width);
+    if wrapped.is_empty() {
+        return vec![String::new()];
+    }
+    if wrapped.len() <= max_lines {
+        return wrapped;
+    }
+    let mut out = wrapped[..max_lines - 1].to_vec();
+    let rest = wrapped[max_lines - 1..].join(" ");
+    out.push(fit_text(&rest, text_width));
+    out
+}
+
 fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
     let total = state.total_pending_permissions();
     let current_pos = state.current_permission_position();
@@ -1096,8 +1138,6 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
             return;
         }
         let is_plan = permission.is_plan();
-        let detail_title = permission.header_title();
-        let detail_desc = permission.description.clone();
         let extra_actions = permission.extra_action_count();
         let allow_action_label = permission
             .preferred_action(true)
@@ -1126,6 +1166,8 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
             " ! PLAN APPROVAL ".to_owned()
         } else if !permission.kind.is_empty() && permission.kind != "other" {
             format!(" ! PERMISSION · {} ", permission.kind)
+        } else if !permission.name.is_empty() {
+            format!(" ! PERMISSION · {} ", permission.name)
         } else {
             " ! PERMISSION REQUIRED ".to_owned()
         };
@@ -1143,31 +1185,36 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
             return;
         }
         let width = inner.width as usize;
-        let mut detail = detail_title;
-        if is_plan {
-            detail.push_str(" [Pending approval]");
-        }
-        if let Some(description) = detail_desc
-            .as_deref()
-            .filter(|d| !d.trim().is_empty() && !detail.contains(*d))
-        {
-            detail.push_str(" — ");
-            detail.push_str(description);
-        }
+        let max_summary_lines = if is_plan {
+            1
+        } else {
+            inner.height.saturating_sub(1).clamp(1, 2) as usize
+        };
+        let summary_lines = permission_bar_summary_lines(permission, width, max_summary_lines);
         let mut summary_style = Style::default()
             .fg(border_color)
             .add_modifier(Modifier::BOLD);
         if state.is_hovered(&ClickKind::PermissionDetails) {
             summary_style.bg = Some(HOVER_BG);
         }
-        let line1 = Line::from(vec![
-            Span::styled(
-                "!",
-                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(" "),
-            Span::styled(fit_text(&detail, width.saturating_sub(2)), summary_style),
-        ]);
+        let mut all_lines = Vec::with_capacity(summary_lines.len() + 1);
+        for (idx, text) in summary_lines.iter().enumerate() {
+            if idx == 0 {
+                all_lines.push(Line::from(vec![
+                    Span::styled(
+                        "!",
+                        Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::raw(" "),
+                    Span::styled(text.clone(), summary_style),
+                ]));
+            } else {
+                all_lines.push(Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(text.clone(), summary_style),
+                ]));
+            }
+        }
         let allow_label = format!("[y] {allow_action_label}");
         let deny_label = format!("[d] {deny_action_label}");
         let details_label = if extra_actions > 0 {
@@ -1223,7 +1270,7 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
         ];
         let mut line2_spans = Vec::new();
         let mut used = 0usize;
-        let btn_y = inner.y + 1;
+        let btn_y = inner.y.saturating_add(summary_lines.len() as u16);
         for (text, style, click_kind) in segments {
             if used >= width {
                 break;
@@ -1231,7 +1278,7 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
             let clipped = fit_text(&text, width - used);
             let w = display_width(&clipped);
             let truncated = clipped != text && clipped.ends_with('…');
-            if inner.height >= 2 && w > 0 {
+            if btn_y < inner.y + inner.height && w > 0 {
                 let rect = Rect::new(inner.x.saturating_add(used as u16), btn_y, w as u16, 1);
                 match click_kind {
                     Some(ClickKind::PermissionAllow) => state.layout.permission_allow = Some(rect),
@@ -1246,8 +1293,8 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 break;
             }
         }
-        let line2 = Line::from(line2_spans);
-        frame.render_widget(Paragraph::new(vec![line1, line2]), inner);
+        all_lines.push(Line::from(line2_spans));
+        frame.render_widget(Paragraph::new(all_lines), inner);
         // Whole bar opens the details modal; Allow/Deny/Next are registered
         // ahead of it in click_targets so those buttons still trigger directly.
         state.layout.permission_details = Some(inner);
@@ -8011,4 +8058,66 @@ mod tests {
         );
     }
 
+    #[test]
+    fn permission_bar_shows_real_shell_command_and_cwd_instead_of_generic_title() {
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        let mut state = AppState::new("ws://local".to_owned());
+        state.agents.push(AgentSnapshot {
+            id: "a1".to_owned(),
+            provider: "claude".to_owned(),
+            status: "running".to_owned(),
+            title: Some("Worker".to_owned()),
+            pending_permissions: vec![
+                PendingPermission::from_value(&json!({
+                    "id": "p-bash",
+                    "provider": "claude",
+                    "name": "Bash",
+                    "kind": "tool",
+                    "title": "Run Bash command on host",
+                    "description": "Review carefully before approving",
+                    "detail": {
+                        "type": "shell",
+                        "command": "git push origin master --force-with-lease && rm -rf /tmp/staging-build-cache",
+                        "cwd": "/repo/project"
+                    }
+                }))
+                .unwrap(),
+            ],
+            ..Default::default()
+        });
+        state.selected_agent = Some("a1".to_owned());
+
+        let text = frame_text_of(&mut state, 80, 24);
+        assert!(
+            text.contains("git push origin master --force-with-lease"),
+            "permission bar must display actual shell command:\n{text}"
+        );
+        assert!(
+            text.contains("/repo/project"),
+            "permission bar must display cwd:\n{text}"
+        );
+        assert!(
+            !text.contains("Run Bash command on host"),
+            "generic title must not hide actual shell command:\n{text}"
+        );
+        // Wrapped 2-line summary still places [y] Allow hotspot accurately.
+        let allow_rect = state.layout.permission_allow.expect("allow hotspot");
+        let actions = input::handle_mouse(
+            &mut state,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: allow_rect.x + 1,
+                row: allow_rect.y,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            },
+        );
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            crate::state::Action::ResolvePermission {
+                request_id,
+                behavior,
+                ..
+            } if request_id == "p-bash" && behavior == "allow"
+        )));
+    }
 }

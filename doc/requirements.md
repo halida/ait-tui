@@ -157,6 +157,8 @@
 
 | 2026-12-21 | 交互/缺陷 | 「n 新建一个agent, Ctrl -S 创建的时候，窗口可以立刻关闭，不要等一段时间。」 | 已实现；根因：`submit_new_agent_modal` 提交后仍保留弹窗，直到 `agent.create.request` 响应返回才关闭，网络/daemon 耗时导致等待；修复为校验通过后立即关闭弹窗（模式回 Normal）、状态栏显示 `Creating agent with <provider>…`，创建在后台进行；`agent.create.request` 结果/错误只通过状态栏反馈（`Created agent <id>` / `Create agent failed: <error>`），不再写回或关闭之后重新打开的 New Agent 弹窗；校验失败（provider 不可用、缺 cwd 等）仍留在弹窗内显示错误；同步帮助面板、`doc/keybindings.md`、`readme.md` 与状态/输入/UI 回归测试 |
 
+| 2026-12-22 | 安全/修复 | 「先修 日志泄漏放大，然后修 权限盲批 H1， 4,5不用管。 修好commit。」 | 已实现并提交；① 日志安全（M1）：`src/client/mod.rs` 新增 `open_log_file_secure`（拒绝 symlink、`0600` 创建与已有文件收紧权限）、`summarize_server_message`、`summarize_client_event` 与 `sanitize_url_for_log`，`src/main.rs` 与 WS/Hub 收发路径不再打印 payload 正文/Diff/文件内容/记忆文本，仅记方法/ID/状态码与字节数；② 防盲批（H1）：`src/client/protocol.rs` 的 `detail_summary` 改用 `effective_detail` 并新增 `bar_summary`（shell 优先展示 `command (in cwd)`、edit/write/read 展示路径、search/fetch 展示目标，不被通用标题遮挡），`src/ui/mod.rs` 的 `render_permission` 与自适应高度（4–5 行）优先展示 `bar_summary` 并支持 2 行折行与按钮热区对齐；更新 `doc/security.md` 与 `doc/requirements.md` 并新增单测 |
+
 ## 维护约定
 
 - 新增或变更需求时，先在表末追加一行（或更新原行状态），保留用户原话/核心意图与对应提交/文件。

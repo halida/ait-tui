@@ -17,7 +17,7 @@
 - **现状**：审批栏只显示 `display_title()` 与 `description`，而 `display_title()` 只要 `title` 非空就返回 title，不再看 `detail`。daemon 对 bash 审批下发的 `title` 是固定文案 `Run Bash command on host`，`description` 是固定安全提示，真正要执行的命令只在 `detail.command` / `input.command` 中。
 - **影响**：用户按 `y` 或点击 Allow 时看不到实际 shell 命令；写文件/编辑文件也只显示标题与路径摘要，超长命令被单行 `fit_text` 截断。`PendingPermission` 也未解析 `actions` / `input`，对 `question`、`plan` 等类型只有统一 allow/deny，语义不可靠。
 - **建议**：审批栏优先完整展示 `detail_summary()`（shell 展示 command + cwd），支持多行/滚动；`title` 仅作标题。`actions`、`kind` 按协议分别处理。
-- **状态**：待修复
+- **状态**：已修复（`PendingPermission::bar_summary` 与 `render_permission` 优先展示真实操作目标：shell 命令 + `cwd`、文件路径、URL、搜索词，支持最多 2 行折行与对齐热区，另有 `Modal::PermissionDetail` 完整详情与多动作选择）
 
 ### 高
 
@@ -37,7 +37,7 @@
 - **现状**：日志记录最多 4000 字节的收发原文，`main.rs` 还把每个 `ClientEvent` 以 `Debug` 全文写入，包含 timeline 文本、工具命令与文件路径；文件用默认 `OpenOptions` 创建（通常按 umask 得到 `0644`），且会跟随已存在的符号链接。
 - **影响**：启用 `--log-file` 后，同机其他用户可能读到会话与命令内容；日志文件本身可能含敏感信息。
 - **建议**：创建时设 `0600`、不跟随 symlink；默认只记录元数据/方法名或脱敏；移除 `client event: {event:?}` 全文日志；README 明确日志敏感性。
-- **状态**：待修复
+- **状态**：已修复（`open_log_file_secure` 拒绝 symlink 并设置/收紧 `0600` 权限；收发日志与 `summarize_client_event` 仅记录方向、方法名、请求 ID、状态码与字节数，URL 剥离凭据与 query，不再落盘正文载荷）
 
 ### 低
 
