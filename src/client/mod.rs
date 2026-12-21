@@ -49,13 +49,9 @@ impl Logger {
             return;
         };
         if slot.is_none() {
-            match OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path.as_ref())
-            {
-                Ok(file) => *slot = Some(file),
-                Err(_) => return,
+            match open_log_file_secure(path.as_ref()) {
+                Some(file) => *slot = Some(file),
+                None => return,
             }
         }
         if let Some(file) = slot.as_mut() {
@@ -63,6 +59,112 @@ impl Logger {
             let _ = writeln!(file, "[{stamp}] {message}");
             let _ = file.flush();
         }
+    }
+}
+
+fn open_log_file_secure(path: &Path) -> Option<File> {
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && !meta.file_type().is_file()
+    {
+        return None;
+    }
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
+    Some(file)
+}
+
+pub fn sanitize_url_for_log(raw: &str) -> String {
+    let Ok(mut parsed) = url::Url::parse(raw) else {
+        return raw.split('?').next().unwrap_or(raw).to_owned();
+    };
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    parsed.to_string()
+}
+
+pub fn summarize_client_event(event: &ClientEvent) -> String {
+    match event {
+        ClientEvent::Connecting {
+            host_id,
+            url,
+            attempt,
+        } => format!(
+            "Connecting host={host_id} attempt={attempt} url={}",
+            sanitize_url_for_log(url)
+        ),
+        ClientEvent::Connected {
+            host_id,
+            url,
+            connection_id,
+            negotiated_capabilities,
+            ..
+        } => format!(
+            "Connected host={host_id} conn={connection_id} caps={} url={}",
+            negotiated_capabilities.len(),
+            sanitize_url_for_log(url)
+        ),
+        ClientEvent::Disconnected { host_id, reason } => {
+            format!("Disconnected host={host_id} reason={reason}")
+        }
+        ClientEvent::RpcResult {
+            host_id,
+            method,
+            request_id,
+            ..
+        } => format!("RpcResult host={host_id} method={method} id={request_id}"),
+        ClientEvent::RpcError {
+            host_id,
+            method,
+            request_id,
+            code,
+            message,
+        } => format!(
+            "RpcError host={host_id} method={method} id={} code={code} msg_len={}",
+            request_id.as_deref().unwrap_or("-"),
+            message.len()
+        ),
+        ClientEvent::Event {
+            host_id, method, ..
+        } => format!("Event host={host_id} method={method}"),
+    }
+}
+
+fn summarize_server_message(message: &ServerMessage, bytes: usize) -> String {
+    match message {
+        ServerMessage::Response { request_id, .. } => {
+            format!("response id={request_id} ({bytes} bytes)")
+        }
+        ServerMessage::Error {
+            request_id, code, ..
+        } => format!(
+            "error id={} code={code} ({bytes} bytes)",
+            request_id.as_deref().unwrap_or("-")
+        ),
+        ServerMessage::Event { method, .. } => {
+            format!("event method={method} ({bytes} bytes)")
+        }
+        ServerMessage::Status { .. } => format!("status ({bytes} bytes)"),
+        ServerMessage::ServerInfo { connection_id, .. } => {
+            format!("server_info conn={connection_id} ({bytes} bytes)")
+        }
+        ServerMessage::Unknown(_) => format!("unknown ({bytes} bytes)"),
     }
 }
 
@@ -154,13 +256,14 @@ pub fn spawn_into(
                     attempt,
                 })
                 .await;
-            logger.log(&format!("connecting to {url} (attempt {attempt})"));
+            let safe_url = sanitize_url_for_log(&url);
+            logger.log(&format!("connecting to {safe_url} (attempt {attempt})"));
             match connect_and_handshake(&url, token.as_deref(), &logger).await {
                 Ok((ws, handshake)) => {
                     attempt = 0;
                     logger.log(&format!(
-                        "connected {} connection_id={}",
-                        url, handshake.connection_id
+                        "connected {safe_url} connection_id={}",
+                        handshake.connection_id
                     ));
                     if ev_tx
                         .send(ClientEvent::Connected {
@@ -298,15 +401,23 @@ async fn run_session(
                 match maybe {
                     Some(Ok(Message::Text(text))) => {
                         let raw = text.to_string();
-                        logger.log(&format!("<- {}", truncate_for_log(&raw, 4000)));
                         let message = match ServerMessage::from_slice(raw.as_bytes()) {
-                            Ok(message) => message,
+                            Ok(message) => {
+                                logger.log(&format!(
+                                    "<- {}",
+                                    summarize_server_message(&message, raw.len())
+                                ));
+                                message
+                            }
                             Err(error) => {
-                                logger.log(&format!("invalid server JSON: {error}"));
+                                logger.log(&format!(
+                                    "invalid server JSON ({} bytes): {error}",
+                                    raw.len()
+                                ));
                                 continue;
                             }
                         };
-                        if !forward_server_message(message, host_id, &mut pending, ev_tx, logger)
+                        if !forward_server_message(message, host_id, &mut pending, ev_tx)
                             .await
                         {
                             return "ui channel closed".to_owned();
@@ -337,7 +448,10 @@ async fn run_session(
                                 continue;
                             }
                         };
-                        logger.log(&format!("-> {}", truncate_for_log(&text, 4000)));
+                        logger.log(&format!(
+                            "-> request method={method} id={request_id} ({} bytes)",
+                            text.len()
+                        ));
                         if let Err(error) = sink.send(Message::Text(text.into())).await {
                             return format!("send error: {error}");
                         }
@@ -462,7 +576,6 @@ async fn forward_server_message(
     host_id: &str,
     pending: &mut HashMap<String, String>,
     ev_tx: &mpsc::Sender<ClientEvent>,
-    logger: &Logger,
 ) -> bool {
     match message {
         ServerMessage::Response { request_id, result } => {
@@ -508,14 +621,9 @@ async fn forward_server_message(
                 .await
                 .is_ok()
         }
-        ServerMessage::Status { .. } | ServerMessage::ServerInfo { .. } => true,
-        ServerMessage::Unknown(value) => {
-            logger.log(&format!(
-                "unknown server message: {}",
-                truncate_for_log(&value.to_string(), 500)
-            ));
-            true
-        }
+        ServerMessage::Status { .. }
+        | ServerMessage::ServerInfo { .. }
+        | ServerMessage::Unknown(_) => true,
     }
 }
 
@@ -685,15 +793,23 @@ async fn run_hub_session(
                             Ok(text) => text,
                             Err(_) => continue,
                         };
-                        logger.log(&format!("<- [hub] {}", truncate_for_log(&text, 4000)));
                         let message = match ServerMessage::from_slice(text.as_bytes()) {
-                            Ok(message) => message,
+                            Ok(message) => {
+                                logger.log(&format!(
+                                    "<- [hub] {}",
+                                    summarize_server_message(&message, text.len())
+                                ));
+                                message
+                            }
                             Err(error) => {
-                                logger.log(&format!("invalid remote server JSON: {error}"));
+                                logger.log(&format!(
+                                    "invalid remote server JSON ({} bytes): {error}",
+                                    text.len()
+                                ));
                                 continue;
                             }
                         };
-                        if !forward_server_message(message, host_id, &mut pending, ev_tx, logger).await {
+                        if !forward_server_message(message, host_id, &mut pending, ev_tx).await {
                             return "ui channel closed".to_owned();
                         }
                     }
@@ -716,7 +832,10 @@ async fn run_hub_session(
                                 continue;
                             }
                         };
-                        logger.log(&format!("-> [hub] {}", truncate_for_log(&text, 4000)));
+                        logger.log(&format!(
+                            "-> [hub] request method={method} id={request_id} ({} bytes)",
+                            text.len()
+                        ));
                         if let Err(error) = handle.send(text.into_bytes()).await {
                             return format!("hub send failed: {error}");
                         }
@@ -730,17 +849,6 @@ async fn run_hub_session(
             }
         }
     }
-}
-
-fn truncate_for_log(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_owned();
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) && end > 0 {
-        end -= 1;
-    }
-    format!("{}…({} bytes)", &text[..end], text.len())
 }
 
 async fn rpc_on_stream(
@@ -948,5 +1056,85 @@ mod tests {
         assert_eq!(metadata["fileName"], "data.bin");
 
         assert!(encode_file_frame(FILE_FRAME_CHUNK, "", &[1]).is_err());
+    }
+
+    #[test]
+    fn logger_creates_0600_file_and_refuses_symlinks() {
+        let dir = std::env::temp_dir().join(format!("ait-tui-logger-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let log_path = dir.join("client.log");
+        let logger = Logger::new(Some(log_path.clone()));
+        logger.log("hello meta");
+        let content = std::fs::read_to_string(&log_path).unwrap();
+        assert!(content.contains("hello meta"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&log_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+
+            // Existing regular file with wider permissions gets tightened to 0600 on open.
+            let loose_path = dir.join("loose.log");
+            std::fs::write(&loose_path, "old\n").unwrap();
+            std::fs::set_permissions(&loose_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let loose_logger = Logger::new(Some(loose_path.clone()));
+            loose_logger.log("tightened");
+            let tight_mode = std::fs::metadata(&loose_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(tight_mode, 0o600);
+
+            // Symlink target must not be followed or written.
+            let victim = dir.join("victim.txt");
+            std::fs::write(&victim, "keep").unwrap();
+            let link_path = dir.join("link.log");
+            std::os::unix::fs::symlink(&victim, &link_path).unwrap();
+            let link_logger = Logger::new(Some(link_path));
+            link_logger.log("should not write");
+            assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn log_summaries_omit_payload_secrets_and_file_contents() {
+        let msg = ServerMessage::Response {
+            request_id: "req-1".to_owned(),
+            result: json!({
+                "content": "SECRET_FILE_CONTENT_SHOULD_NOT_APPEAR",
+                "diff": "+API_KEY=sk-12345"
+            }),
+        };
+        let msg_summary = summarize_server_message(&msg, 128);
+        assert!(msg_summary.contains("response id=req-1 (128 bytes)"));
+        assert!(!msg_summary.contains("SECRET_FILE_CONTENT_SHOULD_NOT_APPEAR"));
+        assert!(!msg_summary.contains("sk-12345"));
+
+        let ev = ClientEvent::RpcResult {
+            host_id: "local".to_owned(),
+            method: "fs.explorer.request".to_owned(),
+            request_id: "req-1".to_owned(),
+            result: json!({ "content": "SECRET_FILE_CONTENT_SHOULD_NOT_APPEAR" }),
+        };
+        let ev_summary = summarize_client_event(&ev);
+        assert!(ev_summary.contains("RpcResult host=local method=fs.explorer.request id=req-1"));
+        assert!(!ev_summary.contains("SECRET_FILE_CONTENT_SHOULD_NOT_APPEAR"));
+
+        let err_ev = ClientEvent::RpcError {
+            host_id: "local".to_owned(),
+            method: "bot.memory.get.request".to_owned(),
+            request_id: Some("req-2".to_owned()),
+            code: "failed".to_owned(),
+            message: "PRIVATE_MEMORY_TEXT".to_owned(),
+        };
+        let err_summary = summarize_client_event(&err_ev);
+        assert!(err_summary.contains("code=failed"));
+        assert!(!err_summary.contains("PRIVATE_MEMORY_TEXT"));
+
+        assert_eq!(
+            sanitize_url_for_log("https://user:pass@ait.example.com/v1/ws?token=abc#frag"),
+            "https://ait.example.com/v1/ws"
+        );
     }
 }

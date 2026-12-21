@@ -387,7 +387,7 @@ async fn tui_loop(
                 }
                 maybe_client = rx.recv() => {
                     let Some(event) = maybe_client else { break; };
-                    logger.log(&format!("client event: {event:?}"));
+                    logger.log(&format!("client event: {}", client::summarize_client_event(&event)));
                     let actions = state.on_client_event(event);
                     let mut online_changed = false;
                     let quit = run_actions(
