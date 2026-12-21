@@ -111,7 +111,7 @@ ait-tui --url ws://127.0.0.1:7316/v1/ws --token "$AIT_SERVER_TOKEN"
 |---|---|
 | `i` / `a` | 进入 Composer 输入模式 |
 | `Enter` / `Shift+Enter` | 发送消息 / 输入换行 |
-| `Ctrl+Enter` | Agent 运行中时暂存消息到下一轮（排队，不打断当前轮） |
+| `Ctrl+J` | Agent 运行中时暂存消息到下一轮（排队，不打断当前轮） |
 | `Esc` | 退出输入或关闭弹窗 |
 | `Tab` / `Shift+Tab` | 在 Sidebar 与 Timeline 之间切换焦点 |
 | `j` / `k`、`PgUp` / `PgDn`、`g` / `G` | 移动选择或滚动 Timeline；所有可滚动视图/弹窗均支持 `PgUp` / `PgDn` 翻页 |
@@ -232,7 +232,7 @@ ait-tui --url ws://127.0.0.1:7316/v1/ws --token "$AIT_SERVER_TOKEN"
 |---|---|
 | `i` / `a` | 进入 Composer 输入模式 |
 | `Enter` / `Shift+Enter` | 发送消息 / 输入换行 |
-| `Ctrl+Enter` | Agent 运行中时暂存消息到下一轮（排队，不打断当前轮） |
+| `Ctrl+J` | Agent 运行中时暂存消息到下一轮（排队，不打断当前轮） |
 | `Esc` | 退出输入或关闭弹窗 |
 | `Tab` / `Shift+Tab` | 在 Sidebar 与 Timeline 之间切换焦点 |
 | `j` / `k`、`PgUp` / `PgDn`、`g` / `G` | 移动选择或滚动 Timeline；所有可滚动视图/弹窗均支持 `PgUp` / `PgDn` 翻页 |

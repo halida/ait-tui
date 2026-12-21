@@ -905,7 +905,7 @@ class MockAitd:
             self._append_and_push(agent_id, "t1", {"type": "assistant_message", "text": chunk})
             time.sleep(0.4)
 
-        # Stay running long enough so chapter 4 can demonstrate Ctrl+Enter queueing
+        # Stay running long enough so chapter 4 can demonstrate Ctrl+J queueing
         time.sleep(8.5)
 
         with self.lock:
@@ -1194,14 +1194,14 @@ def main() -> None:
         recorder.mark_chapter(
             "queue-model",
             "4. 运行中排队与热切模型",
-            "Agent 运行中按 Ctrl+Enter 排队下一轮消息而不打断当前工作；按 m / t 实时过滤切换模型与 Thinking 档位。",
-            ["Ctrl+Enter 运行中排队", "m 切换模型", "t 切换 Thinking"],
+            "Agent 运行中按 Ctrl+J 排队下一轮消息而不打断当前工作；按 m / t 实时过滤切换模型与 Thinking 档位。",
+            ["Ctrl+J 运行中排队", "m 切换模型", "t 切换 Thinking"],
         )
         send_keys(master_fd, "i")
         time.sleep(0.4)
         type_text(master_fd, "顺便把限流阈值抽成环境变量", delay=0.09)
         time.sleep(0.6)
-        send_keys(master_fd, "\x1b[13;5u")  # Ctrl+Enter -> queue
+        send_keys(master_fd, "\x0a")  # Ctrl+J -> queue
         time.sleep(1.5)
         send_keys(master_fd, "\x1b")  # Esc -> Normal
         time.sleep(0.5)

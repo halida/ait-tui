@@ -5573,7 +5573,7 @@ impl AppState {
         self.send_composer_with_behavior(None)
     }
 
-    /// Ctrl+Enter: queue the draft behind the active turn when the agent is running.
+    /// Ctrl+J: queue the draft behind the active turn when the agent is running.
     pub fn queue_current_composer(&mut self) -> Vec<Action> {
         let behavior = self
             .current_agent_running()
