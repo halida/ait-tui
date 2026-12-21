@@ -116,6 +116,8 @@
 
 | 2026-12-21 | 布局/交互 | 「B键的Bot, 应该替换左栏，它不需要全屏。实现一下，直接合并到主线。」 | 已实现；移除全屏 `Modal::BotDirectory` 及 `ui::bot::render_bot_directory`，将全局 Bot 目录迁入 `AppState.bot_directory: Option<BotDirectoryState>` 并在左侧栏渲染（复用顶部 `历史`/`计划`/`Bot` 菜单行，`Bot` 高亮表示激活，右侧 Tab/Timeline/Composer 保持可见）；`B` 或点击侧栏 `Bot` 按钮切换开关（侧栏隐藏时自动展开并聚焦），`Esc` 返回 Workspace 列表；Sidebar 焦点支持 `j/k`、`PgUp/PgDn`、`g/G`、`r` 刷新、`Enter` 打开对应 Workspace Bot Tab（并切焦点到 Timeline），鼠标支持左键点击条目（`ClickKind::SidebarBotEntry`）、hover 高亮与侧栏滚轮；Bot 目录仅消费自身 in-flight 的 `bot.get.request`，不拦截右侧 Bot Tab 的并发 RPC；同步帮助面板、`doc/keybindings.md`、`readme.md` 与状态/输入/渲染测试 |
 
+| 2026-12-21 | 功能/交互 | T1：实现 Question 类权限 / Agent 提问表单回答（严格对齐 `ait` 的 `question-form-card-core.ts` / `question-form-card.tsx` / `question-response.ts` 语义） | 已实现；新增 `src/question.rs`（解析 `input.questions`、单选/多选/Other/纯文本/multiline/allowEmpty/dismissLabel/answerFormat=array/answerKey 仅 array 生效/去重保留逗号/build_updated_input 保留原字段），`PendingPermission` 缓存 `question_form`（解析失败降级普通权限），`Action::ResolvePermission` 与 `permission_resolve_params` 支持 `updatedInput`/`message` 及 `ownerAgentId`/`requestingAgentId` 透传；新增 `src/state/question.rs` 与 `Modal::Question`（草稿按 `(agent_id, request_id)` 持久化、Options/TextInput 焦点与 Other 互斥/共存规则、单选自动跳题、同 Agent 多条 pending `p` 轮换、`resolve_current_permission` 拦截 question 禁直接 deny、`RpcError`/`Disconnected` 复位可重试、5s 超时 `uncertain` 态与 `reconcile_question_modal` 同步关闭）；新增 `src/ui/question.rs` 与 `! QUESTION` 权限条（仅 `[y] Answer`/`[p] Next pending`，整条可点打开表单，多题标签/换行/滚动/Composer 复用/单多行粘贴/鼠标点击）；同步 `?` 帮助与 `doc/keybindings.md`，补充核心/状态/UI/输入测试 |
+
 ## 维护约定
 
 - 新增或变更需求时，先在表末追加一行（或更新原行状态），保留用户原话/核心意图与对应提交/文件。

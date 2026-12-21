@@ -4,7 +4,7 @@ use ratatui::layout::{Position, Rect};
 use crate::state::timeline::{Row, TimelineMode, collapsed_segment_key, project_rows};
 use crate::state::{
     Action, AppState, BotEditorField, BotPane, ClickKind, Focus, HistoryFocus, InputMode, Modal,
-    ModalFocus, ScheduleField, SchedulesView, WorkspaceField,
+    ModalFocus, QuestionFocus, ScheduleField, SchedulesView, WorkspaceField,
 };
 use crate::ui::composer::Composer;
 use crate::usage::UsageRange;
@@ -126,6 +126,10 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
 
     if matches!(state.modal, Some(Modal::ShareFile(_))) {
         return handle_share_file_key(state, key);
+    }
+
+    if matches!(state.modal, Some(Modal::Question(_))) {
+        return handle_question_key(state, key, ctrl, alt);
     }
 
     if matches!(state.modal, Some(Modal::Picker(_))) {
@@ -987,6 +991,280 @@ fn handle_share_file_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
     }
 }
 
+fn handle_question_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) -> Vec<Action> {
+    let (submitting, uncertain, focus) = match &state.modal {
+        Some(Modal::Question(modal)) => (modal.submitting, modal.uncertain, modal.focus),
+        _ => return Vec::new(),
+    };
+
+    if submitting && !uncertain {
+        if key.code == KeyCode::Esc {
+            state.close_question_modal_saving_draft();
+        }
+        return Vec::new();
+    }
+
+    if uncertain {
+        return match key.code {
+            KeyCode::Esc => {
+                state.close_question_modal_saving_draft();
+                Vec::new()
+            }
+            KeyCode::Char('r') if !ctrl && !alt => state.refresh_question_modal(),
+            KeyCode::Enter => state.submit_question_modal(),
+            KeyCode::Char('d') if !alt => state.dismiss_question_modal(),
+            _ => Vec::new(),
+        };
+    }
+
+    match focus {
+        QuestionFocus::Options => match key.code {
+            KeyCode::Esc => {
+                state.close_question_modal_saving_draft();
+                Vec::new()
+            }
+            KeyCode::Up => {
+                if let Some(Modal::Question(modal)) = &mut state.modal {
+                    modal.move_option_cursor(-1);
+                }
+                Vec::new()
+            }
+            KeyCode::Char('k') if !ctrl && !alt => {
+                if let Some(Modal::Question(modal)) = &mut state.modal {
+                    modal.move_option_cursor(-1);
+                }
+                Vec::new()
+            }
+            KeyCode::Down => {
+                if let Some(Modal::Question(modal)) = &mut state.modal {
+                    modal.move_option_cursor(1);
+                }
+                Vec::new()
+            }
+            KeyCode::Char('j') if !ctrl && !alt => {
+                if let Some(Modal::Question(modal)) = &mut state.modal {
+                    modal.move_option_cursor(1);
+                }
+                Vec::new()
+            }
+            KeyCode::PageUp => {
+                if let Some(Modal::Question(modal)) = &mut state.modal {
+                    modal.scroll = modal.scroll.saturating_sub(6);
+                }
+                Vec::new()
+            }
+            KeyCode::PageDown => {
+                if let Some(Modal::Question(modal)) = &mut state.modal {
+                    modal.scroll = modal.scroll.saturating_add(6);
+                }
+                Vec::new()
+            }
+            KeyCode::Tab | KeyCode::BackTab => {
+                if let Some(Modal::Question(modal)) = &mut state.modal {
+                    let total = modal.form.questions.len();
+                    if total > 1 {
+                        let next = if key.code == KeyCode::BackTab {
+                            (modal.active_idx + total - 1) % total
+                        } else {
+                            (modal.active_idx + 1) % total
+                        };
+                        modal.set_active_question(next);
+                    } else if modal
+                        .active_question()
+                        .is_some_and(|q| q.shows_text_input())
+                    {
+                        modal.focus = QuestionFocus::TextInput;
+                    }
+                }
+                Vec::new()
+            }
+            KeyCode::Char(' ') if !ctrl && !alt => {
+                if let Some(Modal::Question(modal)) = &mut state.modal {
+                    if modal.is_cursor_on_other() {
+                        modal.focus = QuestionFocus::TextInput;
+                    } else {
+                        let active_idx = modal.active_idx;
+                        let cursor = modal.option_cursor;
+                        modal.toggle_option(active_idx, cursor);
+                    }
+                }
+                Vec::new()
+            }
+            KeyCode::Char(ch @ '1'..='9') if !ctrl && !alt => {
+                let idx = (ch as u8 - b'1') as usize;
+                if let Some(Modal::Question(modal)) = &mut state.modal
+                    && modal
+                        .active_question()
+                        .is_some_and(|q| idx < q.options.len())
+                {
+                    let active_idx = modal.active_idx;
+                    modal.option_cursor = idx;
+                    modal.toggle_option(active_idx, idx);
+                }
+                Vec::new()
+            }
+            KeyCode::Char('d') if !alt => state.dismiss_question_modal(),
+            KeyCode::Char('s') if ctrl => state.submit_question_modal(),
+            KeyCode::Enter if ctrl => state.submit_question_modal(),
+            KeyCode::Enter => {
+                let should_submit = {
+                    let Some(Modal::Question(modal)) = &mut state.modal else {
+                        return Vec::new();
+                    };
+                    if modal.is_cursor_on_other() {
+                        modal.focus = QuestionFocus::TextInput;
+                        false
+                    } else {
+                        let active_idx = modal.active_idx;
+                        let cursor = modal.option_cursor;
+                        let is_multi = modal
+                            .active_question()
+                            .is_some_and(|q| q.multi_select);
+                        if !is_multi {
+                            let already_selected = modal
+                                .selections
+                                .get(active_idx)
+                                .is_some_and(|set| set.contains(&cursor));
+                            if !already_selected {
+                                modal.toggle_option(active_idx, cursor);
+                            }
+                            if modal.active_idx != active_idx {
+                                // Auto-advanced to the next question.
+                                false
+                            } else if !modal.is_last_question() && modal.active_question_answered()
+                            {
+                                modal.set_active_question(active_idx + 1);
+                                false
+                            } else {
+                                modal.is_last_question() && modal.all_answered()
+                            }
+                        } else if !modal.is_last_question() {
+                            if modal.active_question_answered() {
+                                modal.set_active_question(active_idx + 1);
+                            }
+                            false
+                        } else {
+                            modal.all_answered()
+                        }
+                    }
+                };
+                if should_submit {
+                    state.submit_question_modal()
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => Vec::new(),
+        },
+        QuestionFocus::TextInput => match key.code {
+            KeyCode::Esc => {
+                let has_options = matches!(
+                    &state.modal,
+                    Some(Modal::Question(modal))
+                        if modal.active_question().is_some_and(|q| !q.options.is_empty())
+                );
+                if has_options {
+                    if let Some(Modal::Question(modal)) = &mut state.modal {
+                        modal.focus = QuestionFocus::Options;
+                    }
+                } else {
+                    state.close_question_modal_saving_draft();
+                }
+                Vec::new()
+            }
+            KeyCode::Char('d') if ctrl => state.dismiss_question_modal(),
+            KeyCode::Tab | KeyCode::BackTab => {
+                if let Some(Modal::Question(modal)) = &mut state.modal {
+                    let total = modal.form.questions.len();
+                    if total > 1 {
+                        let next = if key.code == KeyCode::BackTab {
+                            (modal.active_idx + total - 1) % total
+                        } else {
+                            (modal.active_idx + 1) % total
+                        };
+                        modal.set_active_question(next);
+                    } else if modal
+                        .active_question()
+                        .is_some_and(|q| !q.options.is_empty())
+                    {
+                        modal.focus = QuestionFocus::Options;
+                    }
+                }
+                Vec::new()
+            }
+            KeyCode::Char('s') if ctrl => state.submit_question_modal(),
+            KeyCode::Enter if ctrl => {
+                let (all_answered, can_advance) = match &state.modal {
+                    Some(Modal::Question(modal)) => (
+                        modal.all_answered(),
+                        !modal.is_last_question() && modal.active_question_answered(),
+                    ),
+                    _ => (false, false),
+                };
+                if all_answered {
+                    state.submit_question_modal()
+                } else if can_advance {
+                    if let Some(Modal::Question(modal)) = &mut state.modal {
+                        let next = modal.active_idx + 1;
+                        modal.set_active_question(next);
+                    }
+                    Vec::new()
+                } else {
+                    Vec::new()
+                }
+            }
+            KeyCode::Enter => {
+                let is_multiline = matches!(
+                    &state.modal,
+                    Some(Modal::Question(modal))
+                        if modal.active_question().is_some_and(|q| q.multiline)
+                );
+                if is_multiline {
+                    if let Some(Modal::Question(modal)) = &mut state.modal {
+                        let active_idx = modal.active_idx;
+                        if let Some(composer) = modal.active_composer_mut() {
+                            composer.insert_char('\n');
+                        }
+                        modal.on_other_text_changed(active_idx);
+                    }
+                    return Vec::new();
+                }
+                let (is_last, all_answered, can_advance) = match &state.modal {
+                    Some(Modal::Question(modal)) => (
+                        modal.is_last_question(),
+                        modal.all_answered(),
+                        modal.active_question_answered(),
+                    ),
+                    _ => (true, false, false),
+                };
+                if !is_last && can_advance {
+                    if let Some(Modal::Question(modal)) = &mut state.modal {
+                        let next = modal.active_idx + 1;
+                        modal.set_active_question(next);
+                    }
+                    Vec::new()
+                } else if is_last && all_answered {
+                    state.submit_question_modal()
+                } else {
+                    Vec::new()
+                }
+            }
+            _ => {
+                if let Some(Modal::Question(modal)) = &mut state.modal {
+                    let active_idx = modal.active_idx;
+                    let changed = modal
+                        .active_composer_mut()
+                        .is_some_and(|composer| composer.apply_edit_key(&key));
+                    if changed {
+                        modal.on_other_text_changed(active_idx);
+                    }
+                }
+                Vec::new()
+            }
+        },
+    }
+}
+
 fn handle_online_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) -> Vec<Action> {
     if ctrl && key.code == KeyCode::Char('y') && state.online.browser_url.is_some() {
         return state.copy_online_url();
@@ -1140,6 +1418,29 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
             let cleaned: String = text.chars().filter(|ch| !ch.is_control()).collect();
             modal.filter.push_str(&cleaned);
             modal.selected_idx = 0;
+        }
+        Some(Modal::Question(modal)) => {
+            if !modal.submitting {
+                let active_idx = modal.active_idx;
+                let Some(q) = modal.active_question().cloned() else {
+                    return Vec::new();
+                };
+                if q.shows_text_input()
+                    && (modal.focus == QuestionFocus::TextInput
+                        || q.options.is_empty()
+                        || modal.is_cursor_on_other())
+                {
+                    modal.focus = QuestionFocus::TextInput;
+                    if let Some(composer) = modal.active_composer_mut() {
+                        if q.multiline {
+                            insert_paste_multiline(composer, text);
+                        } else {
+                            insert_paste_single_line(composer, text);
+                        }
+                    }
+                    modal.on_other_text_changed(active_idx);
+                }
+            }
         }
         Some(Modal::Schedules(_)) => {}
         Some(Modal::History(_)) => {}
@@ -1561,6 +1862,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                 state.move_history_selection(-1);
                 return Vec::new();
             }
+            if let Some(Modal::Question(modal)) = &mut state.modal {
+                modal.scroll = modal.scroll.saturating_sub(3);
+                return Vec::new();
+            }
             if let Some(Modal::Picker(picker)) = &mut state.modal {
                 picker.move_selection(-1);
             } else if matches!(state.modal, Some(Modal::NewAgent(_))) {
@@ -1623,6 +1928,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
         MouseEventKind::ScrollDown => {
             if matches!(state.modal, Some(Modal::Usage(_))) {
                 state.scroll_usage(3);
+                return Vec::new();
+            }
+            if let Some(Modal::Question(modal)) = &mut state.modal {
+                modal.scroll = modal.scroll.saturating_add(3);
                 return Vec::new();
             }
             if matches!(state.modal, Some(Modal::Schedules(_))) {
@@ -1734,6 +2043,12 @@ fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
             }
             return state.confirm_share_file_modal();
         }
+        if matches!(state.modal, Some(Modal::Question(_))) {
+            if !modal_layout.rect.contains(pos) {
+                state.close_question_modal_saving_draft();
+            }
+            return Vec::new();
+        }
         if !modal_layout.rect.contains(pos) {
             state.modal = None;
         }
@@ -1807,6 +2122,59 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
         ClickKind::PermissionDeny => {
             state.mode = InputMode::Normal;
             state.resolve_current_permission(false)
+        }
+        ClickKind::PermissionQuestionOpen => {
+            state.mode = InputMode::Normal;
+            state.open_question_modal();
+            Vec::new()
+        }
+        ClickKind::QuestionTab(idx) => {
+            if let Some(Modal::Question(modal)) = &mut state.modal
+                && modal.can_edit()
+            {
+                modal.set_active_question(idx);
+            }
+            Vec::new()
+        }
+        ClickKind::QuestionOption(idx) => {
+            if let Some(Modal::Question(modal)) = &mut state.modal
+                && modal.can_edit()
+            {
+                let active_idx = modal.active_idx;
+                modal.focus = QuestionFocus::Options;
+                modal.option_cursor = idx;
+                modal.toggle_option(active_idx, idx);
+            }
+            Vec::new()
+        }
+        ClickKind::QuestionOtherInput => {
+            if let Some(Modal::Question(modal)) = &mut state.modal
+                && modal.can_edit()
+            {
+                modal.focus = QuestionFocus::TextInput;
+            }
+            Vec::new()
+        }
+        ClickKind::QuestionDismiss => state.dismiss_question_modal(),
+        ClickKind::QuestionPrimary => {
+            let (is_last, can_advance) = match &state.modal {
+                Some(Modal::Question(modal)) => (
+                    modal.is_last_question(),
+                    modal.can_edit() && modal.active_question_answered(),
+                ),
+                _ => return Vec::new(),
+            };
+            if is_last {
+                state.submit_question_modal()
+            } else if can_advance {
+                if let Some(Modal::Question(modal)) = &mut state.modal {
+                    let next = modal.active_idx + 1;
+                    modal.set_active_question(next);
+                }
+                Vec::new()
+            } else {
+                Vec::new()
+            }
         }
         ClickKind::ComposerModel => {
             state.mode = InputMode::Normal;

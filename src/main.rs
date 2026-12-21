@@ -3,6 +3,7 @@ mod client;
 mod config;
 mod history;
 mod online;
+mod question;
 mod schedules;
 mod state;
 mod ui;
@@ -302,6 +303,7 @@ async fn tui_loop(
                 _ = tick.tick() => {
                     state.animation_tick = state.animation_tick.wrapping_add(1);
                     state.poll_share_file();
+                    state.poll_question_timeout();
                     sync_online_state(
                         &online_account,
                         state,
@@ -522,10 +524,18 @@ fn permission_resolve_params(
     behavior: &str,
     selected_action_id: Option<&str>,
     requesting_agent_id: Option<&str>,
+    updated_input: Option<&serde_json::Value>,
+    message: Option<&str>,
 ) -> serde_json::Value {
     let mut response = serde_json::json!({ "behavior": behavior });
     if let Some(selected) = selected_action_id {
         response["selectedActionId"] = serde_json::Value::String(selected.to_owned());
+    }
+    if let Some(updated_input) = updated_input {
+        response["updatedInput"] = updated_input.clone();
+    }
+    if let Some(message) = message {
+        response["message"] = serde_json::Value::String(message.to_owned());
     }
     let mut params = serde_json::json!({
         "agentId": agent_id,
@@ -756,6 +766,8 @@ async fn dispatch_action(
             behavior,
             selected_action_id,
             requesting_agent_id,
+            updated_input,
+            message,
         } => {
             let host_id = state.host_for_agent(&agent_id);
             let params = permission_resolve_params(
@@ -764,6 +776,8 @@ async fn dispatch_action(
                 &behavior,
                 selected_action_id.as_deref(),
                 requesting_agent_id.as_deref(),
+                updated_input.as_ref(),
+                message.as_deref(),
             );
             send_request_to(
                 state,
@@ -931,13 +945,53 @@ mod tests {
             "allow",
             Some("implement"),
             Some("child-1"),
+            None,
+            None,
         );
         assert_eq!(with_action["response"]["behavior"], "allow");
         assert_eq!(with_action["response"]["selectedActionId"], "implement");
         assert_eq!(with_action["requestingAgentId"], "child-1");
+        assert!(with_action["response"].get("updatedInput").is_none());
+        assert!(with_action["response"].get("message").is_none());
 
-        let fallback = permission_resolve_params("a1", "perm-2", "deny", None, None);
+        let fallback = permission_resolve_params("a1", "perm-2", "deny", None, None, None, None);
         assert_eq!(fallback["response"], serde_json::json!({"behavior": "deny"}));
         assert!(fallback.get("requestingAgentId").is_none());
+
+        let question_submit = permission_resolve_params(
+            "owner-1",
+            "q-1",
+            "allow",
+            None,
+            Some("child-1"),
+            Some(&serde_json::json!({"answers": {"Color": "Blue"}})),
+            None,
+        );
+        assert_eq!(question_submit["agentId"], "owner-1");
+        assert_eq!(question_submit["requestingAgentId"], "child-1");
+        assert_eq!(
+            question_submit["response"],
+            serde_json::json!({
+                "behavior": "allow",
+                "updatedInput": {"answers": {"Color": "Blue"}}
+            })
+        );
+
+        let question_dismiss = permission_resolve_params(
+            "a1",
+            "q-2",
+            "deny",
+            None,
+            None,
+            None,
+            Some("Dismissed by user"),
+        );
+        assert_eq!(
+            question_dismiss["response"],
+            serde_json::json!({
+                "behavior": "deny",
+                "message": "Dismissed by user"
+            })
+        );
     }
 }

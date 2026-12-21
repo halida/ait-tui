@@ -365,24 +365,42 @@ pub struct PendingPermission {
     pub detail: Option<Value>,
     pub owner_agent_id: Option<String>,
     pub requesting_agent_id: Option<String>,
+    pub question_form: Option<crate::question::QuestionForm>,
     pub raw: Value,
 }
 
 impl PendingPermission {
     pub fn from_value(value: &Value) -> Option<Self> {
         let id = val_str(value, "id")?;
+        let kind = val_str(value, "kind").unwrap_or_else(|| "other".to_owned());
+        let question_form = if kind == "question" {
+            value
+                .get("input")
+                .and_then(crate::question::QuestionForm::parse)
+        } else {
+            None
+        };
         Some(Self {
             id,
             provider: val_str(value, "provider").unwrap_or_default(),
             name: val_str(value, "name").unwrap_or_default(),
-            kind: val_str(value, "kind").unwrap_or_else(|| "other".to_owned()),
+            kind,
             title: val_str(value, "title"),
             description: val_str(value, "description"),
             detail: value.get("detail").cloned(),
             owner_agent_id: val_str(value, "ownerAgentId"),
             requesting_agent_id: val_str(value, "requestingAgentId"),
+            question_form,
             raw: value.clone(),
         })
+    }
+
+    pub fn input(&self) -> &Value {
+        self.raw.get("input").unwrap_or(&Value::Null)
+    }
+
+    pub fn question_form(&self) -> Option<&crate::question::QuestionForm> {
+        self.question_form.as_ref()
     }
 
     pub fn display_title(&self) -> String {

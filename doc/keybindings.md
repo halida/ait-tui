@@ -77,8 +77,8 @@
 | `B` | 在左侧栏切换全局 Bot 目录（替换 Workspace 列表，不覆盖右侧 Timeline/Composer；跨本机与在线主机列出所有 Workspace Bot）；`j/k`、`PgUp/PgDn`、`g/G`、滚轮浏览，`Enter`/点击在右侧打开对应 Workspace 的 Bot Tab，`r` 刷新，`B`/`Esc` 返回 Workspace 列表 |
 | `A` | 打开归档当前 Workspace 的确认弹窗（需已选中真实 Workspace） |
 | `x` | 取消当前运行中的 Agent |
-| `y` / `d` | 有待审批权限时：同意/继续（允许）/ 拒绝当前审批（按权限 `actions` 选动作，回退仅 `behavior`）；否则当前 Tab（Agent 或 Bot Chat）等待用户确认（非 running/initializing/error/failed/closed）时：直接快速回复 `yes, continue` / `no, deny`，无需按 `i` 进入输入且不改动草稿；Insert、Modal、Bot 子视图不触发 |
-| `p` | 跳到下一个有待审批的 Agent |
+| `y` / `d` | 有待审批权限时：普通权限同意/拒绝（按权限 `actions` 选动作，回退仅 `behavior`）；Question 表单类权限 `y` 打开答题弹窗、`d` 不直接拒绝并提示在弹窗内作答/忽略；无待审批且当前 Tab（Agent 或 Bot Chat）等待用户确认（非 running/initializing/error/failed/closed）时：直接快速回复 `yes, continue` / `no, deny`，无需按 `i` 进入输入且不改动草稿；Insert、Modal、Bot 子视图不触发 |
+| `p` | 跳到下一个有待审批的 Agent（当前 Agent 有多条待审批时先在当前 Agent 内轮换） |
 | `r` | 刷新列表与当前 Timeline |
 | `v` | 切换 Timeline 视图：`全部`（默认）/ `对话`（只显示对话与关键事件，过程条目折叠为一行占位）；当前模式显示在 Timeline 标题 |
 | `o` | 打开在线服务弹窗（浏览器登录 / 账号与在线主机 / 退出登录） |
@@ -346,6 +346,29 @@ Normal 下按 `S` 打开全屏弹窗，对应 ait 桌面/移动端的「计划�
 | `a` | 归档选中会话（运行中先确认：`Enter`/`y` 确认，`Esc`/`n` 取消）；成功后保留在历史列表并标 `[已归档]` |
 | `u` | 对已归档选中会话发 `agent.refresh.request` 取消归档并打开 |
 | 鼠标 | 点击搜索框聚焦、点击会话行打开、滚轮移动选择 |
+
+### 3.16 Modal — Question（Agent 提问表单）
+
+当待审批权限为 `kind: "question"` 且 `input.questions` 解析成功时，权限条标题显示 `! QUESTION` 与 `[y] Answer / [p] Next pending`（不显示 Allow/Deny 热区，防止误点直接拒绝）；解析失败时自动降级为普通权限条。按 `y` 或点击权限条打开 `Modal::Question`，提交时发 `agent.permission.resolve.request`（`behavior: "allow"` + 保留原 `input` 字段并写入 `updatedInput.answers`）；Dismiss 时若全部题满足 `allowEmpty && options.is_empty()` 则以空答案发 `allow`，否则发 `deny` + `message: "Dismissed by user"`。支持 `ownerAgentId` / `requestingAgentId` 路由、`Esc` / 点击弹窗外保存草稿重开恢复、5 秒无响应进入不确定态（可 `r` 刷新、`Enter` 重试、`Esc` 关闭）以及 RPC 错误/断连自动解锁重试。
+
+| 焦点 / 状态 | 按键 | 动作 |
+|---|---|---|
+| Options | `↑` / `↓`、`j` / `k` | 在选项与 Other 行间移动光标 |
+| Options | `Space` | 切换当前选项（单选/多选）；在 Other 行进入文本输入 |
+| Options | `1`–`9` | 快速选择第 N 个选项（单选非末题自动切下一题） |
+| Options | `Enter` | Other 行进入输入；单选选中并跳下一题；末题且全部已答则提交 |
+| Options | `Tab` / `Shift+Tab` | 多题间循环切换；单题含 Other 时切入文本输入 |
+| Options | `d` / `Ctrl+D` | Dismiss / Skip |
+| Options | `PgUp` / `PgDn`、滚轮 | 滚动问题内容 |
+| Options | `Esc` / 点击弹窗外 | 保存草稿并关闭（不发 RPC） |
+| TextInput | 字符 / 粘贴 / 编辑键 | 编辑文本（统一走 `Composer::apply_edit_key`；单行粘贴清换行，multiline 保留换行） |
+| TextInput | `Enter` | multiline 插入换行；单行非末题切下一题、末题已答完提交 |
+| TextInput | `Ctrl+Enter` / `Ctrl+S` | 提交表单（multiline 同样用于提交） |
+| TextInput | `Tab` / `Shift+Tab` | 多题间切换；单题有选项时切回 Options |
+| TextInput | `Ctrl+D` | Dismiss / Skip |
+| TextInput | `Esc` | 有选项时退回 Options；纯文本题保存草稿并关闭 |
+| 超时不确定态（5s） | `r` / `Enter` / `d` / `Esc` | 刷新状态（`agent.list.request`）/ 重试提交 / Dismiss / 保存关闭 |
+| 鼠标 | 点击标签 / 选项 / 输入框 / 按钮 | 切题 / 选选项 / 聚焦输入 / Dismiss / Next 或 Submit |
 
 ## 4. 新增/修改按键的规范
 

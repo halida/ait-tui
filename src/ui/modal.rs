@@ -43,6 +43,9 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> Opti
     if matches!(state.modal, Some(Modal::Schedules(_))) {
         return Some(crate::ui::schedules::render_schedules(frame, area, state));
     }
+    if matches!(state.modal, Some(Modal::Question(_))) {
+        return Some(crate::ui::question::render_question(frame, area, state));
+    }
     let modal = state.modal.as_ref()?;
     match modal {
         Modal::Help => Some(render_help(frame, area)),
@@ -60,6 +63,7 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> Opti
         Modal::History(_) => None,
         Modal::Schedules(_) => None,
         Modal::RenameAgent(modal) => Some(render_rename(frame, area, modal)),
+        Modal::Question(_) => None,
     }
 }
 
@@ -1065,7 +1069,7 @@ fn help_left_rows() -> Vec<HelpRow> {
         HelpRow::Entry("点击菜单", "历史 / 计划 / Bot"),
         HelpRow::Entry("s / Ctrl+B", "切换分组 / 显隐侧栏"),
         HelpRow::Section("权限审批条（Timeline 下方）"),
-        HelpRow::Entry("y / d / p", "同意继续/拒绝/下一个审批"),
+        HelpRow::Entry("y / d / p", "同意·答题 / 拒绝 / 下一个审批"),
     ]
 }
 

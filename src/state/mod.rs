@@ -1,8 +1,10 @@
 pub mod timeline;
 
 mod history;
+mod question;
 mod schedules;
 pub use history::*;
+pub use question::*;
 pub use schedules::*;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -99,6 +101,8 @@ pub enum Action {
         behavior: String,
         selected_action_id: Option<String>,
         requesting_agent_id: Option<String>,
+        updated_input: Option<Value>,
+        message: Option<String>,
     },
     FetchTimeline {
         agent_id: String,
@@ -304,6 +308,12 @@ pub struct ModalLayout {
     /// Visible History modal rows: `(y, entry_index)`.
     pub history_rows: Vec<(u16, usize)>,
     pub prompt_area: Option<Rect>,
+    /// Question modal click regions.
+    pub question_tabs: Vec<(Rect, usize)>,
+    pub question_options: Vec<(Rect, usize)>,
+    pub question_other_input: Option<Rect>,
+    pub question_dismiss: Option<Rect>,
+    pub question_primary: Option<Rect>,
 }
 
 /// A clickable region and the action it triggers. Produced by `ui::draw` once
@@ -320,6 +330,7 @@ pub enum ClickKind {
     PermissionAllow,
     PermissionDeny,
     PermissionNext,
+    PermissionQuestionOpen,
     ComposerModel,
     ComposerThinking,
     ComposerMode,
@@ -344,6 +355,11 @@ pub enum ClickKind {
     NewAgentModelRow(usize),
     NewAgentPrompt,
     ShareFileConfirm,
+    QuestionTab(usize),
+    QuestionOption(usize),
+    QuestionOtherInput,
+    QuestionDismiss,
+    QuestionPrimary,
 }
 
 impl ClickKind {
@@ -391,6 +407,7 @@ pub struct UiLayout {
     pub permission_allow: Option<Rect>,
     pub permission_deny: Option<Rect>,
     pub permission_next: Option<Rect>,
+    pub permission_question_open: Option<Rect>,
     pub composer: Option<Rect>,
     pub composer_model: Option<Rect>,
     pub composer_thinking: Option<Rect>,
@@ -1187,6 +1204,7 @@ pub enum Modal {
     History(Box<HistoryModal>),
     Schedules(Box<SchedulesModal>),
     RenameAgent(RenameAgentModal),
+    Question(Box<QuestionModal>),
 }
 
 #[derive(Debug, Clone)]
@@ -1290,6 +1308,10 @@ pub struct AppState {
     pub composer: Composer,
     /// Unsent drafts saved for non-active agents, keyed by agent id.
     pub agent_drafts: HashMap<String, AgentDraft>,
+    /// Saved question form drafts keyed by `(agent_id, request_id)`.
+    pub question_drafts: HashMap<(String, String), QuestionDraft>,
+    /// Rotation index for agents that have multiple pending permissions.
+    pub pending_permission_offsets: HashMap<String, usize>,
     pub timelines: HashMap<String, Timeline>,
     pub timeline_views: HashMap<String, TimelineView>,
     /// Workspace Bot data keyed by workspace id; presented as a regular tab
@@ -1365,6 +1387,8 @@ impl AppState {
             timeline_mode: TimelineMode::All,
             composer: Composer::default(),
             agent_drafts: HashMap::new(),
+            question_drafts: HashMap::new(),
+            pending_permission_offsets: HashMap::new(),
             timelines: HashMap::new(),
             timeline_views: HashMap::new(),
             bot_tabs: HashMap::new(),
@@ -1421,6 +1445,11 @@ impl AppState {
                 | ClickKind::NewAgentModelRow(_)
                 | ClickKind::NewAgentPrompt
                 | ClickKind::ShareFileConfirm
+                | ClickKind::QuestionTab(_)
+                | ClickKind::QuestionOption(_)
+                | ClickKind::QuestionOtherInput
+                | ClickKind::QuestionDismiss
+                | ClickKind::QuestionPrimary
         );
         match &self.modal {
             None => !modal_target,
@@ -2938,8 +2967,33 @@ impl AppState {
 
     pub fn current_permission(&self) -> Option<(&AgentSnapshot, &PendingPermission)> {
         let agent = self.current_agent()?;
-        let permission = agent.pending_permissions.first()?;
+        if agent.pending_permissions.is_empty() {
+            return None;
+        }
+        let offset = self
+            .pending_permission_offsets
+            .get(&agent.id)
+            .copied()
+            .unwrap_or(0)
+            % agent.pending_permissions.len();
+        let permission = agent.pending_permissions.get(offset)?;
         Some((agent, permission))
+    }
+
+    /// 1-based position and total count of the active permission on the current agent.
+    pub fn current_permission_position(&self) -> Option<(usize, usize)> {
+        let agent = self.current_agent()?;
+        let len = agent.pending_permissions.len();
+        if len == 0 {
+            return None;
+        }
+        let offset = self
+            .pending_permission_offsets
+            .get(&agent.id)
+            .copied()
+            .unwrap_or(0)
+            % len;
+        Some((offset + 1, len))
     }
 
     pub fn current_agent_running(&self) -> bool {
@@ -3112,6 +3166,7 @@ impl AppState {
                 actions
             }
             ClientEvent::Disconnected { host_id, reason } => {
+                self.handle_question_host_disconnected(&host_id, &reason);
                 if host_id != LOCAL_HOST_ID {
                     // Drop the remote host's records; reselect if needed.
                     self.remove_host_records(&host_id);
@@ -3197,6 +3252,9 @@ impl AppState {
                 {
                     modal.pending = false;
                     modal.error = Some(text.clone());
+                }
+                if method == "agent.permission.resolve.request" {
+                    self.handle_question_rpc_error(text.clone());
                 }
                 let mut actions = bot_actions;
                 if method == usage::USAGE_LIST_METHOD {
@@ -3315,7 +3373,22 @@ impl AppState {
                         self.selected_agent = None;
                     }
                 }
+                self.reconcile_question_modal();
                 actions
+            }
+            "agent.get.request" => {
+                if let Some(mut agent) = result
+                    .get("agent")
+                    .and_then(AgentSnapshot::from_value)
+                    .or_else(|| AgentSnapshot::from_value(&result))
+                {
+                    if agent.host_id.is_empty() {
+                        agent.host_id = host_id.to_owned();
+                    }
+                    self.upsert_agent(agent);
+                }
+                self.reconcile_question_modal();
+                Vec::new()
             }
             "agent.timeline.get.request" => {
                 let page = TimelinePage::from_value(&result);
@@ -3702,6 +3775,7 @@ impl AppState {
                 if let (Some(agent_id), Some(request_id)) = (agent_id, request_id) {
                     self.remove_permission(&agent_id, &request_id);
                 }
+                self.reconcile_question_modal();
                 self.status_message = "Permission resolved".to_owned();
                 Vec::new()
             }
@@ -3927,6 +4001,7 @@ impl AppState {
                         request_id,
                     } => {
                         self.remove_permission(&agent_id, &request_id);
+                        self.reconcile_question_modal();
                     }
                     LiveEvent::TurnStatus {
                         agent_id,
@@ -3965,10 +4040,13 @@ impl AppState {
                 if self.selected_agent.as_deref() == Some(id.as_str()) {
                     self.selected_agent = None;
                     if let Some(next) = self.first_tab_agent_id() {
-                        return self.select_agent(next);
+                        let actions = self.select_agent(next);
+                        self.reconcile_question_modal();
+                        return actions;
                     }
                 }
             }
+            self.reconcile_question_modal();
             return Vec::new();
         }
         let mut actions = Vec::new();
@@ -3982,6 +4060,7 @@ impl AppState {
                 actions.extend(self.select_agent(agent_id));
             }
         }
+        self.reconcile_question_modal();
         actions
     }
 
@@ -3998,7 +4077,18 @@ impl AppState {
     }
 
     fn remove_permission(&mut self, agent_id: &str, request_id: &str) {
-        if let Some(agent) = self.agents.iter_mut().find(|a| a.id == agent_id) {
+        let mut matched_ids: Vec<String> = Vec::new();
+        for agent in &mut self.agents {
+            let matches_agent = agent.id == agent_id
+                || (!request_id.is_empty()
+                    && agent
+                        .pending_permissions
+                        .iter()
+                        .any(|p| p.id == request_id && p.action_agent_id(&agent.id) == agent_id));
+            if !matches_agent {
+                continue;
+            }
+            matched_ids.push(agent.id.clone());
             if request_id.is_empty() {
                 agent.pending_permissions.clear();
             } else {
@@ -4011,6 +4101,25 @@ impl AppState {
             {
                 agent.requires_attention = false;
                 agent.attention_reason = None;
+            }
+        }
+        for matched_id in matched_ids {
+            if request_id.is_empty() {
+                self.question_drafts
+                    .retain(|(aid, _), _| aid != &matched_id);
+                self.pending_permission_offsets.remove(&matched_id);
+            } else {
+                self.question_drafts
+                    .remove(&(matched_id.clone(), request_id.to_owned()));
+                if let Some(agent) = self.agents.iter().find(|a| a.id == matched_id) {
+                    if agent.pending_permissions.is_empty() {
+                        self.pending_permission_offsets.remove(&matched_id);
+                    } else if let Some(offset) =
+                        self.pending_permission_offsets.get_mut(&matched_id)
+                    {
+                        *offset %= agent.pending_permissions.len();
+                    }
+                }
             }
         }
     }
@@ -4307,6 +4416,35 @@ impl AppState {
         if pending.is_empty() {
             self.status_message = "No pending approvals".to_owned();
             return Vec::new();
+        }
+        if let Some(current_id) = self.selected_agent.clone()
+            && let Some(agent) = self.agent_by_id(&current_id)
+            && agent.pending_permissions.len() > 1
+        {
+            let count = agent.pending_permissions.len();
+            let current_offset = self
+                .pending_permission_offsets
+                .get(&current_id)
+                .copied()
+                .unwrap_or(0)
+                % count;
+            if current_offset + 1 < count {
+                let next_offset = current_offset + 1;
+                self.pending_permission_offsets
+                    .insert(current_id, next_offset);
+                self.status_message = format!(
+                    "Pending approval {}/{} on current agent",
+                    next_offset + 1,
+                    count
+                );
+                return Vec::new();
+            } else if pending.len() == 1 {
+                self.pending_permission_offsets.insert(current_id, 0);
+                self.status_message = format!("Pending approval 1/{count} on current agent");
+                return Vec::new();
+            } else {
+                self.pending_permission_offsets.insert(current_id, 0);
+            }
         }
         let current_pos = self
             .selected_agent
@@ -5063,6 +5201,15 @@ impl AppState {
             self.status_message = "No pending permission on current agent".to_owned();
             return Vec::new();
         };
+        if permission.question_form().is_some() {
+            if allow {
+                self.open_question_modal();
+            } else {
+                self.status_message =
+                    "Question requires form — press y to answer or dismiss inside".to_owned();
+            }
+            return Vec::new();
+        }
         let agent_id = permission.action_agent_id(&agent.id).to_owned();
         let request_id = permission.id.clone();
         let requesting_agent_id = permission.requesting_agent_id.clone();
@@ -5079,6 +5226,8 @@ impl AppState {
             behavior: behavior.to_owned(),
             selected_action_id,
             requesting_agent_id,
+            updated_input: None,
+            message: None,
         }]
     }
 

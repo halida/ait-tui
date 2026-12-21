@@ -4,6 +4,7 @@ pub mod history;
 pub mod input;
 pub mod markdown;
 pub mod modal;
+pub mod question;
 pub mod schedules;
 pub mod sidebar;
 pub mod timeline;
@@ -256,6 +257,17 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
                     );
                 }
             }
+            Modal::Question(_) => {
+                for (rect, index) in &modal_layout.question_tabs {
+                    push(ClickKind::QuestionTab(*index), Some(*rect));
+                }
+                for (rect, index) in &modal_layout.question_options {
+                    push(ClickKind::QuestionOption(*index), Some(*rect));
+                }
+                push(ClickKind::QuestionOtherInput, modal_layout.question_other_input);
+                push(ClickKind::QuestionDismiss, modal_layout.question_dismiss);
+                push(ClickKind::QuestionPrimary, modal_layout.question_primary);
+            }
             _ => {}
         }
         return targets;
@@ -275,6 +287,10 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
     push(ClickKind::PermissionAllow, layout.permission_allow);
     push(ClickKind::PermissionDeny, layout.permission_deny);
     push(ClickKind::PermissionNext, layout.permission_next);
+    push(
+        ClickKind::PermissionQuestionOpen,
+        layout.permission_question_open,
+    );
     push(ClickKind::ComposerModel, layout.composer_model);
     push(ClickKind::ComposerThinking, layout.composer_thinking);
     push(ClickKind::ComposerMode, layout.composer_mode);
@@ -746,8 +762,105 @@ fn render_timeline_area(
 
 fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
     let total = state.total_pending_permissions();
+    let current_pos = state.current_permission_position();
     if let Some((agent, permission)) = state.current_permission() {
         let agent_title = agent.display_title();
+        if let Some(form) = permission.question_form() {
+            let first_question = form
+                .questions
+                .first()
+                .map(|q| q.question.clone())
+                .unwrap_or_else(|| permission.display_title());
+            let q_count = form.questions.len();
+            let block = Block::bordered()
+                .title(Span::styled(
+                    " ! QUESTION ",
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                ))
+                .border_style(Style::default().fg(Color::Yellow));
+            let inner = block.inner(area);
+            frame.render_widget(block, area);
+            if inner.height == 0 || inner.width == 0 {
+                return;
+            }
+            let width = inner.width as usize;
+            let headline = if q_count > 1 {
+                format!("{first_question} ({q_count} questions)")
+            } else {
+                first_question
+            };
+            let line1 = Line::from(vec![
+                Span::styled(
+                    "?",
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(" "),
+                Span::styled(
+                    fit_text(&headline, width.saturating_sub(2)),
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]);
+            let answer_label = "[y] Answer";
+            let next_label = "[p] Next pending";
+            let plain_style = Style::default().fg(Color::White);
+            let mut answer_style = Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD);
+            if state.is_hovered(&ClickKind::PermissionQuestionOpen) {
+                answer_style.bg = Some(HOVER_BG);
+            }
+            let mut next_style = plain_style;
+            if state.is_hovered(&ClickKind::PermissionNext) {
+                next_style.bg = Some(HOVER_BG);
+            }
+            let count_suffix = match current_pos {
+                Some((pos, count)) if count > 1 => {
+                    format!("   Agent: {agent_title} ({pos}/{count}, {total} pending)")
+                }
+                _ => format!("   Agent: {agent_title} ({total} pending)"),
+            };
+            let segments = [
+                (answer_label.to_owned(), answer_style),
+                ("   ".to_owned(), plain_style),
+                (next_label.to_owned(), next_style),
+                (count_suffix, plain_style),
+            ];
+            let mut line2_spans = Vec::new();
+            let mut used = 0usize;
+            for (text, style) in segments {
+                if used >= width {
+                    break;
+                }
+                let clipped = fit_text(&text, width - used);
+                let w = display_width(&clipped);
+                let truncated = clipped != text && clipped.ends_with('…');
+                line2_spans.push(Span::styled(clipped, style));
+                used += w;
+                if truncated {
+                    break;
+                }
+            }
+            let line2 = Line::from(line2_spans);
+            frame.render_widget(Paragraph::new(vec![line1, line2]), inner);
+            // Whole bar opens the question form; `[p] Next pending` is registered
+            // ahead of it in click_targets so clicking Next still cycles.
+            state.layout.permission_question_open = Some(inner);
+            if inner.height >= 2 {
+                let btn_y = inner.y + 1;
+                let next_x = inner.x.saturating_add(answer_label.len() as u16 + 3);
+                if next_x < inner.x + inner.width {
+                    let next_w = (next_label.len() as u16).min(inner.x + inner.width - next_x);
+                    state.layout.permission_next = Some(Rect::new(next_x, btn_y, next_w, 1));
+                }
+            }
+            return;
+        }
         let detail_title = permission.display_title();
         let detail_desc = permission.description.clone();
         let block = Block::bordered()
@@ -796,16 +909,19 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
             }
             style
         };
+        let count_suffix = match current_pos {
+            Some((pos, count)) if count > 1 => {
+                format!("   Agent: {agent_title} ({pos}/{count}, {total} pending)")
+            }
+            _ => format!("   Agent: {agent_title} ({total} pending)"),
+        };
         let segments = [
             (allow_label.to_owned(), button_style(ClickKind::PermissionAllow)),
             ("   ".to_owned(), plain_style),
             (deny_label.to_owned(), button_style(ClickKind::PermissionDeny)),
             ("   ".to_owned(), plain_style),
             (next_label.to_owned(), button_style(ClickKind::PermissionNext)),
-            (
-                format!("   Agent: {agent_title} ({total} pending)"),
-                plain_style,
-            ),
+            (count_suffix, plain_style),
         ];
         let mut line2_spans = Vec::new();
         let mut used = 0usize;
@@ -1044,6 +1160,7 @@ mod tests {
                     detail: Some(json!({"type":"shell","command":"cargo test"})),
                     owner_agent_id: None,
                     requesting_agent_id: None,
+                    question_form: None,
                     raw: json!({}),
                 }],
                 requires_attention: true,
