@@ -933,6 +933,7 @@ mod tests {
             bot_dispatched: false,
             archived_at: None,
             last_usage: None,
+            prompt_suggestion: None,
         }
     }
 

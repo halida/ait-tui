@@ -24,6 +24,7 @@ pub const CAPABILITIES: &[&str] = &[
     "agent.permission.resolve.request",
     "agent.timeline.get.request",
     "agent.timeline.set_subscription.request",
+    crate::autocomplete::AGENT_COMMANDS_LIST_METHOD,
     "provider.available.list.request",
     "provider.models.list.request",
     crate::bot::PROVIDER_MODES_LIST_METHOD,
@@ -653,6 +654,8 @@ pub struct AgentSnapshot {
     pub archived_at: Option<String>,
     /// Last reported token usage / context window / session cost from daemon.
     pub last_usage: Option<AgentUsage>,
+    /// Follow-up prompt predicted by the provider (`runtimeInfo.extra.promptSuggestion`).
+    pub prompt_suggestion: Option<String>,
 }
 
 impl AgentSnapshot {
@@ -711,6 +714,11 @@ impl AgentSnapshot {
                     && val.as_str().is_some_and(|s| !s.trim().is_empty())
             })
         });
+        let prompt_suggestion = value
+            .get("runtimeInfo")
+            .and_then(|ri| ri.get("extra"))
+            .and_then(|extra| extra.get("promptSuggestion"))
+            .and_then(crate::autocomplete::read_prompt_suggestion);
         Some(Self {
             id,
             provider: val_str(value, "provider").unwrap_or_default(),
@@ -735,6 +743,7 @@ impl AgentSnapshot {
             bot_dispatched,
             archived_at: val_str(value, "archivedAt").filter(|value| !value.trim().is_empty()),
             last_usage: value.get("lastUsage").and_then(AgentUsage::from_value),
+            prompt_suggestion,
         })
     }
 
@@ -1641,5 +1650,42 @@ mod tests {
             let agent = AgentSnapshot::from_value(&payload).expect("agent");
             assert!(agent.last_usage.is_none(), "expected None for {payload}");
         }
+    }
+
+    #[test]
+    fn agent_snapshot_parses_prompt_suggestion_and_capabilities_include_commands() {
+        assert!(CAPABILITIES.contains(&crate::autocomplete::AGENT_COMMANDS_LIST_METHOD));
+        assert!(CAPABILITIES.contains(&crate::command_center::DIRECTORY_SUGGESTIONS_METHOD));
+
+        let with_suggestion = AgentSnapshot::from_value(&json!({
+            "id": "a1",
+            "provider": "claude",
+            "cwd": "/repo",
+            "status": "idle",
+            "runtimeInfo": {
+                "extra": {
+                    "promptSuggestion": "  Run cargo test next  "
+                }
+            }
+        }))
+        .expect("agent");
+        assert_eq!(
+            with_suggestion.prompt_suggestion.as_deref(),
+            Some("Run cargo test next")
+        );
+
+        let blank = AgentSnapshot::from_value(&json!({
+            "id": "a2",
+            "provider": "claude",
+            "cwd": "/repo",
+            "status": "idle",
+            "runtimeInfo": {
+                "extra": {
+                    "promptSuggestion": "   "
+                }
+            }
+        }))
+        .expect("agent");
+        assert!(blank.prompt_suggestion.is_none());
     }
 }

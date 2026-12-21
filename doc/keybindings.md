@@ -123,10 +123,15 @@
 
 | 按键 | 动作 |
 |---|---|
-| `Enter` | 发送当前草稿（空消息不发送） |
+| `Enter` | 补全弹窗有候选项时应用当前选中项；否则发送当前草稿（空消息不发送） |
+| `Tab` | 补全弹窗有候选项时应用当前选中项；草稿为空且存在提示建议（`promptSuggestion`）时填入建议文本 |
+| `/`（行首或空白后） | 弹出当前 Agent 或 Bot Chat（优先 `sessionAgentId`，否则按 Bot 执行配置 `draftConfig`）的斜杠命令候选（接入 `agent.commands.list.request`，行首展示全部可见命令，行内仅展示 `skill`；主机不支持时静默降级不弹窗） |
+| `@` | 弹出当前工作区文件/目录引用建议（Agent Tab 与 Bot Chat 均可用，接入 `directory.suggestions.request`，含文件与目录、防抖 `limit 50`、按主机路由；选中后插入 `@相对路径 `，含空格路径自动加引号；主机不支持或无 cwd 时静默降级） |
+| 补全弹窗：`↑` / `↓`、滚轮 | 在候选项间上下移动选择（不影响底部 Timeline 滚动） |
+| 补全弹窗：点击行 | 直接选中并应用该候选项（保持在 Insert 模式） |
 | `Ctrl+J` | 当前 Agent 运行中时暂存/排队到下一轮（`activeTurnBehavior: "queue"`，不打断当前轮）；空闲时等同发送 |
 | `Shift+Enter` / `Alt+Enter` | 插入换行 |
-| `Esc` | 回到 Normal |
+| `Esc` | 补全弹窗打开时先取消弹窗并留在 Insert 模式；弹窗未打开时回到 Normal |
 | 普通字符、`Backspace`、`Delete` | 文本编辑（`Composer::apply_edit_key`） |
 | 终端粘贴（Bracketed paste，如 `Cmd+V` / `Ctrl+Shift+V`，tmux 会转发） | 在光标处插入多行文本，换行保留且不触发发送；仅 Insert 模式有效，Normal 下粘贴只提示按 `i` 进入输入 |
 | `←/→` | 光标左 / 右移动一字符 |

@@ -3,7 +3,7 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::{Block, Clear, Paragraph};
 use unicode_width::UnicodeWidthChar;
 
 /// Unicode-aware text input buffer with a byte cursor at a char boundary.
@@ -31,6 +31,11 @@ impl Composer {
     pub fn set_text(&mut self, text: impl Into<String>) {
         self.text = text.into();
         self.cursor = self.text.len();
+    }
+
+    pub fn set_text_and_cursor(&mut self, text: impl Into<String>, cursor: usize) {
+        self.text = text.into();
+        self.cursor = clamp_cursor(&self.text, cursor);
     }
 
     #[allow(dead_code)]
@@ -274,8 +279,273 @@ pub fn display_width(text: &str) -> usize {
     text.chars().map(char_width).sum()
 }
 
+use crate::autocomplete::{
+    AutocompleteItem, AutocompleteMode, WorkspaceEntryKind, prompt_suggestion_ghost,
+};
 use crate::client::protocol::{AgentSnapshot, AgentUsage, ContextWindowLevel};
-use crate::state::ClickKind;
+use crate::state::{ClickKind, ComposerAutocompleteView};
+use crate::ui::apply_line_hover_bg;
+
+#[derive(Debug, Clone, Default)]
+pub struct ComposerAutocompleteLayout {
+    pub rect: Rect,
+    pub rows: Vec<(u16, usize)>,
+}
+
+const AUTOCOMPLETE_MAX_VISIBLE_ROWS: usize = 8;
+
+/// Renders the `/` slash command or `@` file mention overlay anchored directly
+/// above `composer_area` without shifting the main layout.
+pub fn render_composer_autocomplete(
+    frame: &mut Frame,
+    bounds: Rect,
+    composer_area: Rect,
+    view: &ComposerAutocompleteView,
+    hover_target: Option<&ClickKind>,
+) -> Option<ComposerAutocompleteLayout> {
+    let available_above = composer_area.y.saturating_sub(bounds.y);
+    if available_above < 3 || composer_area.width < 12 {
+        return None;
+    }
+
+    let content_rows = if view.items.is_empty() {
+        1
+    } else {
+        view.items.len().min(AUTOCOMPLETE_MAX_VISIBLE_ROWS)
+    };
+    let max_inner_rows = available_above.saturating_sub(2) as usize;
+    let visible_rows = content_rows.min(max_inner_rows).max(1);
+    let popup_height = (visible_rows as u16) + 2;
+    let popup_y = composer_area.y.saturating_sub(popup_height);
+    let popup_rect = Rect::new(composer_area.x, popup_y, composer_area.width, popup_height);
+
+    frame.render_widget(Clear, popup_rect);
+
+    let title = match view.mode {
+        AutocompleteMode::Command => {
+            if view.items.is_empty() {
+                " Slash Commands · Esc 取消 ".to_owned()
+            } else {
+                format!(
+                    " Slash Commands ({}/{}) · ↑↓ 选择 · Enter/Tab 应用 · Esc 取消 ",
+                    view.selected_idx + 1,
+                    view.items.len()
+                )
+            }
+        }
+        AutocompleteMode::File => {
+            if view.items.is_empty() {
+                " @ 文件引用 · Esc 取消 ".to_owned()
+            } else {
+                format!(
+                    " @ 文件引用 ({}/{}) · ↑↓ 选择 · Enter/Tab 插入 · Esc 取消 ",
+                    view.selected_idx + 1,
+                    view.items.len()
+                )
+            }
+        }
+    };
+    let title_budget = popup_rect.width.saturating_sub(2) as usize;
+    let fitted_title = crate::ui::sidebar::fit_text(&title, title_budget);
+    let block = Block::bordered()
+        .title(Span::styled(
+            fitted_title,
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .border_style(Style::default().fg(Color::Cyan));
+    let inner = block.inner(popup_rect);
+    frame.render_widget(block, popup_rect);
+    if inner.width == 0 || inner.height == 0 {
+        return Some(ComposerAutocompleteLayout {
+            rect: popup_rect,
+            rows: Vec::new(),
+        });
+    }
+
+    let inner_width = inner.width as usize;
+    if view.items.is_empty() {
+        let (msg, style) = if view.loading {
+            (
+                match view.mode {
+                    AutocompleteMode::Command => "Loading commands…",
+                    AutocompleteMode::File => "Searching workspace…",
+                },
+                Style::default().fg(Color::Yellow),
+            )
+        } else if let Some(err) = view.error.as_deref() {
+            (err, Style::default().fg(Color::Red))
+        } else {
+            (
+                match view.mode {
+                    AutocompleteMode::Command => "No matching commands",
+                    AutocompleteMode::File => "No matching files",
+                },
+                Style::default().fg(Color::DarkGray),
+            )
+        };
+        let line = Line::from(Span::styled(
+            crate::ui::sidebar::fit_text(msg, inner_width),
+            style,
+        ));
+        frame.render_widget(Paragraph::new(vec![line]), inner);
+        return Some(ComposerAutocompleteLayout {
+            rect: popup_rect,
+            rows: Vec::new(),
+        });
+    }
+
+    let max_rows = inner.height as usize;
+    let mut scroll = view.scroll.min(view.items.len().saturating_sub(max_rows));
+    if view.selected_idx < scroll {
+        scroll = view.selected_idx;
+    } else if view.selected_idx >= scroll + max_rows {
+        scroll = view.selected_idx + 1 - max_rows;
+    }
+
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(max_rows);
+    let mut rows: Vec<(u16, usize)> = Vec::with_capacity(max_rows);
+    for (row_offset, (idx, item)) in view
+        .items
+        .iter()
+        .enumerate()
+        .skip(scroll)
+        .take(max_rows)
+        .enumerate()
+    {
+        let selected = idx == view.selected_idx;
+        let hovered = hover_target == Some(&ClickKind::ComposerAutocompleteRow(idx));
+        let prefix = if selected { "▸ " } else { "  " };
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        let mut used = display_width(prefix);
+        let base_bg = if selected {
+            Some(Color::Rgb(36, 56, 84))
+        } else {
+            None
+        };
+        let with_bg = |mut style: Style| {
+            if let Some(bg) = base_bg {
+                style = style.bg(bg);
+            }
+            style
+        };
+
+        spans.push(Span::styled(
+            prefix.to_owned(),
+            with_bg(if selected {
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::DarkGray)
+            }),
+        ));
+
+        match item {
+            AutocompleteItem::Command(cmd) => {
+                let primary = format!("/{}", cmd.name);
+                let primary_budget = inner_width.saturating_sub(used);
+                let primary_clipped = crate::ui::sidebar::fit_text(&primary, primary_budget);
+                used += display_width(&primary_clipped);
+                spans.push(Span::styled(
+                    primary_clipped,
+                    with_bg(
+                        Style::default()
+                            .fg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ));
+
+                if !cmd.argument_hint.is_empty() && used + 2 < inner_width {
+                    let hint = format!(" {}", cmd.argument_hint);
+                    let budget = inner_width.saturating_sub(used);
+                    let clipped = crate::ui::sidebar::fit_text(&hint, budget);
+                    used += display_width(&clipped);
+                    spans.push(Span::styled(
+                        clipped,
+                        with_bg(Style::default().fg(Color::DarkGray)),
+                    ));
+                }
+
+                if !cmd.description.is_empty() && used + 3 < inner_width {
+                    let desc = format!(" — {}", cmd.description);
+                    let budget = inner_width.saturating_sub(used);
+                    let clipped = crate::ui::sidebar::fit_text(&desc, budget);
+                    used += display_width(&clipped);
+                    spans.push(Span::styled(
+                        clipped,
+                        with_bg(Style::default().fg(Color::Gray)),
+                    ));
+                }
+            }
+            AutocompleteItem::WorkspaceEntry(entry) => {
+                let (tag, name_color) = match entry.kind {
+                    WorkspaceEntryKind::Directory => ("dir ", Color::Yellow),
+                    WorkspaceEntryKind::File => ("", Color::White),
+                };
+                if !tag.is_empty() && used + 4 < inner_width {
+                    used += display_width(tag);
+                    spans.push(Span::styled(
+                        tag.to_owned(),
+                        with_bg(Style::default().fg(Color::Yellow)),
+                    ));
+                }
+                let primary = if entry.kind == WorkspaceEntryKind::Directory
+                    && !entry.name.ends_with('/')
+                {
+                    format!("{}/", entry.name)
+                } else {
+                    entry.name.clone()
+                };
+                let primary_budget = inner_width.saturating_sub(used);
+                let primary_clipped = crate::ui::sidebar::fit_text(&primary, primary_budget);
+                used += display_width(&primary_clipped);
+                spans.push(Span::styled(
+                    primary_clipped,
+                    with_bg(Style::default().fg(name_color).add_modifier(if selected {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    })),
+                ));
+
+                if !entry.directory.is_empty() && used + 3 < inner_width {
+                    let dir_text = format!("  {}", entry.directory);
+                    let budget = inner_width.saturating_sub(used);
+                    let clipped = crate::ui::sidebar::fit_text(&dir_text, budget);
+                    used += display_width(&clipped);
+                    spans.push(Span::styled(
+                        clipped,
+                        with_bg(Style::default().fg(Color::DarkGray)),
+                    ));
+                }
+            }
+        }
+
+        if let Some(bg) = base_bg
+            && used < inner_width
+        {
+            spans.push(Span::styled(
+                " ".repeat(inner_width - used),
+                Style::default().bg(bg),
+            ));
+        }
+
+        let mut line = Line::from(spans);
+        if hovered && !selected {
+            apply_line_hover_bg(&mut line, inner_width, false);
+        }
+        lines.push(line);
+        rows.push((inner.y + row_offset as u16, idx));
+    }
+
+    frame.render_widget(Paragraph::new(lines), inner);
+    Some(ComposerAutocompleteLayout {
+        rect: popup_rect,
+        rows,
+    })
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct ComposerControlsLayout {
@@ -296,6 +566,7 @@ pub fn render_composer(
     agent: Option<&AgentSnapshot>,
     subagents: &[&AgentSnapshot],
     hover_target: Option<&ClickKind>,
+    prompt_suggestion: Option<&str>,
 ) -> ComposerControlsLayout {
     let border_style = if active {
         Style::default().fg(Color::Cyan)
@@ -342,6 +613,61 @@ pub fn render_composer(
     let content_width = (inner.width as usize).saturating_sub(prefix_width).max(1);
     let text = composer.text();
     let cursor = composer.cursor().min(text.len());
+
+    if text.is_empty()
+        && let Some(suggestion) = prompt_suggestion
+    {
+        let ghost = prompt_suggestion_ghost(suggestion);
+        let keycap = " [Tab]";
+        let keycap_width = display_width(keycap);
+        let line_prefix = Span::styled("› ", Style::default().fg(Color::DarkGray));
+        let mut spans = vec![line_prefix];
+        if active {
+            let cursor_budget = content_width;
+            spans.push(cursor_span("", cursor_budget));
+            let remaining = content_width.saturating_sub(1);
+            if remaining > keycap_width + 2 {
+                let ghost_text = clip_line(&ghost, 0, remaining - keycap_width);
+                if !ghost_text.is_empty() {
+                    spans.push(Span::styled(
+                        ghost_text,
+                        Style::default().fg(Color::DarkGray),
+                    ));
+                    spans.push(Span::styled(
+                        keycap.to_owned(),
+                        Style::default()
+                            .fg(Color::Gray)
+                            .add_modifier(Modifier::DIM),
+                    ));
+                }
+            } else if remaining > 0 {
+                let ghost_text = clip_line(&ghost, 0, remaining);
+                spans.push(Span::styled(
+                    ghost_text,
+                    Style::default().fg(Color::DarkGray),
+                ));
+            }
+        } else if content_width > keycap_width + 2 {
+            let ghost_text = clip_line(&ghost, 0, content_width - keycap_width);
+            spans.push(Span::styled(
+                ghost_text,
+                Style::default().fg(Color::DarkGray),
+            ));
+            spans.push(Span::styled(
+                keycap.to_owned(),
+                Style::default()
+                    .fg(Color::DarkGray)
+                    .add_modifier(Modifier::DIM),
+            ));
+        } else {
+            spans.push(Span::styled(
+                clip_line(&ghost, 0, content_width),
+                Style::default().fg(Color::DarkGray),
+            ));
+        }
+        frame.render_widget(Paragraph::new(vec![Line::from(spans)]), inner);
+        return controls_layout;
+    }
 
     let cursor_line = text[..cursor].matches('\n').count();
     let lines: Vec<&str> = text.split('\n').collect();

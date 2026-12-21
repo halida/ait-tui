@@ -1,11 +1,13 @@
 pub mod timeline;
 
+mod autocomplete;
 mod bot_agents;
 mod command_center;
 mod file_tab;
 mod history;
 mod question;
 mod schedules;
+pub use autocomplete::*;
 pub use bot_agents::*;
 pub use command_center::*;
 pub use file_tab::*;
@@ -377,6 +379,7 @@ pub enum ClickKind {
     ComposerMode,
     ComposerSubagents,
     ComposerContextUsage,
+    ComposerAutocompleteRow(usize),
     Composer,
     TabNew,
     TabClose(String),
@@ -469,6 +472,8 @@ pub struct UiLayout {
     pub permission_next: Option<Rect>,
     pub permission_question_open: Option<Rect>,
     pub composer: Option<Rect>,
+    pub composer_autocomplete_rect: Option<Rect>,
+    pub composer_autocomplete_rows: Vec<(u16, usize)>,
     pub composer_model: Option<Rect>,
     pub composer_thinking: Option<Rect>,
     pub composer_mode: Option<Rect>,
@@ -1434,6 +1439,7 @@ pub struct AppState {
     pub collapsed_groups: HashSet<String>,
     pub timeline_mode: TimelineMode,
     pub composer: Composer,
+    pub composer_autocomplete: ComposerAutocompleteState,
     /// Unsent drafts saved for non-active agents, keyed by agent id.
     pub agent_drafts: HashMap<String, AgentDraft>,
     /// Saved question form drafts keyed by `(agent_id, request_id)`.
@@ -1527,6 +1533,7 @@ impl AppState {
             collapsed_groups: HashSet::new(),
             timeline_mode: TimelineMode::All,
             composer: Composer::default(),
+            composer_autocomplete: ComposerAutocompleteState::default(),
             agent_drafts: HashMap::new(),
             question_drafts: HashMap::new(),
             pending_permission_offsets: HashMap::new(),
@@ -3411,6 +3418,7 @@ impl AppState {
             }
             ClientEvent::Disconnected { host_id, reason } => {
                 self.handle_question_host_disconnected(&host_id, &reason);
+                self.clear_autocomplete_cache_for_host(&host_id);
                 if host_id != LOCAL_HOST_ID {
                     // Drop the remote host's records; reselect if needed.
                     self.remove_host_records(&host_id);
@@ -3479,7 +3487,14 @@ impl AppState {
                 }
                 self.handle_history_rpc_error(&host_id, &method, &text);
                 if method == crate::command_center::DIRECTORY_SUGGESTIONS_METHOD {
-                    self.on_directory_suggestions_error(&host_id, text.clone());
+                    if matches!(self.modal, Some(Modal::CommandCenter(_))) {
+                        self.on_directory_suggestions_error(&host_id, text.clone());
+                    } else {
+                        self.on_composer_directory_suggestions_error(&host_id, text.clone());
+                    }
+                }
+                if method == crate::autocomplete::AGENT_COMMANDS_LIST_METHOD {
+                    self.on_agent_commands_list_error(&host_id, text.clone());
                 }
                 self.handle_file_rpc_error(&host_id, &method, &text);
                 let mut bot_actions = Vec::new();
@@ -4125,7 +4140,15 @@ impl AppState {
                 Vec::new()
             }
             crate::command_center::DIRECTORY_SUGGESTIONS_METHOD => {
-                self.on_directory_suggestions_result(host_id, result);
+                if matches!(self.modal, Some(Modal::CommandCenter(_))) {
+                    self.on_directory_suggestions_result(host_id, result);
+                } else {
+                    self.on_composer_directory_suggestions_result(host_id, result);
+                }
+                Vec::new()
+            }
+            crate::autocomplete::AGENT_COMMANDS_LIST_METHOD => {
+                self.on_agent_commands_list_result(host_id, result);
                 Vec::new()
             }
             crate::file_tab::FS_EXPLORER_METHOD => {
@@ -4503,6 +4526,7 @@ impl AppState {
         self.stash_active_draft();
         self.selected_agent = Some(agent_id.clone());
         self.restore_agent_draft(&agent_id);
+        self.reset_composer_autocomplete_ui();
         self.mode = InputMode::Normal;
         let mut actions = Vec::new();
         if let Some(old) = self.timeline_subscription_id.take() {
@@ -4561,11 +4585,13 @@ impl AppState {
     /// Clears the live draft and removes its staged attachment files.
     fn reset_active_draft(&mut self) {
         self.composer = Composer::default();
+        self.reset_composer_autocomplete_ui();
         remove_attachment_files(&std::mem::take(&mut self.draft_attachments));
     }
 
     /// Drops an agent's draft, live or saved, including attachment files.
     fn discard_agent_draft(&mut self, agent_id: &str) {
+        self.clear_autocomplete_cache_for_agent(agent_id);
         if self.selected_agent.as_deref() == Some(agent_id) {
             self.reset_active_draft();
         }
@@ -5641,6 +5667,7 @@ impl AppState {
         }
         let original = self.draft_attachments.clone();
         let text = self.composer.take();
+        self.reset_composer_autocomplete_ui();
         let queued = active_turn_behavior.as_deref() == Some("queue");
         let verb = if queued { "Message queued" } else { "Sending message…" };
         if files.is_empty() {
@@ -6826,6 +6853,7 @@ impl AppState {
         let actions = self.send_bot_text(text);
         if !actions.is_empty() {
             self.composer.take();
+            self.reset_composer_autocomplete_ui();
         }
         actions
     }

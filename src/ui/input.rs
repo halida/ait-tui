@@ -95,15 +95,45 @@ fn handle_insert_key(
 ) -> Vec<Action> {
     match key.code {
         KeyCode::Esc => {
+            if state.dismiss_composer_autocomplete() {
+                return Vec::new();
+            }
+            state.reset_composer_autocomplete_ui();
             state.mode = InputMode::Normal;
+            Vec::new()
+        }
+        KeyCode::Up if !ctrl && !alt && state.composer_autocomplete_visible() => {
+            if !state.move_composer_autocomplete_selection(-1) {
+                state.composer.move_up();
+                return state.sync_composer_autocomplete();
+            }
+            Vec::new()
+        }
+        KeyCode::Down if !ctrl && !alt && state.composer_autocomplete_visible() => {
+            if !state.move_composer_autocomplete_selection(1) {
+                state.composer.move_down();
+                return state.sync_composer_autocomplete();
+            }
+            Vec::new()
+        }
+        KeyCode::Tab if !ctrl && !alt => {
+            if state.apply_composer_autocomplete_selection() {
+                return Vec::new();
+            }
+            state.accept_prompt_suggestion();
             Vec::new()
         }
         KeyCode::Char('j') if ctrl => state.queue_current_composer(),
         KeyCode::Enter if shift || alt => {
             state.composer.insert_char('\n');
-            Vec::new()
+            state.sync_composer_autocomplete()
         }
-        KeyCode::Enter => state.send_current_composer(),
+        KeyCode::Enter => {
+            if state.apply_composer_autocomplete_selection() {
+                return Vec::new();
+            }
+            state.send_current_composer()
+        }
         KeyCode::Backspace if alt => {
             state.remove_last_draft_attachment();
             Vec::new()
@@ -113,7 +143,7 @@ fn handle_insert_key(
             if ctrl && key.code == KeyCode::Char('u') {
                 state.clear_draft_attachments();
             }
-            Vec::new()
+            state.sync_composer_autocomplete()
         }
     }
 }
@@ -1622,6 +1652,7 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
         }
         if state.mode == InputMode::Insert {
             insert_paste_multiline(&mut state.composer, text);
+            return state.sync_composer_autocomplete();
         } else {
             state.status_message = "按 i 进入输入后粘贴".to_owned();
         }
@@ -1924,6 +1955,7 @@ fn handle_normal_key(
         KeyCode::Char('i') | KeyCode::Char('a') => {
             if state.selected_agent.is_some() {
                 state.mode = InputMode::Insert;
+                return state.sync_composer_autocomplete();
             } else {
                 state.status_message = "No agent selected".to_owned();
             }
@@ -2349,6 +2381,11 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                     }
                     ModalFocus::Prompt => {}
                 }
+            } else if state.modal.is_none()
+                && rect_contains(state.layout.composer_autocomplete_rect, pos)
+            {
+                state.move_composer_autocomplete_selection(-1);
+                return Vec::new();
             } else if rect_contains(state.layout.tab_bar, pos) {
                 return state.move_agent_tab(-1);
             } else if rect_contains(state.layout.sidebar, pos) {
@@ -2437,6 +2474,11 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                     }
                     ModalFocus::Prompt => {}
                 }
+            } else if state.modal.is_none()
+                && rect_contains(state.layout.composer_autocomplete_rect, pos)
+            {
+                state.move_composer_autocomplete_selection(1);
+                return Vec::new();
             } else if rect_contains(state.layout.tab_bar, pos) {
                 return state.move_agent_tab(1);
             } else if rect_contains(state.layout.sidebar, pos) {
@@ -2724,9 +2766,14 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.open_context_usage_modal();
             Vec::new()
         }
+        ClickKind::ComposerAutocompleteRow(index) => {
+            state.apply_composer_autocomplete_index(index);
+            Vec::new()
+        }
         ClickKind::Composer => {
             if state.selected_agent.is_some() {
                 state.mode = InputMode::Insert;
+                return state.sync_composer_autocomplete();
             } else {
                 state.status_message = "No agent selected".to_owned();
             }
@@ -4341,5 +4388,88 @@ mod tests {
         assert!(matches!(state.modal, Some(Modal::ContextUsage)));
         handle_key(&mut state, KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE));
         assert!(matches!(state.modal, Some(Modal::Usage(_))));
+    }
+
+    #[test]
+    fn composer_autocomplete_keys_esc_tab_enter_and_prompt_suggestion() {
+        let mut state = AppState::new("ws://127.0.0.1:7316/v1/ws".into());
+        state.server_capabilities = vec![
+            crate::autocomplete::AGENT_COMMANDS_LIST_METHOD.to_owned(),
+            crate::command_center::DIRECTORY_SUGGESTIONS_METHOD.to_owned(),
+        ];
+        state.workspaces.push(crate::client::protocol::Workspace {
+            id: "ws-1".into(),
+            name: "demo".into(),
+            workspace_directory: "/repo".into(),
+            host_id: crate::client::LOCAL_HOST_ID.into(),
+            ..Default::default()
+        });
+        state.agents.push(crate::client::protocol::AgentSnapshot {
+            id: "agent-1".into(),
+            provider: "claude".into(),
+            cwd: "/repo".into(),
+            workspace_id: Some("ws-1".into()),
+            status: "idle".into(),
+            host_id: crate::client::LOCAL_HOST_ID.into(),
+            prompt_suggestion: Some("Run cargo test".into()),
+            ..Default::default()
+        });
+        state.selected_workspace = Some("ws-1".into());
+        state.selected_agent = Some("agent-1".into());
+        state.mode = InputMode::Insert;
+
+        // Tab on empty draft accepts prompt suggestion.
+        let actions = handle_key(&mut state, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert!(actions.is_empty());
+        assert_eq!(state.composer.text(), "Run cargo test");
+
+        // Clear with Ctrl+U and type `/` to trigger slash commands.
+        let _ = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+        );
+        assert!(state.composer.is_empty());
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE),
+        );
+        assert_eq!(actions.len(), 1);
+        assert!(state.composer_autocomplete_visible());
+
+        // Populate response via ClientEvent::RpcResult.
+        let _ = state.on_client_event(crate::client::ClientEvent::RpcResult {
+            host_id: crate::client::LOCAL_HOST_ID.to_owned(),
+            method: crate::autocomplete::AGENT_COMMANDS_LIST_METHOD.to_owned(),
+            request_id: "req-1".to_owned(),
+            result: serde_json::json!({
+                "agentId": "agent-1",
+                "commands": [
+                    { "name": "compact", "description": "Compact", "argumentHint": "" },
+                    { "name": "clear", "description": "Clear", "argumentHint": "" }
+                ],
+                "error": null
+            }),
+        });
+
+        // Down selects 2nd item, Enter applies without sending.
+        let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        let send_actions =
+            handle_key(&mut state, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(send_actions.is_empty(), "Enter should apply autocomplete, not send");
+        assert_eq!(state.composer.text(), "/clear ");
+        assert!(!state.composer_autocomplete_visible());
+
+        // Trigger `@`, press Esc once to dismiss popup while staying in Insert,
+        // then Esc again to return to Normal.
+        let _ = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('@'), KeyModifiers::NONE),
+        );
+        assert!(state.composer_autocomplete_visible());
+        let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(!state.composer_autocomplete_visible());
+        assert_eq!(state.mode, InputMode::Insert);
+        let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(state.mode, InputMode::Normal);
     }
 }

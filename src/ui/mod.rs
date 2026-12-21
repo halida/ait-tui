@@ -145,6 +145,7 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         };
         let current_agent = state.current_agent().cloned();
         let subagents = state.current_subagents();
+        let prompt_suggestion = state.current_prompt_suggestion().map(str::to_owned);
         let controls_layout = composer::render_composer(
             frame,
             composer_area,
@@ -154,12 +155,25 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
             current_agent.as_ref(),
             &subagents,
             state.hover_target.as_ref(),
+            prompt_suggestion.as_deref(),
         );
         state.layout.composer_model = controls_layout.model;
         state.layout.composer_thinking = controls_layout.thinking;
         state.layout.composer_mode = controls_layout.mode;
         state.layout.composer_subagents = controls_layout.subagents;
         state.layout.composer_context_usage = controls_layout.context_usage;
+        if let Some(view) = state.composer_autocomplete_view()
+            && let Some(ac_layout) = composer::render_composer_autocomplete(
+                frame,
+                below_tabs_area,
+                composer_area,
+                &view,
+                state.hover_target.as_ref(),
+            )
+        {
+            state.layout.composer_autocomplete_rect = Some(ac_layout.rect);
+            state.layout.composer_autocomplete_rows = ac_layout.rows;
+        }
     }
     render_status(frame, status_area, state);
     state.layout.modal = modal::render_modal(frame, area, state);
@@ -323,6 +337,14 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
         ClickKind::PermissionQuestionOpen,
         layout.permission_question_open,
     );
+    if let Some(ac_rect) = layout.composer_autocomplete_rect {
+        for (y, index) in &layout.composer_autocomplete_rows {
+            push(
+                ClickKind::ComposerAutocompleteRow(*index),
+                Some(inner_row_rect(ac_rect, *y)),
+            );
+        }
+    }
     push(ClickKind::ComposerModel, layout.composer_model);
     push(ClickKind::ComposerThinking, layout.composer_thinking);
     push(ClickKind::ComposerMode, layout.composer_mode);
@@ -1248,6 +1270,7 @@ mod tests {
                 bot_dispatched: false,
                 archived_at: None,
                 last_usage: None,
+                prompt_suggestion: None,
             },
             AgentSnapshot {
                 id: "agent-2".to_owned(),
@@ -1273,6 +1296,7 @@ mod tests {
                 bot_dispatched: false,
                 archived_at: None,
                 last_usage: None,
+                prompt_suggestion: None,
             },
             AgentSnapshot {
                 id: "agent-3".to_owned(),
@@ -1298,6 +1322,7 @@ mod tests {
                 bot_dispatched: false,
                 archived_at: None,
                 last_usage: None,
+                prompt_suggestion: None,
             },
         ];
         state.selected_workspace = Some("wks_1".to_owned());
@@ -6804,5 +6829,70 @@ mod tests {
             squash(&empty_modal).contains("尚未上报上下文与费用数据"),
             "empty modal:\n{empty_modal}"
         );
+    }
+
+    #[test]
+    fn renders_composer_autocomplete_overlay_click_and_prompt_suggestion_ghost() {
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        let mut state = sample_state();
+        state.server_capabilities = vec![
+            crate::autocomplete::AGENT_COMMANDS_LIST_METHOD.to_owned(),
+            crate::command_center::DIRECTORY_SUGGESTIONS_METHOD.to_owned(),
+        ];
+        // Make current agent idle with a prompt suggestion and empty composer.
+        state.composer.take();
+        state.agents[0].status = "idle".to_owned();
+        state.agents[0].pending_permissions.clear();
+        state.agents[0].requires_attention = false;
+        state.agents[0].prompt_suggestion = Some("Explain the diff".to_owned());
+        state.mode = InputMode::Insert;
+
+        let ghost_frame = render_text(&mut state, 100, 28);
+        assert!(
+            ghost_frame.contains("Explain the diff") && ghost_frame.contains("[Tab]"),
+            "empty idle composer should render prompt suggestion ghost text:\n{ghost_frame}"
+        );
+
+        // Type `/` and feed slash command response; render overlay and click 2nd row.
+        state.composer.set_text("/");
+        let _ = state.sync_composer_autocomplete();
+        let _ = state.on_client_event(crate::client::ClientEvent::RpcResult {
+            host_id: crate::client::LOCAL_HOST_ID.to_owned(),
+            method: crate::autocomplete::AGENT_COMMANDS_LIST_METHOD.to_owned(),
+            request_id: "req-1".to_owned(),
+            result: json!({
+                "agentId": "agent-1",
+                "commands": [
+                    { "name": "compact", "description": "Compact context", "argumentHint": "[note]" },
+                    { "name": "review", "description": "Review changes", "argumentHint": "" }
+                ],
+                "error": null
+            }),
+        });
+        let ac_frame = render_text(&mut state, 100, 28);
+        assert!(
+            ac_frame.contains("Slash Commands")
+                && ac_frame.contains("/compact")
+                && ac_frame.contains("/review"),
+            "slash command overlay should render above composer:\n{ac_frame}"
+        );
+        assert_eq!(state.layout.composer_autocomplete_rows.len(), 2);
+        let ac_rect = state.layout.composer_autocomplete_rect.expect("overlay rect");
+        let (row_y, row_idx) = state.layout.composer_autocomplete_rows[1];
+        assert_eq!(row_idx, 1);
+
+        let _ = input::handle_mouse(
+            &mut state,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: ac_rect.x + 2,
+                row: row_y,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert_eq!(state.composer.text(), "/review ");
+        assert_eq!(state.mode, InputMode::Insert);
+        assert!(!state.composer_autocomplete_visible());
     }
 }

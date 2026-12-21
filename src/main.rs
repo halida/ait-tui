@@ -1,3 +1,4 @@
+mod autocomplete;
 mod bot;
 mod client;
 mod command_center;
@@ -425,6 +426,7 @@ async fn tui_loop(
                     let mut actions = state.poll_bot();
                     actions.extend(state.poll_usage());
                     actions.extend(state.poll_command_center());
+                    actions.extend(state.poll_composer_autocomplete());
                     let mut online_changed = false;
                     let quit = run_actions(
                         actions,

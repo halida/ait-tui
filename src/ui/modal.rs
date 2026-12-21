@@ -1102,7 +1102,7 @@ fn help_right_rows() -> Vec<HelpRow> {
         HelpRow::Section("底部 Composer（输入区）"),
         HelpRow::Entry("i/a · y/d", "输入 / 同意继续·拒绝"),
         HelpRow::Entry("m/t/M/c/C", "模型/思考/模式/子代理/上下文"),
-        HelpRow::Entry("Enter / Shift+Enter", "发送 / 换行"),
+        HelpRow::Entry("Enter / Shift+Enter", "发送/换行 · /@补全 Tab建议"),
         HelpRow::Entry("Ctrl+J", "暂存消息到下一轮"),
         HelpRow::Entry("Esc / Ctrl+A/E/U", "返回 / 行首行尾 / 清空"),
         HelpRow::Section("弹窗：Picker（m/t/M/c，打字过滤）"),
