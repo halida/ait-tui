@@ -1,6 +1,7 @@
 pub mod bot;
 pub mod command_center;
 pub mod composer;
+pub mod file_tab;
 pub mod history;
 pub mod input;
 pub mod markdown;
@@ -93,7 +94,10 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
     let bot_subview = state
         .active_bot()
         .is_some_and(|modal| modal.view != BotPane::Chat);
-    if bot_subview {
+    if state.is_file_tab_active() {
+        state.layout.timeline = Some(below_tabs_area);
+        file_tab::render_file_tab(frame, below_tabs_area, state);
+    } else if bot_subview {
         let _ = bot::render_bot(frame, below_tabs_area, state);
     } else {
         let current_has_permission = state.current_permission().is_some();
@@ -1045,6 +1049,9 @@ fn render_status(frame: &mut Frame, area: Rect, state: &mut AppState) {
         }
         InputMode::Normal if state.focus == Focus::Sidebar && state.is_schedules_open() => {
             " [j/k]选择计划 [Enter]详情 [Space]暂停/恢复 [R]立即运行 [n]新建 [e]编辑 [d]删除 [Esc/q]返回 "
+        }
+        InputMode::Normal if state.is_file_tab_active() => {
+            " [j/k/↑↓]滚动 [←/→]横滚 [w]折行 [/]搜索 [:]跳行 [n/N]匹配 [v]源码/MD [r]刷新 [e]编辑 [Ctrl+W]关闭 "
         }
         InputMode::Normal if running => {
             " [i]输入 [j/k]工作区 [H/L]切Tab [s]分组 [n]新建 [x/Ctrl+C]停止 [b]侧栏 [r]刷新 [?]帮助 [q]退出 "

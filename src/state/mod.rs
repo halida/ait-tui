@@ -1,10 +1,12 @@
 pub mod timeline;
 
 mod command_center;
+mod file_tab;
 mod history;
 mod question;
 mod schedules;
 pub use command_center::*;
+pub use file_tab::*;
 pub use history::*;
 pub use question::*;
 pub use schedules::*;
@@ -134,6 +136,12 @@ pub enum Action {
     OnlineLogout,
     CopyText {
         text: String,
+    },
+    /// Suspend TUI and open a local file in an external editor.
+    OpenExternalEditor {
+        tab_id: String,
+        path: PathBuf,
+        line: Option<usize>,
     },
 }
 
@@ -1341,9 +1349,10 @@ pub struct AppState {
     /// Workspace Bot data keyed by workspace id; presented as a regular tab
     /// whose AgentSnapshot is synthesized into `synthetic_agents`.
     pub bot_tabs: HashMap<String, BotModal>,
+    /// Open read-only File Preview tabs keyed by `file-tab:<ws_id>:<rel_path>`.
+    pub file_tabs: HashMap<String, FileTabState>,
     /// Data-adapter snapshots for non-directory agents: the synthetic tab of
-    /// each open Workspace Bot and its hidden conversation session (reported
-    /// by `bot.conversation.*`, absent from `agent.list.request`).
+    /// each open Workspace Bot, its hidden conversation session, and open file tabs.
     pub synthetic_agents: HashMap<String, AgentSnapshot>,
     /// Cached provider availability for the New Agent window, refreshed in
     /// the background and replaced only after a new list arrives.
@@ -1422,6 +1431,7 @@ impl AppState {
             timelines: HashMap::new(),
             timeline_views: HashMap::new(),
             bot_tabs: HashMap::new(),
+            file_tabs: HashMap::new(),
             synthetic_agents: HashMap::new(),
             provider_list_cache: None,
             provider_models_cache: HashMap::new(),
@@ -1958,6 +1968,7 @@ impl AppState {
         self.bot_tabs.retain(|workspace_id, modal| {
             modal.host_id != host_id && !removed_workspaces.contains(workspace_id)
         });
+        self.remove_file_tabs_for_host(host_id);
         self.sync_synthetic_agents();
         self.clear_schedule_host_state(host_id);
         self.prune_history_host(host_id);
@@ -2263,6 +2274,7 @@ impl AppState {
     /// opened subagents, and the synthetic Workspace Bot tab.
     pub fn is_visible_tab_agent(&self, agent: &AgentSnapshot) -> bool {
         is_bot_tab_id(&agent.id)
+            || is_file_tab_id(&agent.id)
             || self.is_workspace_root_agent(agent)
             || self.open_subagent_tabs.contains(&agent.id)
     }
@@ -2401,6 +2413,9 @@ impl AppState {
                 snapshots.insert(session.id.clone(), session);
             }
         }
+        for tab in self.file_tab_snapshots() {
+            snapshots.insert(tab.id.clone(), tab);
+        }
         self.synthetic_agents = snapshots;
     }
 
@@ -2486,9 +2501,12 @@ impl AppState {
             let b_closed = b.status == "closed";
             let a_bot = is_bot_tab_id(&a.id);
             let b_bot = is_bot_tab_id(&b.id);
+            let a_file = is_file_tab_id(&a.id);
+            let b_file = is_file_tab_id(&b.id);
             a_closed
                 .cmp(&b_closed)
                 .then_with(|| a_bot.cmp(&b_bot))
+                .then_with(|| a_file.cmp(&b_file))
                 .then_with(|| b.updated_at.cmp(&a.updated_at))
                 .then_with(|| a.id.cmp(&b.id))
         });
@@ -2942,7 +2960,9 @@ impl AppState {
 
     /// Unified content scrolling for Agent and Bot tabs.
     pub fn scroll_current_up(&mut self, lines: usize) {
-        if self.is_bot_tab_active() {
+        if let Some(tab) = self.active_file_tab_mut() {
+            tab.scroll_up(lines.min(u16::MAX as usize) as u16);
+        } else if self.is_bot_tab_active() {
             self.bot_scroll(-(lines as isize));
         } else if let Some(view) = self.current_view_mut() {
             view.scroll_up(lines);
@@ -2950,7 +2970,9 @@ impl AppState {
     }
 
     pub fn scroll_current_down(&mut self, lines: usize) {
-        if self.is_bot_tab_active() {
+        if let Some(tab) = self.active_file_tab_mut() {
+            tab.scroll_down(lines.min(u16::MAX as usize) as u16);
+        } else if self.is_bot_tab_active() {
             self.bot_scroll(lines as isize);
         } else if let Some(view) = self.current_view_mut() {
             view.scroll_down(lines);
@@ -2958,7 +2980,9 @@ impl AppState {
     }
 
     pub fn page_up_current(&mut self) {
-        if self.is_bot_tab_active() {
+        if let Some(tab) = self.active_file_tab_mut() {
+            tab.page_up();
+        } else if self.is_bot_tab_active() {
             self.bot_scroll(-10);
         } else if let Some(view) = self.current_view_mut() {
             view.page_up();
@@ -2966,7 +2990,9 @@ impl AppState {
     }
 
     pub fn page_down_current(&mut self) {
-        if self.is_bot_tab_active() {
+        if let Some(tab) = self.active_file_tab_mut() {
+            tab.page_down();
+        } else if self.is_bot_tab_active() {
             self.bot_scroll(10);
         } else if let Some(view) = self.current_view_mut() {
             view.page_down();
@@ -2974,7 +3000,9 @@ impl AppState {
     }
 
     pub fn home_current(&mut self) {
-        if self.is_bot_tab_active() {
+        if let Some(tab) = self.active_file_tab_mut() {
+            tab.home();
+        } else if self.is_bot_tab_active() {
             self.bot_scroll_home();
         } else if let Some(view) = self.current_view_mut() {
             view.home();
@@ -2982,7 +3010,9 @@ impl AppState {
     }
 
     pub fn end_current(&mut self) {
-        if self.is_bot_tab_active() {
+        if let Some(tab) = self.active_file_tab_mut() {
+            tab.end();
+        } else if self.is_bot_tab_active() {
             self.bot_scroll_end();
         } else if let Some(view) = self.current_view_mut() {
             view.end();
@@ -3211,8 +3241,12 @@ impl AppState {
                     actions.push(action);
                 }
                 if let Some(agent_id) = self.selected_agent.clone() {
-                    actions.push(self.fetch_timeline_action(agent_id.clone()));
-                    actions.push(Action::SubscribeTimeline { agent_id });
+                    if is_file_tab_id(&agent_id) {
+                        actions.extend(self.refresh_file_tab(&agent_id));
+                    } else if !is_bot_tab_id(&agent_id) {
+                        actions.push(self.fetch_timeline_action(agent_id.clone()));
+                        actions.push(Action::SubscribeTimeline { agent_id });
+                    }
                 }
                 actions
             }
@@ -3241,6 +3275,7 @@ impl AppState {
                 };
                 self.clear_schedule_host_state(LOCAL_HOST_ID);
                 self.prune_history_host(LOCAL_HOST_ID);
+                self.clear_local_file_subscriptions();
                 if self.pending_send.is_some() {
                     // The upload will never be answered; put the draft back.
                     self.fail_pending_send("Disconnected during upload; draft restored".to_owned());
@@ -3284,6 +3319,7 @@ impl AppState {
                 if method == crate::command_center::DIRECTORY_SUGGESTIONS_METHOD {
                     self.on_directory_suggestions_error(&host_id, text.clone());
                 }
+                self.handle_file_rpc_error(&host_id, &method, &text);
                 let mut bot_actions = Vec::new();
                 if method.starts_with("bot.") {
                     bot_actions = self.handle_bot_rpc_error(&host_id, &method, &text);
@@ -3911,6 +3947,15 @@ impl AppState {
                 self.on_directory_suggestions_result(host_id, result);
                 Vec::new()
             }
+            crate::file_tab::FS_EXPLORER_METHOD => {
+                self.handle_file_explorer_result(host_id, &result);
+                Vec::new()
+            }
+            crate::file_tab::FS_FILE_SUBSCRIBE_METHOD => {
+                self.handle_file_subscribe_result(host_id, &result);
+                Vec::new()
+            }
+            crate::file_tab::FS_FILE_UNSUBSCRIBE_METHOD => Vec::new(),
             crate::history::AGENT_REFRESH_METHOD => {
                 self.handle_agent_refresh_result(host_id, &result)
             }
@@ -3977,6 +4022,9 @@ impl AppState {
             return actions;
         }
         match method {
+            crate::file_tab::FS_FILE_UPDATE_EVENT => {
+                self.handle_file_update_event(host_id, params)
+            }
             "workspace.update" => {
                 let kind = params
                     .get("kind")
@@ -4216,6 +4264,30 @@ impl AppState {
     }
 
     pub fn select_agent(&mut self, agent_id: String) -> Vec<Action> {
+        if is_file_tab_id(&agent_id) {
+            let Some((ws_id, is_stale)) = self
+                .file_tabs
+                .get(&agent_id)
+                .map(|tab| (tab.workspace_id.clone(), tab.stale))
+            else {
+                return Vec::new();
+            };
+            self.selected_workspace = Some(ws_id);
+            let mut actions = Vec::new();
+            if self.selected_agent.as_deref() != Some(agent_id.as_str()) {
+                self.stash_active_draft();
+                self.selected_agent = Some(agent_id.clone());
+                self.mode = InputMode::Normal;
+                if let Some(old) = self.timeline_subscription_id.take() {
+                    actions.push(Action::ReleaseSubscription(old));
+                }
+                self.timeline_subscription_agent = None;
+            }
+            if is_stale {
+                actions.extend(self.refresh_file_tab(&agent_id));
+            }
+            return actions;
+        }
         if is_bot_tab_id(&agent_id) {
             let Some(ws_id) = bot_tab_workspace(&agent_id).map(str::to_owned) else {
                 return Vec::new();
@@ -4438,6 +4510,9 @@ impl AppState {
     }
 
     pub fn refresh_actions(&mut self) -> Vec<Action> {
+        if self.is_file_tab_active() {
+            return self.refresh_active_file_tab();
+        }
         if self.is_bot_tab_active() {
             self.status_message = "Refreshing Bot…".to_owned();
             return self.refresh_bot_modal();
@@ -4526,6 +4601,10 @@ impl AppState {
     }
 
     pub fn cancel_current(&mut self) -> Vec<Action> {
+        if self.is_file_tab_active() {
+            self.status_message = "文件预览 Tab 无需停止运行".to_owned();
+            return Vec::new();
+        }
         if self.is_bot_tab_active() {
             return self.cancel_bot_turn();
         }
@@ -4554,6 +4633,9 @@ impl AppState {
     /// subagent only loses its tab view (layout-only), root agents are archived
     /// through the daemon.
     pub fn close_agent_tab(&mut self, agent_id: String) -> Vec<Action> {
+        if is_file_tab_id(&agent_id) {
+            return self.close_file_tab(&agent_id);
+        }
         if let Some(workspace_id) = bot_tab_workspace(&agent_id).map(str::to_owned) {
             return self.close_bot_tab_for(&workspace_id);
         }
@@ -4838,6 +4920,7 @@ impl AppState {
         }
         let bot_draft_id = bot_tab_id(workspace_id);
         self.discard_agent_draft(&bot_draft_id);
+        let mut unsub_actions = self.remove_file_tabs_for_workspace(workspace_id);
         self.sync_synthetic_agents();
         for agent_id in &removed_agents {
             self.agents.retain(|agent| &agent.id != agent_id);
@@ -4849,7 +4932,7 @@ impl AppState {
         self.workspace_active_agent.remove(workspace_id);
         self.workspace_tab_order.remove(workspace_id);
         if !was_selected {
-            return Vec::new();
+            return unsub_actions;
         }
         let remaining: Vec<String> = ordered_before
             .into_iter()
@@ -4865,16 +4948,16 @@ impl AppState {
             .cloned()
             .or_else(|| self.workspaces.first().map(|ws| ws.id.clone()))
         {
-            return self.select_workspace(next_id);
+            unsub_actions.extend(self.select_workspace(next_id));
+            return unsub_actions;
         }
         self.selected_workspace = None;
         self.selected_agent = None;
-        let mut actions = Vec::new();
         if let Some(old) = self.timeline_subscription_id.take() {
-            actions.push(Action::ReleaseSubscription(old));
+            unsub_actions.push(Action::ReleaseSubscription(old));
         }
         self.timeline_subscription_agent = None;
-        actions
+        unsub_actions
     }
 
     pub fn open_subagents_picker(&mut self) -> Vec<Action> {
@@ -5202,6 +5285,9 @@ impl AppState {
     /// Whether the current Agent Tab is waiting for the user's confirmation
     /// (a finished turn with no pending permission review).
     pub fn current_agent_awaiting_confirmation(&self) -> bool {
+        if self.is_file_tab_active() {
+            return false;
+        }
         let Some(agent) = self.current_agent() else {
             return false;
         };
@@ -5888,7 +5974,7 @@ impl AppState {
         }
     }
 
-    fn host_display_label(&self, host_id: &str) -> String {
+    pub fn host_display_label(&self, host_id: &str) -> String {
         self.hosts
             .iter()
             .find(|host| host.id == host_id)

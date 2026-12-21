@@ -2,6 +2,7 @@ mod bot;
 mod client;
 mod command_center;
 mod config;
+mod file_tab;
 mod history;
 mod online;
 mod question;
@@ -110,6 +111,69 @@ fn restore_terminal() {
         LeaveAlternateScreen,
         crossterm::cursor::Show
     );
+}
+
+fn reenter_terminal(terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>) {
+    let _ = enable_raw_mode();
+    let mut stdout = std::io::stdout();
+    let _ = execute!(
+        stdout,
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        EnableBracketedPaste
+    );
+    let _ = terminal.clear();
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ExternalEditorRequest {
+    tab_id: String,
+    path: std::path::PathBuf,
+    line: Option<usize>,
+}
+
+fn suspend_and_run_editor<C, S, R, E>(
+    ctx: &mut C,
+    req: &ExternalEditorRequest,
+    suspend: S,
+    resume: R,
+    exec: E,
+) -> std::result::Result<(), String>
+where
+    S: FnOnce(&mut C),
+    R: FnOnce(&mut C),
+    E: FnOnce(&std::path::Path, Option<usize>) -> std::result::Result<(), String>,
+{
+    suspend(ctx);
+    let outcome = exec(&req.path, req.line);
+    resume(ctx);
+    outcome
+}
+
+fn spawn_external_editor(
+    path: &std::path::Path,
+    line: Option<usize>,
+) -> std::result::Result<(), String> {
+    let Some((program, base_args)) = file_tab::resolve_editor_command(
+        |key| std::env::var(key).ok(),
+        file_tab::binary_exists_on_path,
+    ) else {
+        return Err("未找到可用的外部编辑器（请设置 $VISUAL/$EDITOR 或安装 nvim/vim/vi）".to_owned());
+    };
+    let args = file_tab::build_editor_args(&program, &base_args, path, line);
+    let status = std::process::Command::new(&program)
+        .args(&args)
+        .status()
+        .map_err(|err| format!("启动编辑器 {program} 失败: {err}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        let code = status
+            .code()
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| "signal".to_owned());
+        Err(format!("编辑器 {program} 非零退出 (code: {code})"))
+    }
 }
 
 /// Spawn RPC clients for online sibling hosts missing from `remotes` and
@@ -226,7 +290,7 @@ async fn tui_loop(
     ev_tx: &tokio::sync::mpsc::Sender<ClientEvent>,
     logger: &Logger,
 ) -> Result<()> {
-    let mut events = EventStream::new();
+    let mut events: Option<EventStream> = Some(EventStream::new());
     let mut tick = interval(Duration::from_millis(120));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // Auto-resume a persisted online session so re-entering the TUI stays
@@ -243,6 +307,7 @@ async fn tui_loop(
         HashMap::new();
     let mut needs_redraw = true;
     let mut pending_event: Option<Event> = None;
+    let mut pending_editor: Option<ExternalEditorRequest> = None;
 
     sync_online_state(
         &online_account,
@@ -254,6 +319,44 @@ async fn tui_loop(
     );
 
     loop {
+        if let Some(req) = pending_editor.take() {
+            let mut ctx = (&mut events, &mut *terminal);
+            let outcome = suspend_and_run_editor(
+                &mut ctx,
+                &req,
+                |(ev, _)| {
+                    **ev = None;
+                    restore_terminal();
+                },
+                |(ev, term)| {
+                    reenter_terminal(term);
+                    **ev = Some(EventStream::new());
+                },
+                spawn_external_editor,
+            );
+            match outcome {
+                Ok(()) => {
+                    state.status_message = "编辑器已退出，正在刷新文件…".to_owned();
+                }
+                Err(err) => {
+                    state.status_message = err;
+                }
+            }
+            let refresh = state.refresh_file_tab(&req.tab_id);
+            let mut online_changed = false;
+            let mut ignored_editor = None;
+            let _ = run_actions(
+                refresh,
+                state,
+                client,
+                &remotes,
+                &mut online_account,
+                &mut online_changed,
+                &mut ignored_editor,
+            )
+            .await;
+            needs_redraw = true;
+        }
         if needs_redraw {
             let hover_before = state.hover_target.clone();
             terminal.draw(|frame| ui::draw(frame, state))?;
@@ -268,8 +371,9 @@ async fn tui_loop(
         let event = if let Some(event) = pending_event.take() {
             event
         } else {
+            let event_stream = events.as_mut().expect("event stream active");
             tokio::select! {
-                maybe_event = events.next() => {
+                maybe_event = event_stream.next() => {
                     let Some(Ok(event)) = maybe_event else { break; };
                     event
                 }
@@ -285,6 +389,7 @@ async fn tui_loop(
                         &remotes,
                         &mut online_account,
                         &mut online_changed,
+                        &mut pending_editor,
                     ).await;
                     if online_changed {
                         sync_online_state(
@@ -325,6 +430,7 @@ async fn tui_loop(
                         &remotes,
                         &mut online_account,
                         &mut online_changed,
+                        &mut pending_editor,
                     ).await;
                     if online_changed {
                         sync_online_state(
@@ -356,6 +462,7 @@ async fn tui_loop(
                     &remotes,
                     &mut online_account,
                     &mut online_changed,
+                    &mut pending_editor,
                 ).await;
                 if online_changed {
                     sync_online_state(
@@ -373,11 +480,13 @@ async fn tui_loop(
                 }
             }
             Event::Mouse(mut mouse) => {
-                if mouse.kind == MouseEventKind::Moved {
+                if mouse.kind == MouseEventKind::Moved
+                    && let Some(event_stream) = events.as_mut()
+                {
                     // Coalesce consecutive queued moves into the last position;
                     // keep the first non-move event for the next loop pass.
                     loop {
-                        match events.next().now_or_never() {
+                        match event_stream.next().now_or_never() {
                             Some(Some(Ok(Event::Mouse(next))))
                                 if next.kind == MouseEventKind::Moved =>
                             {
@@ -401,6 +510,7 @@ async fn tui_loop(
                     &remotes,
                     &mut online_account,
                     &mut online_changed,
+                    &mut pending_editor,
                 ).await;
                 if online_changed {
                     sync_online_state(
@@ -429,6 +539,7 @@ async fn tui_loop(
                     &remotes,
                     &mut online_account,
                     &mut online_changed,
+                    &mut pending_editor,
                 ).await;
                 if online_changed {
                     sync_online_state(
@@ -464,9 +575,20 @@ async fn run_actions(
     remotes: &Remotes,
     online_account: &mut Option<online::Account>,
     online_changed: &mut bool,
+    pending_editor: &mut Option<ExternalEditorRequest>,
 ) -> bool {
     for action in actions {
-        if dispatch_action(action, state, client, remotes, online_account, online_changed).await {
+        if dispatch_action(
+            action,
+            state,
+            client,
+            remotes,
+            online_account,
+            online_changed,
+            pending_editor,
+        )
+        .await
+        {
             return true;
         }
     }
@@ -558,6 +680,7 @@ async fn dispatch_action(
     remotes: &Remotes,
     online_account: &mut Option<online::Account>,
     online_changed: &mut bool,
+    pending_editor: &mut Option<ExternalEditorRequest>,
 ) -> bool {
     match action {
         Action::Quit => true,
@@ -602,6 +725,10 @@ async fn dispatch_action(
         }
         Action::CopyText { text } => {
             copy_to_clipboard_osc52(&text);
+            false
+        }
+        Action::OpenExternalEditor { tab_id, path, line } => {
+            *pending_editor = Some(ExternalEditorRequest { tab_id, path, line });
             false
         }
         Action::Request { method, params } => {
@@ -996,5 +1123,39 @@ mod tests {
                 "message": "Dismissed by user"
             })
         );
+    }
+
+    #[test]
+    fn suspend_and_run_editor_always_resumes_on_success_and_error() {
+        let req = ExternalEditorRequest {
+            tab_id: "file-tab:ws_1:a.rs".to_owned(),
+            path: std::path::PathBuf::from("/repo/a.rs"),
+            line: Some(12),
+        };
+        let mut events_log: Vec<&str> = Vec::new();
+        let ok = suspend_and_run_editor(
+            &mut events_log,
+            &req,
+            |log| log.push("suspend"),
+            |log| log.push("resume"),
+            |path, line| {
+                assert_eq!(path, std::path::Path::new("/repo/a.rs"));
+                assert_eq!(line, Some(12));
+                Ok(())
+            },
+        );
+        assert!(ok.is_ok());
+        assert_eq!(events_log, vec!["suspend", "resume"]);
+
+        let mut err_log: Vec<&str> = Vec::new();
+        let err = suspend_and_run_editor(
+            &mut err_log,
+            &req,
+            |log| log.push("suspend"),
+            |log| log.push("resume"),
+            |_, _| Err("spawn failed".to_owned()),
+        );
+        assert_eq!(err.err().as_deref(), Some("spawn failed"));
+        assert_eq!(err_log, vec!["suspend", "resume"]);
     }
 }

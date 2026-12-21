@@ -375,19 +375,39 @@ Normal 下按 `S` 或点击侧栏顶部 `计划` 菜单在左侧栏打开（替�
 
 ### 3.17 Modal — Command Center（全局搜索 / 命令面板）
 
-全局 `Ctrl+K`（任意模式 toggle，若无其他弹窗则打开、已打开则关闭）、Normal 下 `/` 或点击侧栏顶部菜单 `搜索` 打开。参考 `ait` Command Center 语义，复用当前已加载的 Workspace、Agent（含子 Agent）与固定动作（新建 Workspace/Agent、打开历史/计划/全局 Bot/当前 Bot/用量/在线服务/帮助、切换侧栏显隐与分组、切换 Timeline 视图、刷新、重命名 Tab、归档 Workspace、投递文件、切文件搜索），并接入 `directory.suggestions.request`（`includeFiles: true`, `includeDirectories: false`, `limit: 100`，防抖 1 tick ≈ 120ms，按当前 Workspace/Agent 所属主机路由，旧 daemon 缺失该能力时隐藏文件结果并在文件模式提示升级）。空查询时在顶部展示「最近使用」（本地持久化至 `~/.config/ait-tui/command-center-recent.json`，仅保存项 ID 不存敏感信息，最多 20 条）与最近活跃的 Workspace / Agent（每类默认最多 5 条）。输入时按空白分词匹配，可见字段优先于隐藏关键词。选中 Workspace 切换工作区并聚焦 Timeline；选中 Agent/子 Agent 切换或按子 Agent Tab 策略打开；选中动作直接执行；选中文件向当前 Agent 的 Composer 草稿插入 `@<相对路径> ` 并切到 Insert 模式（无选中 Agent 时状态栏提示路径）。
+全局 `Ctrl+K`（任意模式 toggle，若无其他弹窗则打开、已打开则关闭）、Normal 下 `/` 或点击侧栏顶部菜单 `搜索` 打开。参考 `ait` Command Center 语义，复用当前已加载的 Workspace、Agent（含子 Agent）与固定动作（新建 Workspace/Agent、打开历史/计划/全局 Bot/当前 Bot/用量/在线服务/帮助、切换侧栏显隐与分组、切换 Timeline 视图、刷新、重命名 Tab、归档 Workspace、投递文件、切文件搜索），并接入 `directory.suggestions.request`（`includeFiles: true`, `includeDirectories: false`, `limit: 100`，防抖 1 tick ≈ 120ms，按当前 Workspace/Agent 所属主机路由，旧 daemon 缺失该能力时隐藏文件结果并在文件模式提示升级）。空查询时在顶部展示「最近使用」（本地持久化至 `~/.config/ait-tui/command-center-recent.json`，仅保存项 ID 不存敏感信息，最多 20 条）与最近活跃的 Workspace / Agent（每类默认最多 5 条）。输入时按空白分词匹配，可见字段优先于隐藏关键词。选中 Workspace 切换工作区并聚焦 Timeline；选中 Agent/子 Agent 切换或按子 Agent Tab 策略打开；选中动作直接执行；选中文件时 `Enter`/点击打开（或聚焦已打开的）文件预览 Tab，按 `Ctrl+I` 则向当前 Agent 的 Composer 草稿插入 `@<相对路径> ` 并切到 Insert 模式。
 
 | 按键 | 动作 |
 |---|---|
 | `Ctrl+K` / `Esc` | 关闭弹窗（回到原模式） |
 | `↑` / `↓`、`Ctrl+P` / `Ctrl+N`、`Alt+k` / `Alt+j` | 在结果列表间循环移动选中项 |
 | `PgUp` / `PgDn` | 向上/向下快速移动 5 项 |
-| `Enter` | 执行当前选中项（切 Workspace/Agent、执行动作、或插入 `@路径`） |
+| `Enter` | 执行当前选中项（切 Workspace/Agent、执行动作、或打开/聚焦文件 Tab） |
+| `Ctrl+I` | 选中文件项时，向当前 Agent Composer 插入 `@路径 ` 并进入 Insert 模式 |
 | `Tab` / `Shift+Tab` | 在 `[全部]` 与 `[文件]` 搜索范围间切换（切到 `[文件]` 且查询为空时立即拉取当前工作区文件） |
 | `Backspace` | `[文件]` 范围且查询为空时返回 `[全部]`；否则删除前一个字符 |
 | `Ctrl+U` | 清空搜索框 |
 | 字符 / 粘贴 / 光标移动键 | 统一走 `Composer::apply_edit_key`（单行输入） |
-| 鼠标 | 点击 `[全部]`/`[文件]` 切换范围、点击结果行执行、滚轮移动选中、hover 高亮、点击弹窗外关闭 |
+| 鼠标 | 点击 `[全部]`/`[文件]` 切换范围、点击结果行执行/打开文件、滚轮移动选中、hover 高亮、点击弹窗外关闭 |
+
+### 3.18 文件预览 Tab（Phase 1：只读预览 + 本地外部编辑器）
+
+通过 Command Center 搜索文件并 `Enter`/点击打开，合成为 `file-tab:<workspace_id>:<rel_path>` 接入现有 Tab 栏（支持 `h/l`、`1-9`、`Alt+h/l`、`Ctrl+W`/点击 `×` 关闭；同工作区同名文件自动补父目录消歧；关闭时取消 `fs.file.unsubscribe.request` 订阅）。激活时隐藏 Composer 与权限条；文本/代码由 `two-face`（`syntect-fancy`）+ `syntect-tui` 高亮，Markdown 默认由 `tui-markdown` 渲染，二维视口/滚动条由 `tui-scrollview` 提供；支持 `fs.file.subscribe.request` / `fs.file.update` 自动刷新（后台标记 stale 切回刷新，旧 daemon 降级手动 `r` 刷新）。
+
+| 按键 | 动作 |
+|---|---|
+| `j` / `k`、`↑` / `↓`、滚轮 | 垂直滚动 |
+| `PgUp` / `PgDn`、`Ctrl+U` / `Ctrl+D` | 整页 / 半页滚动 |
+| `g` / `Home`、`G` / `End` | 跳到文件顶部 / 底部 |
+| `←` / `→` | 水平滚动（非折行模式） |
+| `w` | 切换软换行 |
+| `/` | 开启页内搜索（`Enter` 应用、`Esc` 取消/清除、支持粘贴） |
+| `:` | 快速跳转到指定行（`跳转到行:` 输入行号、`Enter` 跳转并高亮目标行、超界自动 clamp 到首/末行、`Esc` 取消/清除高亮） |
+| `n` / `N` | 跳到下一个 / 上一个搜索匹配 |
+| `v` | Markdown 渲染 / 源码视图切换（`.md`/`.markdown`/`.mdx` 默认渲染） |
+| `r` | 手动刷新文件内容 |
+| `e` | 仅本地主机文件：暂停 TUI 并按 `$VISUAL`→`$EDITOR`→`nvim`→`vim`→`vi` 启动外部编辑器（退出后自动恢复 TUI 并刷新）；远端主机提示仅支持本地编辑 |
+| `Ctrl+W` / 点击 `×` | 关闭文件 Tab 并取消文件订阅 |
 
 ## 4. 新增/修改按键的规范
 

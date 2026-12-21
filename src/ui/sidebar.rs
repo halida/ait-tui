@@ -68,6 +68,10 @@ pub fn status_symbol(agent: &AgentSnapshot) -> (&'static str, Color) {
         return ("!", Color::Yellow);
     }
     match agent.status.as_str() {
+        "file" => ("F", Color::Cyan),
+        "file_loading" => ("◌", Color::Cyan),
+        "file_stale" => ("F", Color::Yellow),
+        "file_error" => ("F", Color::Red),
         "running" => ("●", Color::Green),
         "idle" => ("○", Color::Gray),
         "error" => ("✕", Color::Red),

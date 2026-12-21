@@ -1069,6 +1069,10 @@ fn help_left_rows() -> Vec<HelpRow> {
         HelpRow::Entry("s / Ctrl+B", "分组·Bot设置 / 显隐侧栏"),
         HelpRow::Section("权限审批条（Timeline 下方）"),
         HelpRow::Entry("y / d / p", "同意·答题 / 拒绝 / 下一个审批"),
+        HelpRow::Section("文件预览 Tab（只读 + 本地编辑）"),
+        HelpRow::Entry("j/k ←/→ w", "上下/横向滚动 · 切换折行"),
+        HelpRow::Entry("/ : n/N v r", "搜索·跳行·匹配·MD/源码·刷新"),
+        HelpRow::Entry("e / Ctrl+W", "本地外部编辑器 / 关闭 Tab"),
     ]
 }
 
@@ -1096,7 +1100,7 @@ fn help_right_rows() -> Vec<HelpRow> {
         HelpRow::Entry("Ctrl+S / 搜索", "创建 / 打字全局搜模型"),
         HelpRow::Section("弹窗：搜索 / 命令面板（Ctrl+K 或 /）"),
         HelpRow::Entry("↑/↓ Alt+j/k", "选择结果（Tab 切文件搜索）"),
-        HelpRow::Entry("Enter / Esc", "执行或插入 @路径 / 关闭"),
+        HelpRow::Entry("Enter / Ctrl+I", "执行或打开文件 / 插入 @路径"),
         HelpRow::Section("弹窗：Usage（u）"),
         HelpRow::Entry("↑/↓ j/k  Space", "选额度窗口 / toggle pin"),
         HelpRow::Entry("r / t / PgUp PgDn", "刷新 / 已用剩余 / 翻页"),

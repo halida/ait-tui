@@ -53,6 +53,20 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
         return handle_bot_pane_key(state, key, ctrl, alt);
     }
 
+    // File Tab in-file search or goto-line input owns keys while active.
+    if state
+        .active_file_tab()
+        .is_some_and(|tab| tab.goto_line_active)
+    {
+        return handle_file_goto_line_key(state, key);
+    }
+    if state
+        .active_file_tab()
+        .is_some_and(|tab| tab.search_active)
+    {
+        return handle_file_search_key(state, key);
+    }
+
     match state.mode {
         InputMode::Insert => handle_insert_key(state, key, ctrl, shift, alt),
         InputMode::Normal => {
@@ -64,7 +78,7 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
                     return handle_schedules_key(state, key, ctrl, alt);
                 }
             }
-            handle_normal_key(state, key, shift, alt)
+            handle_normal_key(state, key, ctrl, shift, alt)
         }
     }
 }
@@ -314,6 +328,7 @@ fn handle_command_center_key(
             Vec::new()
         }
         KeyCode::Enter => state.confirm_command_center_selection(),
+        KeyCode::Char('i' | 'I') if ctrl => state.insert_command_center_file_selection(),
         KeyCode::Tab | KeyCode::BackTab => {
             if let Some(Modal::CommandCenter(modal)) = &mut state.modal {
                 let next = modal.scope.toggle();
@@ -1455,6 +1470,17 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
                 return Vec::new();
             }
         }
+        if let Some(tab) = state.active_file_tab_mut() {
+            if tab.goto_line_active {
+                let digits: String = text.chars().filter(|c| c.is_ascii_digit()).collect();
+                tab.goto_line_input.insert_str(&digits);
+                return Vec::new();
+            }
+            if tab.search_active {
+                insert_paste_single_line(&mut tab.search_input, text);
+                return Vec::new();
+            }
+        }
         if let Some(modal) = state.active_bot_mut() {
             match modal.view {
                 BotPane::MemoryEdit if !modal.pending => {
@@ -1564,11 +1590,154 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
     Vec::new()
 }
 
-fn handle_normal_key(state: &mut AppState, key: KeyEvent, _shift: bool, alt: bool) -> Vec<Action> {
+fn handle_file_goto_line_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
+    match key.code {
+        KeyCode::Esc => {
+            state.cancel_file_tab_goto_line();
+        }
+        KeyCode::Enter => {
+            state.apply_file_tab_goto_line();
+        }
+        KeyCode::Char(ch) if ch.is_ascii_digit() => {
+            if let Some(tab) = state.active_file_tab_mut() {
+                tab.goto_line_input.apply_edit_key(&key);
+            }
+        }
+        KeyCode::Char(_) => {
+            // Ignore non-digit characters while typing a line number.
+        }
+        _ => {
+            if let Some(tab) = state.active_file_tab_mut() {
+                tab.goto_line_input.apply_edit_key(&key);
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn handle_file_search_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
+    match key.code {
+        KeyCode::Esc => {
+            state.clear_or_cancel_file_tab_search();
+        }
+        KeyCode::Enter => {
+            state.apply_file_tab_search();
+        }
+        _ => {
+            if let Some(tab) = state.active_file_tab_mut() {
+                tab.search_input.apply_edit_key(&key);
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn handle_normal_key(
+    state: &mut AppState,
+    key: KeyEvent,
+    ctrl: bool,
+    _shift: bool,
+    alt: bool,
+) -> Vec<Action> {
     if alt {
         match key.code {
             KeyCode::Char('h' | 'H') | KeyCode::Left => return state.move_current_tab(-1),
             KeyCode::Char('l' | 'L') | KeyCode::Right => return state.move_current_tab(1),
+            _ => {}
+        }
+    }
+    if state.is_file_tab_active() && state.focus == Focus::Timeline {
+        match key.code {
+            KeyCode::Char('d') if ctrl => {
+                if let Some(tab) = state.active_file_tab_mut() {
+                    tab.half_page_down();
+                }
+                return Vec::new();
+            }
+            KeyCode::Char('u') if ctrl => {
+                if let Some(tab) = state.active_file_tab_mut() {
+                    tab.half_page_up();
+                }
+                return Vec::new();
+            }
+            KeyCode::Char('/') => {
+                state.open_file_tab_search();
+                return Vec::new();
+            }
+            KeyCode::Char(':') => {
+                state.open_file_tab_goto_line();
+                return Vec::new();
+            }
+            KeyCode::Esc => {
+                if state.clear_or_cancel_file_tab_search() {
+                    return Vec::new();
+                }
+            }
+            KeyCode::Char('n')
+                if state
+                    .active_file_tab()
+                    .is_some_and(|t| !t.search_query.is_empty()) =>
+            {
+                if let Some(tab) = state.active_file_tab_mut()
+                    && !tab.jump_next_match()
+                {
+                    state.status_message = "无匹配项".to_owned();
+                }
+                return Vec::new();
+            }
+            KeyCode::Char('N')
+                if state
+                    .active_file_tab()
+                    .is_some_and(|t| !t.search_query.is_empty()) =>
+            {
+                if let Some(tab) = state.active_file_tab_mut()
+                    && !tab.jump_prev_match()
+                {
+                    state.status_message = "无匹配项".to_owned();
+                }
+                return Vec::new();
+            }
+            KeyCode::Char('w') => {
+                if let Some(tab) = state.active_file_tab_mut() {
+                    tab.toggle_wrap();
+                    let label = if tab.wrap { "开启" } else { "关闭" };
+                    state.status_message = format!("软换行已{label}");
+                }
+                return Vec::new();
+            }
+            KeyCode::Char('v') => {
+                if let Some(tab) = state.active_file_tab_mut() {
+                    if tab.toggle_view_mode() {
+                        let label = match tab.view_mode {
+                            crate::state::FileViewMode::RenderedMarkdown => "Markdown 渲染",
+                            crate::state::FileViewMode::Source => "源码",
+                        };
+                        state.status_message = format!("文件视图: {label}");
+                    } else {
+                        state.status_message = "仅 Markdown 文件支持渲染/源码切换".to_owned();
+                    }
+                }
+                return Vec::new();
+            }
+            KeyCode::Char('e') => {
+                return state.open_active_file_in_external_editor();
+            }
+            KeyCode::Left => {
+                if let Some(tab) = state.active_file_tab_mut() {
+                    tab.scroll_left(4);
+                }
+                return Vec::new();
+            }
+            KeyCode::Right => {
+                if let Some(tab) = state.active_file_tab_mut() {
+                    tab.scroll_right(4);
+                }
+                return Vec::new();
+            }
+            KeyCode::Char('i') | KeyCode::Char('a') => {
+                state.status_message = "文件预览为只读，按 e 使用外部编辑器编辑".to_owned();
+                return Vec::new();
+            }
             _ => {}
         }
     }

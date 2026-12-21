@@ -317,7 +317,17 @@ fn parse_options() -> ParseOptions {
 }
 
 pub fn render_markdown(text: &str, width: usize) -> Vec<Line<'static>> {
+    render_markdown_with_limits(text, width, MAX_MARKDOWN_LINES, MAX_CODE_BLOCK_LINES)
+}
+
+pub fn render_markdown_with_limits(
+    text: &str,
+    width: usize,
+    max_lines: usize,
+    max_code_block_lines: usize,
+) -> Vec<Line<'static>> {
     let width = width.max(1);
+    let max_lines = max_lines.max(2);
     let normalized = if text.contains('\r') {
         text.replace("\r\n", "\n").replace('\r', "\n")
     } else {
@@ -341,18 +351,18 @@ pub fn render_markdown(text: &str, width: usize) -> Vec<Line<'static>> {
     let mut code_run_omitted = 0usize;
     let mut truncated = false;
     for core_line in rendered.lines {
-        if lines.len() >= MAX_MARKDOWN_LINES {
+        if lines.len() >= max_lines {
             truncated = true;
             break;
         }
         let line = convert_line(core_line);
         let is_code = line.style.bg == Some(CODE_BG);
-        if is_code && code_run_kept >= MAX_CODE_BLOCK_LINES {
+        if is_code && code_run_kept >= max_code_block_lines {
             code_run_omitted += 1;
             continue;
         }
         if !is_code && code_run_omitted > 0 {
-            push_code_omitted_line(&mut lines, code_run_omitted, width);
+            push_code_omitted_line(&mut lines, code_run_omitted, width, max_lines);
             code_run_kept = 0;
             code_run_omitted = 0;
         }
@@ -362,17 +372,17 @@ pub fn render_markdown(text: &str, width: usize) -> Vec<Line<'static>> {
             code_run_kept = 0;
         }
         append_adapted_line(&mut lines, line, width);
-        if lines.len() > MAX_MARKDOWN_LINES {
+        if lines.len() > max_lines {
             truncated = true;
             break;
         }
     }
-    if code_run_omitted > 0 && lines.len() < MAX_MARKDOWN_LINES {
-        push_code_omitted_line(&mut lines, code_run_omitted, width);
+    if code_run_omitted > 0 && lines.len() < max_lines {
+        push_code_omitted_line(&mut lines, code_run_omitted, width, max_lines);
     }
     if truncated {
-        if lines.len() >= MAX_MARKDOWN_LINES {
-            lines.truncate(MAX_MARKDOWN_LINES - 1);
+        if lines.len() >= max_lines {
+            lines.truncate(max_lines - 1);
         }
         let indicator = Line::from(Span::styled(
             "… (内容过长，已截断)",
@@ -386,8 +396,13 @@ pub fn render_markdown(text: &str, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
-fn push_code_omitted_line(lines: &mut Vec<Line<'static>>, omitted: usize, width: usize) {
-    if lines.len() >= MAX_MARKDOWN_LINES {
+fn push_code_omitted_line(
+    lines: &mut Vec<Line<'static>>,
+    omitted: usize,
+    width: usize,
+    max_lines: usize,
+) {
+    if lines.len() >= max_lines {
         return;
     }
     let line = Line::from(Span::styled(

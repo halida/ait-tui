@@ -45,6 +45,7 @@ pub struct CommandCenterModal {
     pub scope: CommandCenterScope,
     pub selected_id: Option<String>,
     pub scroll: usize,
+    pub file_workspace_id: Option<String>,
     pub file_host_id: String,
     pub file_cwd: Option<String>,
     pub file_supported: bool,
@@ -137,32 +138,35 @@ impl AppState {
         }
     }
 
-    fn command_center_file_target(&self) -> (String, Option<String>) {
+    fn command_center_file_target(&self) -> (Option<String>, String, Option<String>) {
         if let Some(ws_id) = self.selected_workspace.as_deref()
             && let Some(ws) = self.workspaces.iter().find(|w| w.id == ws_id)
             && !ws.workspace_directory.trim().is_empty()
         {
             return (
+                Some(ws.id.clone()),
                 effective_host_id(&ws.host_id).to_owned(),
                 Some(ws.workspace_directory.clone()),
             );
         }
         if let Some(agent_id) = self.selected_agent.as_deref()
-            && let Some(agent) = self.agents.iter().find(|a| a.id == agent_id)
+            && let Some(agent) = self.agent_by_id(agent_id)
             && !agent.cwd.trim().is_empty()
         {
             return (
+                agent.workspace_id.clone(),
                 effective_host_id(&agent.host_id).to_owned(),
                 Some(agent.cwd.clone()),
             );
         }
-        (LOCAL_HOST_ID.to_owned(), None)
+        (None, LOCAL_HOST_ID.to_owned(), None)
     }
 
     pub fn open_command_center(&mut self) -> Vec<Action> {
-        let (file_host_id, file_cwd) = self.command_center_file_target();
+        let (file_workspace_id, file_host_id, file_cwd) = self.command_center_file_target();
         let file_supported = self.host_supports_directory_suggestions(&file_host_id);
         let modal = CommandCenterModal {
+            file_workspace_id,
             file_host_id,
             file_cwd,
             file_supported,
@@ -276,11 +280,21 @@ impl AppState {
         let show_host = self.hosts.len() > 1;
 
         if modal.scope == CommandCenterScope::Files {
+            let file_ws = modal
+                .file_workspace_id
+                .clone()
+                .or_else(|| self.selected_workspace.clone())
+                .unwrap_or_else(|| super::OTHER_WORKSPACE_ID.to_owned());
+            let file_host = modal.file_host_id.clone();
+            let file_cwd = modal.file_cwd.clone().unwrap_or_default();
             let items = modal
                 .file_entries
                 .iter()
                 .map(|entry| CommandCenterItem::File {
                     id: format!("file:{}", entry.path),
+                    workspace_id: file_ws.clone(),
+                    host_id: file_host.clone(),
+                    cwd: file_cwd.clone(),
                     path: entry.path.clone(),
                     name: entry.name.clone(),
                     directory: entry.directory.clone(),
@@ -538,11 +552,21 @@ impl AppState {
             });
         }
         if !query.is_empty() && !modal.file_entries.is_empty() {
+            let file_ws = modal
+                .file_workspace_id
+                .clone()
+                .or_else(|| self.selected_workspace.clone())
+                .unwrap_or_else(|| super::OTHER_WORKSPACE_ID.to_owned());
+            let file_host = modal.file_host_id.clone();
+            let file_cwd = modal.file_cwd.clone().unwrap_or_default();
             let file_items = modal
                 .file_entries
                 .iter()
                 .map(|entry| CommandCenterItem::File {
                     id: format!("file:{}", entry.path),
+                    workspace_id: file_ws.clone(),
+                    host_id: file_host.clone(),
+                    cwd: file_cwd.clone(),
                     path: entry.path.clone(),
                     name: entry.name.clone(),
                     directory: entry.directory.clone(),
@@ -682,6 +706,38 @@ impl AppState {
         self.execute_command_center_item(items[idx].clone())
     }
 
+    /// Insert the currently selected Command Center file item as `@path ` into
+    /// the active Agent Composer and enter Insert mode (`Ctrl+I`).
+    pub fn insert_command_center_file_selection(&mut self) -> Vec<Action> {
+        let items = self.command_center_flat_items();
+        let Some(idx) = self.command_center_selected_index(&items) else {
+            return Vec::new();
+        };
+        let CommandCenterItem::File { path, .. } = &items[idx] else {
+            return Vec::new();
+        };
+        let path = path.clone();
+        self.modal = None;
+        if self.selected_agent.is_some() && !self.is_file_tab_active() {
+            let needs_space = !self.composer.is_empty()
+                && !self
+                    .composer
+                    .text()
+                    .chars()
+                    .last()
+                    .is_some_and(char::is_whitespace);
+            if needs_space {
+                self.composer.insert_char(' ');
+            }
+            self.composer.insert_str(&format!("@{path} "));
+            self.mode = InputMode::Insert;
+            self.status_message = format!("Inserted file reference: @{path}");
+        } else {
+            self.status_message = format!("请先切回 Agent Tab 再插入 @{path}");
+        }
+        Vec::new()
+    }
+
     pub fn execute_command_center_index(&mut self, index: usize) -> Vec<Action> {
         let items = self.command_center_flat_items();
         let Some(item) = items.get(index).cloned() else {
@@ -752,25 +808,19 @@ impl AppState {
                     actions
                 }
             }
-            CommandCenterItem::File { path, .. } => {
-                if self.selected_agent.is_some() {
-                    let needs_space = !self.composer.is_empty()
-                        && !self
-                            .composer
-                            .text()
-                            .chars()
-                            .last()
-                            .is_some_and(char::is_whitespace);
-                    if needs_space {
-                        self.composer.insert_char(' ');
-                    }
-                    self.composer.insert_str(&format!("@{path} "));
-                    self.mode = InputMode::Insert;
-                    self.status_message = format!("Inserted file reference: @{path}");
+            CommandCenterItem::File {
+                workspace_id,
+                host_id,
+                cwd,
+                path,
+                ..
+            } => {
+                if cwd.trim().is_empty() {
+                    self.status_message = format!("无法打开文件 {path}：缺少工作区目录");
+                    Vec::new()
                 } else {
-                    self.status_message = format!("File: {path} (select an agent to insert)");
+                    self.open_file_tab(workspace_id, host_id, cwd, path)
                 }
-                Vec::new()
             }
             CommandCenterItem::Action { kind, .. } => match kind {
                 CommandActionKind::NewWorkspace => self.open_new_workspace_modal(),
@@ -1026,7 +1076,27 @@ mod tests {
             .find(|i| matches!(i, CommandCenterItem::File { path, .. } if path == "src/main.rs"))
             .expect("file result");
 
-        let _ = state.execute_command_center_item(file_item);
+        // Enter / click opens (or focuses) a File Tab instead of inserting @path.
+        state
+            .server_capabilities
+            .push(crate::file_tab::FS_EXPLORER_METHOD.to_owned());
+        let open_actions = state.execute_command_center_item(file_item);
+        assert!(state.modal.is_none());
+        assert_eq!(state.mode, InputMode::Normal);
+        assert!(state.is_file_tab_active());
+        assert!(open_actions.iter().any(|a| matches!(
+            a,
+            Action::Request { method, .. } if method == crate::file_tab::FS_EXPLORER_METHOD
+        )));
+
+        // Switch back to Agent Tab and verify Ctrl+I inserts `@path ` and enters Insert mode.
+        let _ = state.select_agent("ag_1".to_owned());
+        state.open_command_center();
+        if let Some(Modal::CommandCenter(modal)) = &mut state.modal {
+            modal.set_scope(CommandCenterScope::Files);
+            modal.file_entries = vec![crate::command_center::describe_file_path("src/main.rs")];
+        }
+        let _ = state.insert_command_center_file_selection();
         assert!(state.modal.is_none());
         assert_eq!(state.mode, InputMode::Insert);
         assert_eq!(state.composer.text(), "@src/main.rs ");

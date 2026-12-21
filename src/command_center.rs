@@ -406,7 +406,7 @@ pub const ROOT_ACTIONS: &[ActionSpec] = &[
         id: "action:search-files",
         kind: CommandActionKind::SearchFiles,
         title: "搜索当前工作区文件",
-        subtitle: Some("切换到文件搜索模式并插入 @路径"),
+        subtitle: Some("切换到文件搜索模式并打开文件（Ctrl+I 插入 @路径）"),
         shortcut: Some("Tab"),
         keywords: &["file", "files", "search", "open", "path", "文件"],
         always_visible: true,
@@ -515,6 +515,9 @@ pub enum CommandCenterItem {
     },
     File {
         id: String,
+        workspace_id: String,
+        host_id: String,
+        cwd: String,
         path: String,
         name: String,
         directory: String,
