@@ -79,6 +79,10 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
         return handle_task_board_key(state, key, ctrl, alt);
     }
 
+    if ctrl && key.code == KeyCode::Char('h') && state.mode == InputMode::Normal {
+        return state.toggle_history_panel();
+    }
+
     match state.mode {
         InputMode::Insert => handle_insert_key(state, key, ctrl, shift, alt),
         InputMode::Normal => {

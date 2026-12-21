@@ -1083,6 +1083,7 @@ fn help_left_sections() -> &'static [HelpSection] {
             entries: &[
                 ("Ctrl+Q / Ctrl+C", "退出 / 取消当前运行（无运行时退出）"),
                 ("Ctrl+K / /", "全局搜索 / 命令面板（Ctrl+K 全局切换）"),
+                ("Ctrl+H", "历史面板（左侧栏切换）"),
                 ("Ctrl+B", "折叠 / 展开侧边栏"),
                 (
                     "Ctrl+W",

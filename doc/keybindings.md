@@ -50,6 +50,8 @@
 
 左键落到非输入区域时会把 `mode` 复位为 `Normal`，保证从 Insert 误点后回到导航态。
 
+- **悬停快捷键提示**：鼠标停在可点击目标上时，在目标下方（底部空间不足时移到上方，位置始终限制在终端内）显示浮动徽标 `[<键>]`；映射由 `ClickKind::shortcut_hint()` 集中提供（如 `任务 → K`、`搜索 → /`、`历史 → Ctrl+H`、`计划 → S`、`Bot → B`、`Model → m`、`上下文 → C`、`关闭 Tab → Ctrl+W`、审批 → `y`/`d`/`p`/`Enter` 等），不显示 `j/k`、`h/l` 这类上下左右导航键及无键盘对应的纯鼠标目标，移开鼠标即消失。
+
 ## 3. 按键表（现状）
 
 ### 3.1 全局键（任何状态）
@@ -60,6 +62,7 @@
 | `Ctrl+C` | 当前 Agent 运行中则取消运行；否则退出 |
 | `Ctrl+B` | 折叠/展开侧边栏 |
 | `Ctrl+K`（无其他弹窗或 Command Center 打开时） | 打开/关闭全局搜索与命令面板（Command Center） |
+| `Ctrl+H`（Normal 且无弹窗时） | 在左侧栏打开/关闭历史面板（History） |
 | `Ctrl+W`（无弹窗时） | 关闭当前 Tab：Bot Tab 仅关闭视图（切回 Agent Tab，不发 `bot.remove`）；根 Agent 归档；子 Agent 仅关闭视图 |
 
 ### 3.1.1 左侧栏顶部菜单行
@@ -381,7 +384,7 @@ Normal 下按 `S` 或点击侧栏顶部 `计划` 菜单在左侧栏打开（替�
 
 ### 3.15 左侧栏面板 — History（历史）
 
-点击侧栏顶部菜单 `历史` 在左侧栏切换打开（替换 Workspace 列表而不覆盖右侧 Timeline/Composer，再次点击或按 `Esc` 返回 Workspace 列表），对应 ait 桌面/移动端的「历史」页面。查询 `agent.history.get.request`（跨本机与在线主机，每主机独立分页，`sort: [{key: "updated_at", direction: "desc"}]`、`page.limit: 200`；主机支持 `agent.subagents.list.request` 时附带 `includeObserved: true`）。列表包含已归档会话，按最近活动倒序并按「今天 / 昨天 / 本周 / 本月 / 更早」分组；每条两行：状态符号 + 标题 + `[已归档]` / `[待处理 N]` 徽标，以及 Workspace · 项目 · 主机 · 分支 · 最近活动。所有目标主机都支持 `agent.history.get.request` 时才提供搜索框（与 ait 的 `agentHistorySearch` 门禁一致），搜索词交给 daemon 做容错匹配，结果仍按时间倒序与日期分组；不满足时点击 `/` 给出提示。`Enter` 或点击行在右侧打开选中会话并聚焦 Timeline（左栏保留历史列表，子 Agent 复用子 Agent Tab 逻辑）；已归档会话需按 `u` 经 `agent.refresh.request` 取消归档后在右侧打开（与 ait 归档会话页的「取消归档」一致）；`a` 归档选中会话，运行中的会话在左栏内弹出确认（与 ait 长按归档确认一致）。主机断开时清理该主机条目；`r` 重新加载全部目标主机。
+按 `Ctrl+H`（Normal 且无弹窗时，可全局切换）或点击侧栏顶部菜单 `历史` 在左侧栏切换打开（替换 Workspace 列表而不覆盖右侧 Timeline/Composer，再次点击、`Ctrl+H` 或按 `Esc` 返回 Workspace 列表），对应 ait 桌面/移动端的「历史」页面。查询 `agent.history.get.request`（跨本机与在线主机，每主机独立分页，`sort: [{key: "updated_at", direction: "desc"}]`、`page.limit: 200`；主机支持 `agent.subagents.list.request` 时附带 `includeObserved: true`）。列表包含已归档会话，按最近活动倒序并按「今天 / 昨天 / 本周 / 本月 / 更早」分组；每条两行：状态符号 + 标题 + `[已归档]` / `[待处理 N]` 徽标，以及 Workspace · 项目 · 主机 · 分支 · 最近活动。所有目标主机都支持 `agent.history.get.request` 时才提供搜索框（与 ait 的 `agentHistorySearch` 门禁一致），搜索词交给 daemon 做容错匹配，结果仍按时间倒序与日期分组；不满足时点击 `/` 给出提示。`Enter` 或点击行在右侧打开选中会话并聚焦 Timeline（左栏保留历史列表，子 Agent 复用子 Agent Tab 逻辑）；已归档会话需按 `u` 经 `agent.refresh.request` 取消归档后在右侧打开（与 ait 归档会话页的「取消归档」一致）；`a` 归档选中会话，运行中的会话在左栏内弹出确认（与 ait 长按归档确认一致）。主机断开时清理该主机条目；`r` 重新加载全部目标主机。
 
 | 按键 | 动作 |
 |---|---|

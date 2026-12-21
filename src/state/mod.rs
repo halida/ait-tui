@@ -479,6 +479,94 @@ impl ClickKind {
     pub fn shows_hover_highlight(&self) -> bool {
         !matches!(self, ClickKind::TimelineEntry { is_tool: false, .. })
     }
+
+    /// Keyboard shortcut for the action triggered by clicking this target.
+    /// `None` when the item is mouse-only or the shortcut depends on typing.
+    pub fn shortcut_hint(&self) -> Option<&'static str> {
+        Some(match self {
+            ClickKind::SidebarTasks => "K",
+            ClickKind::SidebarSearch => "/",
+            ClickKind::SidebarHistory => "Ctrl+H",
+            ClickKind::SidebarGroup(_) => return None,
+            ClickKind::SidebarSchedules => "S",
+            ClickKind::SidebarBot => "B",
+            ClickKind::BotSettingsButton => "s",
+            ClickKind::BotTicketsButton | ClickKind::BotSettingsTickets => "t",
+            ClickKind::BotTicketRow(_) => "Enter",
+            ClickKind::BotTicketAgent(_) => return None,
+            ClickKind::BotTicketToggleClosed => "c",
+            ClickKind::BotAgentConfigRow(_) => "Enter",
+            ClickKind::BotAgentConfigAdd => "a",
+            ClickKind::BotAgentConfigEdit(_) => "E",
+            ClickKind::BotAgentConfigRemove(_) => "x",
+            ClickKind::BotAgentConfigClearLegacy => "X",
+            ClickKind::HeaderStatus | ClickKind::OnlineHeader => "o",
+            ClickKind::StatusUsageBadge => "u",
+            ClickKind::PendingBadge | ClickKind::PermissionNext => "p",
+            ClickKind::PermissionAllow => "y",
+            ClickKind::PermissionDeny => "d",
+            ClickKind::PermissionDetails => "Enter",
+            ClickKind::PermissionQuestionOpen => "y",
+            ClickKind::PermissionModalPrev => "P",
+            ClickKind::PermissionModalNext => "p",
+            ClickKind::PermissionModalPlanToggle => "Space",
+            ClickKind::PermissionModalCheckStatus => "r",
+            ClickKind::PermissionModalAction(_) => "Enter / 1-9",
+            ClickKind::ComposerModel => "m",
+            ClickKind::ComposerThinking => "t",
+            ClickKind::ComposerMode => "M",
+            ClickKind::ComposerSubagents => "c",
+            ClickKind::ComposerContextUsage => "C",
+            ClickKind::ComposerAutocompleteRow(_) => "Enter",
+            ClickKind::Composer => "i",
+            ClickKind::TabNew => "n",
+            ClickKind::TabClose(_) => "Ctrl+W",
+            ClickKind::TabSelect(_) => "1-9",
+            ClickKind::SidebarHeader => "s",
+            ClickKind::SidebarWorkspace(_) => return None,
+            ClickKind::SidebarBotEntry(_) => "Enter",
+            ClickKind::HistoryRow(_) => "Enter",
+            ClickKind::HistorySearch => "/",
+            ClickKind::ScheduleRow(_) | ClickKind::ScheduleRunRow(_) => "Enter",
+            ClickKind::TaskBoardSearch => "/",
+            ClickKind::TaskBoardRow(_) => "Enter",
+            ClickKind::TimelineCollapsed { .. } => "Enter / Space",
+            ClickKind::TimelineEntry { is_tool, .. } => {
+                if *is_tool {
+                    "Enter / Space"
+                } else {
+                    return None;
+                }
+            }
+            ClickKind::TimelineRewind(_) => "z",
+            ClickKind::TimelineFork(_) => "F",
+            ClickKind::OnlineChoice(_) | ClickKind::PickerChoice(_) => "Enter",
+            ClickKind::CommandCenterScope => "Tab",
+            ClickKind::CommandCenterRow(_) => "Enter",
+            ClickKind::CommandCenterSearch
+            | ClickKind::NewAgentSearchArea
+            | ClickKind::NewAgentPrompt
+            | ClickKind::QuestionOtherInput => return None,
+            ClickKind::NewAgentSearchRow(_)
+            | ClickKind::NewAgentProviderRow(_)
+            | ClickKind::NewAgentModelRow(_) => "Enter",
+            ClickKind::ShareFileConfirm => "Enter",
+            ClickKind::QuestionTab(_) => "Tab",
+            ClickKind::QuestionOption(_) => "Space / 1-9",
+            ClickKind::QuestionDismiss => "d",
+            ClickKind::QuestionPrimary => "Enter",
+            ClickKind::RewindOption(_) => "Enter / 1-3",
+            ClickKind::RewindConfirm => "Enter",
+            ClickKind::RewindBack => "Backspace",
+            ClickKind::RewindCancel => "Esc",
+            ClickKind::ForkConfirm => "Enter",
+            ClickKind::ForkCancel => "Esc",
+            ClickKind::GitDiffFileRow(_) => "Enter",
+            ClickKind::GitDiffContent => "Tab",
+            ClickKind::GitDiffMode => "m",
+            ClickKind::GitDiffRefresh => "r",
+        })
+    }
 }
 
 #[derive(Debug, Clone)]

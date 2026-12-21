@@ -19,7 +19,7 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::{Block, Clear, Paragraph};
 
 use crate::online::Phase as OnlinePhase;
 use crate::state::{
@@ -191,6 +191,59 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
     state.layout.modal = modal::render_modal(frame, area, state);
     state.layout.click_targets = build_click_targets(state);
     state.refresh_hover_target();
+    render_hover_shortcut(frame, area, state);
+}
+
+/// Floating shortcut badge for the clickable item under the mouse. Only shown
+/// while hovered and only for targets that have a keyboard equivalent.
+fn render_hover_shortcut(frame: &mut Frame, area: Rect, state: &AppState) {
+    let Some(kind) = state.hover_target.as_ref() else {
+        return;
+    };
+    let Some(shortcut) = kind.shortcut_hint() else {
+        return;
+    };
+    let Some(target) = state
+        .layout
+        .click_targets
+        .iter()
+        .find(|target| &target.kind == kind)
+    else {
+        return;
+    };
+    let label = format!(" [{shortcut}] ");
+    let width = display_width(&label) as u16;
+    if width == 0 || width > area.width || area.height == 0 {
+        return;
+    }
+    let rect = hover_shortcut_rect(area, target.rect, width);
+    frame.render_widget(Clear, rect);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            label,
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ))),
+        rect,
+    );
+}
+
+fn hover_shortcut_rect(area: Rect, target: Rect, width: u16) -> Rect {
+    let x = target
+        .x
+        .clamp(area.x, area.x + area.width.saturating_sub(width));
+    let below = target.y.saturating_add(1);
+    let y = if below >= area.y && below < area.bottom() {
+        below
+    } else if target.y > area.y {
+        target.y.saturating_sub(1)
+    } else {
+        area.y
+    };
+    let y = y.min(area.bottom().saturating_sub(1));
+    Rect::new(x, y, width, 1)
 }
 
 /// Shared hover background for clickable rows and buttons.
@@ -5530,6 +5583,110 @@ mod tests {
         let buffer = frame_buffer(&mut state);
         assert!(hover_bg_cells(&buffer).is_empty());
         assert!(underlined_cells(&buffer).is_empty());
+    }
+
+    #[test]
+    fn hover_shortcut_badge_shows_key_for_hovered_clickable_item() {
+        use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
+
+        fn moved(column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind: MouseEventKind::Moved,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }
+        }
+        fn compact_text(state: &mut AppState) -> String {
+            render_text(state, 120, 36)
+                .chars()
+                .filter(|ch| !ch.is_whitespace())
+                .collect()
+        }
+
+        let mut state = sample_state();
+        render(&mut state, 120, 36);
+        assert!(!compact_text(&mut state).contains("[K]"));
+
+        let tasks = state.layout.sidebar_tasks.expect("tasks menu button");
+        input::handle_mouse(&mut state, moved(tasks.x + 1, tasks.y));
+        assert_eq!(state.hover_target, Some(ClickKind::SidebarTasks));
+        let text = compact_text(&mut state);
+        assert!(text.contains("[K]"), "tasks badge missing: {text}");
+
+        render(&mut state, 120, 36);
+        let model = state.layout.composer_model.expect("model control");
+        input::handle_mouse(&mut state, moved(model.x + 1, model.y));
+        assert_eq!(state.hover_target, Some(ClickKind::ComposerModel));
+        let text = compact_text(&mut state);
+        assert!(text.contains("[m]"), "model badge missing: {text}");
+        assert!(!text.contains("[K]"), "stale badge kept: {text}");
+
+        // History now has a shortcut badge.
+        render(&mut state, 120, 36);
+        let history = state.layout.sidebar_history.expect("history menu button");
+        input::handle_mouse(&mut state, moved(history.x + 1, history.y));
+        assert_eq!(state.hover_target, Some(ClickKind::SidebarHistory));
+        let text = compact_text(&mut state);
+        assert!(text.contains("[Ctrl+H]"), "history badge missing: {text}");
+
+        // Directional navigation keys (j/k, h/l, etc.) are not shown as badges.
+        assert!(ClickKind::SidebarWorkspace("wks_1".to_owned()).shortcut_hint().is_none());
+        assert_eq!(
+            ClickKind::TabSelect("agent-1".to_owned()).shortcut_hint(),
+            Some("1-9")
+        );
+        assert_eq!(ClickKind::GitDiffContent.shortcut_hint(), Some("Tab"));
+        render(&mut state, 120, 36);
+        let sidebar = state.layout.sidebar.expect("sidebar rect");
+        let (workspace_y, workspace_id) =
+            state.layout.sidebar_rows.first().expect("workspace row").clone();
+        input::handle_mouse(&mut state, moved(sidebar.x + 2, workspace_y));
+        assert_eq!(
+            state.hover_target,
+            Some(ClickKind::SidebarWorkspace(workspace_id))
+        );
+
+        // Moving away clears both hover and badge.
+        input::handle_mouse(&mut state, moved(0, 35));
+        assert_eq!(state.hover_target, None);
+        let text = compact_text(&mut state);
+        assert!(!text.contains("[Ctrl+H]") && !text.contains("[K]"));
+
+        // Ctrl+H toggles the History panel in Normal mode.
+        let actions = input::handle_key(
+            &mut state,
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('h'),
+                crossterm::event::KeyModifiers::CONTROL,
+            ),
+        );
+        assert!(actions.is_empty());
+        assert!(state.is_history_open());
+        let _ = input::handle_key(
+            &mut state,
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('h'),
+                crossterm::event::KeyModifiers::CONTROL,
+            ),
+        );
+        assert!(!state.is_history_open());
+    }
+
+    #[test]
+    fn hover_shortcut_badge_position_stays_inside_terminal() {
+        let area = Rect::new(0, 0, 60, 20);
+        let near_right = hover_shortcut_rect(area, Rect::new(50, 3, 10, 1), 14);
+        assert!(near_right.right() <= area.right());
+        assert_eq!(near_right.y, 4);
+
+        let bottom = hover_shortcut_rect(area, Rect::new(4, 19, 20, 1), 14);
+        assert_eq!(bottom.y, 18);
+        assert_eq!(bottom.x, 4);
+
+        let top = hover_shortcut_rect(area, Rect::new(2, 0, 8, 1), 14);
+        assert_eq!(top.y, 1);
+        assert_eq!(top.x, 2);
     }
 
     #[test]
