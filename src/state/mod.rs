@@ -454,6 +454,10 @@ pub enum ClickKind {
     BotAgentConfigEdit(usize),
     BotAgentConfigRemove(usize),
     BotAgentConfigClearLegacy,
+    BotAgentConfigSearchArea,
+    BotAgentConfigSearchRow(usize),
+    BotAgentConfigProviderRow(usize),
+    BotAgentConfigModelRow(usize),
     HeaderStatus,
     OnlineHeader,
     StatusUsageBadge,
@@ -551,6 +555,10 @@ impl ClickKind {
             ClickKind::BotAgentConfigEdit(_) => "E",
             ClickKind::BotAgentConfigRemove(_) => "x",
             ClickKind::BotAgentConfigClearLegacy => "X",
+            ClickKind::BotAgentConfigSearchArea => return None,
+            ClickKind::BotAgentConfigSearchRow(_)
+            | ClickKind::BotAgentConfigProviderRow(_)
+            | ClickKind::BotAgentConfigModelRow(_) => "Enter",
             ClickKind::HeaderStatus | ClickKind::OnlineHeader => "o",
             ClickKind::StatusUsageBadge => "u",
             ClickKind::PendingBadge | ClickKind::PermissionNext => "p",
@@ -678,6 +686,11 @@ pub struct UiLayout {
     pub bot_agent_config_edit_btns: Vec<(Rect, usize)>,
     pub bot_agent_config_remove_btns: Vec<(Rect, usize)>,
     pub bot_agent_config_clear_legacy: Option<Rect>,
+    /// Bot launchable-Agent editor search input/results and provider/model rows.
+    pub bot_agent_config_search_area: Option<Rect>,
+    pub bot_agent_config_search_rows: Vec<(Rect, usize)>,
+    pub bot_agent_config_provider_rows: Vec<(Rect, usize)>,
+    pub bot_agent_config_model_rows: Vec<(Rect, usize)>,
     pub timeline_rows: Vec<(u16, usize, bool)>,
     /// Visible collapsed process rows: `(y, range_start, range_end_exclusive)`.
     pub timeline_collapsed_rows: Vec<(u16, usize, usize)>,
@@ -1700,6 +1713,9 @@ pub struct AppState {
     /// the background and replaced only after a new list arrives.
     pub provider_list_cache: Option<Vec<ProviderInfo>>,
     pub provider_models_cache: HashMap<String, Vec<ModelInfo>>,
+    /// Host- and capability-scoped provider/model/mode catalog cache for the
+    /// Bot launchable-Agent editor (remote hosts never share local entries).
+    pub bot_catalog_cache: BotCatalogCache,
     /// 上一次新建 Agent 使用的 provider/model，无当前 Agent 时作为新建默认值。
     pub last_agent_selection: Option<(String, Option<String>)>,
     /// 用户手动调整后的 Tab 顺序，按 Workspace 记录 Agent id。
@@ -1801,6 +1817,7 @@ impl AppState {
             synthetic_agents: HashMap::new(),
             provider_list_cache: None,
             provider_models_cache: HashMap::new(),
+            bot_catalog_cache: BotCatalogCache::default(),
             last_agent_selection: None,
             workspace_tab_order: HashMap::new(),
             open_subagent_tabs: HashSet::new(),
@@ -2574,6 +2591,7 @@ impl AppState {
         self.sync_synthetic_agents();
         self.clear_schedule_host_state(host_id);
         self.prune_history_host(host_id);
+        self.clear_bot_catalog_cache_for_host(host_id);
         self.host_features.remove(host_id);
         if self
             .selected_agent
@@ -3764,6 +3782,7 @@ impl AppState {
                         })
                         .unwrap_or_default();
                     self.host_features.insert(host_id.clone(), remote_features);
+                    self.clear_bot_catalog_cache_for_host(&host_id);
                     let implemented = server_info
                         .get("implemented_capabilities")
                         .and_then(Value::as_array)
@@ -3822,6 +3841,7 @@ impl AppState {
                 } else {
                     implemented
                 };
+                self.clear_bot_catalog_cache_for_host(LOCAL_HOST_ID);
                 self.record_schedule_host_capabilities(
                     LOCAL_HOST_ID.to_owned(),
                     self.server_capabilities.clone(),
@@ -3893,6 +3913,7 @@ impl AppState {
             ClientEvent::Disconnected { host_id, reason } => {
                 let disconnected_host = effective_host_id(&host_id).to_owned();
                 self.clear_pending_requests_for_host(&host_id);
+                self.clear_bot_catalog_cache_for_host(&disconnected_host);
                 if let Some(Modal::Fork(modal)) = &mut self.modal
                     && modal.pending
                     && effective_host_id(&modal.host_id) == disconnected_host

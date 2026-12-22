@@ -457,6 +457,19 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
         ClickKind::BotAgentConfigClearLegacy,
         layout.bot_agent_config_clear_legacy,
     );
+    push(
+        ClickKind::BotAgentConfigSearchArea,
+        layout.bot_agent_config_search_area,
+    );
+    for (rect, index) in &layout.bot_agent_config_search_rows {
+        push(ClickKind::BotAgentConfigSearchRow(*index), Some(*rect));
+    }
+    for (rect, index) in &layout.bot_agent_config_provider_rows {
+        push(ClickKind::BotAgentConfigProviderRow(*index), Some(*rect));
+    }
+    for (rect, index) in &layout.bot_agent_config_model_rows {
+        push(ClickKind::BotAgentConfigModelRow(*index), Some(*rect));
+    }
     push(ClickKind::HeaderStatus, layout.header_status);
     push(ClickKind::OnlineHeader, layout.online_header);
     push(ClickKind::StatusUsageBadge, layout.status_usage_badge);
@@ -7493,6 +7506,278 @@ mod tests {
                     && params["permissions"]["modes"] == serde_json::json!({})
                     && params["permissions"]["agentConfigs"].as_array().unwrap().len() == 7
         )));
+    }
+
+    #[test]
+    fn bot_agent_config_editor_renders_search_and_supports_mouse_selection() {
+        use crate::bot::{
+            BOT_AGENT_CONFIGS_FEATURE, BOT_CORE_CAPABILITIES, BOT_PERMISSIONS_UPDATE_METHOD,
+            BotExecution, BotPermissions, BotStateKind, BotView, PROVIDER_FEATURES_LIST_METHOD,
+            PROVIDER_MODES_LIST_METHOD,
+        };
+        use crate::client::protocol::{
+            ModelInfo, ProviderInfo, ProviderModeInfo, SelectOption, Workspace,
+        };
+        use crate::state::{
+            BotAgentConfigEditor, BotAgentConfigField, BotModal, BotPane, bot_tab_id,
+        };
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        let mouse = |kind: MouseEventKind, column: u16, row: u16| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        let mut state = AppState::new("ws://local".to_owned());
+        state.workspaces.push(Workspace {
+            id: "ws-1".to_owned(),
+            name: "alpha".to_owned(),
+            workspace_directory: "/tmp/alpha".to_owned(),
+            ..Default::default()
+        });
+        state.selected_workspace = Some("ws-1".to_owned());
+        state.server_capabilities = BOT_CORE_CAPABILITIES
+            .iter()
+            .map(|method| (*method).to_owned())
+            .collect();
+        state
+            .server_capabilities
+            .push(BOT_PERMISSIONS_UPDATE_METHOD.to_owned());
+        state
+            .server_capabilities
+            .push(PROVIDER_MODES_LIST_METHOD.to_owned());
+        state
+            .server_capabilities
+            .push(PROVIDER_FEATURES_LIST_METHOD.to_owned());
+        state
+            .server_features
+            .push(BOT_AGENT_CONFIGS_FEATURE.to_owned());
+
+        let providers = vec![
+            ProviderInfo {
+                provider: "codex".to_owned(),
+                available: true,
+                error: None,
+            },
+            ProviderInfo {
+                provider: "opencode".to_owned(),
+                available: true,
+                error: None,
+            },
+        ];
+        let codex_models = vec![
+            ModelInfo {
+                id: "gpt-5.4".to_owned(),
+                label: "GPT-5.4".to_owned(),
+                thinking_options: vec![SelectOption {
+                    id: "high".to_owned(),
+                    label: "High".to_owned(),
+                }],
+            },
+            ModelInfo {
+                id: "gpt-4o".to_owned(),
+                label: "GPT-4o".to_owned(),
+                thinking_options: vec![],
+            },
+        ];
+        let opencode_models = vec![ModelInfo {
+            id: "claude-x".to_owned(),
+            label: "Claude X".to_owned(),
+            thinking_options: vec![],
+        }];
+        let modes = vec![ProviderModeInfo {
+            id: "auto".to_owned(),
+            label: "Auto".to_owned(),
+            description: None,
+        }];
+        let key = state.bot_catalog_cache_key(crate::client::LOCAL_HOST_ID);
+        state
+            .bot_catalog_cache
+            .providers
+            .insert(key.clone(), providers.clone());
+        state
+            .bot_catalog_cache
+            .models
+            .entry(key.clone())
+            .or_default()
+            .insert("codex".to_owned(), codex_models.clone());
+        state
+            .bot_catalog_cache
+            .models
+            .entry(key.clone())
+            .or_default()
+            .insert("opencode".to_owned(), opencode_models.clone());
+        state
+            .bot_catalog_cache
+            .modes
+            .entry(key.clone())
+            .or_default()
+            .insert("codex".to_owned(), modes.clone());
+        state
+            .bot_catalog_cache
+            .modes
+            .entry(key)
+            .or_default()
+            .insert("opencode".to_owned(), modes.clone());
+
+        let mut editor = BotAgentConfigEditor::for_add();
+        editor.providers = providers;
+        editor.providers_loading = false;
+        editor.desired_provider = "codex".to_owned();
+        editor.models = codex_models;
+        editor.desired_model = "gpt-5.4".to_owned();
+        editor.models_loading = false;
+        editor.modes = modes;
+        editor.desired_mode_id = "auto".to_owned();
+        editor.modes_loading = false;
+        editor.features_loaded = true;
+        editor.field = BotAgentConfigField::Provider;
+
+        let modal = BotModal {
+            host_id: "local".to_owned(),
+            workspace_id: "ws-1".to_owned(),
+            workspace_title: "alpha".to_owned(),
+            supported: true,
+            loaded: true,
+            view: BotPane::AgentConfigEdit,
+            bot: Some(BotView {
+                workspace_id: "ws-1".to_owned(),
+                execution: BotExecution {
+                    provider: "codex".to_owned(),
+                    model: Some("gpt-5.4".to_owned()),
+                    ..Default::default()
+                },
+                builtin_channel_id: "ch-1".to_owned(),
+                state: BotStateKind::Active,
+                permissions: Some(BotPermissions {
+                    groups: vec!["observe".to_owned(), "create_agents".to_owned()],
+                    manage_scope: Some("bot".to_owned()),
+                    modes: Vec::new(),
+                    has_agent_configs: true,
+                    agent_configs: Some(Vec::new()),
+                }),
+                wake_scope: Some("own".to_owned()),
+                created_at: "t".to_owned(),
+            }),
+            agent_config_editor: Some(editor),
+            ..Default::default()
+        };
+        state.bot_tabs.insert("ws-1".to_owned(), modal);
+        state.sync_synthetic_agents();
+        state.selected_agent = Some(bot_tab_id("ws-1"));
+
+        let text = render_text(&mut state, 120, 36);
+        assert!(
+            text.replace(' ', "").contains("搜索模型"),
+            "search row missing:\n{text}"
+        );
+        let search_area = state
+            .layout
+            .bot_agent_config_search_area
+            .expect("search click target");
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                search_area.x + 2,
+                search_area.y,
+            ),
+        );
+        assert_eq!(
+            state
+                .active_bot()
+                .unwrap()
+                .agent_config_editor
+                .as_ref()
+                .unwrap()
+                .field,
+            BotAgentConfigField::Search
+        );
+
+        // Search results render across providers; no-match renders an empty hint.
+        state.bot_agent_config_search_paste("claude");
+        let text = render_text(&mut state, 120, 36);
+        assert!(text.contains("Claude X"), "search match missing:\n{text}");
+        assert!(text.contains("[opencode]"), "provider label missing:\n{text}");
+        assert_eq!(state.layout.bot_agent_config_search_rows.len(), 1);
+        state.bot_agent_config_search_clear();
+        state.bot_agent_config_search_paste("no-such-model");
+        let text = render_text(&mut state, 120, 36);
+        assert!(
+            text.replace(' ', "").contains("无匹配模型"),
+            "empty search state missing:\n{text}"
+        );
+
+        // Clicking a search result applies provider/model from cache.
+        state.bot_agent_config_search_clear();
+        state.bot_agent_config_search_paste("claude");
+        let _ = render_text(&mut state, 120, 36);
+        let row = state.layout.bot_agent_config_search_rows[0].0;
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), row.x + 1, row.y),
+        );
+        assert!(
+            !actions.iter().any(|action| matches!(
+                action,
+                crate::state::Action::Request { method, .. }
+                    if method == "provider.models.list.request"
+                        || method == PROVIDER_MODES_LIST_METHOD
+            )),
+            "cached search selection must not refetch catalogs: {actions:?}"
+        );
+        let editor = state
+            .active_bot()
+            .unwrap()
+            .agent_config_editor
+            .as_ref()
+            .unwrap();
+        assert_eq!(editor.desired_provider, "opencode");
+        assert_eq!(editor.desired_model, "claude-x");
+        assert!(editor.search_filter.is_empty());
+
+        // Clicking provider/model rows selects from cache.
+        let _ = render_text(&mut state, 120, 36);
+        let provider_row = state.layout.bot_agent_config_provider_rows[0].0;
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                provider_row.x + 1,
+                provider_row.y,
+            ),
+        );
+        let editor = state
+            .active_bot()
+            .unwrap()
+            .agent_config_editor
+            .as_ref()
+            .unwrap();
+        assert_eq!(editor.desired_provider, "codex");
+        assert_eq!(editor.models.len(), 2);
+
+        let _ = render_text(&mut state, 120, 36);
+        assert_eq!(state.layout.bot_agent_config_model_rows.len(), 2);
+        let model_row = state.layout.bot_agent_config_model_rows[1].0;
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                model_row.x + 1,
+                model_row.y,
+            ),
+        );
+        let editor = state
+            .active_bot()
+            .unwrap()
+            .agent_config_editor
+            .as_ref()
+            .unwrap();
+        assert_eq!(editor.field, BotAgentConfigField::Model);
+        assert_eq!(editor.model_idx, 1);
+        assert_eq!(editor.desired_model, "gpt-4o");
     }
 
     #[test]

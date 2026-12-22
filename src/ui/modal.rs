@@ -1506,12 +1506,16 @@ fn help_right_sections() -> &'static [HelpSection] {
                     "完成 / 取消（确认）/ 失败（确认）/ 重开；点击分配 Agent 跳转",
                 ),
                 (
-                    "可启动 Agent Tab · ↑/↓·←/→·Space",
-                    "切字段 / 切换选项或功能开关",
+                    "可启动 Agent Tab / Shift+Tab · ↑/↓·←/→·Space",
+                    "切字段（含搜索）/ 切换选项或功能开关",
+                ),
+                (
+                    "可启动 Agent / · 打字 · Ctrl+U",
+                    "聚焦跨 Provider 模型搜索 / 多词过滤 / 清空（粘贴自动进搜索）",
                 ),
                 (
                     "可启动 Agent Enter · Ctrl+S/Enter/Alt+Enter · r · Esc",
-                    "推进·保存 / 提交 / 重试功能加载 / 取消",
+                    "搜索确认·推进·保存 / 提交 / 重试功能加载 / 取消",
                 ),
                 (
                     "记忆编辑 Ctrl+S/Ctrl+Enter · Enter · Esc · 粘贴",

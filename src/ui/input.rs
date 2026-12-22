@@ -3,9 +3,9 @@ use ratatui::layout::{Position, Rect};
 
 use crate::state::timeline::{Row, TimelineMode, collapsed_segment_key, project_rows};
 use crate::state::{
-    Action, AppState, BotEditorField, BotPane, ClickKind, CommandCenterScope, Focus, HistoryFocus,
-    InputMode, Modal, ModalFocus, PAGE_SCROLL_LINES, QuestionFocus, ScheduleField, SchedulesView,
-    SidebarPanelKind, TaskBoardFocus, WorkspaceField,
+    Action, AppState, BotAgentConfigField, BotEditorField, BotPane, ClickKind, CommandCenterScope,
+    Focus, HistoryFocus, InputMode, Modal, ModalFocus, PAGE_SCROLL_LINES, QuestionFocus,
+    ScheduleField, SchedulesView, SidebarPanelKind, TaskBoardFocus, WorkspaceField,
 };
 use crate::ui::composer::Composer;
 use crate::usage::UsageRange;
@@ -1011,6 +1011,59 @@ fn handle_bot_pane_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: boo
             {
                 return state.bot_agent_config_submit();
             }
+            if ctrl && key.code == KeyCode::Char('u') {
+                state.bot_agent_config_search_clear();
+                return Vec::new();
+            }
+            let field = state
+                .active_bot()
+                .and_then(|modal| modal.agent_config_editor.as_ref())
+                .map(|editor| editor.field);
+            let Some(field) = field else {
+                return Vec::new();
+            };
+            if field == BotAgentConfigField::Search {
+                return match key.code {
+                    KeyCode::Tab => {
+                        state.bot_agent_config_cycle_field(false);
+                        Vec::new()
+                    }
+                    KeyCode::BackTab => {
+                        state.bot_agent_config_cycle_field(true);
+                        Vec::new()
+                    }
+                    KeyCode::Up => {
+                        state.bot_agent_config_move_search(-1);
+                        Vec::new()
+                    }
+                    KeyCode::Down => {
+                        state.bot_agent_config_move_search(1);
+                        Vec::new()
+                    }
+                    KeyCode::PageUp => {
+                        state.bot_agent_config_move_search_page(-PAGE_STEP);
+                        Vec::new()
+                    }
+                    KeyCode::PageDown => {
+                        state.bot_agent_config_move_search_page(PAGE_STEP);
+                        Vec::new()
+                    }
+                    KeyCode::Enter => state.bot_agent_config_choose_search_match(),
+                    KeyCode::Backspace => {
+                        state.bot_agent_config_search_backspace();
+                        Vec::new()
+                    }
+                    KeyCode::Char('u') if ctrl => {
+                        state.bot_agent_config_search_clear();
+                        Vec::new()
+                    }
+                    KeyCode::Char(ch) if !ctrl && !alt => {
+                        state.bot_agent_config_search_push(ch);
+                        Vec::new()
+                    }
+                    _ => Vec::new(),
+                };
+            }
             match key.code {
                 KeyCode::Tab => {
                     state.bot_agent_config_cycle_field(false);
@@ -1020,6 +1073,10 @@ fn handle_bot_pane_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: boo
                     state.bot_agent_config_cycle_field(true);
                     Vec::new()
                 }
+                KeyCode::Char('/') if !ctrl && !alt => {
+                    state.bot_agent_config_focus_search();
+                    Vec::new()
+                }
                 KeyCode::Up | KeyCode::Char('k') | KeyCode::Left => {
                     state.bot_agent_config_move_option(-1)
                 }
@@ -1027,7 +1084,12 @@ fn handle_bot_pane_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: boo
                     state.bot_agent_config_move_option(1)
                 }
                 KeyCode::Enter => state.bot_agent_config_enter(),
-                KeyCode::Char('r') => state.bot_agent_config_retry_features(),
+                KeyCode::Char('r') if !ctrl && !alt => state.bot_agent_config_retry_features(),
+                KeyCode::Char(ch) if !ctrl && !alt => {
+                    state.bot_agent_config_focus_search();
+                    state.bot_agent_config_search_push(ch);
+                    Vec::new()
+                }
                 _ => Vec::new(),
             }
         }
@@ -2202,6 +2264,17 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
                 insert_paste_single_line(&mut tab.search_input, text);
                 return Vec::new();
             }
+        }
+        if state
+            .active_bot()
+            .is_some_and(|modal| modal.view == BotPane::AgentConfigEdit)
+        {
+            let pending = state.active_bot().is_some_and(|modal| modal.pending);
+            if !pending && state.active_bot().is_some_and(|modal| modal.agent_config_editor.is_some()) {
+                state.bot_agent_config_focus_search();
+                state.bot_agent_config_search_paste(text);
+            }
+            return Vec::new();
         }
         if let Some(modal) = state.active_bot_mut() {
             match modal.view {
@@ -3435,6 +3508,35 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.mode = InputMode::Normal;
             state.clear_bot_legacy_modes()
         }
+        ClickKind::BotAgentConfigSearchArea => {
+            state.mode = InputMode::Normal;
+            if state.active_bot().is_some_and(|modal| modal.pending) {
+                return Vec::new();
+            }
+            state.bot_agent_config_focus_search();
+            Vec::new()
+        }
+        ClickKind::BotAgentConfigSearchRow(index) => {
+            state.mode = InputMode::Normal;
+            if state.active_bot().is_some_and(|modal| modal.pending) {
+                return Vec::new();
+            }
+            if let Some(modal) = state.active_bot_mut()
+                && let Some(editor) = modal.agent_config_editor.as_mut()
+            {
+                editor.field = BotAgentConfigField::Search;
+                editor.search_idx = index;
+            }
+            state.bot_agent_config_choose_search_match()
+        }
+        ClickKind::BotAgentConfigProviderRow(index) => {
+            state.mode = InputMode::Normal;
+            state.bot_agent_config_select_provider(index)
+        }
+        ClickKind::BotAgentConfigModelRow(index) => {
+            state.mode = InputMode::Normal;
+            state.bot_agent_config_select_model(index)
+        }
         ClickKind::HeaderStatus | ClickKind::OnlineHeader => {
             state.mode = InputMode::Normal;
             state.open_online_modal();
@@ -3833,6 +3935,260 @@ mod tests {
 
     fn input_handle_key(state: &mut AppState, code: KeyCode) -> Vec<Action> {
         handle_key(state, KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn bot_agent_config_edit_input_state() -> AppState {
+        use crate::bot::{
+            BOT_AGENT_CONFIGS_FEATURE, BOT_PERMISSIONS_UPDATE_METHOD, BotPermissions,
+            PROVIDER_FEATURES_LIST_METHOD, PROVIDER_MODES_LIST_METHOD,
+        };
+        use crate::state::BotPane;
+
+        let mut state = bot_input_state();
+        state
+            .server_features
+            .push(BOT_AGENT_CONFIGS_FEATURE.to_owned());
+        state
+            .server_capabilities
+            .push(BOT_PERMISSIONS_UPDATE_METHOD.to_owned());
+        state
+            .server_capabilities
+            .push(PROVIDER_MODES_LIST_METHOD.to_owned());
+        state
+            .server_capabilities
+            .push(PROVIDER_FEATURES_LIST_METHOD.to_owned());
+        let modal = state.active_bot_mut().unwrap();
+        modal.view = BotPane::Settings;
+        if let Some(bot) = modal.bot.as_mut() {
+            bot.permissions = Some(BotPermissions {
+                groups: vec!["observe".to_owned(), "create_agents".to_owned()],
+                manage_scope: Some("bot".to_owned()),
+                modes: Vec::new(),
+                has_agent_configs: true,
+                agent_configs: Some(Vec::new()),
+            });
+        }
+        state
+    }
+
+    #[test]
+    fn bot_agent_config_search_typing_slash_paste_clear_enter_and_pgkeys() {
+        use crate::state::BotAgentConfigField;
+
+        let mut state = bot_agent_config_edit_input_state();
+        let actions = bot_key(&mut state, KeyCode::Char('a'));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Request { method, .. } if method == "provider.available.list.request"
+        )));
+        let _ = state.on_rpc_result(
+            "provider.available.list.request",
+            serde_json::json!({"providers": [
+                {"provider": "codex", "available": true},
+                {"provider": "opencode", "available": true}
+            ]}),
+        );
+        let _ = state.on_rpc_result(
+            "provider.models.list.request",
+            serde_json::json!({"provider": "codex", "models": [
+                {"id": "gpt-5.4", "label": "GPT-5.4"},
+                {"id": "gpt-4o", "label": "GPT-4o"}
+            ]}),
+        );
+        let _ = state.on_rpc_result(
+            "provider.models.list.request",
+            serde_json::json!({"provider": "opencode", "models": [
+                {"id": "claude-x", "label": "Claude X"}
+            ]}),
+        );
+        let _ = state.on_rpc_result(
+            crate::bot::PROVIDER_MODES_LIST_METHOD,
+            serde_json::json!({"provider": "codex", "modes": [{"id": "auto", "label": "Auto"}]}),
+        );
+        let _ = state.on_rpc_result(
+            crate::bot::PROVIDER_FEATURES_LIST_METHOD,
+            serde_json::json!({"provider": "codex", "features": []}),
+        );
+
+        // Direct typing from a non-Search field enters Search and records text.
+        bot_key(&mut state, KeyCode::Char('g'));
+        bot_key(&mut state, KeyCode::Char('p'));
+        bot_key(&mut state, KeyCode::Char('t'));
+        {
+            let editor = state
+                .active_bot()
+                .unwrap()
+                .agent_config_editor
+                .as_ref()
+                .unwrap();
+            assert_eq!(editor.field, BotAgentConfigField::Search);
+            assert_eq!(editor.search_filter, "gpt");
+        }
+        bot_key(&mut state, KeyCode::Backspace);
+        assert_eq!(
+            state
+                .active_bot()
+                .unwrap()
+                .agent_config_editor
+                .as_ref()
+                .unwrap()
+                .search_filter,
+            "gp"
+        );
+
+        // Ctrl+U clears the query; paste with multi-word query keeps spaces and
+        // resets selection; arrows move search results.
+        bot_key(&mut state, KeyCode::Char('u'));
+        // Ctrl modifier is required for clear; plain 'u' becomes query text.
+        assert_eq!(
+            state
+                .active_bot()
+                .unwrap()
+                .agent_config_editor
+                .as_ref()
+                .unwrap()
+                .search_filter,
+            "gpu"
+        );
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+        );
+        assert!(
+            state
+                .active_bot()
+                .unwrap()
+                .agent_config_editor
+                .as_ref()
+                .unwrap()
+                .search_filter
+                .is_empty()
+        );
+        handle_paste(&mut state, "GPT codex\n");
+        {
+            let editor = state
+                .active_bot()
+                .unwrap()
+                .agent_config_editor
+                .as_ref()
+                .unwrap();
+            assert_eq!(editor.field, BotAgentConfigField::Search);
+            assert_eq!(editor.search_filter, "GPT codex");
+            assert_eq!(editor.search_idx, 0);
+            let models = state.bot_catalog_models_for_host(crate::client::LOCAL_HOST_ID);
+            assert_eq!(editor.global_matches(&models).len(), 2);
+        }
+        bot_key(&mut state, KeyCode::Down);
+        assert_eq!(
+            state
+                .active_bot()
+                .unwrap()
+                .agent_config_editor
+                .as_ref()
+                .unwrap()
+                .search_idx,
+            1
+        );
+        bot_key(&mut state, KeyCode::Up);
+        assert_eq!(
+            state
+                .active_bot()
+                .unwrap()
+                .agent_config_editor
+                .as_ref()
+                .unwrap()
+                .search_idx,
+            0
+        );
+        bot_key(&mut state, KeyCode::PageDown);
+        assert_eq!(
+            state
+                .active_bot()
+                .unwrap()
+                .agent_config_editor
+                .as_ref()
+                .unwrap()
+                .search_idx,
+            1
+        );
+        bot_key(&mut state, KeyCode::PageUp);
+        assert_eq!(
+            state
+                .active_bot()
+                .unwrap()
+                .agent_config_editor
+                .as_ref()
+                .unwrap()
+                .search_idx,
+            0
+        );
+
+        // '/' from another field focuses Search without inserting a slash.
+        bot_key(&mut state, KeyCode::Tab);
+        assert_ne!(
+            state
+                .active_bot()
+                .unwrap()
+                .agent_config_editor
+                .as_ref()
+                .unwrap()
+                .field,
+            BotAgentConfigField::Search
+        );
+        bot_key(&mut state, KeyCode::Char('/'));
+        assert_eq!(
+            state
+                .active_bot()
+                .unwrap()
+                .agent_config_editor
+                .as_ref()
+                .unwrap()
+                .field,
+            BotAgentConfigField::Search
+        );
+
+        // Enter applies the matched model and switches provider.
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+        );
+        handle_paste(&mut state, "claude");
+        let actions = bot_key(&mut state, KeyCode::Enter);
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Request { method, params }
+                if method == crate::bot::PROVIDER_MODES_LIST_METHOD
+                    && params["provider"] == "opencode"
+        )));
+        let editor = state
+            .active_bot()
+            .unwrap()
+            .agent_config_editor
+            .as_ref()
+            .unwrap();
+        assert_eq!(editor.desired_provider, "opencode");
+        assert_eq!(editor.desired_model, "claude-x");
+        assert!(editor.search_filter.is_empty());
+        assert_ne!(editor.field, BotAgentConfigField::Search);
+
+        // Paste from a non-Search field also enters Search.
+        if let Some(editor) = state
+            .active_bot_mut()
+            .unwrap()
+            .agent_config_editor
+            .as_mut()
+        {
+            editor.field = BotAgentConfigField::Provider;
+        }
+        handle_paste(&mut state, "gpt");
+        let editor = state
+            .active_bot()
+            .unwrap()
+            .agent_config_editor
+            .as_ref()
+            .unwrap();
+        assert_eq!(editor.field, BotAgentConfigField::Search);
+        assert_eq!(editor.search_filter, "gpt");
     }
 
     #[test]

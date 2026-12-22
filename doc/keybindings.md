@@ -299,8 +299,10 @@ Bot Chat 复用普通 Agent Tab 的 Normal/Insert 按键路径：全局与 Tab �
 | 任务详情（TicketDetail） | `d` / `x` / `f` / `o` | 标记完成（可选结果说明）/ 取消任务（可选说明 + 二次确认）/ 标记失败（可选说明 + 二次确认）/ 重开已关闭任务（`bot.ticket.update.request`） |
 | 任务详情（TicketDetail） | 点击同 Workspace 分配的 Agent | 在右侧打开并跳转到对应 Agent Tab |
 | 任务详情（TicketDetail） | `r` / `Esc` `q` | 刷新详情 / 返回任务列表 |
-| 添加/编辑可启动 Agent | `Tab` / `Shift+Tab` | 在服务提供方 / 模型 / 推理（有选项时）/ 权限模式 / 功能配置间切换字段 |
-| 添加/编辑可启动 Agent | `↑`/`↓` `j`/`k` `←`/`→` `Space` | 切换当前字段选项或开关功能项（联动拉取 `provider.models.list` / `provider.modes.list` / `provider.features.list`） |
+| 添加/编辑可启动 Agent | `Tab` / `Shift+Tab` | 在服务提供方 / 模型 / 搜索 / 推理（有选项时）/ 权限模式 / 功能配置间切换字段 |
+| 添加/编辑可启动 Agent | `/` 或直接输入 | 聚焦跨 Provider 模型搜索框；多词、大小写不敏感过滤 Provider / Model ID / Label；粘贴自动进入搜索 |
+| 添加/编辑可启动 Agent | `↑`/`↓` / `PgUp`/`PgDn` / `Backspace` / `Ctrl+U` / `Enter` | 搜索焦点下移动候选 / 翻页 / 删除字符 / 清空 / 应用选中模型并切到下一字段；亦支持鼠标点击搜索框、候选行、Provider/Model 行 |
+| 添加/编辑可启动 Agent | `↑`/`↓` `j`/`k` `←`/`→` `Space` | 切换当前字段选项或开关功能项（联动拉取 `provider.models.list` / `provider.modes.list` / `provider.features.list`；Provider/Model/Mode 列表按 Host + 能力缓存，命中缓存时不再重复拉取） |
 | 添加/编辑可启动 Agent | `Enter` / `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 推进到下一字段，末项或 `Ctrl+S` 校验去重并保存 |
 | 添加/编辑可启动 Agent | `r` / `Esc` | 重试加载功能配置 / 取消并返回设置 |
 | 记忆编辑 | `Ctrl+S` / `Ctrl+Enter` | 保存记忆（`bot.memory.update.request`），支持粘贴，最长 32 KiB |
