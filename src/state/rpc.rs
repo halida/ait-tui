@@ -18,8 +18,8 @@ pub enum RequestKind {
     Generic,
     ForkContext,
     ForkCreate,
-    NewAgent {
-        origin: NewAgentOrigin,
+    NewAgentCreate {
+        tab_id: String,
     },
     ResolvePermission {
         agent_id: String,
@@ -114,14 +114,6 @@ impl RequestKind {
             _ => Self::Generic,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NewAgentOrigin {
-    pub selected_workspace: Option<String>,
-    pub selected_agent: Option<String>,
-    pub focus: Focus,
-    pub user_input_rev: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -328,9 +320,6 @@ impl AppState {
                     modal.idempotency_key = uuid::Uuid::new_v4().to_string();
                 }
             }
-            RequestKind::NewAgent { .. } => {
-                self.pending_new_agent_origin = None;
-            }
             RequestKind::Rewind { .. } => {
                 if let Some(Modal::Rewind(modal)) = &mut self.modal
                     && modal.pending
@@ -339,6 +328,10 @@ impl AppState {
                     modal.pending = false;
                     modal.error = Some(error.to_owned());
                 }
+            }
+            RequestKind::NewAgentCreate { tab_id } => {
+                self.pending_new_agent_fallback.retain(|id| id != tab_id);
+                actions.extend(self.remove_pending_agent_tab(tab_id, true));
             }
             RequestKind::ResolvePermission { .. } => {
                 self.handle_question_rpc_error(error.to_owned());
@@ -535,7 +528,11 @@ impl AppState {
             ));
         }
         if !matches!(pending.kind, RequestKind::BotSessionSnapshot { .. }) {
-            self.status_message = error.to_owned();
+            if matches!(pending.kind, RequestKind::NewAgentCreate { .. }) {
+                self.status_message = format!("Create agent failed: {error}");
+            } else {
+                self.status_message = error.to_owned();
+            }
         }
         actions
     }
@@ -873,6 +870,7 @@ impl AppState {
                 if let Some(agent_id) = self.selected_agent.clone()
                     && !is_file_tab_id(&agent_id)
                     && !is_bot_tab_id(&agent_id)
+                    && !is_pending_agent_tab_id(&agent_id)
                 {
                     actions.push(self.fetch_timeline_action(agent_id.clone()));
                     actions.push(self.subscribe_timeline_action(agent_id));
@@ -1642,12 +1640,18 @@ impl AppState {
                 if fork_create {
                     return self.handle_fork_create_result(host_id, &result);
                 }
-                let origin = match context.map(|ctx| &ctx.kind) {
-                    Some(RequestKind::NewAgent { origin }) => Some(origin.clone()),
-                    _ => self.pending_new_agent_origin.take(),
+                let new_agent_tab = match context.map(|ctx| &ctx.kind) {
+                    Some(RequestKind::NewAgentCreate { tab_id }) => {
+                        self.pending_new_agent_fallback.retain(|id| id != tab_id);
+                        Some(tab_id.clone())
+                    }
+                    None => self.pending_new_agent_fallback.pop_front(),
+                    Some(_) => None,
                 };
-                self.pending_new_agent_origin = None;
-                let mut actions = Vec::new();
+                if let Some(tab_id) = new_agent_tab {
+                    return self.handle_new_agent_create_result(host_id, &result, &tab_id);
+                }
+                let actions = Vec::new();
                 if let Some(agent) = result.get("agent").and_then(AgentSnapshot::from_value) {
                     self.upsert_agent(agent);
                 }
@@ -1662,16 +1666,6 @@ impl AppState {
                 }
                 if let Some(id) = agent_id {
                     self.status_message = format!("Created agent {}", short_id(&id));
-                    if origin.as_ref().is_some_and(|origin| {
-                        self.selected_workspace == origin.selected_workspace
-                            && self.selected_agent == origin.selected_agent
-                            && self.focus == origin.focus
-                            && self.user_input_rev == origin.user_input_rev
-                            && self.mode == InputMode::Normal
-                            && self.modal.is_none()
-                    }) {
-                        actions.extend(self.select_agent(id));
-                    }
                 } else {
                     self.status_message = "Create agent failed: missing agent id".to_owned();
                 }

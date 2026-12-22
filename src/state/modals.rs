@@ -504,6 +504,10 @@ impl AppState {
             self.status_message = "No agent selected".to_owned();
             return Vec::new();
         };
+        if is_pending_agent_tab_id(&agent.id) {
+            self.status_message = "Agent 正在启动中，请等待创建完成…".to_owned();
+            return Vec::new();
+        }
         let cached = self.provider_models_cache.get(&agent.provider).cloned();
         let (options, loading) = match cached {
             Some(models) if !models.is_empty() => (
@@ -594,6 +598,10 @@ impl AppState {
             self.status_message = "No agent selected".to_owned();
             return Vec::new();
         };
+        if is_pending_agent_tab_id(&agent.id) {
+            self.status_message = "Agent 正在启动中，请等待创建完成…".to_owned();
+            return Vec::new();
+        }
         let cached = self.provider_models_cache.get(&agent.provider).cloned();
         let (options, loading) = match cached {
             Some(models) if !models.is_empty() => (
@@ -633,6 +641,10 @@ impl AppState {
             self.status_message = "No agent selected".to_owned();
             return Vec::new();
         };
+        if is_pending_agent_tab_id(&agent.id) {
+            self.status_message = "Agent 正在启动中，请等待创建完成…".to_owned();
+            return Vec::new();
+        }
         if agent.available_modes.is_empty() {
             self.status_message = "No modes available for this agent".to_owned();
             return Vec::new();
@@ -757,6 +769,10 @@ impl AppState {
             self.status_message = "No agent selected".to_owned();
             return Vec::new();
         };
+        if is_pending_agent_tab_id(&agent.id) {
+            self.status_message = "Agent 正在启动中，请等待创建完成…".to_owned();
+            return Vec::new();
+        }
         let mut name = Composer::default();
         name.set_text(agent.title.as_deref().unwrap_or(""));
         self.modal = Some(Modal::RenameAgent(RenameAgentModal {
@@ -1155,17 +1171,27 @@ impl AppState {
         };
         let workspace_id = workspace.map(|w| w.id);
         self.last_agent_selection = Some((provider_name.clone(), model.clone()));
-        self.status_message = format!("Creating agent with {provider_name}…");
-        let origin = NewAgentOrigin {
-            selected_workspace: self.selected_workspace.clone(),
-            selected_agent: self.selected_agent.clone(),
-            focus: self.focus,
-            user_input_rev: self.user_input_rev,
-        };
-        // Close the modal immediately on submit; creation runs in the
-        // background and reports success/failure through the status line.
+        // Close the modal immediately on submit and open a placeholder tab so
+        // the user enters the new Agent window right away while creation runs
+        // in the background.
         self.modal = None;
         self.mode = InputMode::Normal;
+        let tab_id = format!(
+            "{PENDING_AGENT_TAB_PREFIX}{}",
+            uuid::Uuid::new_v4().simple()
+        );
+        let pending = PendingNewAgent {
+            tab_id: tab_id.clone(),
+            host_id: LOCAL_HOST_ID.to_owned(),
+            workspace_id: workspace_id.clone(),
+            provider: provider_name.clone(),
+            model: model.clone(),
+            cwd: cwd.clone(),
+        };
+        let pending_tab_id = self.add_pending_new_agent(pending);
+        let mut actions = self.select_agent(pending_tab_id.clone());
+        self.focus = Focus::Timeline;
+        self.status_message = format!("Creating agent with {provider_name}…");
         let mut config = json!({ "provider": provider_name, "cwd": cwd });
         if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
             config["model"] = Value::String(model);
@@ -1181,15 +1207,15 @@ impl AppState {
             params["initialPrompt"] = Value::String(prompt);
             params["clientMessageId"] = Value::String(uuid::Uuid::new_v4().to_string());
         }
-        let action = self.issue_local_rpc(
+        self.pending_new_agent_fallback.push_back(pending_tab_id.clone());
+        actions.push(self.issue_local_rpc(
             "agent.create.request",
             params,
-            RequestKind::NewAgent {
-                origin: origin.clone(),
+            RequestKind::NewAgentCreate {
+                tab_id: pending_tab_id,
             },
-        );
-        self.pending_new_agent_origin = Some(origin);
-        vec![action]
+        ));
+        actions
     }
 }
 

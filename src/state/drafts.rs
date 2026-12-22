@@ -174,6 +174,14 @@ impl AppState {
                 "Bot 协议暂不支持文件附件，请在输入框使用 @ 引用工作区文件".to_owned();
             return Vec::new();
         }
+        if self
+            .selected_agent
+            .as_deref()
+            .is_some_and(is_pending_agent_tab_id)
+        {
+            self.status_message = "Agent 正在启动中，请等待创建完成…".to_owned();
+            return Vec::new();
+        }
         if matches!(self.modal, Some(Modal::ShareFile(_))) {
             return Vec::new();
         }
@@ -877,6 +885,10 @@ impl AppState {
             self.status_message = "No agent selected".to_owned();
             return Vec::new();
         };
+        if is_pending_agent_tab_id(&agent_id) {
+            self.status_message = "Agent 正在启动中，请等待创建完成…".to_owned();
+            return Vec::new();
+        }
         if self.pending_send.is_some() {
             self.status_message = "Waiting for the previous upload to finish…".to_owned();
             return Vec::new();

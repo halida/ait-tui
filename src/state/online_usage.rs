@@ -605,6 +605,10 @@ impl AppState {
             self.status_message = "No agent selected".to_owned();
             return Vec::new();
         };
+        if is_pending_agent_tab_id(&agent_id) {
+            self.status_message = "Agent 正在启动中，暂无可复制的 Agent ID".to_owned();
+            return Vec::new();
+        }
         self.copy_agent_id(&agent_id)
     }
 

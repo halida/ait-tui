@@ -554,8 +554,14 @@ fn rpc_agent_create_routes_generic_new_agent_and_fork_origins_without_crosstalk(
         .expect("new create request id")
         .to_owned();
     assert!(state.modal.is_none());
+    let placeholder_id = state
+        .selected_agent
+        .clone()
+        .expect("placeholder tab selected immediately");
+    assert!(is_pending_agent_tab_id(&placeholder_id));
 
-    // Fork flow: context request response immediately issues a second, Fork-origin create.
+    // User switches back to "a1" while the new Agent is starting, then forks "a1".
+    let _ = state.select_agent("a1".to_owned());
     let _ = state.open_fork_modal();
     assert!(matches!(state.modal, Some(Modal::Fork(_))));
     let context_actions = state.submit_fork_modal();
@@ -580,7 +586,8 @@ fn rpc_agent_create_routes_generic_new_agent_and_fork_origins_without_crosstalk(
             if modal.pending && modal.stage == ForkStage::CreatingAgent
     ));
 
-    // Generic response arrives while the Fork modal is pending: it must stay generic.
+    // Generic response arrives while the Fork modal is pending: it must stay
+    // generic, clean up the placeholder, and never steal focus from "a1".
     state.on_client_event(ClientEvent::RpcResult {
         host_id: LOCAL_HOST_ID.to_owned(),
         method: AGENT_CREATE_METHOD.to_owned(),
@@ -589,6 +596,8 @@ fn rpc_agent_create_routes_generic_new_agent_and_fork_origins_without_crosstalk(
     });
     assert!(state.status_message.contains("Created agent"));
     assert!(state.agent_by_id("new-agent").is_some());
+    assert!(state.pending_new_agents.is_empty());
+    assert_eq!(state.selected_agent.as_deref(), Some("a1"));
     assert!(state.current_fork_context().is_none());
     assert!(matches!(
         &state.modal,

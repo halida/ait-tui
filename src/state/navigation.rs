@@ -391,6 +391,10 @@ impl AppState {
         for tab in self.file_tab_snapshots() {
             snapshots.insert(tab.id.clone(), tab);
         }
+        for pending in self.pending_new_agents.values() {
+            let snapshot = pending.snapshot();
+            snapshots.insert(snapshot.id.clone(), snapshot);
+        }
         self.synthetic_agents = snapshots;
     }
 
@@ -452,7 +456,10 @@ impl AppState {
             .cloned()
             .collect();
         for snapshot in self.synthetic_agents.values() {
-            if snapshot.workspace_id.as_deref() != Some(workspace_id) {
+            let matches_ws = snapshot.workspace_id.as_deref() == Some(workspace_id)
+                || (is_pending_agent_tab_id(&snapshot.id)
+                    && self.agent_workspace_id(snapshot) == workspace_id);
+            if !matches_ws {
                 continue;
             }
             if !self.is_visible_tab_agent(snapshot) {
@@ -1010,6 +1017,9 @@ impl AppState {
         if let Some(workspace_id) = bot_tab_workspace(id) {
             return self.bot_tabs.contains_key(workspace_id);
         }
+        if is_pending_agent_tab_id(id) {
+            return self.pending_new_agents.contains_key(id);
+        }
         self.agent_by_id(id)
             .is_some_and(|agent| self.is_visible_tab_agent(agent))
     }
@@ -1458,6 +1468,35 @@ impl AppState {
             }
             return actions;
         }
+        if is_pending_agent_tab_id(&agent_id) {
+            if !self.pending_new_agents.contains_key(&agent_id) {
+                return Vec::new();
+            }
+            if let Some(snapshot) = self.agent_by_id(&agent_id).cloned() {
+                let ws_id = self.agent_workspace_id(&snapshot);
+                self.selected_workspace = Some(ws_id.clone());
+                self.workspace_active_agent.insert(ws_id, agent_id.clone());
+            }
+            if self.selected_agent.as_deref() == Some(agent_id.as_str()) {
+                return Vec::new();
+            }
+            let previous_host = self
+                .selected_agent
+                .as_deref()
+                .map(|id| self.host_for_agent(id));
+            self.stash_active_draft();
+            self.selected_agent = Some(agent_id.clone());
+            self.restore_agent_draft(&agent_id);
+            self.reset_composer_autocomplete_ui();
+            self.mode = InputMode::Normal;
+            let mut actions = Vec::new();
+            if let Some(action) =
+                self.take_timeline_subscription_action(previous_host.as_deref())
+            {
+                actions.push(action);
+            }
+            return actions;
+        }
         if let Some(agent) = self.agent_by_id(&agent_id).cloned() {
             let ws_id = self.agent_workspace_id(&agent);
             self.selected_workspace = Some(ws_id.clone());
@@ -1646,7 +1685,11 @@ impl AppState {
             json!({ "scope": "active", "subscribe": {} }),
             RequestKind::Generic,
         ));
-        if let Some(agent_id) = self.selected_agent.clone() {
+        if let Some(agent_id) = self.selected_agent.clone()
+            && !is_file_tab_id(&agent_id)
+            && !is_bot_tab_id(&agent_id)
+            && !is_pending_agent_tab_id(&agent_id)
+        {
             actions.push(self.fetch_timeline_action(agent_id.clone()));
             actions.push(self.subscribe_timeline_action(agent_id));
         }
@@ -1755,6 +1798,9 @@ impl AppState {
         if let Some(workspace_id) = bot_tab_workspace(&agent_id).map(str::to_owned) {
             return self.close_bot_tab_for(&workspace_id);
         }
+        if is_pending_agent_tab_id(&agent_id) {
+            return self.remove_pending_agent_tab(&agent_id, true);
+        }
         let Some(agent) = self.agent_by_id(&agent_id).cloned() else {
             return self.archive_agent(agent_id);
         };
@@ -1845,6 +1891,18 @@ impl AppState {
         }
         let bot_draft_id = bot_tab_id(workspace_id);
         self.discard_agent_draft(&bot_draft_id);
+        let removed_pending: Vec<String> = self
+            .pending_new_agents
+            .iter()
+            .filter(|(_, pending)| pending.workspace_id.as_deref() == Some(workspace_id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for pending_id in removed_pending {
+            self.pending_new_agents.remove(&pending_id);
+            self.timelines.remove(&pending_id);
+            self.timeline_views.remove(&pending_id);
+            self.discard_agent_draft(&pending_id);
+        }
         let mut unsub_actions = self.remove_file_tabs_for_workspace(workspace_id);
         self.sync_synthetic_agents();
         for agent_id in &removed_agents {

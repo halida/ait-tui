@@ -455,14 +455,22 @@
     }
 
     #[test]
-    fn new_agent_submit_closes_modal_immediately_and_reports_result_via_status() {
+    fn new_agent_submit_closes_modal_immediately_enters_placeholder_and_binds_on_result() {
         let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces.push(Workspace {
+            id: "w1".to_owned(),
+            name: "w1".to_owned(),
+            workspace_directory: "/tmp/w".to_owned(),
+            ..Default::default()
+        });
+        state.selected_workspace = Some("w1".to_owned());
+        state.focus = Focus::Sidebar;
         state.on_rpc_result(
             "agent.list.request",
             json!({
                 "entries": [{
                     "agent": {"id": "a1", "provider": "codex", "model": "gpt-5",
-                              "cwd": "/tmp/w", "status": "idle",
+                              "cwd": "/tmp/w", "workspaceId": "w1", "status": "idle",
                               "title": "current", "pendingPermissions": []}
                 }]
             }),
@@ -479,40 +487,238 @@
                     && params["config"]["provider"] == "codex"
                     && params["initialPrompt"] == "fix login"
         ));
+        let create_req_id = actions[0].rpc_request_id().expect("request id").to_owned();
         assert!(state.modal.is_none(), "modal closes before create response");
+        assert_eq!(state.focus, Focus::Timeline);
         assert_eq!(state.status_message, "Creating agent with codex…");
+        let placeholder_id = state
+            .selected_agent
+            .clone()
+            .expect("placeholder tab selected immediately");
+        assert!(is_pending_agent_tab_id(&placeholder_id));
+        assert_eq!(state.pending_new_agents.len(), 1);
+        assert!(
+            state
+                .tab_agents_in_workspace("w1")
+                .iter()
+                .any(|agent| agent.id == placeholder_id
+                    && agent.status == "initializing"
+                    && agent.provider == "codex"
+                    && agent.model.as_deref() == Some("gpt-5"))
+        );
 
-        let actions = state.on_rpc_result(
-            "agent.create.request",
-            json!({
+        // Actions that need a real daemon agent are safely blocked on the
+        // placeholder tab without issuing RPCs, while drafting is preserved.
+        assert!(state.open_model_picker().is_empty());
+        assert!(state.modal.is_none());
+        assert!(state.open_rename_agent_modal().is_empty());
+        assert!(state.modal.is_none());
+        assert!(state.copy_current_agent_id().is_empty());
+        state.composer.set_text("follow-up draft");
+        assert!(state.send_current_composer().is_empty());
+        assert_eq!(state.composer.text(), "follow-up draft");
+
+        let actions = state.on_client_event(ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: "agent.create.request".to_owned(),
+            request_id: create_req_id,
+            result: json!({
                 "agentId": "a2",
                 "agent": {"id": "a2", "provider": "codex", "cwd": "/tmp/w",
-                          "status": "idle", "title": "new", "pendingPermissions": []},
+                          "workspaceId": "w1", "status": "idle", "title": "new",
+                          "pendingPermissions": []},
                 "error": null
             }),
-        );
+        });
+        assert!(state.pending_new_agents.is_empty());
+        assert!(state.agent_by_id(&placeholder_id).is_none());
         assert_eq!(state.selected_agent.as_deref(), Some("a2"));
+        assert_eq!(
+            state.workspace_active_agent.get("w1").map(String::as_str),
+            Some("a2")
+        );
+        assert_eq!(state.composer.text(), "follow-up draft");
         assert_eq!(state.status_message, "Created agent a2");
-        assert!(actions.iter().any(
-            |action| matches!(
-                action,
-                Action::Rpc(RpcRequest { method, params, .. })
-                    if method == "agent.timeline.get.request" && params["agentId"] == "a2"
-            )
-        ));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == "agent.timeline.get.request" && params["agentId"] == "a2"
+        )));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == "agent.timeline.set_subscription.request"
+                    && params["agentIds"][0] == "a2"
+        )));
 
-        // Failure still reports through the status line, and an older create
-        // response must not close or mutate a newly reopened modal.
+        // Failure cleans up the placeholder, restores neighbor selection,
+        // reports through the status line, and leaves a reopened modal alone.
         state.open_new_agent_modal();
-        let _ = state.submit_new_agent_modal();
+        let fail_actions = state.submit_new_agent_modal();
+        let fail_req_id = fail_actions[0]
+            .rpc_request_id()
+            .expect("fail request id")
+            .to_owned();
+        let fail_placeholder = state.selected_agent.clone().expect("second placeholder");
+        assert!(is_pending_agent_tab_id(&fail_placeholder));
         assert!(state.modal.is_none());
         state.open_new_agent_modal();
-        state.on_rpc_result("agent.create.request", json!({"error": "boom"}));
+        state.on_client_event(ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: "agent.create.request".to_owned(),
+            request_id: fail_req_id,
+            result: json!({"error": "boom"}),
+        });
+        assert!(state.pending_new_agents.is_empty());
+        assert!(state.agent_by_id(&fail_placeholder).is_none());
+        assert_eq!(state.selected_agent.as_deref(), Some("a2"));
         assert_eq!(state.status_message, "Create agent failed: boom");
         let Some(Modal::NewAgent(modal)) = &state.modal else {
             panic!("reopened modal must stay open");
         };
         assert!(modal.error.is_none());
+    }
+
+    #[test]
+    fn new_agent_switch_away_and_close_placeholder_and_failure_edges() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces = vec![
+            Workspace {
+                id: "w1".to_owned(),
+                name: "w1".to_owned(),
+                workspace_directory: "/tmp/w1".to_owned(),
+                ..Default::default()
+            },
+            Workspace {
+                id: "w2".to_owned(),
+                name: "w2".to_owned(),
+                workspace_directory: "/tmp/w2".to_owned(),
+                ..Default::default()
+            },
+        ];
+        state.selected_workspace = Some("w1".to_owned());
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [
+                    {
+                        "agent": {"id": "a1", "provider": "codex", "model": "gpt-5",
+                                  "cwd": "/tmp/w1", "workspaceId": "w1", "status": "idle",
+                                  "title": "one", "pendingPermissions": []}
+                    },
+                    {
+                        "agent": {"id": "b1", "provider": "codex", "model": "gpt-5",
+                                  "cwd": "/tmp/w2", "workspaceId": "w2", "status": "idle",
+                                  "title": "two", "pendingPermissions": []}
+                    }
+                ]
+            }),
+        );
+
+        // 1. Switch to another workspace while placeholder is pending: completion
+        // binds in w1 and remaps workspace_active_agent without stealing focus.
+        state.open_new_agent_modal();
+        let act1 = state.submit_new_agent_modal();
+        let req1 = act1[0].rpc_request_id().expect("req1").to_owned();
+        let p1 = state.selected_agent.clone().expect("p1");
+        assert!(is_pending_agent_tab_id(&p1));
+        assert_eq!(
+            state.workspace_active_agent.get("w1").map(String::as_str),
+            Some(p1.as_str())
+        );
+
+        let _ = state.select_workspace("w2".to_owned());
+        assert_eq!(state.selected_agent.as_deref(), Some("b1"));
+        let res1 = state.on_client_event(ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: "agent.create.request".to_owned(),
+            request_id: req1,
+            result: json!({
+                "agentId": "a2",
+                "agent": {"id": "a2", "provider": "codex", "cwd": "/tmp/w1",
+                          "workspaceId": "w1", "status": "idle", "title": "created",
+                          "pendingPermissions": []}
+            }),
+        });
+        assert!(res1.is_empty());
+        assert_eq!(state.selected_workspace.as_deref(), Some("w2"));
+        assert_eq!(state.selected_agent.as_deref(), Some("b1"));
+        assert_eq!(
+            state.workspace_active_agent.get("w1").map(String::as_str),
+            Some("a2")
+        );
+
+        // 2. Rapid consecutive creates + RpcError + Disconnect + closing placeholder.
+        let _ = state.select_workspace("w1".to_owned());
+        assert_eq!(state.selected_agent.as_deref(), Some("a2"));
+
+        state.open_new_agent_modal();
+        let act2 = state.submit_new_agent_modal();
+        let req2 = act2[0].rpc_request_id().expect("req2").to_owned();
+        let p2 = state.selected_agent.clone().expect("p2");
+
+        state.open_new_agent_modal();
+        let act3 = state.submit_new_agent_modal();
+        let req3 = act3[0].rpc_request_id().expect("req3").to_owned();
+        let p3 = state.selected_agent.clone().expect("p3");
+        assert_ne!(p2, p3);
+        assert_eq!(state.pending_new_agents.len(), 2);
+
+        // Close p3 manually: no archive RPC issued, reselects neighbor in w1.
+        let close_actions = state.close_agent_tab(p3.clone());
+        assert!(!close_actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, .. }) if method == "agent.archive.request"
+        )));
+        assert!(state.agent_by_id(&p3).is_none());
+        assert_ne!(state.selected_agent.as_deref(), Some(p3.as_str()));
+
+        // Late completion for closed p3 stores agent without stealing focus.
+        let prev_selected = state.selected_agent.clone();
+        state.on_client_event(ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: "agent.create.request".to_owned(),
+            request_id: req3,
+            result: json!({
+                "agentId": "a3",
+                "agent": {"id": "a3", "provider": "codex", "cwd": "/tmp/w1",
+                          "workspaceId": "w1", "status": "idle", "title": "late",
+                          "pendingPermissions": []}
+            }),
+        });
+        assert!(state.agent_by_id("a3").is_some());
+        assert_eq!(state.selected_agent, prev_selected);
+
+        // Switch onto p2, then fail req2 via RpcError: p2 cleaned up & neighbor selected.
+        let _ = state.select_agent(p2.clone());
+        assert_eq!(state.selected_agent.as_deref(), Some(p2.as_str()));
+        state.on_client_event(ClientEvent::RpcError {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: "agent.create.request".to_owned(),
+            request_id: Some(req2),
+            code: "create_failed".to_owned(),
+            message: "quota".to_owned(),
+        });
+        assert!(state.pending_new_agents.is_empty());
+        assert!(state.agent_by_id(&p2).is_none());
+        assert!(state.status_message.starts_with("Create agent failed:"));
+        assert!(state.selected_agent.as_deref().is_some_and(|id| !is_pending_agent_tab_id(id)));
+
+        // Disconnected cleans up any in-flight placeholder cleanly.
+        state.open_new_agent_modal();
+        let _ = state.submit_new_agent_modal();
+        assert_eq!(state.pending_new_agents.len(), 1);
+        state.on_client_event(ClientEvent::Disconnected {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            reason: "ws closed".to_owned(),
+        });
+        assert!(state.pending_new_agents.is_empty());
+        assert!(
+            state
+                .selected_agent
+                .as_deref()
+                .is_none_or(|id| !is_pending_agent_tab_id(id))
+        );
     }
 
     #[test]
@@ -5480,12 +5686,14 @@
                 if method == "agent.timeline.get.request" && params["agentId"] == "a4"
         )));
 
-        // 3. User stayed on the same tab but started typing: do not steal focus.
+        // 3a. User stayed on the placeholder tab and started typing: binding
+        // keeps Insert mode and focus in place.
         state.select_agent("a1".to_owned());
         state.focus = Focus::Timeline;
         state.mode = InputMode::Normal;
         state.open_new_agent_modal();
         let submit = state.submit_new_agent_modal();
+        assert!(state.selected_agent.as_deref().is_some_and(is_pending_agent_tab_id));
         crate::ui::input::handle_key(
             &mut state,
             crossterm::event::KeyEvent::new(
@@ -5495,6 +5703,27 @@
         );
         assert_eq!(state.mode, InputMode::Insert);
         deliver(&mut state, &submit[0], "a5");
+        assert_eq!(state.selected_agent.as_deref(), Some("a5"));
+        assert_eq!(state.mode, InputMode::Insert);
+        assert_eq!(state.focus, Focus::Timeline);
+
+        // 3b. User switched back to "a1" and started typing: completion
+        // updates "a5b" in place without stealing focus from "a1".
+        state.mode = InputMode::Normal;
+        state.select_agent("a1".to_owned());
+        state.focus = Focus::Timeline;
+        state.open_new_agent_modal();
+        let submit = state.submit_new_agent_modal();
+        state.select_agent("a1".to_owned());
+        crate::ui::input::handle_key(
+            &mut state,
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('i'),
+                crossterm::event::KeyModifiers::NONE,
+            ),
+        );
+        assert_eq!(state.mode, InputMode::Insert);
+        deliver(&mut state, &submit[0], "a5b");
         assert_eq!(state.selected_agent.as_deref(), Some("a1"));
         assert_eq!(state.mode, InputMode::Insert);
         assert_eq!(state.focus, Focus::Timeline);

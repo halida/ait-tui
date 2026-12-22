@@ -223,7 +223,7 @@ pub(super) fn help_left_sections() -> &'static [HelpSection] {
                 ),
                 (
                     "Ctrl+S / Ctrl+Enter / Alt+Enter",
-                    "提交创建（立即关闭）",
+                    "提交创建（立即进占位 Tab 等启动）",
                 ),
                 ("Enter / Esc", "进下一焦点 / Prompt 换行 / 关闭"),
             ],

@@ -14,7 +14,7 @@ use crate::state::timeline::{
 };
 use std::collections::HashMap;
 
-use crate::state::{ClickKind, TimelineView};
+use crate::state::{ClickKind, TimelineView, is_pending_agent_tab_id};
 use crate::ui::{HOVER_BG, apply_line_hover_bg};
 use crate::ui::markdown::{self, MarkdownCache, render_with_prefix};
 use crate::ui::sidebar::fit_text;
@@ -696,7 +696,7 @@ pub fn render_timeline(
     let latest_prompt = latest_user_prompt(entries);
     let agent_id = agent
         .map(|agent| agent.id.trim())
-        .filter(|agent_id| !agent_id.is_empty());
+        .filter(|agent_id| !agent_id.is_empty() && !is_pending_agent_tab_id(agent_id));
     let available = area.width.saturating_sub(2) as usize;
     let mut actions = Vec::new();
     if let Some(agent_id) = agent_id
@@ -737,20 +737,58 @@ pub fn render_timeline(
     let width = inner.width as usize;
     let height = inner.height as usize;
     if entries.is_empty() {
+        let pending_agent = agent.filter(|agent| is_pending_agent_tab_id(&agent.id));
+        let lines = if let Some(pending_agent) = pending_agent {
+            let mut lines = vec![Line::from(Span::styled(
+                "  正在启动 Agent… 等待创建完成",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ))];
+            let provider = if pending_agent.provider.trim().is_empty() {
+                "-"
+            } else {
+                pending_agent.provider.trim()
+            };
+            let mut info = format!("  Provider: {provider}");
+            if let Some(model) = pending_agent
+                .model
+                .as_deref()
+                .filter(|model| !model.trim().is_empty())
+            {
+                info.push_str(&format!(" · Model: {}", model.trim()));
+            }
+            lines.push(Line::from(Span::styled(
+                info,
+                Style::default().fg(Color::Gray),
+            )));
+            if !pending_agent.cwd.trim().is_empty() {
+                lines.push(Line::from(Span::styled(
+                    format!("  cwd: {}", pending_agent.cwd.trim()),
+                    Style::default().fg(Color::Gray),
+                )));
+            }
+            lines.push(Line::from(Span::styled(
+                "  可切换其他 Tab，创建完成后会自动绑定此 Tab。",
+                Style::default().fg(Color::DarkGray),
+            )));
+            lines
+        } else {
+            vec![Line::from(Span::styled(
+                if agent.is_some() {
+                    "  No timeline entries yet."
+                } else {
+                    "  Select an agent in the sidebar."
+                },
+                Style::default().fg(Color::DarkGray),
+            ))]
+        };
         view.height = height;
-        view.total_lines = 1;
+        view.total_lines = lines.len();
         view.scroll = 0;
         view.top_entry = None;
         view.pending_scroll_entry = None;
-        let line = Line::from(Span::styled(
-            if agent.is_some() {
-                "  No timeline entries yet."
-            } else {
-                "  Select an agent in the sidebar."
-            },
-            Style::default().fg(Color::DarkGray),
-        ));
-        frame.render_widget(Paragraph::new(vec![line]), inner);
+        frame.render_widget(Paragraph::new(lines), inner);
         return rendered;
     }
 

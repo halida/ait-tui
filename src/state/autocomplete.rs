@@ -12,7 +12,7 @@ use crate::command_center::DIRECTORY_SUGGESTIONS_METHOD;
 
 use super::{
     Action, AppState, BotPane, InputMode, PendingRequest, RequestKind, bot_tab_id,
-    effective_host_id,
+    effective_host_id, is_pending_agent_tab_id,
 };
 
 const COMPOSER_FILE_DEBOUNCE_TICKS: u8 = 1;
@@ -159,7 +159,11 @@ impl AppState {
         };
         Some(ComposerAutocompleteContext {
             cache_key: agent.id.clone(),
-            command_agent_id: agent.id.clone(),
+            command_agent_id: if is_pending_agent_tab_id(&agent.id) {
+                String::new()
+            } else {
+                agent.id.clone()
+            },
             draft_config: None,
             host_id,
             cwd,

@@ -14,6 +14,7 @@ mod layout;
 mod modals;
 mod navigation;
 mod online_usage;
+mod pending_agent;
 mod permission;
 mod question;
 mod model_selector;
@@ -40,6 +41,7 @@ pub use layout::*;
 pub use modals::*;
 pub use navigation::*;
 pub use online_usage::*;
+pub use pending_agent::*;
 pub use permission::*;
 pub use question::*;
 pub use model_selector::*;
@@ -298,6 +300,8 @@ pub struct AppState {
     pub bot_tabs: HashMap<String, BotModal>,
     /// Open read-only File Preview tabs keyed by `file-tab:<ws_id>:<rel_path>`.
     pub file_tabs: HashMap<String, FileTabState>,
+    /// In-flight New Agent placeholders keyed by synthetic `pending-agent:<uuid>` tab id.
+    pub pending_new_agents: HashMap<String, PendingNewAgent>,
     /// Instance-owned file-tab highlight/search render caches.
     pub file_tab_caches: crate::ui::file_tab::FileTabRenderCaches,
     /// Cached workspace diff stats (`workspace_id -> stats`), populated when viewing Git Changes.
@@ -363,8 +367,8 @@ pub struct AppState {
     /// Monotonic counter bumped on active user input (key/paste/click/scroll);
     /// lets background responses avoid stealing focus after the user moved on.
     pub user_input_rev: u64,
-    /// Fallback origin for context-less legacy/test `agent.create.request` results.
-    pub(crate) pending_new_agent_origin: Option<NewAgentOrigin>,
+    /// Fallback placeholder queue for context-less legacy/test `agent.create.request` results.
+    pub(crate) pending_new_agent_fallback: VecDeque<String>,
     pub should_quit: bool,
 }
 
@@ -397,6 +401,7 @@ impl AppState {
             timeline_views: HashMap::new(),
             bot_tabs: HashMap::new(),
             file_tabs: HashMap::new(),
+            pending_new_agents: HashMap::new(),
             file_tab_caches: crate::ui::file_tab::FileTabRenderCaches::default(),
             workspace_diff_stats: HashMap::new(),
             synthetic_agents: HashMap::new(),
@@ -434,7 +439,7 @@ impl AppState {
             hover_target: None,
             animation_tick: 0,
             user_input_rev: 0,
-            pending_new_agent_origin: None,
+            pending_new_agent_fallback: VecDeque::new(),
             should_quit: false,
         }
     }

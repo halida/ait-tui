@@ -502,11 +502,70 @@
             "Ctrl+S must close the New Agent modal immediately"
         );
         assert_eq!(state.status_message, "Creating agent with codex…");
+        let placeholder_id = state
+            .selected_agent
+            .clone()
+            .expect("placeholder tab selected immediately");
+        assert!(crate::state::is_pending_agent_tab_id(&placeholder_id));
         let text = render_text(&mut state, 120, 36);
+        let squashed = squash_ui(&text);
         assert!(
             text.contains("Creating agent with codex"),
             "status line missing creating hint:\n{text}"
         );
+        assert!(
+            squashed.contains("启动中·codex"),
+            "tab bar missing placeholder tab title:\n{text}"
+        );
+        assert!(
+            squashed.contains("正在启动Agent…等待创建完成"),
+            "timeline missing waiting body:\n{text}"
+        );
+        assert!(
+            text.contains("Provider: codex · Model: gpt-5"),
+            "timeline missing provider/model info:\n{text}"
+        );
+        assert!(
+            state.layout.agent_id_button.is_none(),
+            "placeholder tab must not show fake agent id copy button"
+        );
+
+        // Switch away to agent-2 and back to placeholder tab, then bind real agent.
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE),
+        );
+        assert_eq!(state.selected_agent.as_deref(), Some("agent-2"));
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE),
+        );
+        assert_eq!(state.selected_agent.as_deref(), Some(placeholder_id.as_str()));
+
+        let req_id = actions[0].rpc_request_id().expect("create request id").to_owned();
+        state.on_client_event(crate::client::ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: "agent.create.request".to_owned(),
+            request_id: req_id,
+            result: json!({
+                "agentId": "agent-new",
+                "agent": {
+                    "id": "agent-new",
+                    "provider": "codex",
+                    "model": "gpt-5",
+                    "cwd": "/tmp/ait",
+                    "workspaceId": "wks_1",
+                    "status": "idle",
+                    "title": "ready-agent",
+                    "pendingPermissions": []
+                }
+            }),
+        });
+        assert_eq!(state.selected_agent.as_deref(), Some("agent-new"));
+        let bound_text = render_text(&mut state, 120, 36);
+        assert!(bound_text.contains("ready-agent"), "{bound_text}");
+        assert!(bound_text.contains("[agent-new]"), "{bound_text}");
+        assert!(state.layout.agent_id_button.is_some());
     }
 
     #[test]

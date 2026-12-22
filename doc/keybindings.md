@@ -219,7 +219,7 @@
 | 按键 | 动作 |
 |---|---|
 | `Esc` | 关闭弹窗 |
-| `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 提交创建（任意焦点下优先判断）；提交后弹窗立即关闭，创建在后台进行，成功/失败通过状态栏提示，不阻塞界面。创建完成时仅当用户仍停留在提交前的 Tab/Workspace、焦点与输入模式未变且未产生新的键鼠输入时才自动选中新 Tab；若用户已切到其他 Tab、正在输入或打开了其他弹窗，新 Agent 只加入列表/状态栏，不抢走当前 active Tab 与焦点 |
+| `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 提交创建（任意焦点下优先判断）；提交校验通过后立即关闭弹窗并创建/选中新 Agent 占位 Tab 等待启动完成，后台创建返回后自动绑定真实 Agent（若已切走则不抢焦点，失败则回收占位 Tab 并通过状态栏报错） |
 | `Tab` / `Shift+Tab` | 在 Provider → Model → Search → Prompt 间切换焦点 |
 | Provider 焦点：`↑` / `k`、`↓` / `j` | 切换 Provider 并拉取模型列表 |
 | Provider 焦点：`PgDn` / `PgUp` | 向下/向上翻页移动 Provider（10 项，首尾 clamp） |
