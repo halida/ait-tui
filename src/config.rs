@@ -2,7 +2,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::Parser;
 
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:7316";
@@ -60,10 +60,10 @@ pub fn resolve_config(cli: &Cli) -> Result<ResolvedConfig> {
         .unwrap_or_else(|| DEFAULT_LISTEN.to_owned());
 
     let url = match cli.url.as_deref().filter(|s| !s.trim().is_empty()) {
-        Some(value) => normalize_url(value),
+        Some(value) => normalize_url(value)?,
         None => match env::var("AIT_SERVER_URL").ok().filter(|s| !s.is_empty()) {
-            Some(value) => normalize_url(&value),
-            None => listen_to_ws_url(&listen),
+            Some(value) => normalize_url(&value)?,
+            None => listen_to_ws_url(&listen)?,
         },
     };
 
@@ -120,31 +120,72 @@ pub fn parse_config_toml_listen(text: &str) -> Option<String> {
     Some(listen.to_owned())
 }
 
-pub fn listen_to_ws_url(listen: &str) -> String {
+pub fn listen_to_ws_url(listen: &str) -> Result<String> {
     normalize_url(listen)
 }
 
-pub fn normalize_url(input: &str) -> String {
+/// Loopback hosts may use plaintext `ws://`; everything else must use TLS
+/// (`wss://`) so bearer tokens and conversation traffic are not sent in clear.
+fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host.trim_start_matches('[').trim_end_matches(']');
+    trimmed.eq_ignore_ascii_case("localhost")
+        || trimmed
+            .parse::<std::net::IpAddr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false)
+}
+
+pub fn normalize_url(input: &str) -> Result<String> {
     let trimmed = input.trim();
-    if trimmed.starts_with("ws://") || trimmed.starts_with("wss://") {
-        if trimmed.ends_with("/v1/ws") {
-            return trimmed.to_owned();
-        }
-        return format!("{}/v1/ws", trimmed.trim_end_matches('/'));
+    if trimmed.is_empty() {
+        bail!("URL is empty");
     }
-    if let Some(rest) = trimmed.strip_prefix("http://") {
-        let host = rest.trim_end_matches('/');
-        return format!("ws://{host}/v1/ws");
-    }
-    if let Some(rest) = trimmed.strip_prefix("https://") {
-        let host = rest.trim_end_matches('/');
-        return format!("wss://{host}/v1/ws");
-    }
-    let host = trimmed.trim_end_matches('/');
-    if host.contains("/v1/ws") {
-        format!("ws://{host}")
+    let (explicit_scheme, rest) = if let Some(rest) = trimmed.strip_prefix("ws://") {
+        (Some("ws"), rest)
+    } else if let Some(rest) = trimmed.strip_prefix("wss://") {
+        (Some("wss"), rest)
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        (Some("http"), rest)
+    } else if let Some(rest) = trimmed.strip_prefix("https://") {
+        (Some("https"), rest)
     } else {
-        format!("ws://{host}/v1/ws")
+        (None, trimmed)
+    };
+    let body = rest.trim_end_matches('/');
+    if body.is_empty() {
+        bail!("URL has no host: {input}");
+    }
+    let parsed = url::Url::parse(&format!("ws://{body}"))
+        .with_context(|| format!("invalid URL: {input}"))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| anyhow!("URL has no host: {input}"))?;
+    let loopback = is_loopback_host(host);
+    let target_scheme = match explicit_scheme {
+        Some("ws" | "http") => {
+            if !loopback {
+                bail!(
+                    "refusing plaintext {input} to non-loopback host {host}; use wss:// or https://"
+                );
+            }
+            "ws"
+        }
+        Some("wss" | "https") => "wss",
+        // Bare `host:port` defaults to TLS for remote hosts and plaintext for loopback.
+        None => {
+            if loopback {
+                "ws"
+            } else {
+                "wss"
+            }
+        }
+        _ => unreachable!(),
+    };
+    let target = format!("{target_scheme}://{body}");
+    if body.ends_with("/v1/ws") {
+        Ok(target)
+    } else {
+        Ok(format!("{target}/v1/ws"))
     }
 }
 
@@ -228,19 +269,74 @@ mod tests {
     }
 
     #[test]
-    fn url_normalization() {
+    fn url_normalization_allows_loopback_plaintext() {
         assert_eq!(
-            listen_to_ws_url("127.0.0.1:7316"),
+            listen_to_ws_url("127.0.0.1:7316").unwrap(),
             "ws://127.0.0.1:7316/v1/ws"
         );
         assert_eq!(
-            normalize_url("ws://127.0.0.1:7316/v1/ws"),
+            normalize_url("localhost:7316").unwrap(),
+            "ws://localhost:7316/v1/ws"
+        );
+        assert_eq!(
+            normalize_url("ws://127.0.0.1:7316/v1/ws").unwrap(),
             "ws://127.0.0.1:7316/v1/ws"
         );
         assert_eq!(
-            normalize_url("ws://127.0.0.1:7316"),
+            normalize_url("ws://127.0.0.1:7316").unwrap(),
             "ws://127.0.0.1:7316/v1/ws"
         );
-        assert_eq!(normalize_url("http://host:1234/"), "ws://host:1234/v1/ws");
+        assert_eq!(
+            normalize_url("ws://[::1]:7316").unwrap(),
+            "ws://[::1]:7316/v1/ws"
+        );
+        assert_eq!(
+            normalize_url("http://127.0.0.1:1234/").unwrap(),
+            "ws://127.0.0.1:1234/v1/ws"
+        );
+    }
+
+    #[test]
+    fn url_normalization_rejects_non_loopback_plaintext() {
+        for input in [
+            "ws://example.com:7316/v1/ws",
+            "ws://example.com:7316",
+            "http://example.com:7316/",
+            "ws://192.168.10.5:7316/v1/ws",
+            "http://192.168.10.5:7316",
+            "ws://[2001:db8::1]:7316/v1/ws",
+        ] {
+            let error = normalize_url(input).expect_err(input);
+            let message = format!("{error:#}");
+            assert!(
+                message.contains("wss://") || message.contains("https://"),
+                "{input}: {message}"
+            );
+        }
+        assert!(normalize_url("   ").is_err());
+    }
+
+    #[test]
+    fn url_normalization_uses_tls_for_remote_secure_and_bare_hosts() {
+        assert_eq!(
+            normalize_url("wss://example.com:7316/v1/ws").unwrap(),
+            "wss://example.com:7316/v1/ws"
+        );
+        assert_eq!(
+            normalize_url("wss://example.com:7316").unwrap(),
+            "wss://example.com:7316/v1/ws"
+        );
+        assert_eq!(
+            normalize_url("https://example.com:7316/").unwrap(),
+            "wss://example.com:7316/v1/ws"
+        );
+        assert_eq!(
+            normalize_url("example.com:7316").unwrap(),
+            "wss://example.com:7316/v1/ws"
+        );
+        assert_eq!(
+            normalize_url("192.168.10.5:7316").unwrap(),
+            "wss://192.168.10.5:7316/v1/ws"
+        );
     }
 }

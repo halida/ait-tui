@@ -1,6 +1,6 @@
 # 安全审查记录
 
-> 结论：2026-12-19 对 `ait-tui` 做了一轮代码安全审查，未发现在线登录凭据泄露或远程代码执行问题；发现 2 项高风险、1 项中风险、3 项低风险，均待修复。在线登录的 PKCE/state/loopback 校验与 TLS 配置基本可靠。
+> 结论：2026-12-19 对 `ait-tui` 做了一轮代码安全审查，未发现在线登录凭据泄露或远程代码执行问题；发现 2 项高风险、1 项中风险、3 项低风险。H1/H2/M1/L1/L3 已修复，L2 待修复。在线登录的 PKCE/state/loopback 校验与 TLS 配置基本可靠。
 
 ## 审查范围
 
@@ -27,7 +27,7 @@
 - **现状**：`normalize_url` 把裸 `host:port` 和 `http://` 一律转成 `ws://`，`connect_and_handshake` 随后直接携带 `Authorization: Bearer <token>`。README 远端示例就是 `--url ws://server:7316/v1/ws --token ...`。
 - **影响**：连接非本机 daemon 时，token、Agent 对话内容、工具输出以明文经过网络，可被链路嗅探。
 - **建议**：非 loopback 目标强制 `wss://`（或 `https://`），对远端 `ws://` 直接报错；仅允许 loopback 使用 `ws://`；同步修正 README 示例。
-- **状态**：待修复
+- **状态**：已修复（`src/config.rs` `normalize_url` 对非 loopback 的 `ws://` / `http://` 返回明确错误，裸远端 `host:port` 自动升级为 `wss://`，仅 `localhost` / `127.0.0.0/8` / `::1` 允许明文；`readme.md` 远端示例改为 `wss://` 并说明限制）
 
 ### 中
 
@@ -47,7 +47,7 @@
 - **现状**：TUI 模式由 ratatui 0.29 过滤 control 字符；`--probe` 直接 `println!` 输出服务端提供的 timeline 文本、workspace 名、agent 标题，`preview_item` 仅合并空白字符，不剥离 ESC 等控制字符。
 - **影响**：异常或恶意 daemon 可借 `--probe` 向终端注入转义序列。
 - **建议**：probe 输出前统一过滤控制字符。
-- **状态**：待修复
+- **状态**：已修复（`src/client/mod.rs` `sanitize_probe_text` 剥离 CSI/OSC/C1 转义序列与控制字符，`preview_item` 与 `probe_workspace_line` / `probe_agent_line` / `probe_timeline_line` 覆盖全部 `--probe` 动态输出，新增单测覆盖 ESC/OSC/控制字符）
 
 #### L2 `--token` 明文出现在进程参数
 
@@ -63,7 +63,7 @@
 - **现状**：在线 Hub 已把帧限制在约 1 MiB（`src/online/hub.rs`），但 daemon WebSocket 使用 `connect_async` 默认上限（tungstenite 默认消息 64 MiB / 帧 16 MiB）。
 - **影响**：异常或恶意 daemon 可推送大消息造成内存/解析压力。
 - **建议**：显式设置 `WebSocketConfig` 的 `max_message_size` / `max_frame_size`。
-- **状态**：待修复
+- **状态**：已修复（`src/client/mod.rs` `daemon_websocket_config()` 显式设置 `max_message_size = 16 MiB`、`max_frame_size = 4 MiB`，`handshake_with_hello` 改用 `connect_async_with_config` 并新增配置单测）
 
 ## 次要观察
 

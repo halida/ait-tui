@@ -18,13 +18,26 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_config};
 
 use protocol::{
     AgentListResult, ClientMessage, ServerMessage, TimelinePage, WorkspaceListResult, hello_json,
 };
 
 pub type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+/// Daemon messages can legitimately carry large timelines/uploads, but bound
+/// them well below tungstenite's 64 MiB / 16 MiB defaults.
+const DAEMON_MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+const DAEMON_MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
+
+/// Explicit WebSocket limits for the direct daemon connection.
+pub fn daemon_websocket_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_message_size(Some(DAEMON_MAX_MESSAGE_BYTES))
+        .max_frame_size(Some(DAEMON_MAX_FRAME_BYTES))
+}
 
 #[derive(Clone, Default)]
 pub struct Logger {
@@ -378,9 +391,10 @@ async fn handshake_with_hello(
             .context("token contains invalid header characters")?;
         request.headers_mut().insert("Authorization", header);
     }
-    let (mut ws, _response) = connect_async(request)
-        .await
-        .with_context(|| format!("connect WebSocket {url}"))?;
+    let (mut ws, _response) =
+        connect_async_with_config(request, Some(daemon_websocket_config()), false)
+            .await
+            .with_context(|| format!("connect WebSocket {url}"))?;
 
     let hello_text = serde_json::to_string(&hello)?;
     logger.log(&format!("send hello ({} bytes)", hello_text.len()));
@@ -945,10 +959,11 @@ pub async fn probe(url: &str, token: Option<&str>, logger: &Logger) -> Result<St
         .and_then(Value::as_str)
         .unwrap_or("unknown");
     out.push_str("Ait daemon probe OK\n");
-    out.push_str(&format!("URL: {url}\n"));
+    out.push_str(&format!("URL: {}\n", sanitize_probe_text(url)));
     out.push_str(&format!(
-        "Server: version={version} connection_id={} negotiated_capabilities={}\n",
-        handshake.connection_id,
+        "Server: version={} connection_id={} negotiated_capabilities={}\n",
+        sanitize_probe_text(version),
+        sanitize_probe_text(&handshake.connection_id),
         handshake.negotiated_capabilities.len()
     ));
 
@@ -963,13 +978,7 @@ pub async fn probe(url: &str, token: Option<&str>, logger: &Logger) -> Result<St
     let workspaces = WorkspaceListResult::from_value(&workspaces_result);
     out.push_str(&format!("Workspaces: {}\n", workspaces.entries.len()));
     for workspace in workspaces.entries.iter().take(8) {
-        out.push_str(&format!(
-            "  - {} [{}] ({}) {}\n",
-            workspace.display_name(),
-            workspace.id,
-            workspace.workspace_directory,
-            workspace_status_suffix(workspace)
-        ));
+        out.push_str(&probe_workspace_line(workspace));
     }
 
     let agents_result = rpc_on_stream(
@@ -983,15 +992,7 @@ pub async fn probe(url: &str, token: Option<&str>, logger: &Logger) -> Result<St
     let agents = AgentListResult::from_value(&agents_result);
     out.push_str(&format!("Agents: {}\n", agents.entries.len()));
     for agent in agents.entries.iter().take(8) {
-        out.push_str(&format!(
-            "  - {} [{} · {}] id={} workspace={} pending={}\n",
-            agent.display_title(),
-            agent.provider,
-            agent.status,
-            agent.id,
-            agent.workspace_id.as_deref().unwrap_or("-"),
-            agent.pending_permissions.len()
-        ));
+        out.push_str(&probe_agent_line(agent));
     }
 
     if let Some(agent) = agents.entries.first() {
@@ -1010,8 +1011,8 @@ pub async fn probe(url: &str, token: Option<&str>, logger: &Logger) -> Result<St
         let page = TimelinePage::from_value(&timeline_result);
         out.push_str(&format!(
             "Timeline for {} ({}): {} entries, epoch={}, hasOlder={}\n",
-            agent.display_title(),
-            agent.id,
+            sanitize_probe_text(&agent.display_title()),
+            sanitize_probe_text(&agent.id),
             page.entries.len(),
             page.epoch,
             page.has_older
@@ -1025,13 +1026,7 @@ pub async fn probe(url: &str, token: Option<&str>, logger: &Logger) -> Result<St
             .into_iter()
             .rev()
         {
-            out.push_str(&format!(
-                "  - [{}..{}] {}: {}\n",
-                entry.seq_start,
-                entry.seq_end,
-                entry.item_type(),
-                preview_item(&entry.item)
-            ));
+            out.push_str(&probe_timeline_line(entry));
         }
     } else {
         out.push_str("Timeline: skipped (no active agents)\n");
@@ -1040,11 +1035,108 @@ pub async fn probe(url: &str, token: Option<&str>, logger: &Logger) -> Result<St
     Ok(out)
 }
 
+/// Strip terminal escape sequences (CSI/OSC and other ESC sequences) and
+/// control characters from untrusted daemon strings before printing them.
+pub fn sanitize_probe_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\x1b' => match chars.peek().copied() {
+                Some('[') | Some('\u{009b}') => {
+                    chars.next();
+                    skip_csi_body(&mut chars);
+                }
+                Some(']') | Some('\u{009d}') => {
+                    chars.next();
+                    skip_osc_body(&mut chars);
+                }
+                Some(next) if ('\x20'..='\x7e').contains(&next) => {
+                    chars.next();
+                }
+                _ => {}
+            },
+            '\u{009b}' => skip_csi_body(&mut chars),
+            '\u{009d}' => skip_osc_body(&mut chars),
+            _ if ch.is_control() => {
+                if matches!(ch, '\n' | '\r' | '\t') {
+                    out.push(' ');
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn skip_csi_body(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    for next in chars.by_ref() {
+        if ('\x40'..='\x7e').contains(&next) {
+            break;
+        }
+        if !('\x20'..='\x3f').contains(&next) {
+            break;
+        }
+    }
+}
+
+fn skip_osc_body(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    while let Some(next) = chars.next() {
+        if next == '\x07' {
+            break;
+        }
+        if next == '\x1b' {
+            if chars.peek() == Some(&'\\') {
+                chars.next();
+            }
+            break;
+        }
+    }
+}
+
+pub fn probe_workspace_line(workspace: &protocol::Workspace) -> String {
+    format!(
+        "  - {} [{}] ({}) {}\n",
+        sanitize_probe_text(workspace.display_name()),
+        sanitize_probe_text(&workspace.id),
+        sanitize_probe_text(&workspace.workspace_directory),
+        sanitize_probe_text(&workspace_status_suffix(workspace))
+    )
+}
+
+pub fn probe_agent_line(agent: &protocol::AgentSnapshot) -> String {
+    format!(
+        "  - {} [{} · {}] id={} workspace={} pending={}\n",
+        sanitize_probe_text(&agent.display_title()),
+        sanitize_probe_text(&agent.provider),
+        sanitize_probe_text(&agent.status),
+        sanitize_probe_text(&agent.id),
+        sanitize_probe_text(agent.workspace_id.as_deref().unwrap_or("-")),
+        agent.pending_permissions.len()
+    )
+}
+
+pub fn probe_timeline_line(entry: &protocol::TimelineEntry) -> String {
+    format!(
+        "  - [{}..{}] {}: {}\n",
+        entry.seq_start,
+        entry.seq_end,
+        sanitize_probe_text(entry.item_type()),
+        preview_item(&entry.item)
+    )
+}
+
 fn workspace_status_suffix(workspace: &protocol::Workspace) -> String {
     if workspace.labels.is_empty() {
         String::new()
     } else {
-        format!("labels={}", workspace.labels.join(","))
+        let labels = workspace
+            .labels
+            .iter()
+            .map(|label| sanitize_probe_text(label))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("labels={labels}")
     }
 }
 
@@ -1060,11 +1152,12 @@ fn preview_item(item: &Value) -> String {
                 .and_then(Value::as_str)
         })
         .unwrap_or("");
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let sanitized = sanitize_probe_text(text);
+    let flat = sanitized.split_whitespace().collect::<Vec<_>>().join(" ");
     let chars: String = flat.chars().take(90).collect();
     if chars.is_empty() {
         "(no text)".to_owned()
-    } else if chars.len() < flat.len() {
+    } else if flat.chars().count() > chars.chars().count() {
         format!("{chars}…")
     } else {
         chars
@@ -1179,6 +1272,89 @@ mod tests {
         assert_eq!(
             sanitize_url_for_log("https://user:pass@ait.example.com/v1/ws?token=abc#frag"),
             "https://ait.example.com/v1/ws"
+        );
+    }
+
+    #[test]
+    fn daemon_websocket_config_sets_message_and_frame_limits() {
+        let config = daemon_websocket_config();
+        let max_message = config
+            .max_message_size
+            .expect("daemon max_message_size must be set");
+        let max_frame = config
+            .max_frame_size
+            .expect("daemon max_frame_size must be set");
+        assert_eq!(max_message, 16 * 1024 * 1024);
+        assert_eq!(max_frame, 4 * 1024 * 1024);
+        assert!(max_frame <= max_message);
+    }
+
+    #[test]
+    fn probe_output_strips_terminal_escapes_and_controls() {
+        let evil = "\x1b[31mred\x1b[0m\x1b]52;c;Zm9v\x07 \x07\x00\x7ftext";
+        let clean = sanitize_probe_text(evil);
+        assert_eq!(clean, "red text");
+        assert!(!clean.chars().any(char::is_control));
+        assert_eq!(sanitize_probe_text("a\nb\tc"), "a b c");
+        assert_eq!(sanitize_probe_text("a\x1b]0;title\x1b\\b"), "ab");
+        assert_eq!(sanitize_probe_text("a\u{009b}31mb"), "ab");
+
+        let preview = preview_item(&json!({ "text": evil }));
+        assert_eq!(preview, "red text");
+        assert!(!preview.contains('\x1b'));
+        assert!(!preview.contains("[31m"));
+        assert!(!preview.contains("52;"));
+
+        let workspace = protocol::Workspace::from_value(&json!({
+            "id": format!("ws-{evil}"),
+            "name": "ignored",
+            "title": evil,
+            "workspaceDirectory": format!("/tmp/{evil}"),
+            "labels": [evil]
+        }))
+        .unwrap();
+        let workspace_line = probe_workspace_line(&workspace);
+        assert!(workspace_line.contains("red text"));
+        assert!(!workspace_line.contains('\x1b'));
+        assert!(!workspace_line.contains("[31m"));
+        assert!(!workspace_line.contains("52;"));
+        assert!(
+            workspace_line
+                .chars()
+                .all(|ch| ch == '\n' || !ch.is_control())
+        );
+
+        let agent = protocol::AgentSnapshot::from_value(&json!({
+            "id": format!("agent-{evil}"),
+            "provider": format!("provider-{evil}"),
+            "status": format!("status-{evil}"),
+            "title": evil,
+            "workspaceId": format!("ws-{evil}")
+        }))
+        .unwrap();
+        let agent_line = probe_agent_line(&agent);
+        assert!(agent_line.contains("red text"));
+        assert!(!agent_line.contains('\x1b'));
+        assert!(!agent_line.contains("[31m"));
+        assert!(!agent_line.contains("52;"));
+        assert!(agent_line.chars().all(|ch| ch == '\n' || !ch.is_control()));
+
+        let entry = protocol::TimelineEntry::from_value(&json!({
+            "provider": "p",
+            "seqStart": 1,
+            "seqEnd": 2,
+            "item": { "type": evil, "text": evil }
+        }))
+        .unwrap();
+        let timeline_line = probe_timeline_line(&entry);
+        assert!(timeline_line.contains("red text"));
+        assert!(!timeline_line.contains('\x1b'));
+        assert!(!timeline_line.contains("[31m"));
+        assert!(!timeline_line.contains("52;"));
+        assert!(
+            timeline_line
+                .chars()
+                .all(|ch| ch == '\n' || !ch.is_control())
         );
     }
 }

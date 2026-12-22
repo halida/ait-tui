@@ -83,14 +83,16 @@ ait-tui --probe
 ### 连接远端 daemon
 
 ```bash
-ait-tui --url ws://server:7316/v1/ws --token "$AIT_SERVER_TOKEN"
+ait-tui --url wss://server:7316/v1/ws
 ```
+
+远端 daemon 必须走 TLS（`wss://` 或 `https://`，裸 `host:port` 对非环回地址自动升级为 `wss://`）；明文 `ws://` / `http://` 仅允许本机环回地址（`127.0.0.1`、`localhost`、`[::1]`）。
 
 也可以先通过 SSH 转发端口，再连接本机地址：
 
 ```bash
 ssh -L 7316:127.0.0.1:7316 user@server
-ait-tui --url ws://127.0.0.1:7316/v1/ws --token "$AIT_SERVER_TOKEN"
+ait-tui --url ws://127.0.0.1:7316/v1/ws
 ```
 
 `--url` 同时接受 `host:port`、`http(s)://...` 和完整的 `ws(s)://.../v1/ws` 地址；也可以用 `AIT_SERVER_URL`、`AIT_SERVER_TOKEN` 环境变量覆盖。
@@ -210,14 +212,16 @@ ait-tui --probe
 ### 连接远端 daemon
 
 ```bash
-ait-tui --url ws://server:7316/v1/ws --token "$AIT_SERVER_TOKEN"
+ait-tui --url wss://server:7316/v1/ws
 ```
+
+远端 daemon 必须走 TLS（`wss://` 或 `https://`，裸 `host:port` 对非环回地址自动升级为 `wss://`）；明文 `ws://` / `http://` 仅允许本机环回地址（`127.0.0.1`、`localhost`、`[::1]`）。
 
 也可以先通过 SSH 转发端口，再连接本机地址：
 
 ```bash
 ssh -L 7316:127.0.0.1:7316 user@server
-ait-tui --url ws://127.0.0.1:7316/v1/ws --token "$AIT_SERVER_TOKEN"
+ait-tui --url ws://127.0.0.1:7316/v1/ws
 ```
 
 `--url` 同时接受 `host:port`、`http(s)://...` 和完整的 `ws(s)://.../v1/ws` 地址；也可以用 `AIT_SERVER_URL`、`AIT_SERVER_TOKEN` 环境变量覆盖。
