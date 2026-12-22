@@ -1156,6 +1156,12 @@ impl AppState {
         let workspace_id = workspace.map(|w| w.id);
         self.last_agent_selection = Some((provider_name.clone(), model.clone()));
         self.status_message = format!("Creating agent with {provider_name}…");
+        let origin = NewAgentOrigin {
+            selected_workspace: self.selected_workspace.clone(),
+            selected_agent: self.selected_agent.clone(),
+            focus: self.focus,
+            user_input_rev: self.user_input_rev,
+        };
         // Close the modal immediately on submit; creation runs in the
         // background and reports success/failure through the status line.
         self.modal = None;
@@ -1175,11 +1181,15 @@ impl AppState {
             params["initialPrompt"] = Value::String(prompt);
             params["clientMessageId"] = Value::String(uuid::Uuid::new_v4().to_string());
         }
-        vec![self.issue_local_rpc(
+        let action = self.issue_local_rpc(
             "agent.create.request",
             params,
-            RequestKind::Generic,
-        )]
+            RequestKind::NewAgent {
+                origin: origin.clone(),
+            },
+        );
+        self.pending_new_agent_origin = Some(origin);
+        vec![action]
     }
 }
 

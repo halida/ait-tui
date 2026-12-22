@@ -360,6 +360,11 @@ pub struct AppState {
     /// Clickable region currently under the mouse, resolved from `layout.hit_map`.
     pub hover_target: Option<ClickKind>,
     pub animation_tick: u64,
+    /// Monotonic counter bumped on active user input (key/paste/click/scroll);
+    /// lets background responses avoid stealing focus after the user moved on.
+    pub user_input_rev: u64,
+    /// Fallback origin for context-less legacy/test `agent.create.request` results.
+    pub(crate) pending_new_agent_origin: Option<NewAgentOrigin>,
     pub should_quit: bool,
 }
 
@@ -428,6 +433,8 @@ impl AppState {
             hover_pos: None,
             hover_target: None,
             animation_tick: 0,
+            user_input_rev: 0,
+            pending_new_agent_origin: None,
             should_quit: false,
         }
     }

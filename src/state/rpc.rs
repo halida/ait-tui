@@ -18,6 +18,9 @@ pub enum RequestKind {
     Generic,
     ForkContext,
     ForkCreate,
+    NewAgent {
+        origin: NewAgentOrigin,
+    },
     ResolvePermission {
         agent_id: String,
         permission_id: String,
@@ -111,6 +114,14 @@ impl RequestKind {
             _ => Self::Generic,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewAgentOrigin {
+    pub selected_workspace: Option<String>,
+    pub selected_agent: Option<String>,
+    pub focus: Focus,
+    pub user_input_rev: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -316,6 +327,9 @@ impl AppState {
                     modal.error = Some(error.to_owned());
                     modal.idempotency_key = uuid::Uuid::new_v4().to_string();
                 }
+            }
+            RequestKind::NewAgent { .. } => {
+                self.pending_new_agent_origin = None;
             }
             RequestKind::Rewind { .. } => {
                 if let Some(Modal::Rewind(modal)) = &mut self.modal
@@ -877,13 +891,23 @@ impl AppState {
                 self.clear_bot_catalog_cache_for_host(&disconnected_host);
                 self.clear_autocomplete_cache_for_host(&host_id);
                 if host_id != LOCAL_HOST_ID {
-                    // Drop the remote host's records; reselect if needed.
+                    // Drop the remote host's records; only reselect when the
+                    // user's current workspace/tab belonged to that host.
+                    let had_agent = self.selected_agent.is_some();
+                    let had_workspace = self.selected_workspace.is_some();
                     self.remove_host_records(&host_id);
                     self.reconcile_question_modal();
                     self.reconcile_permission_detail_modal();
                     self.reconcile_rewind_modal();
-                    if let Some(first) = self.ordered_workspace_ids().first().cloned() {
-                        return self.select_workspace(first);
+                    let selection_removed = (had_agent && self.selected_agent.is_none())
+                        || (had_workspace && self.selected_workspace.is_none());
+                    if selection_removed {
+                        if let Some(workspace_id) = self.selected_workspace.clone() {
+                            return self.select_workspace(workspace_id);
+                        }
+                        if let Some(first) = self.ordered_workspace_ids().first().cloned() {
+                            return self.select_workspace(first);
+                        }
                     }
                     return Vec::new();
                 }
@@ -1021,6 +1045,23 @@ impl AppState {
                 Vec::new()
             }
             "agent.list.request" => {
+                let previous_selected = self.selected_agent.clone();
+                let previous_tab_context = previous_selected.as_deref().map(|id| {
+                    let workspace_id = if is_file_tab_id(id) {
+                        self.file_tabs.get(id).map(|tab| tab.workspace_id.clone())
+                    } else if let Some(workspace_id) = bot_tab_workspace(id) {
+                        Some(workspace_id.to_owned())
+                    } else {
+                        self.agent_by_id(id)
+                            .map(|agent| self.agent_workspace_id(agent))
+                    };
+                    let closed_idx = workspace_id.as_deref().and_then(|workspace_id| {
+                        self.tab_agents_in_workspace(workspace_id)
+                            .into_iter()
+                            .position(|agent| agent.id == id)
+                    });
+                    (workspace_id, closed_idx)
+                });
                 let mut parsed = AgentListResult::from_value(&result);
                 for agent in &mut parsed.entries {
                     agent.host_id = host_id.to_owned();
@@ -1048,20 +1089,19 @@ impl AppState {
                         .ensure(host_id)
                         .agent_subscription_id = parsed.subscription_id;
                 }
+                self.sync_synthetic_agents();
                 let mut actions = Vec::new();
-                let still_selected = self.selected_agent.as_deref().is_some_and(|id| {
-                    self.agent_by_id(id)
-                        .is_some_and(|agent| self.is_visible_tab_agent(agent))
-                });
-                if !still_selected {
-                    if let Some(first) = self.first_tab_agent_id() {
-                        actions.extend(self.select_agent(first));
-                    } else {
-                        if let Some(old) = self.selected_agent.clone() {
-                            self.discard_agent_draft(&old);
-                        }
-                        self.selected_agent = None;
+                if !self.selected_tab_is_available() {
+                    let (workspace_id, closed_idx) = previous_tab_context
+                        .unwrap_or((None, None));
+                    if let Some(old) = self.selected_agent.clone() {
+                        self.discard_agent_draft(&old);
                     }
+                    actions.extend(self.select_neighbor_after_removal(
+                        workspace_id.as_deref(),
+                        closed_idx,
+                        true,
+                    ));
                 }
                 self.reconcile_question_modal();
                 self.reconcile_permission_detail_modal();
@@ -1602,6 +1642,11 @@ impl AppState {
                 if fork_create {
                     return self.handle_fork_create_result(host_id, &result);
                 }
+                let origin = match context.map(|ctx| &ctx.kind) {
+                    Some(RequestKind::NewAgent { origin }) => Some(origin.clone()),
+                    _ => self.pending_new_agent_origin.take(),
+                };
+                self.pending_new_agent_origin = None;
                 let mut actions = Vec::new();
                 if let Some(agent) = result.get("agent").and_then(AgentSnapshot::from_value) {
                     self.upsert_agent(agent);
@@ -1617,7 +1662,16 @@ impl AppState {
                 }
                 if let Some(id) = agent_id {
                     self.status_message = format!("Created agent {}", short_id(&id));
-                    actions.extend(self.select_agent(id));
+                    if origin.as_ref().is_some_and(|origin| {
+                        self.selected_workspace == origin.selected_workspace
+                            && self.selected_agent == origin.selected_agent
+                            && self.focus == origin.focus
+                            && self.user_input_rev == origin.user_input_rev
+                            && self.mode == InputMode::Normal
+                            && self.modal.is_none()
+                    }) {
+                        actions.extend(self.select_agent(id));
+                    }
                 } else {
                     self.status_message = "Create agent failed: missing agent id".to_owned();
                 }
@@ -2007,17 +2061,33 @@ impl AppState {
                 .and_then(Value::as_str)
                 .map(str::to_owned);
             if let Some(id) = removed {
+                let was_selected = self.selected_agent.as_deref() == Some(id.as_str());
+                let previous_tab_context = if was_selected {
+                    let workspace_id = self
+                        .agent_by_id(&id)
+                        .map(|agent| self.agent_workspace_id(agent));
+                    let closed_idx = workspace_id.as_deref().and_then(|workspace_id| {
+                        self.tab_agents_in_workspace(workspace_id)
+                            .into_iter()
+                            .position(|agent| agent.id == id)
+                    });
+                    Some((workspace_id, closed_idx))
+                } else {
+                    None
+                };
                 self.agents.retain(|agent| agent.id != id);
                 self.open_subagent_tabs.remove(&id);
                 self.discard_agent_draft(&id);
-                if self.selected_agent.as_deref() == Some(id.as_str()) {
-                    self.selected_agent = None;
-                    if let Some(next) = self.first_tab_agent_id() {
-                        let actions = self.select_agent(next);
-                        self.reconcile_question_modal();
-                        self.reconcile_permission_detail_modal();
-                        return actions;
-                    }
+                if was_selected {
+                    let (workspace_id, closed_idx) = previous_tab_context.unwrap_or((None, None));
+                    let actions = self.select_neighbor_after_removal(
+                        workspace_id.as_deref(),
+                        closed_idx,
+                        true,
+                    );
+                    self.reconcile_question_modal();
+                    self.reconcile_permission_detail_modal();
+                    return actions;
                 }
             }
             self.reconcile_question_modal();
@@ -2031,7 +2101,7 @@ impl AppState {
             let opens_tab_by_default = self.is_workspace_root_agent(&agent);
             let agent_id = agent.id.clone();
             self.upsert_agent(agent);
-            if self.selected_agent.is_none() && opens_tab_by_default {
+            if self.selected_agent.is_none() && opens_tab_by_default && self.modal.is_none() {
                 actions.extend(self.select_agent(agent_id));
             }
         }

@@ -997,6 +997,58 @@ impl AppState {
             .or_else(|| self.synthetic_agents.get(id))
     }
 
+    /// Whether the current tab still exists after a list refresh. File tabs,
+    /// Bot tabs and explicitly opened hidden Bot sessions are valid selections
+    /// even though they are not part of `agent.list.request` entries.
+    pub(crate) fn selected_tab_is_available(&self) -> bool {
+        let Some(id) = self.selected_agent.as_deref() else {
+            return false;
+        };
+        if is_file_tab_id(id) {
+            return self.file_tabs.contains_key(id);
+        }
+        if let Some(workspace_id) = bot_tab_workspace(id) {
+            return self.bot_tabs.contains_key(workspace_id);
+        }
+        self.agent_by_id(id)
+            .is_some_and(|agent| self.is_visible_tab_agent(agent))
+    }
+
+    /// Reselect a neighbor after the previously selected tab was removed.
+    /// `workspace_id`/`closed_idx` describe the old tab's position before removal;
+    /// preferring the tab now at that index (right neighbor), then the previous
+    /// one, then the first remaining tab in the workspace.
+    pub(crate) fn select_neighbor_after_removal(
+        &mut self,
+        workspace_id: Option<&str>,
+        closed_idx: Option<usize>,
+        fallback_global: bool,
+    ) -> Vec<Action> {
+        let mut target = None;
+        if let Some(workspace_id) = workspace_id {
+            let tabs: Vec<String> = self
+                .tab_agents_in_workspace(workspace_id)
+                .into_iter()
+                .map(|agent| agent.id)
+                .collect();
+            if let Some(idx) = closed_idx {
+                target = tabs.get(idx).cloned().or_else(|| {
+                    idx.checked_sub(1)
+                        .and_then(|previous| tabs.get(previous))
+                        .cloned()
+                });
+            }
+            target = target.or_else(|| tabs.first().cloned());
+        }
+        if target.is_none() && fallback_global {
+            target = self.first_tab_agent_id();
+        }
+        match target {
+            Some(agent_id) => self.select_agent(agent_id),
+            None => self.clear_selected_agent(),
+        }
+    }
+
     pub fn current_agent(&self) -> Option<&AgentSnapshot> {
         self.selected_agent
             .as_deref()

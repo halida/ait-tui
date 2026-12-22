@@ -5406,3 +5406,361 @@
         assert!(state.modal.is_none(), "Question modal should close immediately");
         assert!(state.pending_permission_offsets.is_empty());
     }
+
+    #[test]
+    fn new_agent_async_completion_does_not_steal_tab_after_user_activity() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces = vec![Workspace {
+            id: "w1".to_owned(),
+            workspace_directory: "/tmp/w".to_owned(),
+            ..Default::default()
+        }];
+        let agent = |id: &str, title: &str| AgentSnapshot {
+            id: id.to_owned(),
+            provider: "codex".to_owned(),
+            model: Some("gpt-5".to_owned()),
+            cwd: "/tmp/w".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            status: "idle".to_owned(),
+            title: Some(title.to_owned()),
+            ..Default::default()
+        };
+        state.agents = vec![agent("a1", "one"), agent("a2", "two")];
+        state.selected_workspace = Some("w1".to_owned());
+        state.selected_agent = Some("a1".to_owned());
+        state.focus = Focus::Timeline;
+        let created = |id: &str| {
+            json!({
+                "agentId": id,
+                "agent": {
+                    "id": id, "provider": "codex", "cwd": "/tmp/w",
+                    "workspaceId": "w1", "status": "idle", "title": id
+                },
+                "error": null
+            })
+        };
+        let deliver = |state: &mut AppState, action: &Action, id: &str| {
+            let request_id = action.rpc_request_id().expect("create request id").to_owned();
+            state.on_client_event(ClientEvent::RpcResult {
+                host_id: LOCAL_HOST_ID.to_owned(),
+                method: "agent.create.request".to_owned(),
+                request_id,
+                result: created(id),
+            })
+        };
+
+        // 1. No user action since submit: keep the existing behavior of
+        // focusing the newly created tab.
+        state.open_new_agent_modal();
+        let submit = state.submit_new_agent_modal();
+        let actions = deliver(&mut state, &submit[0], "a3");
+        assert_eq!(state.selected_agent.as_deref(), Some("a3"));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == "agent.timeline.get.request" && params["agentId"] == "a3"
+        )));
+
+        // 2. User switched to another tab before the response: keep that tab.
+        state.select_agent("a1".to_owned());
+        state.focus = Focus::Timeline;
+        state.mode = InputMode::Normal;
+        state.open_new_agent_modal();
+        let submit = state.submit_new_agent_modal();
+        state.select_agent("a2".to_owned());
+        state.focus = Focus::Sidebar;
+        let actions = deliver(&mut state, &submit[0], "a4");
+        assert_eq!(state.selected_agent.as_deref(), Some("a2"));
+        assert_eq!(state.selected_workspace.as_deref(), Some("w1"));
+        assert_eq!(state.focus, Focus::Sidebar);
+        assert!(state.agent_by_id("a4").is_some());
+        assert!(!actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == "agent.timeline.get.request" && params["agentId"] == "a4"
+        )));
+
+        // 3. User stayed on the same tab but started typing: do not steal focus.
+        state.select_agent("a1".to_owned());
+        state.focus = Focus::Timeline;
+        state.mode = InputMode::Normal;
+        state.open_new_agent_modal();
+        let submit = state.submit_new_agent_modal();
+        crate::ui::input::handle_key(
+            &mut state,
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char('i'),
+                crossterm::event::KeyModifiers::NONE,
+            ),
+        );
+        assert_eq!(state.mode, InputMode::Insert);
+        deliver(&mut state, &submit[0], "a5");
+        assert_eq!(state.selected_agent.as_deref(), Some("a1"));
+        assert_eq!(state.mode, InputMode::Insert);
+        assert_eq!(state.focus, Focus::Timeline);
+
+        // 4. Context-less legacy test path still uses the submit origin.
+        state.mode = InputMode::Normal;
+        state.focus = Focus::Timeline;
+        state.select_agent("a1".to_owned());
+        state.open_new_agent_modal();
+        let _ = state.submit_new_agent_modal();
+        state.select_agent("a2".to_owned());
+        state.on_rpc_result("agent.create.request", created("a6"));
+        assert_eq!(state.selected_agent.as_deref(), Some("a2"));
+    }
+
+    #[test]
+    fn agent_list_refresh_preserves_active_file_and_bot_tabs() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.host_registry.set_capabilities(
+            LOCAL_HOST_ID,
+            vec![
+                crate::file_tab::FS_EXPLORER_METHOD.to_owned(),
+                crate::file_tab::FS_FILE_SUBSCRIBE_METHOD.to_owned(),
+            ],
+        );
+        state.workspaces = vec![Workspace {
+            id: "w1".to_owned(),
+            workspace_directory: "/tmp/w".to_owned(),
+            ..Default::default()
+        }];
+        state.agents = vec![AgentSnapshot {
+            id: "a1".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            status: "idle".to_owned(),
+            ..Default::default()
+        }];
+        state.selected_workspace = Some("w1".to_owned());
+        state.selected_agent = Some("a1".to_owned());
+        state.focus = Focus::Timeline;
+
+        let _ = state.open_file_tab(
+            "w1".to_owned(),
+            LOCAL_HOST_ID.to_owned(),
+            "/tmp/w".to_owned(),
+            "README.md".to_owned(),
+        );
+        let file_tab = file_tab_id("w1", "README.md");
+        assert_eq!(state.selected_agent.as_deref(), Some(file_tab.as_str()));
+        state.focus = Focus::Sidebar;
+        state.mode = InputMode::Normal;
+        let _ = state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [
+                    {"agent": {"id": "a1", "provider": "codex", "workspaceId": "w1", "status": "idle"}},
+                    {"agent": {"id": "a2", "provider": "codex", "workspaceId": "w1", "status": "idle"}}
+                ]
+            }),
+        );
+        assert_eq!(state.selected_agent.as_deref(), Some(file_tab.as_str()));
+        assert_eq!(state.selected_workspace.as_deref(), Some("w1"));
+        assert_eq!(state.focus, Focus::Sidebar);
+        assert_eq!(state.mode, InputMode::Normal);
+
+        let _ = state.open_bot_tab();
+        let bot_tab = bot_tab_id("w1");
+        assert_eq!(state.selected_agent.as_deref(), Some(bot_tab.as_str()));
+        state.focus = Focus::Timeline;
+        let _ = state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [
+                    {"agent": {"id": "a1", "provider": "codex", "workspaceId": "w1", "status": "idle"}}
+                ]
+            }),
+        );
+        assert_eq!(state.selected_agent.as_deref(), Some(bot_tab.as_str()));
+        assert_eq!(state.selected_workspace.as_deref(), Some("w1"));
+        assert!(state.bot_tabs.contains_key("w1"));
+    }
+
+    #[test]
+    fn removing_active_tab_selects_neighbor_and_removing_other_keeps_selection() {
+        let make_state = || {
+            let mut state = AppState::new("ws://test/v1/ws".to_owned());
+            state.workspaces = vec![Workspace {
+                id: "w1".to_owned(),
+                workspace_directory: "/tmp/w".to_owned(),
+                ..Default::default()
+            }];
+            let agent = |id: &str, updated_at: &str| AgentSnapshot {
+                id: id.to_owned(),
+                provider: "codex".to_owned(),
+                workspace_id: Some("w1".to_owned()),
+                status: "idle".to_owned(),
+                updated_at: Some(updated_at.to_owned()),
+                ..Default::default()
+            };
+            state.agents = vec![
+                agent("a1", "2026-12-22T03:00:00Z"),
+                agent("a2", "2026-12-22T02:00:00Z"),
+                agent("a3", "2026-12-22T01:00:00Z"),
+            ];
+            state.selected_workspace = Some("w1".to_owned());
+            state.select_agent("a2".to_owned());
+            state
+        };
+
+        // RPC refresh where the active agent disappeared picks the right neighbor.
+        let mut state = make_state();
+        let _ = state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [
+                    {"agent": {"id": "a1", "provider": "codex", "workspaceId": "w1", "status": "idle", "updatedAt": "2026-12-22T03:00:00Z"}},
+                    {"agent": {"id": "a3", "provider": "codex", "workspaceId": "w1", "status": "idle", "updatedAt": "2026-12-22T01:00:00Z"}}
+                ]
+            }),
+        );
+        assert_eq!(state.selected_agent.as_deref(), Some("a3"));
+
+        // agent.update remove of the active agent also picks the neighbor.
+        let mut state = make_state();
+        let _ = state.on_event(
+            "agent.update",
+            &json!({"kind": "remove", "agentId": "a2"}),
+        );
+        assert_eq!(state.selected_agent.as_deref(), Some("a3"));
+
+        // A background removal of another tab must not change the active tab.
+        let mut state = make_state();
+        state.select_agent("a1".to_owned());
+        state.focus = Focus::Timeline;
+        let _ = state.on_event(
+            "agent.update",
+            &json!({"kind": "remove", "agentId": "a3"}),
+        );
+        assert_eq!(state.selected_agent.as_deref(), Some("a1"));
+        assert_eq!(state.focus, Focus::Timeline);
+    }
+
+    #[test]
+    fn remote_disconnect_does_not_steal_local_active_tab() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces = vec![
+            Workspace {
+                id: "w1".to_owned(),
+                workspace_directory: "/tmp/w1".to_owned(),
+                ..Default::default()
+            },
+            Workspace {
+                id: "w2".to_owned(),
+                workspace_directory: "/tmp/w2".to_owned(),
+                ..Default::default()
+            },
+            Workspace {
+                id: "w-remote".to_owned(),
+                host_id: "node-remote".to_owned(),
+                workspace_directory: "/remote".to_owned(),
+                ..Default::default()
+            },
+        ];
+        state.agents = vec![
+            AgentSnapshot {
+                id: "a1".to_owned(),
+                provider: "codex".to_owned(),
+                workspace_id: Some("w1".to_owned()),
+                status: "idle".to_owned(),
+                updated_at: Some("2026-12-22T03:00:00Z".to_owned()),
+                ..Default::default()
+            },
+            AgentSnapshot {
+                id: "a2".to_owned(),
+                provider: "codex".to_owned(),
+                workspace_id: Some("w2".to_owned()),
+                status: "idle".to_owned(),
+                updated_at: Some("2026-12-22T01:00:00Z".to_owned()),
+                ..Default::default()
+            },
+            AgentSnapshot {
+                id: "a-remote".to_owned(),
+                provider: "codex".to_owned(),
+                workspace_id: Some("w-remote".to_owned()),
+                host_id: "node-remote".to_owned(),
+                status: "idle".to_owned(),
+                ..Default::default()
+            },
+        ];
+        state.hosts.push(HostInfo {
+            id: "node-remote".to_owned(),
+            label: "Remote".to_owned(),
+            server_id: "srv-remote".to_owned(),
+        });
+        state.select_agent("a2".to_owned());
+        state.focus = Focus::Timeline;
+        state.mode = InputMode::Normal;
+        assert_eq!(state.selected_workspace.as_deref(), Some("w2"));
+        assert_eq!(state.selected_agent.as_deref(), Some("a2"));
+
+        let actions = state.on_client_event(ClientEvent::Disconnected {
+            host_id: "node-remote".to_owned(),
+            reason: "network gone".to_owned(),
+        });
+        assert_eq!(state.selected_workspace.as_deref(), Some("w2"));
+        assert_eq!(state.selected_agent.as_deref(), Some("a2"));
+        assert_eq!(state.focus, Focus::Timeline);
+        assert_eq!(state.mode, InputMode::Normal);
+        assert!(!state.agents.iter().any(|agent| agent.id == "a-remote"));
+        assert!(actions.is_empty());
+    }
+
+    #[test]
+    fn bot_rpc_and_events_do_not_steal_current_agent_tab() {
+        let mut state = bot_test_state();
+        state.agents.push(AgentSnapshot {
+            id: "root".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            status: "idle".to_owned(),
+            title: Some("root".to_owned()),
+            ..Default::default()
+        });
+        let _ = state.open_bot_tab();
+        assert_eq!(state.selected_agent.as_deref(), Some(bot_tab_id("w1").as_str()));
+        let _ = state.on_rpc_result(
+            BOT_GET_METHOD,
+            json!({"workspaceId": "w1", "bot": bot_view_json("active")}),
+        );
+        let _ = state.on_rpc_result(
+            BOT_CONVERSATION_OPEN_METHOD,
+            json!({"conversation": {
+                "id": "conv-1", "channelId": "chan-1", "generation": 0,
+                "nextSequence": 0, "sessionAgentId": "bot-session"
+            }}),
+        );
+
+        // User switches back to a regular Agent tab while Bot work continues.
+        state.select_agent("root".to_owned());
+        state.focus = Focus::Timeline;
+        state.mode = InputMode::Normal;
+        let _ = state.poll_bot();
+        let _ = state.on_rpc_result(
+            BOT_GET_METHOD,
+            json!({"workspaceId": "w1", "bot": bot_view_json("active")}),
+        );
+        let _ = state.on_rpc_result(BOT_HISTORY_GET_METHOD, json!({"turns": []}));
+        let _ = state.on_event(
+            "agent.update",
+            &json!({
+                "kind": "upsert",
+                "agent": {
+                    "id": "bot-task", "provider": "codex", "workspaceId": "w1",
+                    "status": "running", "title": "Bot task",
+                    "labels": {"ait.bot.scope": "w1", "ait.bot.ticket": "t1"}
+                }
+            }),
+        );
+        assert_eq!(state.selected_agent.as_deref(), Some("root"));
+        assert_eq!(state.selected_workspace.as_deref(), Some("w1"));
+        assert_eq!(state.focus, Focus::Timeline);
+        assert_eq!(state.mode, InputMode::Normal);
+        assert!(
+            state
+                .current_workspace_tabs()
+                .iter()
+                .all(|tab| tab.id != "bot-task")
+        );
+    }

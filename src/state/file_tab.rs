@@ -597,6 +597,10 @@ impl AppState {
         let Some(tab) = self.file_tabs.remove(tab_id) else {
             return Vec::new();
         };
+        let closed_idx = self
+            .tab_agents_in_workspace(&tab.workspace_id)
+            .into_iter()
+            .position(|agent| agent.id == tab_id);
         let mut actions = Vec::new();
         if let Some(sub_id) = tab.subscription_id.as_deref()
             && self.host_supports_method(&tab.host_id, FS_FILE_UNSUBSCRIBE_METHOD)
@@ -613,17 +617,12 @@ impl AppState {
         }
         self.sync_synthetic_agents();
         if self.selected_agent.as_deref() == Some(tab_id) {
-            let tabs: Vec<String> = self
-                .tab_agents_in_workspace(&tab.workspace_id)
-                .into_iter()
-                .map(|a| a.id)
-                .filter(|id| id != tab_id)
-                .collect();
-            let next = tabs.first().cloned();
-            actions.extend(match next {
-                Some(target) => self.select_agent(target),
-                None => self.clear_selected_agent(),
-            });
+            let workspace_id = tab.workspace_id.clone();
+            actions.extend(self.select_neighbor_after_removal(
+                Some(&workspace_id),
+                closed_idx,
+                false,
+            ));
             self.focus = Focus::Timeline;
             self.mode = InputMode::Normal;
         }

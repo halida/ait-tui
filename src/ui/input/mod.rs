@@ -13,6 +13,7 @@ use crate::ui::composer::Composer;
 const PAGE_STEP: isize = PAGE_SCROLL_LINES as isize;
 
 pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
+    state.user_input_rev = state.user_input_rev.wrapping_add(1);
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
@@ -146,6 +147,7 @@ fn insert_paste_multiline(composer: &mut Composer, text: &str) {
 /// routed to the field that plain typing would edit. Until this covered the
 /// main composer and the New Agent prompt, pasting there was silently dropped.
 pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
+    state.user_input_rev = state.user_input_rev.wrapping_add(1);
     if state.modal.is_none() {
         if state.mode == InputMode::Normal && state.sidebar_visible && state.focus == Focus::Sidebar
         {

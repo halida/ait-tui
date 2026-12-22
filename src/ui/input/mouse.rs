@@ -22,6 +22,12 @@ pub fn mouse_event_needs_redraw(
 }
 
 pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
+    if !matches!(
+        mouse.kind,
+        MouseEventKind::Moved | MouseEventKind::Up(_) | MouseEventKind::Drag(_)
+    ) {
+        state.user_input_rev = state.user_input_rev.wrapping_add(1);
+    }
     let pos = Position::new(mouse.column, mouse.row);
     state.hover_pos = Some(pos);
     state.refresh_hover_target();
