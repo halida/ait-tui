@@ -43,6 +43,7 @@
   4. Composer 区域（进入 Insert）。
   5. Tab 栏 `+`（新建 Agent）；Tab 关闭 `×`（统一关闭入口：根 Agent 归档；子 Agent 与 Bot Tab 仅关闭视图）；Tab 项（切到该 Tab 并聚焦内容区，含 Bot Tab）。
   6. Bot 会话框右上角 `[任务]` 与 `[设置]` 按钮（仅 Bot Chat 视图且主机支持时显示，分别打开 Bot Tickets 与 Bot 设置/Setup）。
+  6.1 普通 Agent 会话框右上角 `[<agent id>]` 按钮：显示当前 Agent 的 ID（窄终端截断显示），hover 高亮并显示 `[Ctrl+Y]` 徽标，点击（或 Normal 下 `Ctrl+Y`）通过 OSC 52 复制完整 Agent ID 到剪贴板并在状态栏提示；Bot/文件 Tab 不显示。
   7. 侧栏顶部菜单按钮（任务 / 搜索 / 历史 / 计划 / Bot）与左栏面板行（History 搜索/行、Schedules 行/运行记录、Task Board 搜索行/任务行；点击 Task Board 任务行直接打开对应 Agent Tab）。
   8. 对话文字中的文件链接（Timeline 与 Bot Chat 消息内的相对/绝对路径、`file://`、Markdown 链接目标、行内代码路径，支持 `:行号`/`:行号:列`/`:起-止`/`#L行号`）：链接文字蓝色下划线、hover 高亮，点击后在当前工作区打开或聚焦对应文件预览 Tab 并跳转到指定行（绝对路径仅允许当前工作区 cwd 之内，越界或无工作区目录时在状态栏提示，不切 Tab）。
   9. 侧边栏头（切换分组模式）、分组行（折叠/展开）、Workspace 行（选中）。
@@ -100,6 +101,7 @@
 | `s` | 切换侧边栏分组（Status / Project / Host）；Host 模式按主机分组显示全部主机（本机 + 已登录在线服务）的 Workspace |
 | `m` / `t` / `M` | 打开当前 Agent 的 Model / Thinking / Mode 选择器 |
 | `c` | 打开当前 Tab 的子 Agent 列表（`PickerKind::Subagent`，Agent 与 Bot Tab 同一入口）；Bot Tab 下列出 Bot 内置对话的隐藏会话 `sessionAgentId`（首个已开始回合后出现一行 `Bot session`）；无子 Agent 时状态栏提示 `No subagents for current agent` |
+| `Ctrl+Y` | 复制当前 Agent 的完整 ID 到剪贴板（OSC 52，同点击会话框右上角 `[<agent id>]` 按钮；Bot/文件 Tab 不触发） |
 | `C` | 打开当前 Agent 的上下文窗口与费用详情弹窗（`Modal::ContextUsage`；与 `u` 账号级 Provider Usage 额度弹窗区分，无选中 Agent 时提示 `No agent selected`） |
 | `h` / `l`（`H` / `L` 亦兼容） | 在当前 Workspace 的可见 Tabs（含 Bot Tab）间循环切换 |
 | `Alt+h` / `Alt+l`（或 `Alt+←/→`） | 左/右移动当前 Agent Tab；顺序在当前会话内按 Workspace 保持（`workspace_tab_order`），不受 Agent 更新时间影响 |
@@ -111,6 +113,8 @@
 | `F` | 对当前选中的 Assistant 消息（需带 `messageId`、所在主机握手支持 `agent.fork_context.request`）打开 Fork 分叉确认弹窗；也可点击选中 Assistant 消息标题行右侧 `[F 分叉]` 按钮；旧 daemon 或无能力时隐藏入口并提示 |
 
 普通 Agent Timeline 中每条已完成的 Assistant 回合在标题行右侧显示本地结束时间 `HH:MM` 与耗时（如 `7s · 10:00`；耗时按 ait `deriveStreamTurnTiming` 语义从回合 `user_message` 到该回合最后一条时间戳计算，运行中的未完成回合不显示结束时间）。窄终端优先去掉耗时，再隐藏时间、最后隐藏 `[F 分叉]` 徽标，不挤占正文；缺少/非法时间戳时安全隐藏。
+
+普通 Agent 会话框右上角显示当前 Agent ID `[<agent id>]`（窄终端截断显示可见部分，hover 高亮并显示 `[Ctrl+Y]` 徽标），点击或 Normal 下 `Ctrl+Y` 通过 OSC 52 复制**完整** Agent ID 到剪贴板并更新状态栏；Bot Chat 与文件 Tab 不显示该按钮。
 
 子 Agent Tab 策略：
 - 只要 Agent 带 `parent_agent_id`（普通 Agent 的子 Agent 或 Bot 会话创建的子 Agent，无论同 Workspace、跨 Workspace、父 Agent 不在列表还是 Working directory 未匹配到 Workspace），默认都不在 Tab 栏占位，也不会被自动选中；只有没有父 Agent 的根 Agent 默认占 Tab。侧边栏状态与 Agent 计数仍包含隐藏子 Agent（running / pending permission 会反映到 Workspace 状态分组）。

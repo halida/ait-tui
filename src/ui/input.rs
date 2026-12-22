@@ -2363,6 +2363,13 @@ fn handle_normal_key(
             _ => {}
         }
     }
+    if ctrl
+        && key.code == KeyCode::Char('y')
+        && !state.is_bot_tab_active()
+        && !state.is_file_tab_active()
+    {
+        return state.copy_current_agent_id();
+    }
     if state.is_file_tab_active() && state.focus == Focus::Timeline {
         match key.code {
             KeyCode::Char('d') if ctrl => {
@@ -3357,6 +3364,10 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
         ClickKind::BotSettingsButton => {
             state.mode = InputMode::Normal;
             state.open_bot_settings()
+        }
+        ClickKind::AgentIdCopy(agent_id) => {
+            state.mode = InputMode::Normal;
+            state.copy_agent_id(&agent_id)
         }
         ClickKind::BotTicketsButton | ClickKind::BotSettingsTickets => {
             state.mode = InputMode::Normal;

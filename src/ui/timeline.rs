@@ -325,6 +325,7 @@ pub struct TimelineRenderRows {
     pub rewind_button: Option<(Rect, usize)>,
     pub fork_button: Option<(Rect, usize)>,
     pub file_links: Vec<(Rect, crate::file_links::FileLinkTarget)>,
+    pub agent_id_button: Option<Rect>,
 }
 
 fn line_is_hovered(meta: &Option<LineTarget>, hover_target: &ClickKind) -> bool {
@@ -526,6 +527,23 @@ fn push_entry_lines(
     line_meta.push(None);
 }
 
+/// Top-right agent id action label. Shows the full id when there is room for
+/// the title, otherwise truncates the visible id while clicks still copy the
+/// complete id from `ClickKind::AgentIdCopy`.
+fn agent_id_action_label(agent_id: &str, available_width: usize) -> Option<String> {
+    const MIN_TITLE_WIDTH: usize = 12;
+    let full = format!(" [{agent_id}] ");
+    if display_width(&full) <= available_width.saturating_sub(MIN_TITLE_WIDTH) {
+        return Some(full);
+    }
+    let budget = available_width.checked_sub(MIN_TITLE_WIDTH + 4)?;
+    if budget < 4 {
+        return None;
+    }
+    let short = fit_text(agent_id, budget);
+    Some(format!(" [{short}] "))
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ConversationAction {
     pub label: String,
@@ -681,7 +699,24 @@ pub fn render_timeline(
     let running = agent.is_some_and(|agent| agent.status == "running");
     let initializing = agent.is_none_or(|agent| agent.status == "initializing");
     let latest_prompt = latest_user_prompt(entries);
-    let inner = render_conversation_frame(
+    let agent_id = agent
+        .map(|agent| agent.id.trim())
+        .filter(|agent_id| !agent_id.is_empty());
+    let available = area.width.saturating_sub(2) as usize;
+    let mut actions = Vec::new();
+    if let Some(agent_id) = agent_id
+        && let Some(label) = agent_id_action_label(agent_id, available)
+    {
+        actions.push(ConversationAction {
+            label,
+            color: Color::Cyan,
+            hovered: matches!(
+                hover_target,
+                Some(ClickKind::AgentIdCopy(hovered_id)) if hovered_id == agent_id
+            ),
+        });
+    }
+    let frame_layout = render_conversation_frame(
         frame,
         area,
         &title,
@@ -691,13 +726,17 @@ pub fn render_timeline(
         latest_prompt,
         animation_tick,
         status_message,
-        &[],
-    )
-    .inner;
+        &actions,
+    );
+    let mut rendered = TimelineRenderRows {
+        agent_id_button: frame_layout.top_right_actions.first().copied().flatten(),
+        ..Default::default()
+    };
+    let inner = frame_layout.inner;
     if inner.width == 0 || inner.height < 1 {
         view.height = 0;
         view.total_lines = 0;
-        return TimelineRenderRows::default();
+        return rendered;
     }
 
     let width = inner.width as usize;
@@ -717,7 +756,7 @@ pub fn render_timeline(
             Style::default().fg(Color::DarkGray),
         ));
         frame.render_widget(Paragraph::new(vec![line]), inner);
-        return TimelineRenderRows::default();
+        return rendered;
     }
 
     let pending_anchor = view.pending_scroll_entry.take();
@@ -983,12 +1022,9 @@ pub fn render_timeline(
     }
     frame.render_widget(Paragraph::new(visible), inner);
 
-    let mut rendered = TimelineRenderRows {
-        rewind_button,
-        fork_button,
-        file_links,
-        ..Default::default()
-    };
+    rendered.rewind_button = rewind_button;
+    rendered.fork_button = fork_button;
+    rendered.file_links = file_links;
     for (offset, meta) in meta_slice.iter().enumerate() {
         match meta {
             Some(LineTarget::Entry { index, is_tool }) => {
@@ -1010,6 +1046,18 @@ pub fn render_timeline(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_id_action_label_shows_full_id_when_wide_and_truncates_narrow() {
+        let id = "12345678-1234-1234-1234-123456789abc";
+        assert_eq!(agent_id_action_label(id, 70), Some(format!(" [{id}] ")));
+        let narrow = agent_id_action_label(id, 30).expect("narrow label");
+        assert!(display_width(&narrow) <= 30 - 12, "{narrow:?}");
+        assert!(narrow.starts_with(" ["));
+        assert!(narrow.contains('…'));
+        assert!(!narrow.contains(id));
+        assert!(agent_id_action_label(id, 10).is_none());
+    }
 
     #[test]
     fn cjk_wrap_respects_display_width() {

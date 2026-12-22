@@ -163,6 +163,8 @@
 
 | 2026-12-22 | 缺陷/交互 | 「P2也修理掉」 | 已实现未提交：① 文件预览：`FileTabState` 增加每实例 `cache_epoch` 进渲染缓存 key（关闭重开同文件不再复用旧 `BASE_CACHE`）、外部编辑器定位按 `source_line_to_visual` 映射源行号、横向滚动上限按实际 viewport 与 `MAX_SCROLLVIEW_WIDTH` 计算、`normalize_rel_path` 处理空/绝对/重复分隔符/`.`/`..` 边界；外部编辑器返回 `reenter_terminal` 重新 Push 键盘增强协议、`KeyEventKind::Repeat` 参与按键处理；② 输入补全：Command Center `Ctrl+I` 用 `format_file_mention` 转义含空格路径、`All -> Files` 剥离查询开头 `@`，记录浮层实际是否渲染，空间不足未显示时不拦截 `Enter`/`Tab`/`Esc`；③ 握手：`CAPABILITIES` 补声明 `agent.subagents.list.request`（72 项），保留单连接 512 能力 hello，并在旧 daemon 拒绝（必选 `connection.single.v1` 或 >64 能力）时自动以 ≤64 项、无必选能力的 legacy hello 重连握手；④ UI：侧栏紧凑菜单阈值对齐完整标签宽度 33、Fork/Rewind 确认热区裁剪在弹窗内、Permission prev/next 用显示宽度计算、宽矮双栏 Help 滚动保留颜色图例、Bot Settings `End/G` 滚动生效/发送失败恢复草稿/刷新 `bot.get` 保持当前视图/移除 Bot 清空 tickets 与发送态/`open_bot_memory_edit` 保留 pending、Schedules 校验 IANA cron timezone、允许清空 NewAgent cwd（改发完整 target）、校验失败保留表单状态、焦点在右侧时 `S` 可切换关闭面板；新增相关回归测试，`cargo test` 405 passed、`cargo clippy --all-targets -- -D warnings` 通过 |
 
+| 2026-12-22 | 交互/功能 | 「ait-tui worktree 里面实现： agent 对话右上角带上agent id, 我要拷贝下来，方便和其他agent交互。」 | 已实现未提交（分支 `feat/agent-id-copy`，worktree `.worktree/agent-id-copy`）；普通 Agent 会话框右上角渲染 `[<agent id>]`（宽屏完整显示，窄屏截断可见部分但点击仍复制完整 ID），hover 高亮并显示 `[Ctrl+Y]` 快捷键徽标；点击或 Normal 下 `Ctrl+Y` 触发 `Action::CopyText`（OSC 52）并状态栏提示 `Agent ID 已复制到剪贴板: <id>`；Bot/文件 Tab 不显示；`UiLayout.agent_id_button` / `ClickKind::AgentIdCopy(String)` / `TimelineRenderRows.agent_id_button` 热区接通点击分派；同步帮助面板、`doc/keybindings.md`、`readme.md` 与点击/hover/Ctrl+Y/窄屏截断回归测试 |
+
 ## 维护约定
 
 - 新增或变更需求时，先在表末追加一行（或更新原行状态），保留用户原话/核心意图与对应提交/文件。

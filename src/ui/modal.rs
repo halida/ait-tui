@@ -1106,6 +1106,7 @@ fn help_left_sections() -> &'static [HelpSection] {
                 ("s / v", "侧栏分组 Status·Project·Host / Timeline 全部·对话"),
                 ("m / t / M", "Model / Thinking / Mode 选择器"),
                 ("c / C", "子 Agent 列表 / 上下文与费用详情"),
+                ("Ctrl+Y / 右上角 ID", "复制当前 Agent 完整 ID 到剪贴板"),
                 (
                     "y / d / p / P",
                     "同意·答题 / 拒绝 / 下一个审批 / 权限详情",
@@ -1353,6 +1354,10 @@ fn help_right_sections() -> &'static [HelpSection] {
                 ("v / r / x", "全部·对话视图 / 刷新 / 取消运行"),
                 ("z / [z 回退]", "回退选中 user_message（Rewind，两步确认）"),
                 ("F / [F 分叉]", "分叉选中 assistant 消息到新 Tab（Fork 确认）"),
+                (
+                    "右上角 [Agent ID]",
+                    "点击复制完整 Agent ID（窄终端截断显示，悬停 [Ctrl+Y]）",
+                ),
                 ("标题行右侧", "回合耗时 · 结束时间 HH:MM（窄屏降级隐藏）"),
             ],
         },

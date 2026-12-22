@@ -429,6 +429,9 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
     push(ClickKind::SidebarBot, layout.sidebar_bot);
     push(ClickKind::BotTicketsButton, layout.bot_tickets_button);
     push(ClickKind::BotSettingsButton, layout.bot_settings_button);
+    if let (Some(rect), Some(agent)) = (layout.agent_id_button, state.current_agent()) {
+        push(ClickKind::AgentIdCopy(agent.id.clone()), Some(rect));
+    }
     push(ClickKind::BotSettingsTickets, layout.bot_settings_tickets);
     for (rect, index) in &layout.bot_ticket_rows {
         push(ClickKind::BotTicketRow(*index), Some(*rect));
@@ -968,6 +971,7 @@ fn render_conversation_area(frame: &mut Frame, area: Rect, state: &mut AppState)
         state.layout.timeline_rewind_button = timeline_rows.rewind_button;
         state.layout.timeline_fork_button = timeline_rows.fork_button;
         state.layout.file_links = timeline_rows.file_links;
+        state.layout.agent_id_button = timeline_rows.agent_id_button;
     }
 }
 
@@ -7848,6 +7852,86 @@ mod tests {
             crate::state::Action::Request { method, params }
                 if method == BOT_TICKET_UPDATE_METHOD && params["status"] == "cancelled"
         )));
+    }
+
+    #[test]
+    fn agent_id_header_button_copies_full_id_click_and_ctrl_y() {
+        use crossterm::event::{
+            KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        };
+
+        let mut state = sample_state();
+        let backend = TestBackend::new(120, 36);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+
+        let timeline = state.layout.timeline.expect("agent conversation area");
+        let btn_rect = state
+            .layout
+            .agent_id_button
+            .expect("top-right agent id button rect");
+        assert_eq!(btn_rect.y, timeline.y);
+        assert_eq!(btn_rect.x + btn_rect.width, timeline.x + timeline.width - 1);
+        let rendered_btn: String = (btn_rect.x..btn_rect.x + btn_rect.width)
+            .map(|x| terminal.backend().buffer()[(x, btn_rect.y)].symbol())
+            .collect();
+        let rendered_btn_flat: String = rendered_btn
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        assert_eq!(
+            rendered_btn_flat, "[agent-1]",
+            "button rect mismatch: {rendered_btn:?}"
+        );
+
+        let moved = MouseEvent {
+            kind: MouseEventKind::Moved,
+            column: btn_rect.x + 1,
+            row: btn_rect.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        input::handle_mouse(&mut state, moved);
+        assert_eq!(
+            state.hover_target,
+            Some(ClickKind::AgentIdCopy("agent-1".to_owned()))
+        );
+        terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+        assert_eq!(
+            terminal.backend().buffer()[(btn_rect.x + 1, btn_rect.y)].bg,
+            HOVER_BG
+        );
+
+        state.mode = InputMode::Insert;
+        let actions = input::handle_mouse(
+            &mut state,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: btn_rect.x + 1,
+                row: btn_rect.y,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert_eq!(state.mode, InputMode::Normal);
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::CopyText { text }] if text == "agent-1"
+        ));
+        assert!(
+            state.status_message.contains("复制"),
+            "{}",
+            state.status_message
+        );
+
+        let mut state = sample_state();
+        state.focus = Focus::Timeline;
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::CopyText { text }] if text == "agent-1"
+        ));
     }
 
     #[test]

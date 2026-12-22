@@ -445,6 +445,7 @@ pub enum ClickKind {
     BotSettingsButton,
     BotTicketsButton,
     BotSettingsTickets,
+    AgentIdCopy(String),
     BotTicketRow(usize),
     BotTicketToggleClosed,
     BotTicketAgent(String),
@@ -541,6 +542,7 @@ impl ClickKind {
             ClickKind::SidebarBot => "B",
             ClickKind::BotSettingsButton => "s",
             ClickKind::BotTicketsButton | ClickKind::BotSettingsTickets => "t",
+            ClickKind::AgentIdCopy(_) => "Ctrl+Y",
             ClickKind::BotTicketRow(_) => "Enter",
             ClickKind::BotTicketAgent(_) => return None,
             ClickKind::BotTicketToggleClosed => "c",
@@ -661,6 +663,8 @@ pub struct UiLayout {
     pub bot_settings_button: Option<Rect>,
     /// Top-right `[任务]` button on the Bot Chat conversation frame.
     pub bot_tickets_button: Option<Rect>,
+    /// Top-right `[<agent id>]` copy button on an Agent conversation frame.
+    pub agent_id_button: Option<Rect>,
     /// Bot Settings `[查看任务]` button.
     pub bot_settings_tickets: Option<Rect>,
     /// Bot Tickets list rows & closed-toggle row.
@@ -2651,6 +2655,25 @@ impl AppState {
         };
         self.status_message = "Login URL copied to clipboard".to_owned();
         vec![Action::CopyText { text: url }]
+    }
+
+    pub fn copy_agent_id(&mut self, agent_id: &str) -> Vec<Action> {
+        let agent_id = agent_id.trim();
+        if agent_id.is_empty() {
+            return Vec::new();
+        }
+        self.status_message = format!("Agent ID 已复制到剪贴板: {agent_id}");
+        vec![Action::CopyText {
+            text: agent_id.to_owned(),
+        }]
+    }
+
+    pub fn copy_current_agent_id(&mut self) -> Vec<Action> {
+        let Some(agent_id) = self.current_agent().map(|agent| agent.id.clone()) else {
+            self.status_message = "No agent selected".to_owned();
+            return Vec::new();
+        };
+        self.copy_agent_id(&agent_id)
     }
 
     pub fn confirm_online_modal(&mut self) -> Vec<Action> {
