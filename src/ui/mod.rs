@@ -470,6 +470,19 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
     for (rect, index) in &layout.bot_agent_config_model_rows {
         push(ClickKind::BotAgentConfigModelRow(*index), Some(*rect));
     }
+    push(
+        ClickKind::BotSelfModelSearchArea,
+        layout.bot_self_model_search_area,
+    );
+    for (rect, index) in &layout.bot_self_model_search_rows {
+        push(ClickKind::BotSelfModelSearchRow(*index), Some(*rect));
+    }
+    for (rect, index) in &layout.bot_self_model_provider_rows {
+        push(ClickKind::BotSelfModelProviderRow(*index), Some(*rect));
+    }
+    for (rect, index) in &layout.bot_self_model_model_rows {
+        push(ClickKind::BotSelfModelModelRow(*index), Some(*rect));
+    }
     push(ClickKind::HeaderStatus, layout.header_status);
     push(ClickKind::OnlineHeader, layout.online_header);
     push(ClickKind::StatusUsageBadge, layout.status_usage_badge);
@@ -7784,6 +7797,246 @@ mod tests {
             .as_ref()
             .unwrap();
         assert_eq!(editor.field, BotAgentConfigField::Model);
+        assert_eq!(editor.model_idx, 1);
+        assert_eq!(editor.desired_model, "gpt-4o");
+    }
+
+    #[test]
+    fn bot_self_model_editor_renders_search_and_supports_mouse_selection() {
+        use crate::bot::{
+            BOT_CORE_CAPABILITIES, BotExecution, BotStateKind, BotView,
+        };
+        use crate::client::protocol::{ModelInfo, ProviderInfo, Workspace};
+        use crate::state::{BotEditor, BotEditorField, BotModal, BotPane, bot_tab_id};
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        let mouse = |kind: MouseEventKind, column: u16, row: u16| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        let mut state = AppState::new("ws://local".to_owned());
+        state.workspaces.push(Workspace {
+            id: "ws-1".to_owned(),
+            name: "alpha".to_owned(),
+            workspace_directory: "/tmp/alpha".to_owned(),
+            ..Default::default()
+        });
+        state.selected_workspace = Some("ws-1".to_owned());
+        state.server_capabilities = BOT_CORE_CAPABILITIES
+            .iter()
+            .map(|method| (*method).to_owned())
+            .collect();
+
+        let providers = vec![
+            ProviderInfo {
+                provider: "codex".to_owned(),
+                available: true,
+                error: None,
+            },
+            ProviderInfo {
+                provider: "opencode".to_owned(),
+                available: true,
+                error: None,
+            },
+        ];
+        let codex_models = vec![
+            ModelInfo {
+                id: "gpt-5.4".to_owned(),
+                label: "GPT-5.4".to_owned(),
+                thinking_options: vec![],
+            },
+            ModelInfo {
+                id: "gpt-4o".to_owned(),
+                label: "GPT-4o".to_owned(),
+                thinking_options: vec![],
+            },
+        ];
+        let opencode_models = vec![ModelInfo {
+            id: "claude-x".to_owned(),
+            label: "Claude X".to_owned(),
+            thinking_options: vec![],
+        }];
+        let key = state.bot_catalog_cache_key(crate::client::LOCAL_HOST_ID);
+        state
+            .bot_catalog_cache
+            .providers
+            .insert(key.clone(), providers.clone());
+        {
+            let models = state.bot_catalog_cache.models.entry(key).or_default();
+            models.insert("codex".to_owned(), codex_models.clone());
+            models.insert("opencode".to_owned(), opencode_models.clone());
+        }
+
+        let editor = BotEditor {
+            editing: true,
+            providers,
+            provider_idx: 0,
+            desired_provider: "codex".to_owned(),
+            desired_model: "gpt-5.4".to_owned(),
+            models: codex_models,
+            field: BotEditorField::Provider,
+            ..Default::default()
+        };
+        let modal = BotModal {
+            host_id: "local".to_owned(),
+            workspace_id: "ws-1".to_owned(),
+            workspace_title: "alpha".to_owned(),
+            supported: true,
+            loaded: true,
+            view: BotPane::Setup,
+            bot: Some(BotView {
+                workspace_id: "ws-1".to_owned(),
+                execution: BotExecution {
+                    provider: "codex".to_owned(),
+                    model: Some("gpt-5.4".to_owned()),
+                    ..Default::default()
+                },
+                builtin_channel_id: "ch-1".to_owned(),
+                state: BotStateKind::Active,
+                ..Default::default()
+            }),
+            editor: Some(editor),
+            ..Default::default()
+        };
+        state.bot_tabs.insert("ws-1".to_owned(), modal);
+        state.sync_synthetic_agents();
+        state.selected_agent = Some(bot_tab_id("ws-1"));
+
+        let text = render_text(&mut state, 120, 36);
+        assert!(
+            text.replace(' ', "").contains("搜索模型"),
+            "search row missing:\n{text}"
+        );
+        let search_area = state
+            .layout
+            .bot_self_model_search_area
+            .expect("search click target");
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Moved, search_area.x + 2, search_area.y),
+        );
+        assert_eq!(
+            state.hover_target,
+            Some(crate::state::ClickKind::BotSelfModelSearchArea)
+        );
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                search_area.x + 2,
+                search_area.y,
+            ),
+        );
+        assert_eq!(
+            state
+                .active_bot()
+                .unwrap()
+                .editor
+                .as_ref()
+                .unwrap()
+                .field,
+            BotEditorField::Search
+        );
+
+        // Search results render across providers; empty/no-match/error states render.
+        state.bot_editor_search_paste("claude");
+        let text = render_text(&mut state, 120, 36);
+        assert!(text.contains("Claude X"), "search match missing:\n{text}");
+        assert!(text.contains("[opencode]"), "provider label missing:\n{text}");
+        assert_eq!(state.layout.bot_self_model_search_rows.len(), 1);
+        state.bot_editor_search_clear();
+        state.bot_editor_search_paste("loading-query");
+        state.active_bot_mut().unwrap().editor.as_mut().unwrap().providers_loading = true;
+        let text = render_text(&mut state, 120, 36);
+        assert!(
+            text.replace(' ', "").contains("加载中"),
+            "loading search state missing:\n{text}"
+        );
+        state.active_bot_mut().unwrap().editor.as_mut().unwrap().providers_loading = false;
+        state.bot_editor_search_clear();
+        state.bot_editor_search_paste("no-such-model");
+        let text = render_text(&mut state, 120, 36);
+        assert!(
+            text.replace(' ', "").contains("无匹配模型"),
+            "empty search state missing:\n{text}"
+        );
+        state.active_bot_mut().unwrap().editor.as_mut().unwrap().error =
+            Some("模型目录加载失败".to_owned());
+        let text = render_text(&mut state, 120, 36);
+        assert!(
+            text.replace(' ', "").contains("模型目录加载失败"),
+            "error state missing:\n{text}"
+        );
+        state.active_bot_mut().unwrap().editor.as_mut().unwrap().error = None;
+
+        // Clicking a search result applies provider/model from cache.
+        state.bot_editor_search_clear();
+        state.bot_editor_search_paste("claude");
+        let _ = render_text(&mut state, 120, 36);
+        let row = state.layout.bot_self_model_search_rows[0].0;
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), row.x + 1, row.y),
+        );
+        assert!(
+            !actions.iter().any(|action| matches!(
+                action,
+                crate::state::Action::FetchModels { .. } | crate::state::Action::FetchProviders
+            )),
+            "cached search selection must not refetch catalogs: {actions:?}"
+        );
+        let editor = state
+            .active_bot()
+            .unwrap()
+            .editor
+            .as_ref()
+            .unwrap();
+        assert_eq!(editor.field, BotEditorField::Model);
+        assert_eq!(editor.desired_provider, "opencode");
+        assert_eq!(editor.desired_model, "claude-x");
+        assert!(editor.search_filter.is_empty());
+
+        // Clicking provider/model rows selects from cache.
+        let _ = render_text(&mut state, 120, 36);
+        let provider_row = state.layout.bot_self_model_provider_rows[0].0;
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                provider_row.x + 1,
+                provider_row.y,
+            ),
+        );
+        let editor = state
+            .active_bot()
+            .unwrap()
+            .editor
+            .as_ref()
+            .unwrap();
+        assert_eq!(editor.desired_provider, "codex");
+        assert_eq!(editor.models.len(), 2);
+
+        let _ = render_text(&mut state, 120, 36);
+        assert_eq!(state.layout.bot_self_model_model_rows.len(), 2);
+        let model_row = state.layout.bot_self_model_model_rows[1].0;
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                model_row.x + 1,
+                model_row.y,
+            ),
+        );
+        let editor = state
+            .active_bot()
+            .unwrap()
+            .editor
+            .as_ref()
+            .unwrap();
+        assert_eq!(editor.field, BotEditorField::Model);
         assert_eq!(editor.model_idx, 1);
         assert_eq!(editor.desired_model, "gpt-4o");
     }

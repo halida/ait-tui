@@ -14,6 +14,60 @@ use crate::client::protocol::{
 
 use super::{Action, AppState, BotModal, BotPane, effective_host_id};
 
+/// Cross-provider model search shared by the Bot launchable-Agent editor and
+/// the Bot self-model editor. Matches every whitespace-separated token
+/// case-insensitively against provider id, model id or model label.
+pub(crate) fn filter_global_models(
+    providers: &[ProviderInfo],
+    models_by_provider: &HashMap<String, Vec<ModelInfo>>,
+    query: &str,
+) -> Vec<(String, ModelInfo)> {
+    let tokens: Vec<String> = query
+        .split_whitespace()
+        .map(|token| token.to_lowercase())
+        .filter(|token| !token.is_empty())
+        .collect();
+    let mut matches = Vec::new();
+    for provider in providers {
+        if !provider.available {
+            continue;
+        }
+        let Some(models) = models_by_provider.get(&provider.provider) else {
+            continue;
+        };
+        for model in models {
+            let provider_lower = provider.provider.to_lowercase();
+            let id_lower = model.id.to_lowercase();
+            let label_lower = model.label.to_lowercase();
+            let hit = tokens.iter().all(|token| {
+                provider_lower.contains(token)
+                    || id_lower.contains(token)
+                    || label_lower.contains(token)
+            });
+            if hit {
+                matches.push((provider.provider.clone(), model.clone()));
+            }
+        }
+    }
+    matches
+}
+
+pub(crate) fn move_search_index(current: usize, delta: isize, count: usize) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    let len = count as isize;
+    let current = current.min(count - 1) as isize;
+    (current + delta).rem_euclid(len) as usize
+}
+
+pub(crate) fn move_search_page_index(current: usize, delta: isize, count: usize) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    super::page_selection(current, delta, count)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct BotCatalogCacheKey {
     pub host_id: String,
@@ -175,53 +229,15 @@ impl BotAgentConfigEditor {
         &self,
         models_by_provider: &HashMap<String, Vec<ModelInfo>>,
     ) -> Vec<(String, ModelInfo)> {
-        let tokens: Vec<String> = self
-            .search_filter
-            .split_whitespace()
-            .map(|token| token.to_lowercase())
-            .filter(|token| !token.is_empty())
-            .collect();
-        let mut matches = Vec::new();
-        for provider in &self.providers {
-            if !provider.available {
-                continue;
-            }
-            let Some(models) = models_by_provider.get(&provider.provider) else {
-                continue;
-            };
-            for model in models {
-                let provider_lower = provider.provider.to_lowercase();
-                let id_lower = model.id.to_lowercase();
-                let label_lower = model.label.to_lowercase();
-                let hit = tokens.iter().all(|token| {
-                    provider_lower.contains(token)
-                        || id_lower.contains(token)
-                        || label_lower.contains(token)
-                });
-                if hit {
-                    matches.push((provider.provider.clone(), model.clone()));
-                }
-            }
-        }
-        matches
+        filter_global_models(&self.providers, models_by_provider, &self.search_filter)
     }
 
     pub fn move_search(&mut self, delta: isize, match_count: usize) {
-        if match_count == 0 {
-            self.search_idx = 0;
-            return;
-        }
-        let len = match_count as isize;
-        let current = self.search_idx.min(match_count - 1) as isize;
-        self.search_idx = (current + delta).rem_euclid(len) as usize;
+        self.search_idx = move_search_index(self.search_idx, delta, match_count);
     }
 
     pub fn move_search_page(&mut self, delta: isize, match_count: usize) {
-        if match_count == 0 {
-            self.search_idx = 0;
-            return;
-        }
-        self.search_idx = super::page_selection(self.search_idx, delta, match_count);
+        self.search_idx = move_search_page_index(self.search_idx, delta, match_count);
     }
 
     pub fn normalize_field(&mut self) {

@@ -286,12 +286,15 @@ Bot Chat 复用普通 Agent Tab 的 Normal/Insert 按键路径：全局与 Tab �
 | Chat 共享 Composer | Model / Thinking / Mode / Subagents | 与 Agent Tab 同底栏：Model 打开 Bot 模型编辑；Thinking/Mode 在 Bot 设置中修改；Subagents 打开 Bot 隐藏会话列表 |
 | 设置 | `Esc` / `q` | 返回 Chat |
 | 设置 | `PgDn` / `PgUp` | 向下/向上滚动设置内容（10 行，首尾 clamp） |
-| Setup / 编辑模型 | `↑` / `↓`、`j` / `k` | Provider 焦点切换 Provider 并拉取模型；Model 焦点切换模型 |
-| Setup / 编辑模型 | `PgDn` / `PgUp` | 向下/向上翻页移动 Provider / Model（10 项，首尾 clamp） |
-| Setup / 编辑模型 | `Tab` / `Shift+Tab` | Provider ↔ Model 切换 |
-| Setup / 编辑模型 | `Enter` | Provider 焦点进入 Model；Model 焦点提交 |
+| Setup / 编辑模型 | `↑` / `↓`、`j` / `k` | Provider 焦点切换 Provider（按 Host + 能力缓存拉取模型）；Model 焦点切换模型 |
+| Setup / 编辑模型 | `PgDn` / `PgUp` | 向下/向上翻页移动 Provider / Model / 搜索结果（10 项，首尾 clamp） |
+| Setup / 编辑模型 | `Tab` / `Shift+Tab` | 在 Provider → Model → 搜索间切换字段 |
+| Setup / 编辑模型 | `/` 或直接输入 | 聚焦跨 Provider 模型搜索框；多词、大小写不敏感过滤 Provider / Model ID / Label；粘贴自动进入搜索 |
+| Setup / 编辑模型 | 搜索焦点：`Backspace` / `Ctrl+U` / `↑`/`↓` / `Enter` | 删除字符 / 清空 / 移动候选 / 应用选中模型并进入 Model 焦点（候选显示 `[provider] model`） |
+| Setup / 编辑模型 | `Enter` | Provider 焦点进入 Model；Model 焦点提交；搜索焦点应用选中模型 |
 | Setup / 编辑模型 | `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 提交 `bot.setup.request`（新 Bot）或 `bot.update.request`（编辑模型，保留同 provider 的 mode/thinking） |
 | Setup / 编辑模型 | `Esc` | 编辑模型时返回设置；新建时关闭 Bot Tab |
+| Setup / 编辑模型 | 鼠标 | 点击搜索框聚焦搜索、点击候选应用模型、点击 Provider/Model 行选择（hover 高亮） |
 | 设置 | `e` / `m` | 编辑模型 / 编辑记忆（`bot.memory.get.request` / `bot.memory.update.request`，带 revision 防冲突） |
 | 设置 | `a` / `[` `]` / `Enter` `E` / `x` `Delete` / `X` | Bot 可启动的 Agent（`agentConfigs`）：添加 / 切换选中 / 编辑 / 移除 / 清空旧授权（按 `bot.permissions.update.request` 提交，写入时自动清空旧 `modes`；亦支持鼠标点击行与 `[+ 添加 Agent]` / `[编辑]` / `[移除]` / `[清空旧授权]`） |
 | 设置 | `Space`、`R`、`d` | 暂停/恢复 / 重置对话确认 / 移除 Bot 确认 |

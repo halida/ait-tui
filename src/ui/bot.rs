@@ -96,8 +96,8 @@ fn hints_for(
         },
         BotPane::Setup if pending => vec!["正在保存 Bot，请稍候…"],
         BotPane::Setup => vec![
-            "↑/↓ j/k PgUp/Dn 选择  Tab 切字段  Enter 确认/保存",
-            "Ctrl+S 保存  Esc 返回",
+            "↑/↓ j/k PgUp/Dn 选择  Tab 切字段  / 搜索模型  Ctrl+U 清空搜索",
+            "Enter 确认/保存  Ctrl+S 保存  Esc 返回",
         ],
         BotPane::AgentConfigEdit if pending => vec!["正在保存 Bot 权限，请稍候…"],
         BotPane::AgentConfigEdit => vec![
@@ -1102,8 +1102,14 @@ fn build_agent_config_editor_lines(
     (lines, editor_layout)
 }
 
-fn build_editor_lines(modal: &crate::state::BotModal, width: usize) -> Vec<Line<'static>> {
+fn build_editor_lines(
+    modal: &crate::state::BotModal,
+    models_cache: &HashMap<String, Vec<ModelInfo>>,
+    hovered: Option<&ClickKind>,
+    width: usize,
+) -> (Vec<Line<'static>>, AgentConfigEditorLayout) {
     let mut lines = Vec::new();
+    let mut editor_layout = AgentConfigEditorLayout::default();
     lines.push(Line::from(Span::styled(
         fit_text(&format!("Workspace: {}", modal.workspace_title), width),
         Style::default().fg(Color::Gray),
@@ -1116,7 +1122,7 @@ fn build_editor_lines(modal: &crate::state::BotModal, width: usize) -> Vec<Line<
             "  (editor unavailable)",
             Style::default().fg(Color::DarkGray),
         )));
-        return lines;
+        return (lines, editor_layout);
     };
     if let Some(error) = editor.error.as_deref() {
         push_wrapped_styled(&mut lines, "! ", error, width, Style::default().fg(Color::Red));
@@ -1186,7 +1192,13 @@ fn build_editor_lines(modal: &crate::state::BotModal, width: usize) -> Vec<Line<
             } else {
                 Style::default().fg(Color::DarkGray)
             };
-            lines.push(Line::from(Span::styled(fit_text(&text, width), style)));
+            let line_index = lines.len();
+            editor_layout.provider_rows.push((line_index, index));
+            let mut line = Line::from(Span::styled(fit_text(&text, width), style));
+            if hovered == Some(&ClickKind::BotSelfModelProviderRow(index)) {
+                apply_line_hover_bg(&mut line, width, false);
+            }
+            lines.push(line);
         }
     }
     lines.push(Line::from(Span::styled(
@@ -1197,7 +1209,73 @@ fn build_editor_lines(modal: &crate::state::BotModal, width: usize) -> Vec<Line<
         },
         label_style(editor.field == BotEditorField::Model),
     )));
-    if editor.models.is_empty() {
+    // Cross-provider model search (same interaction model as New Agent).
+    editor_layout.search_area = Some(lines.len());
+    let mut search_style = if editor.field == BotEditorField::Search {
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::DarkGray)
+    };
+    if hovered == Some(&ClickKind::BotSelfModelSearchArea) {
+        search_style = search_style.add_modifier(Modifier::UNDERLINED);
+    }
+    let search_text = if editor.field == BotEditorField::Search {
+        format!("  ⌕ {}█", editor.search_filter)
+    } else if editor.search_filter.is_empty() {
+        "  ⌕ 搜索模型（跨全部服务提供方） [Tab]".to_owned()
+    } else {
+        format!("  ⌕ {}", editor.search_filter)
+    };
+    lines.push(Line::from(Span::styled(
+        fit_text(&search_text, width),
+        search_style,
+    )));
+    if editor.field == BotEditorField::Search {
+        let matches = editor.global_matches(models_cache);
+        if matches.is_empty() {
+            let text = if editor.providers_loading || editor.models_loading {
+                "  (加载中…)"
+            } else {
+                "  (无匹配模型)"
+            };
+            lines.push(Line::from(Span::styled(
+                fit_text(text, width),
+                Style::default().fg(Color::DarkGray),
+            )));
+        } else {
+            let window = 4usize;
+            let selected = editor.search_idx.min(matches.len() - 1);
+            let start = selected
+                .saturating_sub(window.saturating_sub(1))
+                .min(matches.len().saturating_sub(window));
+            for (index, (provider, model)) in matches.iter().enumerate().skip(start).take(window) {
+                let is_selected = index == selected;
+                let text = format!(
+                    "{} [{}] {}",
+                    if is_selected { "❯" } else { " " },
+                    provider,
+                    model.display()
+                );
+                let style = if is_selected {
+                    Style::default()
+                        .bg(Color::DarkGray)
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(Color::White)
+                };
+                let line_index = lines.len();
+                editor_layout.search_rows.push((line_index, index));
+                let mut line = Line::from(Span::styled(fit_text(&text, width), style));
+                if hovered == Some(&ClickKind::BotSelfModelSearchRow(index)) {
+                    apply_line_hover_bg(&mut line, width, false);
+                }
+                lines.push(line);
+            }
+        }
+    } else if editor.models.is_empty() {
         lines.push(Line::from(Span::styled(
             if editor.models_loading {
                 "  (loading…)"
@@ -1227,7 +1305,13 @@ fn build_editor_lines(modal: &crate::state::BotModal, width: usize) -> Vec<Line<
             } else {
                 Style::default().fg(Color::White)
             };
-            lines.push(Line::from(Span::styled(fit_text(&text, width), style)));
+            let line_index = lines.len();
+            editor_layout.model_rows.push((line_index, index));
+            let mut line = Line::from(Span::styled(fit_text(&text, width), style));
+            if hovered == Some(&ClickKind::BotSelfModelModelRow(index)) {
+                apply_line_hover_bg(&mut line, width, false);
+            }
+            lines.push(line);
         }
     }
     if modal.pending {
@@ -1236,7 +1320,7 @@ fn build_editor_lines(modal: &crate::state::BotModal, width: usize) -> Vec<Line<
             Style::default().fg(Color::Yellow),
         )));
     }
-    lines
+    (lines, editor_layout)
 }
 
 /// Wrap the Bot memory draft and place the block cursor at the real byte
@@ -2105,12 +2189,46 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
 
     match view {
         BotPane::Setup => {
-            let lines = state
+            let hovered = state.hover_target.clone();
+            let (lines, built_layout) = state
                 .active_bot()
-                .map(|modal| build_editor_lines(modal, width))
-                .unwrap_or_default();
+                .map(|modal| {
+                    let host_id = modal.host_id.clone();
+                    let cache = state.bot_catalog_models_for_host(&host_id);
+                    build_editor_lines(modal, &cache, hovered.as_ref(), width)
+                })
+                .unwrap_or_else(|| (Vec::new(), AgentConfigEditorLayout::default()));
             let max = content_area.height as usize;
+            let visible_count = lines.len().min(max);
             let visible: Vec<Line<'static>> = lines.into_iter().take(max).collect();
+            let row_rect = |line_index: usize| Rect {
+                x: content_area.x,
+                y: content_area.y + line_index as u16,
+                width: content_area.width,
+                height: 1,
+            };
+            state.layout.bot_self_model_search_area = built_layout
+                .search_area
+                .filter(|line| *line < visible_count)
+                .map(row_rect);
+            state.layout.bot_self_model_search_rows = built_layout
+                .search_rows
+                .into_iter()
+                .filter(|(line, _)| *line < visible_count)
+                .map(|(line, index)| (row_rect(line), index))
+                .collect();
+            state.layout.bot_self_model_provider_rows = built_layout
+                .provider_rows
+                .into_iter()
+                .filter(|(line, _)| *line < visible_count)
+                .map(|(line, index)| (row_rect(line), index))
+                .collect();
+            state.layout.bot_self_model_model_rows = built_layout
+                .model_rows
+                .into_iter()
+                .filter(|(line, _)| *line < visible_count)
+                .map(|(line, index)| (row_rect(line), index))
+                .collect();
             frame.render_widget(Paragraph::new(visible), content_area);
         }
         BotPane::AgentConfigEdit => {

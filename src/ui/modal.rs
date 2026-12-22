@@ -1498,12 +1498,16 @@ fn help_right_sections() -> &'static [HelpSection] {
                     "暂停·恢复 / 重置 / 移除 / 刷新 / 回对话 / 重载 / 任务",
                 ),
                 (
-                    "Setup·编辑模型 Tab · ↑/↓ · PgUp/PgDn",
-                    "切 Provider/Model / 选择 / 翻页",
+                    "Setup·编辑模型 Tab/Shift+Tab · ↑/↓ · PgUp/PgDn",
+                    "切 Provider/Model/Search / 选择 / 翻页",
                 ),
                 (
-                    "Setup·编辑模型 Enter · Ctrl+S/Enter/Alt+Enter · Esc",
-                    "进入 Model·提交 / 提交 / 返回·关闭",
+                    "Setup·编辑模型 / · 打字 · 粘贴 · Ctrl+U",
+                    "聚焦跨 Provider 模型搜索 / 多词过滤 / 清空（粘贴自动进搜索）",
+                ),
+                (
+                    "Setup·编辑模型 Backspace · Enter · Ctrl+S/Enter/Alt+Enter · Esc",
+                    "删字符 / 应用搜索·进入 Model·提交 / 提交 / 返回·关闭",
                 ),
                 (
                     "Tickets j/k·PgUp/PgDn·g/G · Enter · c · r · Esc/q",

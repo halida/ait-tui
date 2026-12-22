@@ -458,6 +458,10 @@ pub enum ClickKind {
     BotAgentConfigSearchRow(usize),
     BotAgentConfigProviderRow(usize),
     BotAgentConfigModelRow(usize),
+    BotSelfModelSearchArea,
+    BotSelfModelSearchRow(usize),
+    BotSelfModelProviderRow(usize),
+    BotSelfModelModelRow(usize),
     HeaderStatus,
     OnlineHeader,
     StatusUsageBadge,
@@ -559,6 +563,10 @@ impl ClickKind {
             ClickKind::BotAgentConfigSearchRow(_)
             | ClickKind::BotAgentConfigProviderRow(_)
             | ClickKind::BotAgentConfigModelRow(_) => "Enter",
+            ClickKind::BotSelfModelSearchArea => return None,
+            ClickKind::BotSelfModelSearchRow(_)
+            | ClickKind::BotSelfModelProviderRow(_)
+            | ClickKind::BotSelfModelModelRow(_) => "Enter",
             ClickKind::HeaderStatus | ClickKind::OnlineHeader => "o",
             ClickKind::StatusUsageBadge => "u",
             ClickKind::PendingBadge | ClickKind::PermissionNext => "p",
@@ -691,6 +699,11 @@ pub struct UiLayout {
     pub bot_agent_config_search_rows: Vec<(Rect, usize)>,
     pub bot_agent_config_provider_rows: Vec<(Rect, usize)>,
     pub bot_agent_config_model_rows: Vec<(Rect, usize)>,
+    /// Bot self-model editor search input/results and provider/model rows.
+    pub bot_self_model_search_area: Option<Rect>,
+    pub bot_self_model_search_rows: Vec<(Rect, usize)>,
+    pub bot_self_model_provider_rows: Vec<(Rect, usize)>,
+    pub bot_self_model_model_rows: Vec<(Rect, usize)>,
     pub timeline_rows: Vec<(u16, usize, bool)>,
     /// Visible collapsed process rows: `(y, range_start, range_end_exclusive)`.
     pub timeline_collapsed_rows: Vec<(u16, usize, usize)>,
@@ -1443,6 +1456,7 @@ pub enum BotEditorField {
     #[default]
     Provider,
     Model,
+    Search,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1459,6 +1473,10 @@ pub struct BotEditor {
     pub models_loading: bool,
     pub error: Option<String>,
     pub field: BotEditorField,
+    /// Query typed in the cross-provider model search (multi-word, case-insensitive).
+    pub search_filter: String,
+    /// Selected index into `global_matches`.
+    pub search_idx: usize,
 }
 
 impl BotEditor {
@@ -1470,22 +1488,135 @@ impl BotEditor {
         self.models.get(self.model_idx)
     }
 
-    fn set_providers(&mut self, providers: Vec<ProviderInfo>) {
-        self.providers = providers;
-        self.providers_loading = false;
-        let available = self
-            .providers
-            .iter()
-            .position(|p| p.available && p.provider == self.desired_provider)
-            .or_else(|| self.providers.iter().position(|p| p.available))
-            .unwrap_or(0);
-        self.provider_idx = available;
-        if let Some(provider) = self.selected_provider()
-            && self.desired_provider != provider.provider
-        {
-            self.desired_provider = provider.provider.clone();
-            self.desired_model.clear();
+    /// Models from every available provider, filtered by `search_filter` on
+    /// provider id, model id or model label. Uses the same matcher as the
+    /// launchable-Agent editor.
+    pub fn global_matches(
+        &self,
+        models_by_provider: &HashMap<String, Vec<ModelInfo>>,
+    ) -> Vec<(String, ModelInfo)> {
+        filter_global_models(&self.providers, models_by_provider, &self.search_filter)
+    }
+
+    pub fn move_search(&mut self, delta: isize, match_count: usize) {
+        self.search_idx = move_search_index(self.search_idx, delta, match_count);
+    }
+
+    pub fn move_search_page(&mut self, delta: isize, match_count: usize) {
+        self.search_idx = move_search_page_index(self.search_idx, delta, match_count);
+    }
+}
+
+/// Reconcile a cached/fresh provider list into the Bot self-model editor,
+/// loading cached models immediately and reporting the providers whose model
+/// list still needs a network fetch. Extra available providers are prefetched
+/// so cross-provider search can match models that were never selected.
+fn reconcile_bot_self_editor_providers(
+    editor: &mut BotEditor,
+    providers: &[ProviderInfo],
+    models_cache: &HashMap<String, Vec<ModelInfo>>,
+) -> (Option<String>, Vec<String>) {
+    editor.providers = providers.to_vec();
+    editor.providers_loading = false;
+    let idx = editor
+        .providers
+        .iter()
+        .position(|p| p.available && p.provider == editor.desired_provider)
+        .or_else(|| editor.providers.iter().position(|p| p.available))
+        .unwrap_or(0);
+    editor.provider_idx = idx;
+    let selected = editor
+        .providers
+        .get(idx)
+        .filter(|p| p.available)
+        .map(|p| p.provider.clone());
+    let Some(provider) = selected else {
+        editor.models.clear();
+        editor.model_idx = 0;
+        editor.desired_model.clear();
+        editor.models_loading = false;
+        return (None, Vec::new());
+    };
+    let changed = editor.desired_provider != provider;
+    if changed {
+        editor.desired_provider = provider.clone();
+        editor.models.clear();
+        editor.model_idx = 0;
+        editor.desired_model.clear();
+    }
+    let mut selected_models = None;
+    if changed || editor.models.is_empty() {
+        if let Some(models) = models_cache.get(&provider) {
+            editor.models = models.clone();
+            editor.model_idx = editor
+                .models
+                .iter()
+                .position(|m| m.id == editor.desired_model)
+                .unwrap_or(0);
+            editor.desired_model = editor
+                .models
+                .get(editor.model_idx)
+                .map(|m| m.id.clone())
+                .unwrap_or_default();
+            editor.models_loading = false;
+        } else if changed || !editor.models_loading {
+            editor.models.clear();
+            editor.model_idx = 0;
+            editor.models_loading = true;
+            selected_models = Some(provider.clone());
         }
+    }
+    let selected_in_flight = editor.models_loading && selected_models.is_none();
+    let mut extra_models = Vec::new();
+    for item in providers {
+        if !item.available || models_cache.contains_key(&item.provider) {
+            continue;
+        }
+        if selected_models.as_deref() == Some(item.provider.as_str()) {
+            continue;
+        }
+        if item.provider == provider && selected_in_flight {
+            continue;
+        }
+        extra_models.push(item.provider.clone());
+    }
+    (selected_models, extra_models)
+}
+
+/// Switch the Bot self-model editor to another provider row, loading cached
+/// models when available and requesting a fetch otherwise.
+fn apply_bot_self_editor_provider_selection(
+    editor: &mut BotEditor,
+    next_idx: usize,
+    models_cache: &HashMap<String, Vec<ModelInfo>>,
+) -> Option<String> {
+    editor.provider_idx = next_idx;
+    let provider = editor
+        .providers
+        .get(next_idx)
+        .filter(|p| p.available)
+        .map(|p| p.provider.clone());
+    editor.desired_provider = provider.clone().unwrap_or_default();
+    editor.models.clear();
+    editor.model_idx = 0;
+    editor.desired_model.clear();
+    let Some(provider) = provider else {
+        editor.models_loading = false;
+        return None;
+    };
+    if let Some(models) = models_cache.get(&provider) {
+        editor.models = models.clone();
+        editor.model_idx = 0;
+        editor.desired_model = editor
+            .models
+            .first()
+            .map(|m| m.id.clone())
+            .unwrap_or_default();
+        editor.models_loading = false;
+        None
+    } else {
+        editor.models_loading = true;
+        Some(provider)
     }
 }
 
@@ -7887,42 +8018,60 @@ impl AppState {
             .map(|(provider, _)| provider.clone())
             .unwrap_or_default();
         let requested_model = selection.and_then(|(_, model)| model).unwrap_or_default();
-        let cached_models = if effective_host_id(&host_id) == LOCAL_HOST_ID {
-            self.provider_models_cache
-                .get(&desired_provider)
-                .cloned()
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let model_idx = cached_models
-            .iter()
-            .position(|model| model.id == requested_model)
-            .unwrap_or(0);
-        let desired_model = cached_models
-            .get(model_idx)
-            .map(|model| model.id.clone())
-            .unwrap_or(requested_model);
-        let models_loading = !desired_provider.is_empty() && cached_models.is_empty();
-        let editor = BotEditor {
+        let cache_key = self.bot_catalog_cache_key(&host_id);
+        let cached_providers = self
+            .bot_catalog_cache
+            .providers
+            .get(&cache_key)
+            .cloned()
+            .unwrap_or_default();
+        let cached_models = self
+            .bot_catalog_cache
+            .models
+            .get(&cache_key)
+            .cloned()
+            .unwrap_or_default();
+        let mut editor = BotEditor {
             editing,
             providers_loading: true,
             desired_provider: desired_provider.clone(),
-            desired_model,
-            models: cached_models,
-            model_idx,
-            models_loading,
+            desired_model: requested_model.clone(),
             ..Default::default()
         };
+        let mut actions = Vec::new();
+        if !cached_providers.is_empty() {
+            let (selected_models, extra_models) =
+                reconcile_bot_self_editor_providers(&mut editor, &cached_providers, &cached_models);
+            if let Some(provider) = selected_models {
+                actions.push(self.bot_fetch_models_action(&host_id, provider));
+            }
+            for provider in extra_models {
+                actions.push(self.bot_fetch_models_action(&host_id, provider));
+            }
+        } else {
+            let cached = cached_models.get(&desired_provider).cloned().unwrap_or_default();
+            let model_idx = cached
+                .iter()
+                .position(|model| model.id == requested_model)
+                .unwrap_or(0);
+            let models_loading = !desired_provider.is_empty() && cached.is_empty();
+            editor.desired_model = cached
+                .get(model_idx)
+                .map(|model| model.id.clone())
+                .unwrap_or(requested_model);
+            editor.models = cached;
+            editor.model_idx = model_idx;
+            editor.models_loading = models_loading;
+            actions.push(self.bot_fetch_providers_action(&host_id));
+            if models_loading {
+                actions.push(self.bot_fetch_models_action(&host_id, desired_provider));
+            }
+        }
         if let Some(modal) = self.bot_tabs.get_mut(workspace_id) {
             modal.view = BotPane::Setup;
             modal.previous_view = BotPane::Setup;
             modal.error = None;
             modal.editor = Some(editor);
-        }
-        let mut actions = vec![self.bot_fetch_providers_action(&host_id)];
-        if models_loading {
-            actions.push(self.bot_fetch_models_action(&host_id, desired_provider));
         }
         actions
     }
@@ -8195,15 +8344,151 @@ impl AppState {
         draft.composer.set_text(text);
     }
 
-    pub fn bot_editor_cycle_field(&mut self) {
+    pub fn bot_editor_cycle_field(&mut self, backwards: bool) {
         if let Some(modal) = self.active_bot_mut()
             && let Some(editor) = &mut modal.editor
         {
-            editor.field = match editor.field {
-                BotEditorField::Provider => BotEditorField::Model,
-                BotEditorField::Model => BotEditorField::Provider,
+            editor.field = match (editor.field, backwards) {
+                (BotEditorField::Provider, false) => BotEditorField::Model,
+                (BotEditorField::Provider, true) => BotEditorField::Search,
+                (BotEditorField::Model, false) => BotEditorField::Search,
+                (BotEditorField::Model, true) => BotEditorField::Provider,
+                (BotEditorField::Search, false) => BotEditorField::Provider,
+                (BotEditorField::Search, true) => BotEditorField::Model,
             };
         }
+    }
+
+    pub fn bot_editor_focus_search(&mut self) {
+        if let Some(modal) = self.active_bot_mut()
+            && let Some(editor) = &mut modal.editor
+        {
+            editor.field = BotEditorField::Search;
+        }
+    }
+
+    pub fn bot_editor_search_push(&mut self, ch: char) {
+        if ch.is_control() {
+            return;
+        }
+        if let Some(modal) = self.active_bot_mut()
+            && let Some(editor) = &mut modal.editor
+        {
+            editor.search_filter.push(ch);
+            editor.search_idx = 0;
+        }
+    }
+
+    pub fn bot_editor_search_paste(&mut self, text: &str) {
+        let cleaned: String = text.chars().filter(|ch| !ch.is_control()).collect();
+        if cleaned.is_empty() {
+            return;
+        }
+        if let Some(modal) = self.active_bot_mut()
+            && let Some(editor) = &mut modal.editor
+        {
+            editor.search_filter.push_str(&cleaned);
+            editor.search_idx = 0;
+        }
+    }
+
+    pub fn bot_editor_search_backspace(&mut self) {
+        if let Some(modal) = self.active_bot_mut()
+            && let Some(editor) = &mut modal.editor
+        {
+            editor.search_filter.pop();
+            editor.search_idx = 0;
+        }
+    }
+
+    pub fn bot_editor_search_clear(&mut self) {
+        if let Some(modal) = self.active_bot_mut()
+            && let Some(editor) = &mut modal.editor
+        {
+            editor.search_filter.clear();
+            editor.search_idx = 0;
+        }
+    }
+
+    pub fn bot_editor_move_search(&mut self, delta: isize) {
+        let Some(host_id) = self
+            .active_bot()
+            .map(|modal| effective_host_id(&modal.host_id).to_owned())
+        else {
+            return;
+        };
+        let models = self.bot_catalog_models_for_host(&host_id);
+        if let Some(modal) = self.active_bot_mut()
+            && let Some(editor) = modal.editor.as_mut()
+        {
+            let count = editor.global_matches(&models).len();
+            editor.move_search(delta, count);
+        }
+    }
+
+    pub fn bot_editor_move_search_page(&mut self, delta: isize) {
+        let Some(host_id) = self
+            .active_bot()
+            .map(|modal| effective_host_id(&modal.host_id).to_owned())
+        else {
+            return;
+        };
+        let models = self.bot_catalog_models_for_host(&host_id);
+        if let Some(modal) = self.active_bot_mut()
+            && let Some(editor) = modal.editor.as_mut()
+        {
+            let count = editor.global_matches(&models).len();
+            editor.move_search_page(delta, count);
+        }
+    }
+
+    pub fn bot_editor_choose_search_match(&mut self) -> Vec<Action> {
+        if self.active_bot().is_some_and(|modal| modal.pending) {
+            return Vec::new();
+        }
+        let Some(host_id) = self
+            .active_bot()
+            .map(|modal| effective_host_id(&modal.host_id).to_owned())
+        else {
+            return Vec::new();
+        };
+        let cached_models = self.bot_catalog_models_for_host(&host_id);
+        let Some(modal) = self.active_bot_mut() else {
+            return Vec::new();
+        };
+        let Some(editor) = modal.editor.as_mut() else {
+            return Vec::new();
+        };
+        let matches = editor.global_matches(&cached_models);
+        if matches.is_empty() {
+            return Vec::new();
+        }
+        let idx = editor.search_idx.min(matches.len() - 1);
+        let (provider, model) = matches[idx].clone();
+        let Some(provider_idx) = editor
+            .providers
+            .iter()
+            .position(|p| p.provider == provider && p.available)
+        else {
+            return Vec::new();
+        };
+        let models = cached_models.get(&provider).cloned().unwrap_or_default();
+        let model_idx = models.iter().position(|m| m.id == model.id).unwrap_or(0);
+        editor.provider_idx = provider_idx;
+        editor.desired_provider = provider;
+        editor.models = models;
+        editor.model_idx = model_idx;
+        editor.desired_model = editor
+            .models
+            .get(model_idx)
+            .map(|m| m.id.clone())
+            .unwrap_or_else(|| model.id.clone());
+        editor.models_loading = false;
+        editor.error = None;
+        editor.field = BotEditorField::Model;
+        editor.search_idx = 0;
+        editor.search_filter.clear();
+        Vec::new()
     }
 
     pub fn bot_editor_move_provider(&mut self, delta: isize) -> Vec<Action> {
@@ -8215,17 +8500,13 @@ impl AppState {
     }
 
     fn bot_editor_move_provider_by(&mut self, delta: isize, wrap: bool) -> Vec<Action> {
-        let cache = self.provider_models_cache.clone();
-        let Some(host_id) = self
-            .active_bot()
-            .map(|modal| effective_host_id(&modal.host_id).to_owned())
-        else {
+        let Some(modal) = self.active_bot() else {
             return Vec::new();
         };
-        let Some(modal) = self.active_bot_mut() else {
+        if modal.pending {
             return Vec::new();
-        };
-        let Some(editor) = &mut modal.editor else {
+        }
+        let Some(editor) = &modal.editor else {
             return Vec::new();
         };
         if editor.providers.is_empty() {
@@ -8240,45 +8521,60 @@ impl AppState {
         if next == editor.provider_idx {
             return Vec::new();
         }
-        editor.provider_idx = next;
-        editor.desired_provider = editor
-            .selected_provider()
-            .map(|provider| provider.provider.clone())
-            .unwrap_or_default();
-        editor.desired_model.clear();
-        editor.models.clear();
-        editor.model_idx = 0;
-        editor.error = None;
-        let provider = editor.desired_provider.clone();
-        let available = editor.selected_provider().is_some_and(|p| p.available);
-        if !available {
-            editor.models_loading = false;
+        self.bot_editor_switch_provider_to(next)
+    }
+
+    pub fn bot_editor_select_provider(&mut self, index: usize) -> Vec<Action> {
+        let Some(modal) = self.active_bot_mut() else {
+            return Vec::new();
+        };
+        if modal.pending {
             return Vec::new();
         }
-        let cached = if effective_host_id(&host_id) == LOCAL_HOST_ID {
-            cache.get(&provider).cloned().unwrap_or_default()
-        } else {
-            Vec::new()
+        let Some(editor) = &mut modal.editor else {
+            return Vec::new();
         };
-        let fetch_models = if cached.is_empty() {
-            editor.models_loading = true;
-            true
-        } else {
-            editor.models = cached;
-            editor.models_loading = false;
-            editor.model_idx = 0;
-            editor.desired_model = editor
-                .models
-                .first()
-                .map(|model| model.id.clone())
-                .unwrap_or_default();
-            false
-        };
-        if fetch_models {
-            vec![self.bot_fetch_models_action(&host_id, provider)]
-        } else {
-            Vec::new()
+        if index >= editor.providers.len() {
+            return Vec::new();
         }
+        editor.field = BotEditorField::Provider;
+        editor.error = None;
+        if index == editor.provider_idx {
+            return Vec::new();
+        }
+        self.bot_editor_switch_provider_to(index)
+    }
+
+    fn bot_editor_switch_provider_to(&mut self, next_idx: usize) -> Vec<Action> {
+        let Some(host_id) = self
+            .active_bot()
+            .map(|modal| effective_host_id(&modal.host_id).to_owned())
+        else {
+            return Vec::new();
+        };
+        let cache_key = self.bot_catalog_cache_key(&host_id);
+        let cached_models = self
+            .bot_catalog_cache
+            .models
+            .get(&cache_key)
+            .cloned()
+            .unwrap_or_default();
+        let need_models = {
+            let Some(modal) = self.active_bot_mut() else {
+                return Vec::new();
+            };
+            let Some(editor) = modal.editor.as_mut() else {
+                return Vec::new();
+            };
+            if next_idx >= editor.providers.len() {
+                return Vec::new();
+            }
+            editor.error = None;
+            apply_bot_self_editor_provider_selection(editor, next_idx, &cached_models)
+        };
+        need_models
+            .map(|provider| vec![self.bot_fetch_models_action(&host_id, provider)])
+            .unwrap_or_default()
     }
 
     pub fn bot_editor_move_model(&mut self, delta: isize) {
@@ -8290,21 +8586,49 @@ impl AppState {
     }
 
     fn bot_editor_move_model_by(&mut self, delta: isize, wrap: bool) {
+        let Some(modal) = self.active_bot_mut() else {
+            return;
+        };
+        if modal.pending {
+            return;
+        }
+        let Some(editor) = modal.editor.as_mut() else {
+            return;
+        };
+        if editor.models.is_empty() {
+            return;
+        }
+        let len = editor.models.len();
+        editor.model_idx = if wrap {
+            (editor.model_idx as isize + delta).rem_euclid(len as isize) as usize
+        } else {
+            page_selection(editor.model_idx, delta, len)
+        };
+        editor.desired_model = editor
+            .selected_model()
+            .map(|model| model.id.clone())
+            .unwrap_or_default();
+        editor.error = None;
+    }
+
+    pub fn bot_editor_select_model(&mut self, index: usize) {
         if let Some(modal) = self.active_bot_mut()
+            && !modal.pending
             && let Some(editor) = &mut modal.editor
-            && !editor.models.is_empty()
         {
-            let len = editor.models.len();
-            editor.model_idx = if wrap {
-                (editor.model_idx as isize + delta).rem_euclid(len as isize) as usize
-            } else {
-                page_selection(editor.model_idx, delta, len)
-            };
-            editor.desired_model = editor
-                .selected_model()
-                .map(|model| model.id.clone())
-                .unwrap_or_default();
+            if index >= editor.models.len() {
+                return;
+            }
+            editor.field = BotEditorField::Model;
             editor.error = None;
+            if index != editor.model_idx {
+                editor.model_idx = index;
+                editor.desired_model = editor
+                    .models
+                    .get(index)
+                    .map(|model| model.id.clone())
+                    .unwrap_or_default();
+            }
         }
     }
 
@@ -8780,58 +9104,51 @@ impl AppState {
         host_id: &str,
         providers: &[ProviderInfo],
     ) -> Vec<Action> {
-        let Some(key) = self.bot_editor_tab_key_for_host(host_id) else {
+        let host = effective_host_id(host_id).to_owned();
+        let cache_key = self.bot_catalog_cache_key(&host);
+        if !providers.is_empty() {
+            self.bot_catalog_cache
+                .providers
+                .insert(cache_key.clone(), providers.to_vec());
+        }
+        let cached_models = self
+            .bot_catalog_cache
+            .models
+            .get(&cache_key)
+            .cloned()
+            .unwrap_or_default();
+        let Some(key) = self.bot_editor_tab_key_for_host(&host) else {
             return Vec::new();
         };
-        let cache = self.provider_models_cache.clone();
-        let Some(modal) = self.bot_tabs.get_mut(&key) else {
-            return Vec::new();
+        let (selected_models, extra_models) = {
+            let Some(modal) = self.bot_tabs.get_mut(&key) else {
+                return Vec::new();
+            };
+            let Some(editor) = &mut modal.editor else {
+                return Vec::new();
+            };
+            reconcile_bot_self_editor_providers(editor, providers, &cached_models)
         };
-        let Some(editor) = &mut modal.editor else {
-            return Vec::new();
-        };
-        editor.set_providers(providers.to_vec());
-        let Some(provider) = editor
-            .selected_provider()
-            .filter(|provider| provider.available)
-            .map(|provider| provider.provider.clone())
-        else {
-            editor.models.clear();
-            editor.models_loading = false;
-            return Vec::new();
-        };
-        let cached = if effective_host_id(host_id) == LOCAL_HOST_ID {
-            cache.get(&provider).cloned().unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let fetch_provider = if cached.is_empty() {
-            editor.models.clear();
-            editor.model_idx = 0;
-            editor.models_loading = true;
-            Some(provider)
-        } else {
-            editor.models = cached;
-            editor.models_loading = false;
-            editor.model_idx = editor
-                .models
-                .iter()
-                .position(|model| model.id == editor.desired_model)
-                .unwrap_or(0);
-            editor.desired_model = editor
-                .models
-                .get(editor.model_idx)
-                .map(|model| model.id.clone())
-                .unwrap_or_default();
-            None
-        };
-        fetch_provider
-            .map(|provider| vec![self.bot_fetch_models_action(host_id, provider)])
-            .unwrap_or_default()
+        let mut actions = Vec::new();
+        if let Some(provider) = selected_models {
+            actions.push(self.bot_fetch_models_action(&host, provider));
+        }
+        for provider in extra_models {
+            actions.push(self.bot_fetch_models_action(&host, provider));
+        }
+        actions
     }
 
     fn apply_bot_models_result(&mut self, host_id: &str, parsed: &ModelsResult) {
-        let host = effective_host_id(host_id);
+        let host = effective_host_id(host_id).to_owned();
+        let cache_key = self.bot_catalog_cache_key(&host);
+        if parsed.error.is_none() && !parsed.provider.is_empty() {
+            self.bot_catalog_cache
+                .models
+                .entry(cache_key)
+                .or_default()
+                .insert(parsed.provider.clone(), parsed.models.clone());
+        }
         let keys = self.ordered_bot_tab_keys();
         let Some(key) = keys.into_iter().find(|key| {
             let Some(modal) = self.bot_tabs.get(key) else {
@@ -11368,8 +11685,9 @@ mod tests {
         );
         assert!(matches!(
             actions.as_slice(),
-            [Action::FetchModels { provider }] if provider == "codex"
-        ));
+            [Action::FetchModels { provider: first }, Action::FetchModels { provider: second }]
+                if first == "codex" && second == "opencode"
+        ), "expected selected + cross-provider prefetch, got {actions:?}");
         state.on_rpc_result(
             "provider.models.list.request",
             json!({"provider": "codex", "models": [
@@ -11383,7 +11701,7 @@ mod tests {
         assert_eq!(modal.editor.as_ref().map(|e| e.models.len()), Some(2));
 
         // Switch to Model field and submit setup.
-        state.bot_editor_cycle_field();
+        state.bot_editor_cycle_field(false);
         let actions = state.bot_editor_submit();
         assert!(matches!(
             actions.as_slice(),
@@ -11626,7 +11944,16 @@ mod tests {
     #[test]
     fn bot_model_editor_updates_existing_bot_and_preserves_mode_for_same_provider() {
         let mut state = bot_test_state();
-        state.provider_models_cache.insert(
+        let cache_key = state.bot_catalog_cache_key(LOCAL_HOST_ID);
+        state.bot_catalog_cache.providers.insert(
+            cache_key.clone(),
+            vec![ProviderInfo {
+                provider: "codex".to_owned(),
+                available: true,
+                error: None,
+            }],
+        );
+        state.bot_catalog_cache.models.entry(cache_key).or_default().insert(
             "codex".to_owned(),
             vec![ModelInfo {
                 id: "gpt-5-mini".to_owned(),
@@ -11638,15 +11965,23 @@ mod tests {
         state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
         let actions = state.open_bot_model_editor();
         assert!(
-            actions
-                .iter()
-                .any(|action| matches!(action, Action::FetchProviders))
+            !actions.iter().any(|action| matches!(
+                action,
+                Action::FetchProviders | Action::FetchModels { .. }
+            )),
+            "cached self-model editor must not refetch catalogs: {actions:?}"
         );
-        // Cached models are used immediately while the provider list loads.
-        state.on_rpc_result(
-            "provider.available.list.request",
-            json!({"providers": [{"provider": "codex", "available": true}]}),
-        );
+        let editor = state
+            .active_bot()
+            .unwrap()
+            .editor
+            .as_ref()
+            .expect("editor");
+        assert!(!editor.providers_loading);
+        assert!(!editor.models_loading);
+        assert_eq!(editor.providers.len(), 1);
+        assert_eq!(editor.models.len(), 1);
+        assert_eq!(editor.desired_model, "gpt-5-mini");
         let actions = state.bot_editor_submit();
         assert!(matches!(
             actions.as_slice(),
@@ -11673,6 +12008,166 @@ mod tests {
                 if modal.view == BotPane::Settings
                     && modal.bot.as_ref().unwrap().execution.model.as_deref() == Some("gpt-5-mini")
         ));
+    }
+
+    #[test]
+    fn bot_self_model_editor_reuses_shared_catalog_cache() {
+        let mut state = bot_test_state();
+        let actions = state.open_bot_tab();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, .. }] if method == BOT_GET_METHOD
+        ));
+        let actions = state.on_rpc_result(BOT_GET_METHOD, json!({"bot": null}));
+        assert!(matches!(actions.as_slice(), [Action::FetchProviders]));
+
+        // Fresh open fetches providers, then selected + cross-provider models.
+        let actions = state.on_rpc_result(
+            "provider.available.list.request",
+            json!({"providers": [
+                {"provider": "codex", "available": true},
+                {"provider": "opencode", "available": true}
+            ]}),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::FetchModels { provider: first }, Action::FetchModels { provider: second }]
+                if first == "codex" && second == "opencode"
+        ), "expected selected + prefetch, got {actions:?}");
+        state.on_rpc_result(
+            "provider.models.list.request",
+            json!({"provider": "codex", "models": [
+                {"id": "gpt-5.4", "label": "GPT-5.4"},
+                {"id": "gpt-4o", "label": "GPT-4o"}
+            ]}),
+        );
+        state.on_rpc_result(
+            "provider.models.list.request",
+            json!({"provider": "opencode", "models": [
+                {"id": "claude-x", "label": "Claude X"}
+            ]}),
+        );
+        let cache_key = state.bot_catalog_cache_key(LOCAL_HOST_ID);
+        assert_eq!(
+            state.bot_catalog_cache.providers.get(&cache_key).map(Vec::len),
+            Some(2)
+        );
+        let cached_models = state.bot_catalog_cache.models.get(&cache_key).unwrap();
+        assert_eq!(cached_models["codex"].len(), 2);
+        assert_eq!(cached_models["opencode"][0].id, "claude-x");
+
+        // Reopening hits the shared catalog cache and sends no duplicate fetch.
+        let actions = state.open_bot_model_editor();
+        assert!(actions.is_empty(), "cache hit must not refetch: {actions:?}");
+        let editor = state.active_bot().unwrap().editor.as_ref().unwrap();
+        assert!(!editor.providers_loading);
+        assert!(!editor.models_loading);
+        assert_eq!(editor.providers.len(), 2);
+        assert_eq!(editor.desired_provider, "codex");
+        assert_eq!(editor.models.len(), 2);
+    }
+
+    #[test]
+    fn bot_self_model_search_applies_match_and_keeps_editor_on_save_failure() {
+        let mut state = bot_test_state();
+        let key = state.bot_catalog_cache_key(LOCAL_HOST_ID);
+        state.bot_catalog_cache.providers.insert(
+            key.clone(),
+            vec![
+                ProviderInfo {
+                    provider: "codex".to_owned(),
+                    available: true,
+                    error: None,
+                },
+                ProviderInfo {
+                    provider: "opencode".to_owned(),
+                    available: true,
+                    error: None,
+                },
+            ],
+        );
+        {
+            let models = state.bot_catalog_cache.models.entry(key).or_default();
+            models.insert(
+                "codex".to_owned(),
+                vec![ModelInfo {
+                    id: "gpt-5.4".to_owned(),
+                    label: "GPT-5.4".to_owned(),
+                    thinking_options: vec![],
+                }],
+            );
+            models.insert(
+                "opencode".to_owned(),
+                vec![ModelInfo {
+                    id: "claude-x".to_owned(),
+                    label: "Claude X".to_owned(),
+                    thinking_options: vec![],
+                }],
+            );
+        }
+        state.open_bot_tab();
+        state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
+        let actions = state.open_bot_model_editor();
+        assert!(actions.is_empty(), "cache hit: {actions:?}");
+
+        // Search selects the matching provider/model from cache.
+        state.bot_editor_focus_search();
+        state.bot_editor_search_paste("CLAUDE");
+        let actions = state.bot_editor_choose_search_match();
+        assert!(actions.is_empty());
+        let editor = state.active_bot().unwrap().editor.as_ref().unwrap();
+        assert_eq!(editor.field, BotEditorField::Model);
+        assert_eq!(editor.desired_provider, "opencode");
+        assert_eq!(editor.desired_model, "claude-x");
+        assert!(editor.search_filter.is_empty());
+        assert_eq!(editor.models[0].id, "claude-x");
+
+        // Save failure keeps the editor open with its edited selection.
+        let actions = state.bot_editor_submit();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, .. }] if method == BOT_UPDATE_METHOD
+        ));
+        state.on_client_event(crate::client::ClientEvent::RpcError {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: BOT_UPDATE_METHOD.to_owned(),
+            request_id: None,
+            code: "invalid_message".to_owned(),
+            message: "denied".to_owned(),
+        });
+        let modal = state.active_bot().unwrap();
+        assert_eq!(modal.view, BotPane::Setup);
+        assert!(!modal.pending);
+        assert!(modal.error.is_some());
+        let editor = modal.editor.as_ref().expect("editor kept");
+        assert_eq!(editor.desired_provider, "opencode");
+        assert_eq!(editor.desired_model, "claude-x");
+
+        // Retry succeeds and returns to Settings with the new model.
+        let actions = state.bot_editor_submit();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, params }]
+                if method == BOT_UPDATE_METHOD
+                    && params["execution"]["provider"] == "opencode"
+                    && params["execution"]["model"] == "claude-x"
+        ));
+        state.on_rpc_result(
+            BOT_UPDATE_METHOD,
+            json!({"bot": {
+                "workspaceId": "w1",
+                "execution": {"provider": "opencode", "model": "claude-x", "modeId": null, "thinking": null},
+                "builtinChannelId": "chan-1",
+                "state": {"kind": "active"},
+                "createdAt": "t"
+            }}),
+        );
+        let modal = state.active_bot().unwrap();
+        assert_eq!(modal.view, BotPane::Settings);
+        assert_eq!(
+            modal.bot.as_ref().unwrap().execution.model.as_deref(),
+            Some("claude-x")
+        );
     }
 
     #[test]
@@ -13854,23 +14349,52 @@ mod tests {
         );
         let actions = state.on_rpc_result_for_host(
             "provider.available.list.request",
-            json!({"providers": [{"provider": "codex", "available": true}]}),
+            json!({"providers": [
+                {"provider": "codex", "available": true},
+                {"provider": "opencode", "available": true}
+            ]}),
             host,
+        );
+        // The selected remote provider is already in flight from open; only the
+        // other available provider needs an extra prefetch for cross-provider search.
+        assert!(
+            !actions.iter().any(|action| matches!(
+                action,
+                Action::RequestTo { host_id, method, params }
+                    if host_id == host
+                        && method == "provider.models.list.request"
+                        && params["provider"] == "codex"
+            )),
+            "in-flight selected provider must not be fetched twice: {actions:?}"
         );
         assert!(actions.iter().any(|action| matches!(
             action,
-            Action::RequestTo { host_id, method, .. }
-                if host_id == host && method == "provider.models.list.request"
+            Action::RequestTo { host_id, method, params }
+                if host_id == host
+                    && method == "provider.models.list.request"
+                    && params["provider"] == "opencode"
         )));
         state.on_rpc_result_for_host(
             "provider.models.list.request",
             json!({"provider": "codex", "models": [{"id": "remote-model", "label": "Remote"}]}),
             host,
         );
+        state.on_rpc_result_for_host(
+            "provider.models.list.request",
+            json!({"provider": "opencode", "models": [{"id": "claude-x", "label": "Claude X"}]}),
+            host,
+        );
         let editor = state.bot_tabs["wr"].editor.as_ref().expect("editor");
         assert!(!editor.models_loading);
         assert_eq!(editor.models.len(), 1);
         assert_eq!(editor.models[0].id, "remote-model");
+        let cache_key = state.bot_catalog_cache_key(host);
+        let cached_models = state
+            .bot_catalog_cache
+            .models
+            .get(&cache_key)
+            .expect("remote model cache");
+        assert_eq!(cached_models["opencode"][0].id, "claude-x");
     }
 
     #[test]
