@@ -288,6 +288,11 @@ impl Account {
         self.state.borrow().clone()
     }
 
+    /// Subscribe to snapshot changes for event-driven UI synchronization.
+    pub fn subscribe(&self) -> watch::Receiver<Snapshot> {
+        self.state.clone()
+    }
+
     pub fn logout(&self) {
         // Explicit sign-out forgets the persisted session synchronously, so a
         // replaced login that is still in flight cannot race the old task's

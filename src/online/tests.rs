@@ -624,3 +624,37 @@ fn expired_node_session_401_is_retryable_not_fatal() {
         "Hub link ended.",
     )));
 }
+
+#[tokio::test]
+async fn subscribe_receives_snapshot_changes() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(gateway(listener));
+    let account = Account::login(
+        Entry::Custom(format!("http://{address}/api")),
+        "installation".to_owned(),
+        LoginMode::Local,
+    );
+    let mut rx = account.subscribe();
+    let initial = rx.borrow_and_update().clone();
+    assert_eq!(initial.phase, Phase::SigningIn);
+    let updated = timeout(Duration::from_secs(5), async {
+        loop {
+            rx.changed().await.expect("account snapshot change");
+            let snapshot = rx.borrow_and_update().clone();
+            if snapshot.browser_url.is_some() {
+                break snapshot;
+            }
+            if let Phase::Failed(error) = snapshot.phase {
+                panic!("login failed: {error}");
+            }
+        }
+    })
+    .await
+    .expect("subscribe notification");
+    assert_ne!(initial, updated);
+    assert!(updated.browser_url.is_some());
+    account.logout();
+    server.abort();
+}
