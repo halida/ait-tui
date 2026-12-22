@@ -238,7 +238,10 @@ fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) 
         return handle_command_center_key(state, key, ctrl, alt);
     }
 
-    if matches!(state.modal, Some(Modal::RenameAgent(_))) {
+    if matches!(
+        state.modal,
+        Some(Modal::RenameAgent(_) | Modal::RenameWorkspace(_))
+    ) {
         return handle_rename_key(state, key);
     }
 
@@ -1475,7 +1478,11 @@ fn handle_schedules_form_key(
 }
 
 fn handle_rename_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
-    let pending = matches!(&state.modal, Some(Modal::RenameAgent(modal)) if modal.pending);
+    let pending = match &state.modal {
+        Some(Modal::RenameAgent(modal)) => modal.pending,
+        Some(Modal::RenameWorkspace(modal)) => modal.pending,
+        _ => return Vec::new(),
+    };
     if pending {
         // 等待 daemon 响应期间忽略按键，避免本地与最终标题不一致。
         return Vec::new();
@@ -1485,11 +1492,22 @@ fn handle_rename_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
             state.modal = None;
             Vec::new()
         }
-        KeyCode::Enter => state.submit_rename_agent_modal(),
+        KeyCode::Enter => match state.modal {
+            Some(Modal::RenameAgent(_)) => state.submit_rename_agent_modal(),
+            Some(Modal::RenameWorkspace(_)) => state.submit_rename_workspace_modal(),
+            _ => Vec::new(),
+        },
         _ => {
-            if let Some(Modal::RenameAgent(modal)) = &mut state.modal {
-                modal.name.apply_edit_key(&key);
-                modal.error = None;
+            match &mut state.modal {
+                Some(Modal::RenameAgent(modal)) => {
+                    modal.name.apply_edit_key(&key);
+                    modal.error = None;
+                }
+                Some(Modal::RenameWorkspace(modal)) => {
+                    modal.name.apply_edit_key(&key);
+                    modal.error = None;
+                }
+                _ => {}
             }
             Vec::new()
         }
@@ -2255,6 +2273,12 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
                 modal.error = None;
             }
         }
+        Some(Modal::RenameWorkspace(modal)) => {
+            if !modal.pending {
+                insert_paste_single_line(&mut modal.name, text);
+                modal.error = None;
+            }
+        }
         Some(Modal::Picker(modal)) => {
             let cleaned: String = text.chars().filter(|ch| !ch.is_control()).collect();
             modal.filter.push_str(&cleaned);
@@ -2586,6 +2610,11 @@ fn handle_normal_key(
         KeyCode::Char('R') if !alt && state.is_bot_tab_active() => {
             state.open_bot_confirm_reset();
             Vec::new()
+        }
+        KeyCode::Char('R')
+            if !alt && state.focus == Focus::Sidebar && !state.is_bot_directory_open() =>
+        {
+            state.open_rename_workspace_modal()
         }
         KeyCode::Char('R') if !alt => state.open_rename_agent_modal(),
         KeyCode::Char(' ') if state.is_bot_tab_active() => state.toggle_bot_pause(),

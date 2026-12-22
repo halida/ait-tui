@@ -1127,6 +1127,14 @@ pub struct RenameAgentModal {
     pub pending: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct RenameWorkspaceModal {
+    pub workspace_id: String,
+    pub name: Composer,
+    pub error: Option<String>,
+    pub pending: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WorkspaceKind {
     #[default]
@@ -1559,6 +1567,7 @@ pub enum Modal {
     ContextUsage,
     CommandCenter(Box<CommandCenterModal>),
     RenameAgent(RenameAgentModal),
+    RenameWorkspace(RenameWorkspaceModal),
     Question(Box<QuestionModal>),
     PermissionDetail(Box<PermissionDetailModal>),
     Rewind(crate::rewind::RewindModal),
@@ -2011,6 +2020,12 @@ impl AppState {
             }
             "workspace.archive.request" => {
                 if let Some(Modal::ArchiveWorkspace(modal)) = &mut self.modal {
+                    modal.pending = false;
+                    modal.error = Some(text.clone());
+                }
+            }
+            "workspace.title.set.request" => {
+                if let Some(Modal::RenameWorkspace(modal)) = &mut self.modal {
                     modal.pending = false;
                     modal.error = Some(text.clone());
                 }
@@ -4061,6 +4076,12 @@ impl AppState {
                     modal.pending = false;
                     modal.error = Some(text.clone());
                 }
+                if method == "workspace.title.set.request"
+                    && let Some(Modal::RenameWorkspace(modal)) = &mut self.modal
+                {
+                    modal.pending = false;
+                    modal.error = Some(text.clone());
+                }
                 if method == crate::rewind::AGENT_REWIND_METHOD
                     && let Some(Modal::Rewind(modal)) = &mut self.modal
                 {
@@ -4456,6 +4477,44 @@ impl AppState {
                         .unwrap_or("rename rejected")
                         .to_owned();
                     if let Some(Modal::RenameAgent(modal)) = &mut self.modal {
+                        modal.pending = false;
+                        modal.error = Some(error);
+                    }
+                    self.status_message = "Rename failed".to_owned();
+                }
+                Vec::new()
+            }
+            "workspace.title.set.request" => {
+                let accepted = result
+                    .get("accepted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let error = result
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+                    .map(str::to_owned);
+                if accepted && error.is_none() {
+                    let renamed = match &self.modal {
+                        Some(Modal::RenameWorkspace(modal)) => Some((
+                            modal.workspace_id.clone(),
+                            modal.name.text().trim().to_owned(),
+                        )),
+                        _ => None,
+                    };
+                    if let Some((workspace_id, name)) = renamed.filter(|(_, name)| !name.is_empty())
+                        && let Some(workspace) =
+                            self.workspaces.iter_mut().find(|w| w.id == workspace_id)
+                    {
+                        workspace.title = Some(name);
+                    }
+                    if matches!(self.modal, Some(Modal::RenameWorkspace(_))) {
+                        self.modal = None;
+                    }
+                    self.status_message = "Workspace renamed".to_owned();
+                } else {
+                    let error = error.unwrap_or_else(|| "rename rejected".to_owned());
+                    if let Some(Modal::RenameWorkspace(modal)) = &mut self.modal {
                         modal.pending = false;
                         modal.error = Some(error);
                     }
@@ -6904,6 +6963,54 @@ impl AppState {
         vec![Action::Request {
             method: "agent.update.request".to_owned(),
             params: json!({ "agentId": agent_id, "name": name }),
+        }]
+    }
+
+    pub fn open_rename_workspace_modal(&mut self) -> Vec<Action> {
+        let Some(workspace) = self
+            .selected_workspace
+            .as_deref()
+            .filter(|id| *id != OTHER_WORKSPACE_ID)
+            .and_then(|id| self.workspaces.iter().find(|ws| ws.id == id).cloned())
+        else {
+            self.status_message = "No workspace selected to rename".to_owned();
+            return Vec::new();
+        };
+        let mut name = Composer::default();
+        name.set_text(workspace.display_name());
+        self.modal = Some(Modal::RenameWorkspace(RenameWorkspaceModal {
+            workspace_id: workspace.id,
+            name,
+            ..Default::default()
+        }));
+        Vec::new()
+    }
+
+    pub fn submit_rename_workspace_modal(&mut self) -> Vec<Action> {
+        let Some(Modal::RenameWorkspace(modal)) = &self.modal else {
+            return Vec::new();
+        };
+        if modal.pending {
+            return Vec::new();
+        }
+        let name = modal.name.text().trim().to_owned();
+        if name.is_empty() {
+            if let Some(Modal::RenameWorkspace(modal)) = &mut self.modal {
+                modal.error = Some("Workspace name cannot be empty".to_owned());
+            }
+            return Vec::new();
+        }
+        let workspace_id = modal.workspace_id.clone();
+        if let Some(Modal::RenameWorkspace(modal)) = &mut self.modal {
+            modal.error = None;
+            modal.pending = true;
+        }
+        let host_id = self.host_for_workspace(&workspace_id);
+        self.status_message = format!("Renaming workspace to {name}…");
+        vec![Action::RequestTo {
+            host_id,
+            method: "workspace.title.set.request".to_owned(),
+            params: json!({ "workspaceId": workspace_id, "title": name }),
         }]
     }
 
@@ -10369,6 +10476,90 @@ mod tests {
             state.agent_by_id("a1").unwrap().title.as_deref(),
             Some("old")
         );
+    }
+
+    #[test]
+    fn rename_workspace_modal_submits_title_and_applies_result() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces = vec![Workspace {
+            id: "w1".to_owned(),
+            name: "old".to_owned(),
+            title: Some("old".to_owned()),
+            workspace_directory: "/tmp/w".to_owned(),
+            ..Default::default()
+        }];
+        state.selected_workspace = Some("w1".to_owned());
+
+        state.open_rename_workspace_modal();
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::RenameWorkspace(modal)) if modal.name.text() == "old"
+        ));
+        if let Some(Modal::RenameWorkspace(modal)) = &mut state.modal {
+            modal.name.set_text("new workspace");
+        }
+        let actions = state.submit_rename_workspace_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::RequestTo { host_id, method, params }]
+                if host_id == "local"
+                    && method == "workspace.title.set.request"
+                    && params["workspaceId"] == "w1"
+                    && params["title"] == "new workspace"
+        ));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::RenameWorkspace(modal)) if modal.pending
+        ));
+        assert!(state.submit_rename_workspace_modal().is_empty());
+
+        state.on_rpc_result(
+            "workspace.title.set.request",
+            json!({"workspaceId": "w1", "accepted": true, "title": "new workspace"}),
+        );
+        assert!(state.modal.is_none());
+        assert_eq!(state.workspaces[0].title.as_deref(), Some("new workspace"));
+        assert_eq!(state.workspaces[0].display_name(), "new workspace");
+        assert_eq!(state.status_message, "Workspace renamed");
+    }
+
+    #[test]
+    fn rename_workspace_modal_rejects_empty_name_and_shows_failure() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces = vec![Workspace {
+            id: "w1".to_owned(),
+            name: "old".to_owned(),
+            title: Some("old".to_owned()),
+            workspace_directory: "/tmp/w".to_owned(),
+            ..Default::default()
+        }];
+        state.selected_workspace = Some("w1".to_owned());
+
+        state.open_rename_workspace_modal();
+        if let Some(Modal::RenameWorkspace(modal)) = &mut state.modal {
+            modal.name.set_text("   ");
+        }
+        assert!(state.submit_rename_workspace_modal().is_empty());
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::RenameWorkspace(modal))
+                if modal.error.as_deref() == Some("Workspace name cannot be empty")
+        ));
+
+        if let Some(Modal::RenameWorkspace(modal)) = &mut state.modal {
+            modal.name.set_text("new");
+        }
+        state.submit_rename_workspace_modal();
+        state.on_rpc_result(
+            "workspace.title.set.request",
+            json!({"workspaceId": "w1", "accepted": false, "error": "Workspace not found"}),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::RenameWorkspace(modal))
+                if !modal.pending && modal.error.as_deref() == Some("Workspace not found")
+        ));
+        assert_eq!(state.workspaces[0].title.as_deref(), Some("old"));
     }
 
     #[test]

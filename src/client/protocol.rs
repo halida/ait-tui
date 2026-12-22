@@ -13,6 +13,7 @@ pub const CAPABILITIES: &[&str] = &[
     "workspace.list.request",
     "workspace.create.request",
     "workspace.archive.request",
+    "workspace.title.set.request",
     "agent.list.request",
     "agent.history.get.request",
     "agent.subagents.list.request",
@@ -1507,6 +1508,7 @@ mod tests {
         assert_eq!(caps.len(), CAPABILITIES.len());
         assert!(caps.iter().any(|c| c == "workspace.create.request"));
         assert!(caps.iter().any(|c| c == "workspace.archive.request"));
+        assert!(caps.iter().any(|c| c == "workspace.title.set.request"));
         assert!(caps.iter().any(|c| c == "agent.permission.resolve.request"));
         assert!(caps.iter().any(|c| c == "file.upload.request"));
         assert!(caps.iter().any(|c| c == "schedule.list.request"));

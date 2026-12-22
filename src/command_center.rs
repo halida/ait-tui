@@ -315,6 +315,7 @@ pub enum CommandActionKind {
     ToggleTimelineMode,
     Refresh,
     RenameCurrentAgent,
+    RenameCurrentWorkspace,
     ArchiveCurrentWorkspace,
     ShareFile,
     SearchFiles,
@@ -474,6 +475,15 @@ pub const ROOT_ACTIONS: &[ActionSpec] = &[
         subtitle: None,
         shortcut: Some("R"),
         keywords: &["rename", "tab", "title", "重命名"],
+        always_visible: false,
+    },
+    ActionSpec {
+        id: "action:rename-workspace",
+        kind: CommandActionKind::RenameCurrentWorkspace,
+        title: "重命名当前 Workspace",
+        subtitle: Some("侧栏焦点时按 R"),
+        shortcut: Some("R"),
+        keywords: &["rename", "workspace", "title", "重命名", "工作区"],
         always_visible: false,
     },
     ActionSpec {

@@ -105,7 +105,7 @@
 | `C` | 打开当前 Agent 的上下文窗口与费用详情弹窗（`Modal::ContextUsage`；与 `u` 账号级 Provider Usage 额度弹窗区分，无选中 Agent 时提示 `No agent selected`） |
 | `h` / `l`（`H` / `L` 亦兼容） | 在当前 Workspace 的可见 Tabs（含 Bot Tab）间循环切换 |
 | `Alt+h` / `Alt+l`（或 `Alt+←/→`） | 左/右移动当前 Agent Tab；顺序在当前会话内按 Workspace 保持（`workspace_tab_order`），不受 Agent 更新时间影响 |
-| `R` | 重命名当前 Agent Tab（打开 Rename 弹窗） |
+| `R` | 重命名当前对象：焦点在 Sidebar 时重命名当前 Workspace，否则重命名当前 Agent Tab（Bot Tab 为重置确认，打开 Rename 弹窗） |
 | `1`–`9` | 跳到第 N 个可见 Tab（Agent Tabs 与 Bot Tab 共用同一序列） |
 | `Tab` / `Shift+Tab` | 在 Sidebar 与 Timeline 之间切焦点 |
 | `[` / `]` | 选择上一条/下一条 Timeline 条目 |
@@ -129,6 +129,7 @@
 | Sidebar | `j` / `↓`、`k` / `↑` | 下/上移动选中 |
 | Sidebar | `PgDn` / `PgUp` | 向下/向上翻页移动选中（10 项，首尾 clamp） |
 | Sidebar | `Enter` | 聚焦 Timeline |
+| Sidebar | `R` | 重命名当前 Workspace（打开 Rename Workspace 弹窗，预填 `display_name`） |
 | Timeline | `j` / `↓`、`k` / `↑` | 向下/向上滚动 1 行 |
 | Timeline | `PgDn` / `PgUp` | 翻页（Timeline/Bot Chat 按可见高度，文件 Tab 按视口高度） |
 | Timeline | `g` / `Home`、`G` / `End` | 跳到顶 / 底 |
@@ -226,9 +227,9 @@
 | Prompt 焦点：`Enter` | 输入换行 |
 | Prompt 焦点：其他编辑键 | 走 `Composer::apply_edit_key` |
 
-### 3.8 Modal — Rename Tab（重命名当前 Tab）
+### 3.8 Modal — Rename Tab / Workspace（重命名当前对象）
 
-打开时预填当前 Agent 的 `title`（为空则留空）；提交调用 `agent.update.request`（`agentId` + `name`，该能力在 `CAPABILITIES` 中协商）。等待响应期间忽略按键；成功后更新本地标题并关闭弹窗，失败时在弹窗内显示错误。
+主区焦点按 `R`（或 Command Center「重命名当前 Agent Tab」）打开 Rename Tab，预填当前 Agent 的 `title`（为空则留空），提交调用 `agent.update.request`（`agentId` + `name`，该能力在 `CAPABILITIES` 中协商）；侧栏焦点按 `R`（或 Command Center「重命名当前 Workspace」）打开 Rename Workspace，预填当前 Workspace 的 `display_name`，提交按 `host_for_workspace` 路由调用 `workspace.title.set.request`（`workspaceId` + `title`，握手 `CAPABILITIES` 已声明）。等待响应期间忽略按键；成功后更新本地标题并关闭弹窗，失败时在弹窗内显示错误。
 
 | 按键 | 动作 |
 |---|---|

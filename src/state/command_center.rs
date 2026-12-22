@@ -920,6 +920,7 @@ impl AppState {
                 }
                 CommandActionKind::Refresh => self.refresh_actions(),
                 CommandActionKind::RenameCurrentAgent => self.open_rename_agent_modal(),
+                CommandActionKind::RenameCurrentWorkspace => self.open_rename_workspace_modal(),
                 CommandActionKind::ArchiveCurrentWorkspace => self.open_archive_workspace_modal(),
                 CommandActionKind::ShareFile => self.open_share_file_modal(),
                 CommandActionKind::SearchFiles => Vec::new(),

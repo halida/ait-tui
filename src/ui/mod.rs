@@ -2549,7 +2549,8 @@ mod tests {
         );
         assert_eq!(state.selected_agent.as_deref(), Some(tabs[0].as_str()));
 
-        // R 打开重命名弹窗并预填标题；Ctrl+U 清空后输入新名并 Enter 提交。
+        // 主区焦点下 R 打开重命名 Agent Tab 弹窗并预填标题；Ctrl+U 清空后输入新名并 Enter 提交。
+        state.focus = crate::state::Focus::Timeline;
         input::handle_key(
             &mut state,
             KeyEvent::new(KeyCode::Char('R'), KeyModifiers::NONE),
@@ -2593,6 +2594,71 @@ mod tests {
             state.agent_by_id(&tabs[0]).unwrap().title.as_deref(),
             Some("renamed")
         );
+    }
+
+    #[test]
+    fn upper_r_in_sidebar_renames_current_workspace() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut state = sample_state();
+        state.selected_workspace = Some("wks_1".to_owned());
+        state.selected_agent = Some("agent-1".to_owned());
+        assert_eq!(state.focus, crate::state::Focus::Sidebar);
+
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('R'), KeyModifiers::NONE),
+        );
+        assert!(actions.is_empty());
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::RenameWorkspace(modal))
+                if modal.workspace_id == "wks_1" && modal.name.text() == "ait"
+        ));
+        render(&mut state, 120, 36);
+        render(&mut state, 80, 24);
+
+        input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+        );
+        for ch in "renamed-ws".chars() {
+            input::handle_key(
+                &mut state,
+                KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            );
+        }
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [crate::state::Action::RequestTo { host_id, method, params }]
+                if host_id == "local"
+                    && method == "workspace.title.set.request"
+                    && params["workspaceId"] == "wks_1"
+                    && params["title"] == "renamed-ws"
+        ));
+        // 等待响应期间 Esc 不关闭弹窗。
+        input::handle_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(matches!(state.modal, Some(Modal::RenameWorkspace(_))));
+
+        state.on_rpc_result(
+            "workspace.title.set.request",
+            json!({"workspaceId": "wks_1", "accepted": true, "title": "renamed-ws"}),
+        );
+        assert!(state.modal.is_none());
+        assert_eq!(
+            state
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.id == "wks_1")
+                .unwrap()
+                .display_name(),
+            "renamed-ws"
+        );
+        assert_eq!(state.status_message, "Workspace renamed");
     }
 
     #[test]
@@ -2685,7 +2751,16 @@ mod tests {
             if last_scroll == Some(scroll) {
                 break;
             }
-            all.push_str(&frame);
+            // 逐页拼接时去掉模态框首尾边框/标题/翻页提示，避免跨页标题或条目被边框文本打断。
+            let lines: Vec<&str> = frame.lines().collect();
+            if lines.len() > 2 {
+                for line in &lines[1..lines.len() - 1] {
+                    all.push_str(line);
+                    all.push('\n');
+                }
+            } else {
+                all.push_str(&frame);
+            }
             last_scroll = Some(scroll);
             input::handle_key(
                 &mut state,

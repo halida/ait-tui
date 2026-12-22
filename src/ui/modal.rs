@@ -9,7 +9,8 @@ use crate::online::Phase as OnlinePhase;
 use crate::state::{
     AppState, ArchiveWorkspaceModal, ClickKind, Modal, ModalFocus, ModalLayout, NewAgentModal,
     NewWorkspaceModal, ONLINE_ENTRY_LABELS, PAGE_SCROLL_LINES, PickerModal, RenameAgentModal,
-    ShareFileModal, WorkspaceField, WorkspaceKind, WorktreeAction, format_file_size,
+    RenameWorkspaceModal, ShareFileModal, WorkspaceField, WorkspaceKind, WorktreeAction,
+    format_file_size,
 };
 use crate::ui::composer::{cursor_line_spans, display_width};
 use crate::ui::sidebar::{AGENT_STATUS_LEGEND, fit_text};
@@ -85,6 +86,7 @@ pub fn render_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> Opti
         Modal::ContextUsage => None,
         Modal::CommandCenter(_) => None,
         Modal::RenameAgent(modal) => Some(render_rename(frame, area, modal)),
+        Modal::RenameWorkspace(modal) => Some(render_rename_workspace(frame, area, modal)),
         Modal::Question(_) => None,
         Modal::PermissionDetail(_) => None,
         Modal::Rewind(modal) => Some(render_rewind(frame, area, modal, state.hover_target.as_ref())),
@@ -298,6 +300,39 @@ fn render_share_file(
 }
 
 fn render_rename(frame: &mut Frame, area: Rect, modal: &RenameAgentModal) -> ModalLayout {
+    render_rename_modal(
+        frame,
+        area,
+        " Rename Tab ",
+        &modal.name,
+        modal.error.as_deref(),
+        modal.pending,
+    )
+}
+
+fn render_rename_workspace(
+    frame: &mut Frame,
+    area: Rect,
+    modal: &RenameWorkspaceModal,
+) -> ModalLayout {
+    render_rename_modal(
+        frame,
+        area,
+        " Rename Workspace ",
+        &modal.name,
+        modal.error.as_deref(),
+        modal.pending,
+    )
+}
+
+fn render_rename_modal(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    name: &crate::ui::composer::Composer,
+    error: Option<&str>,
+    pending: bool,
+) -> ModalLayout {
     let rect = centered_rect(area, 60, 8);
     let layout = ModalLayout {
         rect,
@@ -306,7 +341,7 @@ fn render_rename(frame: &mut Frame, area: Rect, modal: &RenameAgentModal) -> Mod
     frame.render_widget(Clear, rect);
     let block = Block::bordered()
         .title(Span::styled(
-            " Rename Tab ",
+            title.to_owned(),
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
@@ -319,20 +354,20 @@ fn render_rename(frame: &mut Frame, area: Rect, modal: &RenameAgentModal) -> Mod
     }
     let width = inner.width as usize;
     let mut lines: Vec<Line<'static>> = Vec::new();
-    let text = modal.name.text();
+    let text = name.text();
     let style = Style::default().fg(Color::White);
     let prefix = "  › ";
     let budget = width.saturating_sub(display_width(prefix)).max(1);
     let mut spans = vec![Span::styled(prefix, style)];
-    spans.extend(cursor_line_spans(text, modal.name.cursor(), budget, style));
+    spans.extend(cursor_line_spans(text, name.cursor(), budget, style));
     lines.push(Line::from(spans));
-    if let Some(error) = &modal.error {
+    if let Some(error) = error {
         lines.push(Line::from(Span::styled(
             fit_text(&format!("! {error}"), width),
             Style::default().fg(Color::Red),
         )));
     }
-    let hint = if modal.pending {
+    let hint = if pending {
         "Renaming…"
     } else {
         "Enter 确认  Esc 取消  Ctrl+A/E/U 编辑"
@@ -1100,7 +1135,10 @@ fn help_left_sections() -> &'static [HelpSection] {
                 ("o/u/D/f", "在线服务 / 用量 / Git Diff / 分享文件"),
                 ("S/B/b/K", "计划面板 / 全局 Bot 目录 / 当前 Bot Tab / 任务看板"),
                 ("N / A", "新建 Workspace / 归档当前 Workspace"),
-                ("n / R", "新建 Agent / 重命名当前 Tab"),
+                (
+                    "n / R",
+                    "新建 Agent / 重命名当前 Tab（侧栏焦点时重命名 Workspace）",
+                ),
                 ("i / a", "进入 Composer 输入模式"),
                 ("x / r", "取消运行 / 刷新列表与 Timeline"),
                 ("s / v", "侧栏分组 Status·Project·Host / Timeline 全部·对话"),
@@ -1145,6 +1183,7 @@ fn help_left_sections() -> &'static [HelpSection] {
                     "移动选中（10 项/页，首尾 clamp）",
                 ),
                 ("Enter", "聚焦 Timeline（各左栏面板有各自行为）"),
+                ("R", "重命名当前 Workspace（选中工作区）"),
                 ("s", "切换分组 Status / Project / Host"),
                 (
                     "顶部菜单 任务/搜索/历史/计划/Bot",
@@ -1292,6 +1331,13 @@ fn help_left_sections() -> &'static [HelpSection] {
             title: "弹窗：重命名 Tab（R）",
             entries: &[
                 ("Enter / Esc", "提交新标题 / 取消"),
+                ("Esc / Ctrl+A/E/U", "行首行尾 / 清空（编辑键走 Composer）"),
+            ],
+        },
+        HelpSection {
+            title: "弹窗：重命名 Workspace（侧栏焦点 R）",
+            entries: &[
+                ("Enter / Esc", "提交新标题 / 取消（预填当前 Workspace 标题）"),
                 ("Esc / Ctrl+A/E/U", "行首行尾 / 清空（编辑键走 Composer）"),
             ],
         },

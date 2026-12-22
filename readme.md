@@ -119,7 +119,7 @@ ait-tui --url ws://127.0.0.1:7316/v1/ws --token "$AIT_SERVER_TOKEN"
 | `j` / `k`、`PgUp` / `PgDn`、`g` / `G` | 移动选择或滚动 Timeline；所有可滚动视图/弹窗均支持 `PgUp` / `PgDn` 翻页 |
 | `h` / `l`、`1`–`9` | 切换当前 Workspace 的 Agent Tab |
 | `Alt+h` / `Alt+l` | 左/右移动当前 Agent Tab |
-| `R` | 重命名当前 Agent Tab |
+| `R` | 重命名当前对象：Sidebar 焦点重命名 Workspace，否则重命名当前 Agent Tab |
 | `Ctrl+W` | 归档并关闭当前 Agent Tab |
 | `n` | 新建 Agent |
 | `N` | 新建 Workspace（Directory / Worktree） |
@@ -245,7 +245,7 @@ ait-tui --url ws://127.0.0.1:7316/v1/ws --token "$AIT_SERVER_TOKEN"
 | `j` / `k`、`PgUp` / `PgDn`、`g` / `G` | 移动选择或滚动 Timeline；所有可滚动视图/弹窗均支持 `PgUp` / `PgDn` 翻页 |
 | `h` / `l`、`1`–`9` | 切换当前 Workspace 的 Agent Tab |
 | `Alt+h` / `Alt+l` | 左/右移动当前 Agent Tab |
-| `R` | 重命名当前 Agent Tab |
+| `R` | 重命名当前对象：Sidebar 焦点重命名 Workspace，否则重命名当前 Agent Tab |
 | `Ctrl+W` | 归档并关闭当前 Agent Tab |
 | `n` | 新建 Agent |
 | `N` | 新建 Workspace（Directory / Worktree） |
