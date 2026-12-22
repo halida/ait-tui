@@ -8,11 +8,10 @@ use crate::autocomplete::{
     apply_file_mention_replacement, apply_slash_command_replacement, filter_and_rank_commands,
     find_active_trigger, parse_agent_commands_response, parse_workspace_suggestions,
 };
-use crate::client::LOCAL_HOST_ID;
 use crate::command_center::DIRECTORY_SUGGESTIONS_METHOD;
 
 use super::{
-    Action, AppState, BotPane, InputMode, RequestContext, RequestOrigin, bot_tab_id,
+    Action, AppState, BotPane, InputMode, PendingRequest, RequestKind, bot_tab_id,
     effective_host_id,
 };
 
@@ -71,14 +70,7 @@ impl ComposerAutocompleteContext {
 
 impl AppState {
     pub fn host_supports_agent_commands(&self, host_id: &str) -> bool {
-        let host_id = effective_host_id(host_id);
-        if host_id == LOCAL_HOST_ID {
-            self.supports_method(AGENT_COMMANDS_LIST_METHOD)
-        } else {
-            self.host_capabilities
-                .get(host_id)
-                .is_some_and(|caps| caps.iter().any(|c| c == AGENT_COMMANDS_LIST_METHOD))
-        }
+        self.supports_method_for_host(host_id, AGENT_COMMANDS_LIST_METHOD)
     }
 
     fn composer_autocomplete_context(&self) -> Option<ComposerAutocompleteContext> {
@@ -377,18 +369,12 @@ impl AppState {
                 if let Some(draft_config) = ctx.draft_config {
                     params["draftConfig"] = draft_config;
                 }
-                if effective_host_id(&ctx.host_id) == LOCAL_HOST_ID {
-                    vec![Action::Request {
-                        method: AGENT_COMMANDS_LIST_METHOD.to_owned(),
-                        params,
-                    }]
-                } else {
-                    vec![Action::RequestTo {
-                        host_id: ctx.host_id,
-                        method: AGENT_COMMANDS_LIST_METHOD.to_owned(),
-                        params,
-                    }]
-                }
+                vec![self.issue_host_rpc(
+                    &ctx.host_id,
+                    AGENT_COMMANDS_LIST_METHOD,
+                    params,
+                    RequestKind::Generic,
+                )]
             }
             ActiveTrigger::File(range) => {
                 if !self.host_supports_directory_suggestions(&ctx.host_id)
@@ -463,18 +449,16 @@ impl AppState {
             "includeDirectories": true,
             "limit": COMPOSER_FILE_SUGGESTIONS_LIMIT,
         });
-        if effective_host_id(&host_id) == LOCAL_HOST_ID {
-            vec![Action::Request {
-                method: DIRECTORY_SUGGESTIONS_METHOD.to_owned(),
-                params,
-            }]
-        } else {
-            vec![Action::RequestTo {
-                host_id,
-                method: DIRECTORY_SUGGESTIONS_METHOD.to_owned(),
-                params,
-            }]
-        }
+        let kind = RequestKind::ComposerFileSearch {
+            cwd: params["cwd"].as_str().unwrap_or_default().to_owned(),
+            query: params["query"].as_str().unwrap_or_default().to_owned(),
+        };
+        vec![self.issue_host_rpc(
+            &host_id,
+            DIRECTORY_SUGGESTIONS_METHOD,
+            params,
+            kind,
+        )]
     }
 
     pub(super) fn on_agent_commands_list_result(&mut self, host_id: &str, result: Value) {
@@ -546,16 +530,20 @@ impl AppState {
         &mut self,
         host_id: &str,
         result: Value,
-        context: Option<&RequestContext>,
+        context: Option<&PendingRequest>,
     ) {
-        let expected_query = match self.active_composer_trigger() {
-            Some(ActiveTrigger::File(range)) => range.query,
-            _ => return,
-        };
-        let ctx_query = context.and_then(|ctx| match &ctx.origin {
-            RequestOrigin::ComposerFileSearch { cwd, query } => Some((cwd.clone(), query.clone())),
+        let ctx_query = context.and_then(|ctx| match &ctx.kind {
+            RequestKind::ComposerFileSearch { cwd, query } => Some((cwd.clone(), query.clone())),
             _ => None,
         });
+        let expected_query = if let Some((_, query)) = &ctx_query {
+            query.clone()
+        } else {
+            match self.active_composer_trigger() {
+                Some(ActiveTrigger::File(range)) => range.query,
+                _ => return,
+            }
+        };
         let Some(inflight) = self.composer_autocomplete.file_inflight.as_ref() else {
             return;
         };
@@ -563,11 +551,7 @@ impl AppState {
             return;
         }
         if let Some((cwd, query)) = ctx_query {
-            if inflight.2 != query
-                || query != expected_query
-                || inflight.1 != cwd
-                || inflight.0 != effective_host_id(host_id)
-            {
+            if inflight.2 != query || inflight.1 != cwd {
                 return;
             }
         } else if inflight.2 != expected_query {
@@ -586,16 +570,20 @@ impl AppState {
         &mut self,
         host_id: &str,
         message: String,
-        context: Option<&RequestContext>,
+        context: Option<&PendingRequest>,
     ) {
-        let expected_query = match self.active_composer_trigger() {
-            Some(ActiveTrigger::File(range)) => Some(range.query),
-            _ => None,
-        };
-        let ctx = context.and_then(|ctx| match &ctx.origin {
-            RequestOrigin::ComposerFileSearch { cwd, query } => Some((cwd.clone(), query.clone())),
+        let ctx = context.and_then(|ctx| match &ctx.kind {
+            RequestKind::ComposerFileSearch { cwd, query } => Some((cwd.clone(), query.clone())),
             _ => None,
         });
+        let expected_query = if let Some((_, query)) = &ctx {
+            Some(query.clone())
+        } else {
+            match self.active_composer_trigger() {
+                Some(ActiveTrigger::File(range)) => Some(range.query),
+                _ => None,
+            }
+        };
         let Some(inflight) = self.composer_autocomplete.file_inflight.as_ref() else {
             return;
         };
@@ -603,10 +591,7 @@ impl AppState {
             return;
         }
         if let Some((cwd, query)) = ctx {
-            if inflight.2 != query
-                || expected_query.as_deref() != Some(query.as_str())
-                || inflight.1 != cwd
-            {
+            if inflight.2 != query || inflight.1 != cwd {
                 return;
             }
         } else if expected_query.as_deref() != Some(inflight.2.as_str()) {
@@ -707,12 +692,14 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use crate::client::LOCAL_HOST_ID;
+    use crate::state::RpcRequest;
     use super::*;
     use crate::client::protocol::{AgentSnapshot, Workspace};
 
     fn test_state_with_agent(caps: &[&str]) -> AppState {
         let mut state = AppState::new("ws://127.0.0.1:7316/v1/ws".into());
-        state.server_capabilities = caps.iter().map(|s| (*s).to_owned()).collect();
+        state.host_registry.set_capabilities(LOCAL_HOST_ID, caps.iter().map(|s| (*s).to_owned()).collect());
         state.workspaces.push(Workspace {
             id: "ws-1".into(),
             name: "demo".into(),
@@ -743,7 +730,7 @@ mod tests {
         let actions = state.sync_composer_autocomplete();
         assert_eq!(actions.len(), 1);
         match &actions[0] {
-            Action::Request { method, params } => {
+            Action::Rpc(RpcRequest { method, params, .. }) => {
                 assert_eq!(method, AGENT_COMMANDS_LIST_METHOD);
                 assert_eq!(params["agentId"], "agent-1");
             }
@@ -795,10 +782,7 @@ mod tests {
     fn file_mention_debounces_routes_to_remote_host_and_inserts_path() {
         let mut state = test_state_with_agent(&[]);
         state.agents[0].host_id = "node-remote".into();
-        state.host_capabilities.insert(
-            "node-remote".into(),
-            vec![DIRECTORY_SUGGESTIONS_METHOD.to_owned()],
-        );
+        state.host_registry.set_capabilities("node-remote", vec![DIRECTORY_SUGGESTIONS_METHOD.to_owned()]);
 
         state.composer.set_text("check @src/m");
         assert!(state.sync_composer_autocomplete().is_empty());
@@ -809,11 +793,7 @@ mod tests {
         let actions = state.poll_composer_autocomplete();
         assert_eq!(actions.len(), 1);
         match &actions[0] {
-            Action::RequestTo {
-                host_id,
-                method,
-                params,
-            } => {
+            Action::Rpc(RpcRequest { host_id, method, params, .. }) => {
                 assert_eq!(host_id, "node-remote");
                 assert_eq!(method, DIRECTORY_SUGGESTIONS_METHOD);
                 assert_eq!(params["cwd"], "/repo");
@@ -910,7 +890,7 @@ mod tests {
         let actions = state.sync_composer_autocomplete();
         assert_eq!(actions.len(), 1);
         match &actions[0] {
-            Action::Request { method, params } => {
+            Action::Rpc(RpcRequest { method, params, .. }) => {
                 assert_eq!(method, DIRECTORY_SUGGESTIONS_METHOD);
                 assert_eq!(params["cwd"], "/repo");
             }
@@ -923,7 +903,7 @@ mod tests {
         let cmd_actions = state.sync_composer_autocomplete();
         assert_eq!(cmd_actions.len(), 1);
         match &cmd_actions[0] {
-            Action::Request { method, params } => {
+            Action::Rpc(RpcRequest { method, params, .. }) => {
                 assert_eq!(method, AGENT_COMMANDS_LIST_METHOD);
                 assert_eq!(params["agentId"], "bot-session-1");
                 assert_eq!(params["draftConfig"]["provider"], "claude");
@@ -949,7 +929,7 @@ mod tests {
         let draft_actions = state.sync_composer_autocomplete();
         assert_eq!(draft_actions.len(), 1);
         match &draft_actions[0] {
-            Action::Request { method, params } => {
+            Action::Rpc(RpcRequest { method, params, .. }) => {
                 assert_eq!(method, AGENT_COMMANDS_LIST_METHOD);
                 assert_eq!(params["agentId"], "");
                 assert_eq!(params["draftConfig"]["provider"], "claude");
@@ -969,45 +949,27 @@ mod tests {
     #[test]
     fn stale_composer_file_response_keeps_new_query_loading() {
         let mut state = test_state_with_agent(&[]);
-        state
-            .server_capabilities
-            .push(DIRECTORY_SUGGESTIONS_METHOD.to_owned());
+        state.host_registry.ensure(LOCAL_HOST_ID).capabilities.push(DIRECTORY_SUGGESTIONS_METHOD.to_owned());
         state.composer.set_text("@src");
         assert!(state.sync_composer_autocomplete().is_empty());
         assert!(state.poll_composer_autocomplete().is_empty());
         let old_actions = state.poll_composer_autocomplete();
-        let old_params = match &old_actions[0] {
-            Action::Request { method, params } if method == DIRECTORY_SUGGESTIONS_METHOD => {
-                params.clone()
-            }
-            other => panic!("unexpected action {other:?}"),
-        };
-        state.register_request(
-            LOCAL_HOST_ID,
-            "old-file",
-            DIRECTORY_SUGGESTIONS_METHOD,
-            &old_params,
-        );
+        let old_id = old_actions[0]
+            .rpc_request_id()
+            .expect("old request id")
+            .to_owned();
         state.composer.set_text("@tests");
         let _ = state.sync_composer_autocomplete();
         assert!(state.poll_composer_autocomplete().is_empty());
         let new_actions = state.poll_composer_autocomplete();
-        let new_params = match &new_actions[0] {
-            Action::Request { method, params } if method == DIRECTORY_SUGGESTIONS_METHOD => {
-                params.clone()
-            }
-            other => panic!("unexpected action {other:?}"),
-        };
-        state.register_request(
-            LOCAL_HOST_ID,
-            "new-file",
-            DIRECTORY_SUGGESTIONS_METHOD,
-            &new_params,
-        );
+        let new_id = new_actions[0]
+            .rpc_request_id()
+            .expect("new request id")
+            .to_owned();
         let _ = state.on_client_event(crate::client::ClientEvent::RpcResult {
             host_id: LOCAL_HOST_ID.to_owned(),
             method: DIRECTORY_SUGGESTIONS_METHOD.to_owned(),
-            request_id: "old-file".to_owned(),
+            request_id: old_id,
             result: json!({"entries": [{"path": "src/old.rs", "kind": "file"}], "error": null}),
         });
         assert!(state.composer_autocomplete.file_loading);
@@ -1015,7 +977,7 @@ mod tests {
         let _ = state.on_client_event(crate::client::ClientEvent::RpcResult {
             host_id: LOCAL_HOST_ID.to_owned(),
             method: DIRECTORY_SUGGESTIONS_METHOD.to_owned(),
-            request_id: "new-file".to_owned(),
+            request_id: new_id,
             result: json!({"entries": [{"path": "tests/new.rs", "kind": "file"}], "error": null}),
         });
         assert!(!state.composer_autocomplete.file_loading);

@@ -16,7 +16,7 @@ use crate::bot::{
 use crate::client::protocol::{ModelInfo, ProviderFeatureKind};
 use crate::state::{
     AppState, BotAgentConfigField, BotEditorField, BotPane, BotTicketInputMode, ClickKind, Focus,
-    ModalLayout,
+    HitLayer, ModalLayout,
 };
 use crate::ui::apply_line_hover_bg;
 use crate::ui::composer::{cursor_line_spans, display_width};
@@ -2098,6 +2098,12 @@ pub fn render_bot_chat(
         }
     }
     frame.render_widget(Paragraph::new(visible), inner);
+    for (index, (rect, _)) in file_links.iter().enumerate() {
+        state
+            .layout
+            .hit_map
+            .push(HitLayer::Overlay, *rect, ClickKind::FileLink(index));
+    }
     state.layout.file_links = file_links;
     (tickets_rect, settings_rect)
 }
@@ -2207,28 +2213,51 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
                 width: content_area.width,
                 height: 1,
             };
-            state.layout.bot_self_model_search_area = built_layout
+            let search_area = built_layout
                 .search_area
                 .filter(|line| *line < visible_count)
                 .map(row_rect);
-            state.layout.bot_self_model_search_rows = built_layout
+            let search_rows: Vec<(Rect, usize)> = built_layout
                 .search_rows
                 .into_iter()
                 .filter(|(line, _)| *line < visible_count)
                 .map(|(line, index)| (row_rect(line), index))
                 .collect();
-            state.layout.bot_self_model_provider_rows = built_layout
+            let provider_rows: Vec<(Rect, usize)> = built_layout
                 .provider_rows
                 .into_iter()
                 .filter(|(line, _)| *line < visible_count)
                 .map(|(line, index)| (row_rect(line), index))
                 .collect();
-            state.layout.bot_self_model_model_rows = built_layout
+            let model_rows: Vec<(Rect, usize)> = built_layout
                 .model_rows
                 .into_iter()
                 .filter(|(line, _)| *line < visible_count)
                 .map(|(line, index)| (row_rect(line), index))
                 .collect();
+            state.layout.bot_self_model_search_area = search_area;
+            state.layout.bot_self_model_search_rows = search_rows.clone();
+            state.layout.bot_self_model_provider_rows = provider_rows.clone();
+            state.layout.bot_self_model_model_rows = model_rows.clone();
+            let hit_map = &mut state.layout.hit_map;
+            hit_map.push_opt(HitLayer::Overlay, search_area, ClickKind::BotSelfModelSearchArea);
+            for (rect, index) in search_rows {
+                hit_map.push(HitLayer::Overlay, rect, ClickKind::BotSelfModelSearchRow(index));
+            }
+            for (rect, index) in provider_rows {
+                hit_map.push(
+                    HitLayer::Overlay,
+                    rect,
+                    ClickKind::BotSelfModelProviderRow(index),
+                );
+            }
+            for (rect, index) in model_rows {
+                hit_map.push(
+                    HitLayer::Overlay,
+                    rect,
+                    ClickKind::BotSelfModelModelRow(index),
+                );
+            }
             frame.render_widget(Paragraph::new(visible), content_area);
         }
         BotPane::AgentConfigEdit => {
@@ -2250,28 +2279,59 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
                 width: content_area.width,
                 height: 1,
             };
-            state.layout.bot_agent_config_search_area = built_layout
+            let search_area = built_layout
                 .search_area
                 .filter(|line| *line < visible_count)
                 .map(row_rect);
-            state.layout.bot_agent_config_search_rows = built_layout
+            let search_rows: Vec<(Rect, usize)> = built_layout
                 .search_rows
                 .into_iter()
                 .filter(|(line, _)| *line < visible_count)
                 .map(|(line, index)| (row_rect(line), index))
                 .collect();
-            state.layout.bot_agent_config_provider_rows = built_layout
+            let provider_rows: Vec<(Rect, usize)> = built_layout
                 .provider_rows
                 .into_iter()
                 .filter(|(line, _)| *line < visible_count)
                 .map(|(line, index)| (row_rect(line), index))
                 .collect();
-            state.layout.bot_agent_config_model_rows = built_layout
+            let model_rows: Vec<(Rect, usize)> = built_layout
                 .model_rows
                 .into_iter()
                 .filter(|(line, _)| *line < visible_count)
                 .map(|(line, index)| (row_rect(line), index))
                 .collect();
+            state.layout.bot_agent_config_search_area = search_area;
+            state.layout.bot_agent_config_search_rows = search_rows.clone();
+            state.layout.bot_agent_config_provider_rows = provider_rows.clone();
+            state.layout.bot_agent_config_model_rows = model_rows.clone();
+            let hit_map = &mut state.layout.hit_map;
+            hit_map.push_opt(
+                HitLayer::Overlay,
+                search_area,
+                ClickKind::BotAgentConfigSearchArea,
+            );
+            for (rect, index) in search_rows {
+                hit_map.push(
+                    HitLayer::Overlay,
+                    rect,
+                    ClickKind::BotAgentConfigSearchRow(index),
+                );
+            }
+            for (rect, index) in provider_rows {
+                hit_map.push(
+                    HitLayer::Overlay,
+                    rect,
+                    ClickKind::BotAgentConfigProviderRow(index),
+                );
+            }
+            for (rect, index) in model_rows {
+                hit_map.push(
+                    HitLayer::Overlay,
+                    rect,
+                    ClickKind::BotAgentConfigModelRow(index),
+                );
+            }
             frame.render_widget(Paragraph::new(visible), content_area);
         }
         BotPane::ConfirmRemove | BotPane::ConfirmReset => {
@@ -2409,46 +2469,69 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
                         edit_range,
                         remove_range,
                     } => {
-                        state.layout.bot_agent_config_rows.push((row_rect, index));
+                        state.layout.hit_map.push(
+                            HitLayer::Base,
+                            row_rect,
+                            ClickKind::BotAgentConfigRow(index),
+                        );
                         if let Some((start, end)) = edit_range
                             && start < content_area.width
                         {
-                            state.layout.bot_agent_config_edit_btns.push((
-                                Rect {
-                                    x: content_area.x + start,
-                                    y,
-                                    width: end
-                                        .saturating_sub(start)
-                                        .min(content_area.width - start),
-                                    height: 1,
-                                },
-                                index,
-                            ));
+                            let rect = Rect {
+                                x: content_area.x + start,
+                                y,
+                                width: end
+                                    .saturating_sub(start)
+                                    .min(content_area.width - start),
+                                height: 1,
+                            };
+                            state.layout.bot_agent_config_edit_btns.push((rect, index));
+                            state.layout.hit_map.push(
+                                HitLayer::Overlay,
+                                rect,
+                                ClickKind::BotAgentConfigEdit(index),
+                            );
                         }
                         if let Some((start, end)) = remove_range
                             && start < content_area.width
                         {
-                            state.layout.bot_agent_config_remove_btns.push((
-                                Rect {
-                                    x: content_area.x + start,
-                                    y,
-                                    width: end
-                                        .saturating_sub(start)
-                                        .min(content_area.width - start),
-                                    height: 1,
-                                },
-                                index,
-                            ));
+                            let rect = Rect {
+                                x: content_area.x + start,
+                                y,
+                                width: end
+                                    .saturating_sub(start)
+                                    .min(content_area.width - start),
+                                height: 1,
+                            };
+                            state.layout.bot_agent_config_remove_btns.push((rect, index));
+                            state.layout.hit_map.push(
+                                HitLayer::Overlay,
+                                rect,
+                                ClickKind::BotAgentConfigRemove(index),
+                            );
                         }
                     }
                     SettingsLineTag::Add => {
                         state.layout.bot_agent_config_add = Some(row_rect);
+                        state.layout.hit_map.push(
+                            HitLayer::Overlay,
+                            row_rect,
+                            ClickKind::BotAgentConfigAdd,
+                        );
                     }
                     SettingsLineTag::ClearLegacy => {
-                        state.layout.bot_agent_config_clear_legacy = Some(row_rect);
+                        state.layout.hit_map.push(
+                            HitLayer::Overlay,
+                            row_rect,
+                            ClickKind::BotAgentConfigClearLegacy,
+                        );
                     }
                     SettingsLineTag::Tickets => {
-                        state.layout.bot_settings_tickets = Some(row_rect);
+                        state.layout.hit_map.push(
+                            HitLayer::Overlay,
+                            row_rect,
+                            ClickKind::BotSettingsTickets,
+                        );
                     }
                 }
             }
@@ -2502,10 +2585,18 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
                 };
                 match tag {
                     TicketListTag::Row(idx) => {
-                        state.layout.bot_ticket_rows.push((rect, idx));
+                        state.layout.hit_map.push(
+                            HitLayer::Overlay,
+                            rect,
+                            ClickKind::BotTicketRow(idx),
+                        );
                     }
                     TicketListTag::ToggleClosed => {
-                        state.layout.bot_ticket_toggle_closed = Some(rect);
+                        state.layout.hit_map.push(
+                            HitLayer::Overlay,
+                            rect,
+                            ClickKind::BotTicketToggleClosed,
+                        );
                     }
                 }
             }
@@ -2706,15 +2797,17 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
                 .enumerate()
             {
                 if let Some(agent_id) = link {
-                    state.layout.bot_ticket_agent_links.push((
-                        Rect {
-                            x: body_area.x,
-                            y: body_area.y + row_offset as u16,
-                            width: body_area.width,
-                            height: 1,
-                        },
-                        agent_id,
-                    ));
+                    let rect = Rect {
+                        x: body_area.x,
+                        y: body_area.y + row_offset as u16,
+                        width: body_area.width,
+                        height: 1,
+                    };
+                    state.layout.hit_map.push(
+                        HitLayer::Overlay,
+                        rect,
+                        ClickKind::BotTicketAgent(agent_id),
+                    );
                 }
             }
             let visible: Vec<Line<'static>> =

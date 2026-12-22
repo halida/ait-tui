@@ -2,7 +2,6 @@
 
 use serde_json::Value;
 
-use crate::client::LOCAL_HOST_ID;
 use crate::git_diff::{
     CHECKOUT_DIFF_GET_METHOD, CHECKOUT_STATUS_GET_METHOD, CheckoutStatus, DiffCompareMode,
     ParsedDiffFile, checkout_diff_request_params, checkout_status_request_params,
@@ -11,7 +10,7 @@ use crate::git_diff::{
 };
 
 use super::{
-    Action, AppState, Modal, OTHER_WORKSPACE_ID, PAGE_SCROLL_LINES, RequestContext, RequestOrigin,
+    Action, AppState, Modal, OTHER_WORKSPACE_ID, PAGE_SCROLL_LINES, PendingRequest, RequestKind,
     effective_host_id,
 };
 
@@ -243,20 +242,22 @@ impl GitDiffModal {
 }
 
 impl AppState {
-    fn git_diff_request_action(host_id: &str, method: &str, params: Value) -> Action {
-        let host = effective_host_id(host_id);
-        if host == LOCAL_HOST_ID {
-            Action::Request {
-                method: method.to_owned(),
-                params,
+    fn git_diff_request_action(&mut self, host_id: &str, method: &str, params: Value) -> Action {
+        let kind = if method == CHECKOUT_DIFF_GET_METHOD {
+            self.git_diff_request_seq = self.git_diff_request_seq.wrapping_add(1);
+            let seq = self.git_diff_request_seq;
+            if let Some(Modal::GitDiff(modal)) = &mut self.modal
+                && effective_host_id(&modal.host_id) == effective_host_id(host_id)
+            {
+                modal.diff_request_seq = seq;
             }
+            RequestKind::GitDiff { seq }
+        } else if method == CHECKOUT_STATUS_GET_METHOD {
+            RequestKind::GitDiffStatus
         } else {
-            Action::RequestTo {
-                host_id: host.to_owned(),
-                method: method.to_owned(),
-                params,
-            }
-        }
+            RequestKind::Generic
+        };
+        self.issue_host_rpc(host_id, method, params, kind)
     }
 
     /// Open the read-only Git Changes / Diff modal for the currently selected workspace.
@@ -305,14 +306,14 @@ impl AppState {
 
         let mut actions = Vec::new();
         if status_supported {
-            actions.push(Self::git_diff_request_action(
+            actions.push(self.git_diff_request_action(
                 &host_id,
                 CHECKOUT_STATUS_GET_METHOD,
                 checkout_status_request_params(&cwd),
             ));
         }
         if diff_supported {
-            actions.push(Self::git_diff_request_action(
+            actions.push(self.git_diff_request_action(
                 &host_id,
                 CHECKOUT_DIFF_GET_METHOD,
                 checkout_diff_request_params(&cwd, compare_mode, None, ignore_whitespace),
@@ -336,21 +337,24 @@ impl AppState {
         let ignore_whitespace = modal.ignore_whitespace;
         let status_supported = modal.status_supported;
         let diff_supported = modal.diff_supported;
-
-        let mut actions = Vec::new();
         if status_supported {
             modal.status_loading = true;
             modal.status_error = None;
-            actions.push(Self::git_diff_request_action(
+        }
+        if diff_supported {
+            modal.diff_loading = true;
+            modal.diff_error = None;
+        }
+        let mut actions = Vec::new();
+        if status_supported {
+            actions.push(self.git_diff_request_action(
                 &host_id,
                 CHECKOUT_STATUS_GET_METHOD,
                 checkout_status_request_params(&cwd),
             ));
         }
         if diff_supported {
-            modal.diff_loading = true;
-            modal.diff_error = None;
-            actions.push(Self::git_diff_request_action(
+            actions.push(self.git_diff_request_action(
                 &host_id,
                 CHECKOUT_DIFF_GET_METHOD,
                 checkout_diff_request_params(
@@ -386,7 +390,7 @@ impl AppState {
         let base_ref = modal.status.as_ref().and_then(|s| s.base_ref.clone());
         let ignore_whitespace = modal.ignore_whitespace;
         self.status_message = format!("Diff 比较模式: {}", compare_mode.label());
-        vec![Self::git_diff_request_action(
+        vec![self.git_diff_request_action(
             &host_id,
             CHECKOUT_DIFF_GET_METHOD,
             checkout_diff_request_params(
@@ -422,7 +426,7 @@ impl AppState {
             "关闭"
         };
         self.status_message = format!("忽略空白变更已{label}");
-        vec![Self::git_diff_request_action(
+        vec![self.git_diff_request_action(
             &host_id,
             CHECKOUT_DIFF_GET_METHOD,
             checkout_diff_request_params(
@@ -460,11 +464,11 @@ impl AppState {
         &mut self,
         host_id: &str,
         result: &Value,
-        context: Option<&RequestContext>,
+        context: Option<&PendingRequest>,
     ) {
         let parsed = parse_checkout_diff_response(result);
         let host = effective_host_id(host_id);
-        if let Some(RequestOrigin::GitDiff { seq }) = context.map(|ctx| &ctx.origin) {
+        if let Some(RequestKind::GitDiff { seq }) = context.map(|ctx| &ctx.kind) {
             let Some(Modal::GitDiff(modal)) = &self.modal else {
                 return;
             };
@@ -542,46 +546,16 @@ impl AppState {
         modal.bump_revision();
     }
 
-    pub(super) fn handle_git_diff_rpc_error(
-        &mut self,
-        host_id: &str,
-        method: &str,
-        message: &str,
-        context: Option<&RequestContext>,
-    ) {
-        let host = effective_host_id(host_id);
-        let Some(Modal::GitDiff(modal)) = self.modal.as_mut() else {
-            return;
-        };
-        if effective_host_id(&modal.host_id) != host {
-            return;
-        }
-        match method {
-            CHECKOUT_STATUS_GET_METHOD => {
-                modal.status_loading = false;
-                modal.status_error = Some(message.to_owned());
-                modal.bump_revision();
-            }
-            CHECKOUT_DIFF_GET_METHOD => {
-                if let Some(RequestOrigin::GitDiff { seq }) = context.map(|ctx| &ctx.origin)
-                    && *seq != modal.diff_request_seq
-                {
-                    return;
-                }
-                modal.diff_loading = false;
-                modal.diff_error = Some(message.to_owned());
-                modal.bump_revision();
-            }
-            _ => {}
-        }
-    }
+
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::state::RpcRequest;
     use serde_json::json;
 
     use super::*;
+    use crate::client::LOCAL_HOST_ID;
     use crate::client::protocol::{TimelineEntry, Workspace};
     use crate::state::timeline::Timeline;
 
@@ -597,9 +571,9 @@ mod tests {
         state.selected_workspace = Some("ws-1".to_owned());
         let cap_vec: Vec<String> = caps.into_iter().map(str::to_owned).collect();
         if host_id.is_empty() || host_id == LOCAL_HOST_ID {
-            state.server_capabilities = cap_vec;
+            state.host_registry.set_capabilities(LOCAL_HOST_ID, cap_vec);
         } else {
-            state.host_capabilities.insert(host_id.to_owned(), cap_vec);
+            state.host_registry.set_capabilities(host_id, cap_vec);
         }
         state
     }
@@ -615,12 +589,12 @@ mod tests {
         assert_eq!(actions.len(), 2);
         assert!(matches!(
             &actions[0],
-            Action::Request { method, params }
+            Action::Rpc(RpcRequest { method, params, .. })
                 if method == CHECKOUT_STATUS_GET_METHOD && params["cwd"] == "/repo/ait-tui"
         ));
         assert!(matches!(
             &actions[1],
-            Action::Request { method, params }
+            Action::Rpc(RpcRequest { method, params, .. })
                 if method == CHECKOUT_DIFF_GET_METHOD
                     && params["cwd"] == "/repo/ait-tui"
                     && params["compare"]["mode"] == "uncommitted"
@@ -634,12 +608,12 @@ mod tests {
         assert_eq!(remote_actions.len(), 2);
         assert!(matches!(
             &remote_actions[0],
-            Action::RequestTo { host_id, method, .. }
+            Action::Rpc(RpcRequest { host_id, method, .. })
                 if host_id == "node-remote" && method == CHECKOUT_STATUS_GET_METHOD
         ));
         assert!(matches!(
             &remote_actions[1],
-            Action::RequestTo { host_id, method, .. }
+            Action::Rpc(RpcRequest { host_id, method, .. })
                 if host_id == "node-remote" && method == CHECKOUT_DIFF_GET_METHOD
         ));
     }
@@ -752,7 +726,7 @@ mod tests {
         let mode_actions = state.cycle_git_diff_compare_mode();
         assert!(matches!(
             &mode_actions[0],
-            Action::Request { method, params }
+            Action::Rpc(RpcRequest { method, params, .. })
                 if method == CHECKOUT_DIFF_GET_METHOD
                     && params["compare"]["mode"] == "base"
                     && params["compare"]["baseRef"] == "master"
@@ -762,7 +736,7 @@ mod tests {
         let ws_actions = state.toggle_git_diff_ignore_whitespace();
         assert!(matches!(
             &ws_actions[0],
-            Action::Request { method, params }
+            Action::Rpc(RpcRequest { method, params, .. })
                 if method == CHECKOUT_DIFF_GET_METHOD
                     && params["compare"]["ignoreWhitespace"] == true
         ));
@@ -797,28 +771,21 @@ mod tests {
             vec![CHECKOUT_STATUS_GET_METHOD, CHECKOUT_DIFF_GET_METHOD],
         );
         let actions = state.open_git_diff_modal();
-        let diff_params = actions
+        let d1 = actions
             .iter()
-            .find_map(|action| match action {
-                Action::Request { method, params } if method == CHECKOUT_DIFF_GET_METHOD => {
-                    Some(params.clone())
-                }
-                _ => None,
-            })
-            .expect("initial diff request");
-        state.register_request(LOCAL_HOST_ID, "d1", CHECKOUT_DIFF_GET_METHOD, &diff_params);
+            .find(|action| action.rpc_method() == Some(CHECKOUT_DIFF_GET_METHOD))
+            .and_then(|action| action.rpc_request_id())
+            .expect("initial diff request")
+            .to_owned();
         let mode_actions = state.cycle_git_diff_compare_mode();
-        let new_params = match &mode_actions[0] {
-            Action::Request { method, params } if method == CHECKOUT_DIFF_GET_METHOD => {
-                params.clone()
-            }
-            other => panic!("unexpected action {other:?}"),
-        };
-        state.register_request(LOCAL_HOST_ID, "d2", CHECKOUT_DIFF_GET_METHOD, &new_params);
+        let d2 = mode_actions[0]
+            .rpc_request_id()
+            .expect("new diff request id")
+            .to_owned();
         let _ = state.on_client_event(crate::client::ClientEvent::RpcResult {
             host_id: LOCAL_HOST_ID.to_owned(),
             method: CHECKOUT_DIFF_GET_METHOD.to_owned(),
-            request_id: "d1".to_owned(),
+            request_id: d1,
             result: json!({"cwd": "/repo/ait-tui", "error": null, "files": [
                 {"path": "old.rs", "isNew": false, "isDeleted": false, "additions": 1, "deletions": 0, "hunks": []}
             ]}),
@@ -831,7 +798,7 @@ mod tests {
         let _ = state.on_client_event(crate::client::ClientEvent::RpcResult {
             host_id: LOCAL_HOST_ID.to_owned(),
             method: CHECKOUT_DIFF_GET_METHOD.to_owned(),
-            request_id: "d2".to_owned(),
+            request_id: d2,
             result: json!({"cwd": "/repo/ait-tui", "error": null, "files": [
                 {"path": "new.rs", "isNew": false, "isDeleted": false, "additions": 1, "deletions": 0, "hunks": []}
             ]}),

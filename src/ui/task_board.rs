@@ -290,7 +290,7 @@ pub fn render_task_board_sidebar(
     focused: bool,
 ) -> SidebarRenderResult {
     let header = Rect::new(area.x, area.y, area.width, 1.min(area.height));
-    let Some(panel) = state.task_board_panel.as_deref().cloned() else {
+    let Some(panel) = state.task_board_panel().cloned() else {
         return SidebarRenderResult {
             header,
             ..Default::default()
@@ -300,7 +300,7 @@ pub fn render_task_board_sidebar(
     let all_hosts_loaded = state
         .task_board_hosts()
         .iter()
-        .all(|host| state.agents_loaded_hosts.contains(&host.id));
+        .all(|host| state.host_registry.agents_loaded(&host.id));
     let loading = model.len() == 0 && !all_hosts_loaded;
     let filters = state.task_board_filters(&panel);
     let visible = filter_task_board(&model.roots, &filters);
@@ -546,6 +546,7 @@ pub fn render_task_board_sidebar(
 
 #[cfg(test)]
 mod tests {
+    use crate::state::RpcRequest;
     use super::*;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::Terminal;
@@ -611,10 +612,10 @@ mod tests {
                 server_id: "srv-b".to_owned(),
             },
         ];
-        state.server_capabilities = vec![
+        state.host_registry.set_capabilities(LOCAL_HOST_ID, vec![
             FIELD_METHOD.to_owned(),
             crate::task_board::AGENT_ATTENTION_CLEAR_METHOD.to_owned(),
-        ];
+        ]);
         state.workspaces = vec![
             workspace("w1", "ait", LOCAL_HOST_ID),
             workspace("w2", "docs", "node-b"),
@@ -724,7 +725,7 @@ mod tests {
             .iter()
             .position(|key| key.ends_with(&suffix))
             .unwrap_or_else(|| panic!("task {id} not visible in {keys:?}"));
-        state.task_board_panel.as_mut().unwrap().selected = position;
+        state.task_board_panel_mut().unwrap().selected = position;
     }
 
     #[test]
@@ -782,8 +783,8 @@ mod tests {
             .filter(|ch| !ch.is_whitespace())
             .collect();
         assert!(text.contains("加载任务中"), "{text}");
-        state.agents_loaded_hosts.insert(LOCAL_HOST_ID.to_owned());
-        state.agents_loaded_hosts.insert("node-b".to_owned());
+        state.host_registry.mark_agents_loaded(LOCAL_HOST_ID);
+        state.host_registry.mark_agents_loaded("node-b");
         let text: String = render_text(&mut state, 120, 36)
             .chars()
             .filter(|ch| !ch.is_whitespace())
@@ -807,7 +808,7 @@ mod tests {
         state.task_board_cycle_project_filter(true);
         state.task_board_toggle_sort();
         state.task_board_toggle_children();
-        if let Some(panel) = state.task_board_panel.as_mut() {
+        if let Some(panel) = state.task_board_panel_mut() {
             panel.error = Some("测试错误".to_owned());
         }
         let text = render_text(&mut state, 80, 24);
@@ -856,7 +857,9 @@ mod tests {
         assert!(state.is_task_board_open());
         assert!(actions.iter().any(|action| matches!(
             action,
-            Action::SubscribeTimeline { agent_id } if agent_id == "a-child"
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == "agent.timeline.set_subscription.request"
+                    && params["agentIds"][0] == "a-child"
         )));
 
         // Returning focus to the sidebar and pressing Enter opens the selected root tab.
@@ -872,7 +875,9 @@ mod tests {
         assert!(!state.open_subagent_tabs.contains("a-run"));
         assert!(actions.iter().any(|action| matches!(
             action,
-            Action::SubscribeTimeline { agent_id } if agent_id == "a-run"
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == "agent.timeline.set_subscription.request"
+                    && params["agentIds"][0] == "a-run"
         )));
 
         // Clicking a row in a narrow terminal still opens the tab and keeps layout intact.
@@ -904,12 +909,12 @@ mod tests {
             &mut state,
             mouse(MouseEventKind::ScrollDown, sidebar.x + 2, sidebar.y + 1),
         );
-        assert_eq!(state.task_board_panel.as_ref().unwrap().selected, 1);
+        assert_eq!(state.task_board_panel().unwrap().selected, 1);
         input::handle_mouse(
             &mut state,
             mouse(MouseEventKind::ScrollUp, sidebar.x + 2, sidebar.y + 1),
         );
-        assert_eq!(state.task_board_panel.as_ref().unwrap().selected, 0);
+        assert_eq!(state.task_board_panel().unwrap().selected, 0);
 
         // j/k move the selection; the old detail-page shortcuts act on the selected task.
         input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
@@ -928,7 +933,7 @@ mod tests {
         // Select a-review and archive with confirmation overlay.
         select_visible_task(&mut state, "a-review");
         input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
-        assert!(state.task_board_panel.as_ref().unwrap().confirm_archive.is_some());
+        assert!(state.task_board_panel().unwrap().confirm_archive.is_some());
         let flat: String = render_text(&mut state, 120, 36)
             .chars()
             .filter(|ch| !ch.is_whitespace())
@@ -936,7 +941,7 @@ mod tests {
         assert!(flat.contains("归档任务"), "{flat}");
         assert!(flat.contains("Enter/y确认"), "{flat}");
         input::handle_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
-        assert!(state.task_board_panel.as_ref().unwrap().confirm_archive.is_none());
+        assert!(state.task_board_panel().unwrap().confirm_archive.is_none());
         input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
         let actions = input::handle_key(
             &mut state,
@@ -944,7 +949,8 @@ mod tests {
         );
         assert!(actions.iter().any(|action| matches!(
             action,
-            Action::ArchiveAgent { agent_id, .. } if agent_id == "a-review"
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == "agent.archive.request" && params["agentId"] == "a-review"
         )));
 
         // Space clears attention on the selected task.
@@ -954,7 +960,7 @@ mod tests {
         );
         assert!(actions.iter().any(|action| matches!(
             action,
-            Action::Request { method, params }
+            Action::Rpc(RpcRequest { method, params, .. })
                 if method == crate::task_board::AGENT_ATTENTION_CLEAR_METHOD
                     && params["agentId"] == "a-review"
         )));
@@ -967,7 +973,8 @@ mod tests {
         );
         assert!(actions.iter().any(|action| matches!(
             action,
-            Action::CancelAgent { agent_id, .. } if agent_id == "a-run"
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == "agent.cancel.request" && params["agentId"] == "a-run"
         )));
 
         // o opens the selected task's Agent tab and focuses Timeline.
@@ -977,7 +984,9 @@ mod tests {
         );
         assert_eq!(state.selected_agent.as_deref(), Some("a-run"));
         assert_eq!(state.focus, Focus::Timeline);
-        assert!(actions.iter().any(|action| matches!(action, Action::SubscribeTimeline { .. })));
+        assert!(actions.iter().any(|action| {
+            action.rpc_method() == Some("agent.timeline.set_subscription.request")
+        }));
 
         // K closes the panel from any focus; reopening starts at the same list.
         input::handle_key(
@@ -1011,13 +1020,13 @@ mod tests {
         // `/` focuses search; typing + Enter filters; Esc in search returns list; Ctrl+U clears.
         input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
         assert_eq!(
-            state.task_board_panel.as_ref().unwrap().focus,
+            state.task_board_panel().unwrap().focus,
             TaskBoardFocus::Search
         );
         input::handle_paste(&mut state, "helper");
         input::handle_key(&mut state, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert_eq!(
-            state.task_board_panel.as_ref().unwrap().applied_search,
+            state.task_board_panel().unwrap().applied_search,
             "helper"
         );
         render_text(&mut state, 120, 36);
@@ -1030,20 +1039,20 @@ mod tests {
             &mut state,
             KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
         );
-        assert!(state.task_board_panel.as_ref().unwrap().applied_search.is_empty());
+        assert!(state.task_board_panel().unwrap().applied_search.is_empty());
 
         // Filters and toggles via keys.
         input::handle_key(&mut state, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
         assert_eq!(state.task_board_host_filter_id().as_deref(), Some(LOCAL_HOST_ID));
         input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
-        assert!(state.task_board_panel.as_ref().unwrap().project_filter.is_some());
+        assert!(state.task_board_panel().unwrap().project_filter.is_some());
         input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
         assert_eq!(
-            state.task_board_panel.as_ref().unwrap().sort,
+            state.task_board_panel().unwrap().sort,
             crate::task_board::TaskSort::Oldest
         );
         input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
-        assert!(!state.task_board_panel.as_ref().unwrap().show_children);
+        assert!(!state.task_board_panel().unwrap().show_children);
         // Esc returns panel state: first resets filters? no, closes panel when list.
         input::handle_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(!state.is_task_board_open());

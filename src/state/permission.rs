@@ -5,7 +5,10 @@ use serde_json::json;
 use crate::client::protocol::{PendingPermission, PermissionAction};
 use crate::ui::markdown::MarkdownCache;
 
-use super::{Action, AppState, Modal, effective_host_id, page_scroll_offset, short_id};
+use super::{
+    Action, AppState, Modal, PermissionResolve, RequestKind, effective_host_id, scroll_usize,
+    short_id,
+};
 
 /// Threshold after which a pending permission resolution is flagged slow/unconfirmed.
 pub const PERMISSION_SLOW_TIMEOUT: Duration = Duration::from_secs(5);
@@ -276,7 +279,7 @@ impl AppState {
 
     pub fn scroll_permission_detail(&mut self, delta: isize) {
         if let Some(Modal::PermissionDetail(modal)) = &mut self.modal {
-            modal.scroll = page_scroll_offset(modal.scroll, delta);
+            modal.scroll = scroll_usize(modal.scroll, delta);
         }
     }
 
@@ -340,7 +343,7 @@ impl AppState {
 
         self.status_message = format!("{} ({})", choice.label, short_id(&request_id));
 
-        vec![Action::ResolvePermission {
+        vec![self.resolve_permission_action(PermissionResolve {
             agent_id,
             host_id,
             request_id,
@@ -349,7 +352,7 @@ impl AppState {
             requesting_agent_id,
             updated_input: None,
             message,
-        }]
+        })]
     }
 
     pub fn check_permission_detail_status(&mut self) -> Vec<Action> {
@@ -358,11 +361,12 @@ impl AppState {
         };
         let host_id = modal.host_id.clone();
         self.status_message = "Checking permission status…".to_owned();
-        vec![Action::RequestTo {
-            host_id,
-            method: "agent.list.request".to_owned(),
-            params: json!({}),
-        }]
+        vec![self.issue_host_rpc(
+            &host_id,
+            "agent.list.request",
+            json!({}),
+            RequestKind::Generic,
+        )]
     }
 
     /// Cycle to the next (`delta > 0`) or previous (`delta < 0`) pending permission
@@ -491,9 +495,11 @@ impl AppState {
         }
     }
 
-    pub fn poll_permission_detail_timeout(&mut self) {
+    /// Poll UI timeouts; returns true when the submitted state crossed the
+    /// slow/uncertain threshold and the modal needs a repaint.
+    pub fn poll_permission_detail_timeout(&mut self) -> bool {
         let Some(Modal::PermissionDetail(modal)) = &mut self.modal else {
-            return;
+            return false;
         };
         if modal.submitting
             && !modal.uncertain
@@ -503,6 +509,9 @@ impl AppState {
         {
             modal.slow = true;
             modal.uncertain = true;
+            true
+        } else {
+            false
         }
     }
 
@@ -540,6 +549,7 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use crate::state::RpcRequest;
     use super::*;
     use crate::client::LOCAL_HOST_ID;
     use crate::client::protocol::AgentSnapshot;
@@ -591,16 +601,12 @@ mod tests {
         let actions = state.submit_permission_detail_selected();
         assert!(matches!(
             actions.as_slice(),
-            [Action::ResolvePermission {
-                agent_id,
-                request_id,
-                behavior,
-                selected_action_id,
-                ..
-            }] if agent_id == "a1"
-                && request_id == "p1"
-                && behavior == "allow"
-                && selected_action_id.as_deref() == Some("allow_session")
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.permission.resolve.request"
+                    && params["agentId"] == "a1"
+                    && params["requestId"] == "p1"
+                    && params["response"]["behavior"] == "allow"
+                    && params["response"]["selectedActionId"] == "allow_session"
         ));
     }
 
@@ -619,11 +625,10 @@ mod tests {
         let actions = state.submit_permission_detail_selected();
         assert!(matches!(
             actions.as_slice(),
-            [Action::ResolvePermission {
-                behavior,
-                selected_action_id: None,
-                ..
-            }] if behavior == "allow"
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.permission.resolve.request"
+                    && params["response"]["behavior"] == "allow"
+                    && params["response"].get("selectedActionId").is_none()
         ));
     }
 
@@ -690,7 +695,7 @@ mod tests {
         let check = state.check_permission_detail_status();
         assert!(matches!(
             check.as_slice(),
-            [Action::RequestTo { method, .. }] if method == "agent.list.request"
+            [Action::Rpc(RpcRequest { method, .. })] if method == "agent.list.request"
         ));
 
         // RPC error unlocks submitting and records error.

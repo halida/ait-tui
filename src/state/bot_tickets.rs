@@ -136,7 +136,7 @@ impl AppState {
     }
 
     pub(super) fn bot_ticket_list_action(
-        &self,
+        &mut self,
         host_id: &str,
         workspace_id: &str,
         include_closed: bool,
@@ -157,7 +157,7 @@ impl AppState {
     }
 
     pub(super) fn bot_ticket_get_action(
-        &self,
+        &mut self,
         host_id: &str,
         workspace_id: &str,
         ticket_id: &str,
@@ -877,6 +877,7 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use crate::state::RpcRequest;
     use super::*;
     use crate::bot::{BOT_CORE_CAPABILITIES, BotExecution, BotStateKind, BotView};
     use crate::client::ClientEvent;
@@ -895,7 +896,7 @@ mod tests {
         if with_answers {
             caps.push(BOT_TICKET_ANSWER_METHOD.to_owned());
         }
-        state.server_capabilities = caps;
+        state.host_registry.set_capabilities(LOCAL_HOST_ID, caps);
         state.workspaces.push(Workspace {
             id: "w1".to_owned(),
             host_id: LOCAL_HOST_ID.to_owned(),
@@ -989,7 +990,7 @@ mod tests {
         let actions = state.open_bot_tickets();
         assert!(actions.iter().any(|a| matches!(
             a,
-            Action::Request { method, params }
+            Action::Rpc(RpcRequest { method, params, .. })
                 if method == BOT_TICKET_LIST_METHOD
                     && params["workspaceId"] == "w1"
                     && params["limit"] == BOT_TICKET_OPEN_LIMIT
@@ -1000,7 +1001,7 @@ mod tests {
         let toggle = state.bot_tickets_toggle_closed();
         assert!(toggle.iter().any(|a| matches!(
             a,
-            Action::Request { method, params }
+            Action::Rpc(RpcRequest { method, params, .. })
                 if method == BOT_TICKET_LIST_METHOD
                     && params["includeClosed"] == true
                     && params["limit"] == BOT_TICKET_WITH_CLOSED_LIMIT
@@ -1024,7 +1025,7 @@ mod tests {
         let open_detail = state.bot_tickets_open_selected();
         assert!(open_detail.iter().any(|a| matches!(
             a,
-            Action::Request { method, params }
+            Action::Rpc(RpcRequest { method, params, .. })
                 if method == BOT_TICKET_GET_METHOD && params["ticketId"] == "t-wait"
         )));
         assert_eq!(state.active_bot().unwrap().view, BotPane::TicketDetail);
@@ -1063,7 +1064,7 @@ mod tests {
         let sent = state.bot_ticket_submit_input();
         assert!(sent.iter().any(|a| matches!(
             a,
-            Action::Request { method, params }
+            Action::Rpc(RpcRequest { method, params, .. })
                 if method == BOT_TICKET_ANSWER_METHOD
                     && params["ticketId"] == "t-wait"
                     && params["agentId"] == "worker-1"
@@ -1081,7 +1082,7 @@ mod tests {
         assert!(!state.active_bot().unwrap().tickets.action_pending);
         assert!(retry_actions.iter().any(|a| matches!(
             a,
-            Action::Request { method, params }
+            Action::Rpc(RpcRequest { method, params, .. })
                 if method == BOT_TICKET_GET_METHOD && params["ticketId"] == "t-wait"
         )));
 
@@ -1102,7 +1103,7 @@ mod tests {
         assert!(state.active_bot().unwrap().tickets.answer_queued_notice);
         assert!(after.iter().any(|a| matches!(
             a,
-            Action::Request { method, .. } if method == BOT_TICKET_LIST_METHOD
+            Action::Rpc(RpcRequest { method, .. }) if method == BOT_TICKET_LIST_METHOD
         )));
     }
 
@@ -1143,7 +1144,7 @@ mod tests {
         let confirm_actions = state.bot_ticket_submit_input();
         assert!(confirm_actions.iter().any(|a| matches!(
             a,
-            Action::Request { method, params }
+            Action::Rpc(RpcRequest { method, params, .. })
                 if method == BOT_TICKET_UPDATE_METHOD
                     && params["status"] == "cancelled"
                     && params["outcome"] == "No longer needed"
@@ -1160,15 +1161,19 @@ mod tests {
         let reopen = state.bot_ticket_start_update("open");
         assert!(reopen.iter().any(|a| matches!(
             a,
-            Action::Request { method, params }
+            Action::Rpc(RpcRequest { method, params, .. })
                 if method == BOT_TICKET_UPDATE_METHOD
                     && params["status"] == "open"
                     && params.get("outcome").is_none()
         )));
+        let reopen_id = reopen[0]
+            .rpc_request_id()
+            .expect("reopen request id")
+            .to_owned();
         let _ = state.on_client_event(ClientEvent::RpcError {
             host_id: LOCAL_HOST_ID.to_owned(),
             method: BOT_TICKET_UPDATE_METHOD.to_owned(),
-            request_id: Some("r2".to_owned()),
+            request_id: Some(reopen_id),
             code: "resource_exhausted".to_owned(),
             message: "too many open tickets".to_owned(),
         });
@@ -1191,7 +1196,7 @@ mod tests {
             .map(|m| (*m).to_owned())
             .collect();
         caps.extend(BOT_TICKET_CAPABILITIES.iter().map(|m| (*m).to_owned()));
-        state.host_capabilities.insert("node-2".to_owned(), caps);
+        state.host_registry.set_capabilities("node-2", caps);
         state.workspaces.push(Workspace {
             id: "w-remote".to_owned(),
             host_id: "node-2".to_owned(),
@@ -1230,7 +1235,7 @@ mod tests {
         let actions = state.open_bot_tickets();
         assert!(actions.iter().any(|a| matches!(
             a,
-            Action::RequestTo { host_id, method, params }
+            Action::Rpc(RpcRequest { host_id, method, params, .. })
                 if host_id == "node-2"
                     && method == BOT_TICKET_LIST_METHOD
                     && params["workspaceId"] == "w-remote"

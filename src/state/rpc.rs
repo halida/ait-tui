@@ -1,0 +1,2016 @@
+use super::*;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RpcRequest {
+    pub request_id: String,
+    pub host_id: String,
+    pub method: String,
+    pub params: Value,
+}
+
+/// Strongly-typed routing/callback metadata captured when a request is issued.
+///
+/// Responses and failures are routed from the `PendingRequest` entry keyed by
+/// (state-generated) `request_id`, never inferred from the current modal shape
+/// or FIFO ordering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestKind {
+    Generic,
+    ForkContext,
+    ForkCreate,
+    ResolvePermission {
+        agent_id: String,
+        permission_id: String,
+    },
+    SendMessage {
+        agent_id: String,
+        queued: bool,
+    },
+    RenameAgent {
+        agent_id: String,
+    },
+    NewWorkspace,
+    ArchiveWorkspace {
+        workspace_id: String,
+    },
+    RenameWorkspace {
+        workspace_id: String,
+    },
+    Rewind {
+        agent_id: String,
+    },
+    BotDirectoryGet {
+        workspace_id: String,
+    },
+    BotTab {
+        workspace_id: String,
+    },
+    FileExplorer {
+        tab_id: String,
+    },
+    FileSubscribe {
+        tab_id: String,
+    },
+    ComposerFileSearch {
+        cwd: String,
+        query: String,
+    },
+    CommandCenterFileSearch {
+        cwd: String,
+        query: String,
+    },
+    GitDiff {
+        seq: u64,
+    },
+    GitDiffStatus,
+}
+
+impl RequestKind {
+    /// Best-effort kind recovery for legacy error envelopes that omit the
+    /// request id (e.g. server-side errors without a matching in-flight entry).
+    fn fallback_for_method(method: &str, params: &Value) -> Self {
+        let agent_id = params
+            .get("agentId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        match method {
+            crate::fork::AGENT_FORK_CONTEXT_METHOD => Self::ForkContext,
+            crate::fork::AGENT_CREATE_METHOD => Self::ForkCreate,
+            "agent.permission.resolve.request" => Self::ResolvePermission {
+                agent_id,
+                permission_id: params
+                    .get("requestId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            },
+            "agent.update.request" => Self::RenameAgent { agent_id },
+            "workspace.create.request" => Self::NewWorkspace,
+            "workspace.archive.request" => Self::ArchiveWorkspace {
+                workspace_id: params
+                    .get("workspaceId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            },
+            "workspace.title.set.request" => Self::RenameWorkspace {
+                workspace_id: params
+                    .get("workspaceId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            },
+            crate::rewind::AGENT_REWIND_METHOD => Self::Rewind { agent_id },
+            _ => Self::Generic,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingRequest {
+    pub host_id: String,
+    pub method: String,
+    pub workspace_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub kind: RequestKind,
+}
+
+/// Input for `AppState::resolve_permission_action`: shared by direct
+/// permission resolution, PermissionDetail and Question submission.
+pub(crate) struct PermissionResolve {
+    pub agent_id: String,
+    pub host_id: String,
+    pub request_id: String,
+    pub behavior: String,
+    pub selected_action_id: Option<String>,
+    pub requesting_agent_id: Option<String>,
+    pub updated_input: Option<Value>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PreservedPermissionDetail {
+    pub submitting: bool,
+    pub submitting_action_id: Option<String>,
+    pub submitted_at: Option<Instant>,
+    pub slow: bool,
+    pub uncertain: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Action {
+    Quit,
+    /// A ready-to-send RPC whose and routing metadata were created in the
+    /// state layer.
+    Rpc(RpcRequest),
+    /// Stream one local file to the daemon via `file.upload.request`.
+    UploadFile {
+        request_id: String,
+        params: Value,
+        path: PathBuf,
+    },
+    OnlineLogin {
+        entry: OnlineEntry,
+        manual: bool,
+    },
+    OnlineCallback {
+        url: String,
+    },
+    OnlineLogout,
+    CopyText {
+        text: String,
+    },
+    /// Suspend TUI and open a local file in an external editor.
+    OpenExternalEditor {
+        tab_id: String,
+        path: PathBuf,
+        line: Option<usize>,
+    },
+}
+
+impl Action {
+    pub fn rpc_method(&self) -> Option<&str> {
+        match self {
+            Action::Rpc(request) => Some(request.method.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn rpc_params(&self) -> Option<&Value> {
+        match self {
+            Action::Rpc(request) => Some(&request.params),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn rpc_request_id(&self) -> Option<&str> {
+        match self {
+            Action::Rpc(request) => Some(request.request_id.as_str()),
+            _ => None,
+        }
+    }
+}
+
+impl AppState {
+    /// Issue an outgoing RPC: generate its request id, register strong
+    /// routing/callback metadata, and return a ready-to-dispatch action.
+    pub fn issue_rpc(
+        &mut self,
+        host_id: &str,
+        method: impl Into<String>,
+        params: Value,
+        kind: RequestKind,
+    ) -> Action {
+        let host_id = effective_host_id(host_id).to_owned();
+        let method = method.into();
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let workspace_id = params
+            .get("workspaceId")
+            .or_else(|| params.get("workspace_id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let agent_id = params
+            .get("agentId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        self.pending_requests.insert(
+            request_id.clone(),
+            PendingRequest {
+                host_id: host_id.clone(),
+                method: method.clone(),
+                workspace_id,
+                agent_id,
+                kind,
+            },
+        );
+        Action::Rpc(RpcRequest {
+            request_id,
+            host_id,
+            method,
+            params,
+        })
+    }
+
+    pub fn issue_local_rpc(
+        &mut self,
+        method: impl Into<String>,
+        params: Value,
+        kind: RequestKind,
+    ) -> Action {
+        self.issue_rpc(LOCAL_HOST_ID, method, params, kind)
+    }
+
+    pub fn issue_host_rpc(
+        &mut self,
+        host_id: &str,
+        method: impl Into<String>,
+        params: Value,
+        kind: RequestKind,
+    ) -> Action {
+        self.issue_rpc(host_id, method, params, kind)
+    }
+
+    pub fn take_pending_request(&mut self, request_id: &str) -> Option<PendingRequest> {
+        self.pending_requests.remove(request_id)
+    }
+
+    /// Remove and return every in-flight request bound to `host_id`.
+    pub fn drain_pending_requests_for_host(&mut self, host_id: &str) -> Vec<PendingRequest> {
+        let host = effective_host_id(host_id);
+        let ids: Vec<String> = self
+            .pending_requests
+            .iter()
+            .filter(|(_, pending)| effective_host_id(&pending.host_id) == host)
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| self.pending_requests.remove(&id))
+            .collect()
+    }
+
+    pub fn on_request_send_failed(&mut self, request_id: &str) {
+        let Some(pending) = self.take_pending_request(request_id) else {
+            return;
+        };
+        let host = effective_host_id(&pending.host_id).to_owned();
+        let text = format!("Host {host} is not connected");
+        let _ = self.fail_pending_request(pending, &text);
+    }
+
+    /// Unified failure cleanup shared by `RpcError`, `on_request_send_failed`
+    /// and `Disconnected`: unlock the exact pending/loading state tied to the
+    /// failed request without touching other hosts' in-flight requests.
+    pub fn fail_pending_request(&mut self, pending: PendingRequest, error: &str) -> Vec<Action> {
+        self.fail_pending_request_with_code(pending, error, "", error)
+    }
+
+    pub(crate) fn fail_pending_request_with_code(
+        &mut self,
+        pending: PendingRequest,
+        error: &str,
+        code: &str,
+        message: &str,
+    ) -> Vec<Action> {
+        let host = effective_host_id(&pending.host_id).to_owned();
+        let method = pending.method.clone();
+        let context = Some(&pending);
+        let mut actions = Vec::new();
+
+        match &pending.kind {
+            RequestKind::ForkContext | RequestKind::ForkCreate => {
+                if let Some(Modal::Fork(modal)) = &mut self.modal
+                    && modal.pending
+                    && effective_host_id(&modal.host_id) == host
+                {
+                    modal.pending = false;
+                    modal.stage = crate::fork::ForkStage::Confirm;
+                    modal.error = Some(error.to_owned());
+                    modal.idempotency_key = uuid::Uuid::new_v4().to_string();
+                }
+            }
+            RequestKind::Rewind { .. } => {
+                if let Some(Modal::Rewind(modal)) = &mut self.modal
+                    && modal.pending
+                    && effective_host_id(&modal.host_id) == host
+                {
+                    modal.pending = false;
+                    modal.error = Some(error.to_owned());
+                }
+            }
+            RequestKind::ResolvePermission { .. } => {
+                self.handle_question_rpc_error(error.to_owned());
+                self.handle_permission_detail_rpc_error(error.to_owned());
+            }
+            RequestKind::NewWorkspace => {
+                if let Some(Modal::NewWorkspace(modal)) = &mut self.modal {
+                    modal.pending = false;
+                    modal.error = Some(error.to_owned());
+                    modal.idempotency_key = uuid::Uuid::new_v4().to_string();
+                }
+            }
+            RequestKind::ArchiveWorkspace { workspace_id } => {
+                if let Some(Modal::ArchiveWorkspace(modal)) = &mut self.modal
+                    && (workspace_id.is_empty() || modal.workspace_id == *workspace_id)
+                {
+                    modal.pending = false;
+                    modal.error = Some(error.to_owned());
+                }
+            }
+            RequestKind::RenameWorkspace { workspace_id } => {
+                if let Some(Modal::RenameWorkspace(modal)) = &mut self.modal
+                    && (workspace_id.is_empty() || modal.workspace_id == *workspace_id)
+                {
+                    modal.pending = false;
+                    modal.error = Some(error.to_owned());
+                }
+            }
+            RequestKind::RenameAgent { agent_id } => {
+                if let Some(Modal::RenameAgent(modal)) = &mut self.modal
+                    && (agent_id.is_empty() || modal.agent_id == *agent_id)
+                {
+                    modal.pending = false;
+                    modal.error = Some(error.to_owned());
+                }
+            }
+            RequestKind::SendMessage { .. } => {}
+            RequestKind::BotDirectoryGet { .. } | RequestKind::BotTab { .. } => {}
+            RequestKind::FileExplorer { tab_id } => {
+                if let Some(tab) = self.file_tabs.get_mut(tab_id)
+                    && effective_host_id(&tab.host_id) == host
+                    && tab.request_inflight
+                {
+                    tab.request_inflight = false;
+                    tab.load_state = FileLoadState::Error(error.to_owned());
+                    tab.bump_revision();
+                }
+                self.sync_synthetic_agents();
+            }
+            RequestKind::FileSubscribe { tab_id } => {
+                if let Some(tab) = self.file_tabs.get_mut(tab_id)
+                    && effective_host_id(&tab.host_id) == host
+                    && tab.subscription_id.is_none()
+                {
+                    tab.subscribe_supported = false;
+                }
+            }
+            RequestKind::ComposerFileSearch { .. } => {
+                if self
+                    .composer_autocomplete
+                    .file_inflight
+                    .as_ref()
+                    .is_some_and(|inflight| effective_host_id(&inflight.0) == host)
+                {
+                    self.composer_autocomplete.file_inflight = None;
+                    self.composer_autocomplete.file_loading = false;
+                    self.composer_autocomplete.file_entries.clear();
+                    self.composer_autocomplete.file_error = Some(error.to_owned());
+                }
+            }
+            RequestKind::CommandCenterFileSearch { .. } => {
+                if let Some(Modal::CommandCenter(modal)) = &mut self.modal
+                    && effective_host_id(&modal.file_host_id) == host
+                {
+                    modal.inflight_query = None;
+                    modal.file_loading = false;
+                    modal.file_entries.clear();
+                    modal.file_error = Some(error.to_owned());
+                }
+            }
+            RequestKind::GitDiff { seq } => {
+                if let Some(Modal::GitDiff(modal)) = self.modal.as_mut()
+                    && effective_host_id(&modal.host_id) == host
+                    && *seq == modal.diff_request_seq
+                {
+                    modal.diff_loading = false;
+                    modal.diff_error = Some(error.to_owned());
+                    modal.bump_revision();
+                }
+            }
+            RequestKind::GitDiffStatus => {
+                if let Some(Modal::GitDiff(modal)) = self.modal.as_mut()
+                    && effective_host_id(&modal.host_id) == host
+                {
+                    modal.status_loading = false;
+                    modal.status_error = Some(error.to_owned());
+                    modal.bump_revision();
+                }
+            }
+            RequestKind::Generic => {}
+        }
+
+        if method.starts_with("provider.") {
+            if effective_host_id(&pending.host_id) == LOCAL_HOST_ID
+                && let Some(Modal::NewAgent(modal)) = &mut self.modal
+            {
+                modal.providers_loading = false;
+                modal.models_loading = false;
+                if modal.providers.is_empty() && modal.models.is_empty() {
+                    modal.error = Some(error.to_owned());
+                } else if modal.models.is_empty() {
+                    modal.models_error = Some(error.to_owned());
+                }
+            }
+            self.handle_schedule_provider_error(&pending.host_id, error);
+            self.handle_bot_provider_error(&pending.host_id, &method, error);
+            self.handle_bot_agent_config_provider_error(&pending.host_id, &method, error);
+        }
+        if SCHEDULE_METHODS.contains(&method.as_str()) {
+            self.handle_schedule_rpc_error(&pending.host_id, &method, error);
+        }
+        self.handle_history_rpc_error(&pending.host_id, &method, error);
+        if method == crate::command_center::DIRECTORY_SUGGESTIONS_METHOD {
+            if matches!(pending.kind, RequestKind::CommandCenterFileSearch { .. }) {
+                self.on_directory_suggestions_error(&pending.host_id, error.to_owned(), context);
+            } else if matches!(pending.kind, RequestKind::ComposerFileSearch { .. }) {
+                self.on_composer_directory_suggestions_error(
+                    &pending.host_id,
+                    error.to_owned(),
+                    context,
+                );
+            } else if matches!(self.modal, Some(Modal::CommandCenter(_))) {
+                self.on_directory_suggestions_error(&pending.host_id, error.to_owned(), context);
+            } else {
+                self.on_composer_directory_suggestions_error(
+                    &pending.host_id,
+                    error.to_owned(),
+                    context,
+                );
+            }
+        }
+        if method == crate::autocomplete::AGENT_COMMANDS_LIST_METHOD {
+            self.on_agent_commands_list_error(&pending.host_id, error.to_owned());
+        }
+        if method.starts_with("bot.") {
+            actions.extend(self.handle_bot_rpc_error(
+                &pending.host_id,
+                &method,
+                code,
+                message,
+                error,
+                context,
+            ));
+        }
+        if matches!(
+            method.as_str(),
+            "agent.cancel.request"
+                | "agent.archive.request"
+                | crate::task_board::AGENT_ATTENTION_CLEAR_METHOD
+        ) {
+            self.handle_task_board_rpc_error(&method, error);
+        }
+        if method == usage::USAGE_LIST_METHOD {
+            self.usage.list_loading = false;
+            self.usage.list_refreshing = false;
+            self.usage.list_inflight = false;
+            self.usage.list_error = Some(error.to_owned());
+        }
+        let mut rerequest_ledger = false;
+        if method == usage::USAGE_LEDGER_METHOD
+            && let Some(Modal::Usage(modal)) = &mut self.modal
+        {
+            let inflight = modal.ledger_inflight.take();
+            modal.ledger_from = None;
+            if inflight.is_some() && inflight != Some(modal.range) {
+                rerequest_ledger = true;
+            } else {
+                modal.ledger_loading = false;
+                modal.ledger_error = Some(error.to_owned());
+            }
+        }
+        if rerequest_ledger {
+            actions.extend(self.request_usage_ledger_action());
+        }
+        if method == FILE_UPLOAD_METHOD
+            && effective_host_id(&pending.host_id) == LOCAL_HOST_ID
+            && self.pending_send.is_some()
+        {
+            self.fail_pending_send(format!(
+                "Attachment upload failed ({error}); draft restored"
+            ));
+        }
+        self.status_message = error.to_owned();
+        actions
+    }
+
+}
+
+impl AppState {
+    pub(crate) fn release_subscription_action(&mut self, id: String) -> Action {
+        self.release_subscription_for_host_action(LOCAL_HOST_ID, id)
+    }
+
+    pub(crate) fn release_subscription_for_host_action(&mut self, host_id: &str, id: String) -> Action {
+        self.issue_host_rpc(
+            host_id,
+            "subscription.release.request",
+            json!({ "subscriptionId": id }),
+            RequestKind::Generic,
+        )
+    }
+
+    pub(crate) fn take_timeline_subscription_action(&mut self, host_hint: Option<&str>) -> Option<Action> {
+        let host = host_hint
+            .map(|host_id| effective_host_id(host_id).to_owned())
+            .or_else(|| self.host_registry.timeline_subscription_host())?;
+        let id = {
+            let state = self.host_registry.ensure(&host);
+            let id = state.timeline_subscription_id.take()?;
+            state.timeline_subscription_agent = None;
+            id
+        };
+        Some(self.release_subscription_for_host_action(&host, id))
+    }
+
+    pub(crate) fn subscribe_timeline_action(&mut self, agent_id: String) -> Action {
+        let host_id = self.host_for_agent(&agent_id);
+        self.issue_host_rpc(
+            &host_id,
+            "agent.timeline.set_subscription.request",
+            json!({ "agentIds": [agent_id] }),
+            RequestKind::Generic,
+        )
+    }
+
+    pub(crate) fn fetch_timeline_request(&mut self, agent_id: String, allow_cached: bool) -> Action {
+        let host_id = self.host_for_agent(&agent_id);
+        let mut params = json!({
+            "agentId": agent_id,
+            "direction": "tail",
+            "limit": 200,
+        });
+        if allow_cached {
+            params["allowCached"] = Value::Bool(true);
+        }
+        self.issue_host_rpc(
+            &host_id,
+            "agent.timeline.get.request",
+            params,
+            RequestKind::Generic,
+        )
+    }
+
+    pub(crate) fn fetch_timeline_action(&mut self, agent_id: String) -> Action {
+        let allow_cached = self.supports_cached_timeline();
+        self.fetch_timeline_request(agent_id, allow_cached)
+    }
+
+    pub(crate) fn fetch_models_action(&mut self, provider: String) -> Action {
+        self.issue_local_rpc(
+            "provider.models.list.request",
+            json!({ "provider": provider }),
+            RequestKind::Generic,
+        )
+    }
+
+    pub(crate) fn fetch_providers_action(&mut self) -> Action {
+        self.issue_local_rpc(
+            "provider.available.list.request",
+            json!({}),
+            RequestKind::Generic,
+        )
+    }
+
+    pub(crate) fn send_message_action(
+        &mut self,
+        agent_id: String,
+        text: String,
+        active_turn_behavior: Option<String>,
+        images: Vec<Value>,
+        attachments: Vec<Value>,
+    ) -> Action {
+        let host_id = self.host_for_agent(&agent_id);
+        let queued = active_turn_behavior.as_deref() == Some("queue");
+        let message_id = uuid::Uuid::new_v4().to_string();
+        let mut params = json!({
+            "agentId": agent_id,
+            "text": text,
+            "messageId": message_id,
+        });
+        if let Some(behavior) = active_turn_behavior {
+            params["activeTurnBehavior"] = json!(behavior);
+        }
+        if !images.is_empty() {
+            params["images"] = json!(images);
+        }
+        if !attachments.is_empty() {
+            params["attachments"] = json!(attachments);
+        }
+        self.issue_host_rpc(
+            &host_id,
+            "agent.message.send.request",
+            params,
+            RequestKind::SendMessage { agent_id, queued },
+        )
+    }
+
+    pub(crate) fn resolve_permission_action(&mut self, resolve: PermissionResolve) -> Action {
+        let params = permission_resolve_params(
+            &resolve.agent_id,
+            &resolve.request_id,
+            &resolve.behavior,
+            resolve.selected_action_id.as_deref(),
+            resolve.requesting_agent_id.as_deref(),
+            resolve.updated_input.as_ref(),
+            resolve.message.as_deref(),
+        );
+        let kind = RequestKind::ResolvePermission {
+            agent_id: resolve.agent_id,
+            permission_id: resolve.request_id,
+        };
+        self.issue_host_rpc(
+            &resolve.host_id,
+            "agent.permission.resolve.request",
+            params,
+            kind,
+        )
+    }
+
+}
+
+impl AppState {
+    pub fn on_client_event(&mut self, event: ClientEvent) -> Vec<Action> {
+        match event {
+            ClientEvent::Connecting {
+                host_id,
+                url,
+                attempt,
+            } => {
+                if host_id == LOCAL_HOST_ID {
+                    self.connection = ConnectionStatus::Connecting;
+                    self.status_message = format!("Connecting to {url} (attempt {attempt})…");
+                }
+                Vec::new()
+            }
+            ClientEvent::Connected {
+                host_id,
+                url,
+                server_info,
+                connection_id,
+                negotiated_capabilities,
+            } => {
+                if host_id != LOCAL_HOST_ID {
+                    // Remote host: register it and bootstrap its lists without
+                    // touching the local connection status.
+                    let remote_server_id = server_info
+                        .get("server_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    if !remote_server_id.is_empty() && remote_server_id == self.local_server_id {
+                        // The local daemon reached through the Hub: its
+                        // direct connection already lists these records.
+                        return Vec::new();
+                    }
+                    if let Some(known) = self.hosts.iter_mut().find(|h| h.id == host_id) {
+                        if !url.is_empty() {
+                            known.label = url;
+                        }
+                        if known.server_id.is_empty() {
+                            known.server_id = remote_server_id;
+                        }
+                    } else {
+                        self.hosts.push(HostInfo {
+                            id: host_id.clone(),
+                            label: url,
+                            server_id: remote_server_id,
+                        });
+                    }
+                    let remote_features = server_info
+                        .get("features")
+                        .and_then(Value::as_array)
+                        .map(|features| {
+                            features
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    self.host_registry.set_features(&host_id, remote_features);
+                    self.clear_bot_catalog_cache_for_host(&host_id);
+                    let implemented = server_info
+                        .get("implemented_capabilities")
+                        .and_then(Value::as_array)
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    let caps = if implemented.is_empty() {
+                        negotiated_capabilities.clone()
+                    } else {
+                        implemented
+                    };
+                    self.record_schedule_host_capabilities(host_id.clone(), caps);
+                    {
+                        let host_state = self.host_registry.ensure(&host_id);
+                        host_state.workspace_subscription_id = None;
+                        host_state.agent_subscription_id = None;
+                        host_state.timeline_subscription_id = None;
+                        host_state.timeline_subscription_agent = None;
+                    }
+                    self.bump_directory_rev();
+                    let actions = vec![
+                        self.issue_host_rpc(
+                            &host_id,
+                            "workspace.list.request",
+                            json!({ "subscribe": {} }),
+                            RequestKind::Generic,
+                        ),
+                        self.issue_host_rpc(
+                            &host_id,
+                            "agent.list.request",
+                            json!({ "scope": "active", "subscribe": {} }),
+                            RequestKind::Generic,
+                        ),
+                    ];
+                    return actions;
+                }
+                self.url = url;
+                let local_features = server_info
+                    .get("features")
+                    .and_then(Value::as_array)
+                    .map(|features| {
+                        features
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.host_registry
+                    .set_features(LOCAL_HOST_ID, local_features);
+                let implemented = server_info
+                    .get("implemented_capabilities")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let local_capabilities = if implemented.is_empty() {
+                    negotiated_capabilities.clone()
+                } else {
+                    implemented
+                };
+                self.clear_bot_catalog_cache_for_host(LOCAL_HOST_ID);
+                self.record_schedule_host_capabilities(LOCAL_HOST_ID.to_owned(), local_capabilities);
+                let version = server_info
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_owned();
+                let server_id = server_info
+                    .get("server_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("-");
+                if server_id != "-" {
+                    self.local_server_id = server_id.to_owned();
+                    if let Some(local) = self.hosts.iter_mut().find(|host| host.id == LOCAL_HOST_ID)
+                    {
+                        local.server_id = server_id.to_owned();
+                    }
+                    self.bump_directory_rev();
+                }
+                self.connection = ConnectionStatus::Connected {
+                    version: version.clone(),
+                };
+                self.status_message = format!(
+                    "Connected to server {version} ({server_id}, conn {}, {} caps)",
+                    short_id(&connection_id),
+                    negotiated_capabilities.len()
+                );
+                {
+                    let host_state = self.host_registry.ensure(LOCAL_HOST_ID);
+                    host_state.workspace_subscription_id = None;
+                    host_state.agent_subscription_id = None;
+                    host_state.timeline_subscription_id = None;
+                    host_state.timeline_subscription_agent = None;
+                }
+                let mut actions = vec![
+                    self.issue_local_rpc(
+                        "workspace.list.request",
+                        json!({ "subscribe": {} }),
+                        RequestKind::Generic,
+                    ),
+                    self.issue_local_rpc(
+                        "agent.list.request",
+                        json!({ "scope": "active", "subscribe": {} }),
+                        RequestKind::Generic,
+                    ),
+                ];
+                // Seed the shared quota snapshot for the status-bar indicator.
+                self.usage.list_inflight = false;
+                self.usage.list_loading = false;
+                self.usage.list_refreshing = false;
+                self.usage.last_request_tick = None;
+                if let Some(action) = self.request_usage_list(false) {
+                    actions.push(action);
+                }
+                let local_file_tabs: Vec<String> = self
+                    .file_tabs
+                    .values()
+                    .filter(|tab| effective_host_id(&tab.host_id) == LOCAL_HOST_ID)
+                    .map(|tab| tab.id.clone())
+                    .collect();
+                for tab_id in local_file_tabs {
+                    actions.extend(self.refresh_file_tab(&tab_id));
+                }
+                if let Some(agent_id) = self.selected_agent.clone()
+                    && !is_file_tab_id(&agent_id)
+                    && !is_bot_tab_id(&agent_id)
+                {
+                    actions.push(self.fetch_timeline_action(agent_id.clone()));
+                    actions.push(self.subscribe_timeline_action(agent_id));
+                }
+                actions
+            }
+            ClientEvent::Disconnected { host_id, reason } => {
+                let disconnected_host = effective_host_id(&host_id).to_owned();
+                let disconnected_message = format!("Host disconnected: {reason}");
+                self.handle_question_host_disconnected(&host_id, &reason);
+                self.handle_permission_detail_host_disconnected(&host_id, &reason);
+                let pending = self.drain_pending_requests_for_host(&host_id);
+                for pending in pending {
+                    let _ = self.fail_pending_request(pending, &disconnected_message);
+                }
+                self.clear_bot_catalog_cache_for_host(&disconnected_host);
+                self.clear_autocomplete_cache_for_host(&host_id);
+                if host_id != LOCAL_HOST_ID {
+                    // Drop the remote host's records; reselect if needed.
+                    self.remove_host_records(&host_id);
+                    self.reconcile_question_modal();
+                    self.reconcile_permission_detail_modal();
+                    self.reconcile_rewind_modal();
+                    if let Some(first) = self.ordered_workspace_ids().first().cloned() {
+                        return self.select_workspace(first);
+                    }
+                    return Vec::new();
+                }
+                self.connection = ConnectionStatus::Disconnected {
+                    reason: reason.clone(),
+                };
+                for modal in self.bot_tabs.values_mut() {
+                    if effective_host_id(&modal.host_id) == LOCAL_HOST_ID {
+                        modal.loading = false;
+                        modal.pending = false;
+                        modal.tickets.loading = false;
+                        modal.tickets.action_pending = false;
+                        modal.tickets.detail_loading = false;
+                    }
+                }
+                if let Some(dir) = self.bot_directory_mut() {
+                    dir.pending.clear();
+                    dir.inflight.clear();
+                    dir.loading = false;
+                    dir.loaded = true;
+                }
+                let display_as = self.usage.display_as;
+                self.usage = UsageState {
+                    display_as,
+                    ..Default::default()
+                };
+                self.clear_schedule_host_state(LOCAL_HOST_ID);
+                self.prune_history_host(LOCAL_HOST_ID);
+                self.clear_local_file_subscriptions();
+                if self.pending_send.is_some() {
+                    // The upload will never be answered; put the draft back.
+                    self.fail_pending_send("Disconnected during upload; draft restored".to_owned());
+                }
+                self.status_message = format!("Disconnected: {reason}");
+                Vec::new()
+            }
+            ClientEvent::RpcResult {
+                host_id,
+                method,
+                request_id,
+                result,
+            } => {
+                let pending = self.take_pending_request(&request_id);
+                self.on_rpc_result_for_host_with_context(
+                    &method,
+                    result,
+                    &host_id,
+                    pending.as_ref(),
+                )
+            }
+            ClientEvent::RpcError {
+                host_id,
+                method,
+                request_id,
+                code,
+                message,
+            } => {
+                let text = format!("{method} failed: {code}: {message}");
+                let pending = request_id
+                    .as_deref()
+                    .and_then(|id| self.take_pending_request(id))
+                    .unwrap_or_else(|| {
+                        let host_id = effective_host_id(&host_id).to_owned();
+                        PendingRequest {
+                            host_id,
+                            workspace_id: None,
+                            agent_id: None,
+                            kind: RequestKind::fallback_for_method(&method, &serde_json::Value::Null),
+                            method: method.clone(),
+                        }
+                    });
+                self.fail_pending_request_with_code(pending, &text, &code, &message)
+            }
+            ClientEvent::Event {
+                host_id,
+                method,
+                params,
+            } => self.on_event_for_host(&method, &params, &host_id),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn on_rpc_result(&mut self, method: &str, result: Value) -> Vec<Action> {
+        self.on_rpc_result_for_host(method, result, LOCAL_HOST_ID)
+    }
+
+    #[cfg(test)]
+    pub fn on_rpc_result_for_host(
+        &mut self,
+        method: &str,
+        result: Value,
+        host_id: &str,
+    ) -> Vec<Action> {
+        self.on_rpc_result_for_host_with_context(method, result, host_id, None)
+    }
+
+    pub(crate) fn on_rpc_result_for_host_with_context(
+        &mut self,
+        method: &str,
+        result: Value,
+        host_id: &str,
+        context: Option<&PendingRequest>,
+    ) -> Vec<Action> {
+        if self.is_local_duplicate_host(host_id) {
+            return Vec::new();
+        }
+        match method {
+            crate::fork::AGENT_FORK_CONTEXT_METHOD => {
+                self.handle_fork_context_result(host_id, &result)
+            }
+            "workspace.list.request" => {
+                let mut parsed = WorkspaceListResult::from_value(&result);
+                for workspace in &mut parsed.entries {
+                    workspace.host_id = host_id.to_owned();
+                }
+                // Replace only this host's slice; other hosts' entries stay.
+                self.workspaces
+                    .retain(|w| effective_host_id(&w.host_id) != host_id);
+                self.workspaces.extend(parsed.entries);
+                self.bump_directory_rev();
+                if parsed.subscription_id.is_some() {
+                    self.host_registry
+                        .ensure(host_id)
+                        .workspace_subscription_id = parsed.subscription_id;
+                }
+                if self.selected_workspace.is_none()
+                    && let Some(first) = self.ordered_workspace_ids().first().cloned()
+                {
+                    return self.select_workspace(first);
+                }
+                Vec::new()
+            }
+            "agent.list.request" => {
+                let mut parsed = AgentListResult::from_value(&result);
+                for agent in &mut parsed.entries {
+                    agent.host_id = host_id.to_owned();
+                }
+                let removed_agents: Vec<String> = self
+                    .agents
+                    .iter()
+                    .filter(|agent| {
+                        effective_host_id(&agent.host_id) == host_id
+                            && !parsed.entries.iter().any(|entry| entry.id == agent.id)
+                    })
+                    .map(|agent| agent.id.clone())
+                    .collect();
+                self.agents
+                    .retain(|a| effective_host_id(&a.host_id) != host_id);
+                self.agents.extend(parsed.entries);
+                self.bump_directory_rev();
+                for agent_id in &removed_agents {
+                    self.open_subagent_tabs.remove(agent_id);
+                    self.discard_agent_draft(agent_id);
+                }
+                self.mark_schedule_agents_loaded(host_id);
+                if parsed.subscription_id.is_some() {
+                    self.host_registry
+                        .ensure(host_id)
+                        .agent_subscription_id = parsed.subscription_id;
+                }
+                let mut actions = Vec::new();
+                let still_selected = self.selected_agent.as_deref().is_some_and(|id| {
+                    self.agent_by_id(id)
+                        .is_some_and(|agent| self.is_visible_tab_agent(agent))
+                });
+                if !still_selected {
+                    if let Some(first) = self.first_tab_agent_id() {
+                        actions.extend(self.select_agent(first));
+                    } else {
+                        if let Some(old) = self.selected_agent.clone() {
+                            self.discard_agent_draft(&old);
+                        }
+                        self.selected_agent = None;
+                    }
+                }
+                self.reconcile_question_modal();
+                self.reconcile_permission_detail_modal();
+                actions
+            }
+            "agent.get.request" => {
+                if let Some(mut agent) = result
+                    .get("agent")
+                    .and_then(AgentSnapshot::from_value)
+                    .or_else(|| AgentSnapshot::from_value(&result))
+                {
+                    if agent.host_id.is_empty() {
+                        agent.host_id = host_id.to_owned();
+                    }
+                    self.upsert_agent(agent);
+                }
+                self.reconcile_question_modal();
+                self.reconcile_permission_detail_modal();
+                Vec::new()
+            }
+            "agent.timeline.get.request" => {
+                let page = TimelinePage::from_value(&result);
+                let agent_id = if page.agent_id.is_empty() {
+                    self.selected_agent.clone().unwrap_or_default()
+                } else {
+                    page.agent_id.clone()
+                };
+                if agent_id.is_empty() {
+                    return Vec::new();
+                }
+                let needs_refresh = page.history_needs_refresh == Some(true);
+                if let Some(mut agent) = page.agent.clone()
+                    && !self.is_bot_session_agent(&agent.id)
+                {
+                    if agent.host_id.is_empty() {
+                        agent.host_id = host_id.to_owned();
+                    }
+                    self.upsert_agent(agent);
+                }
+                match self.timelines.get_mut(&agent_id) {
+                    Some(existing) => existing.apply_page(page),
+                    None => {
+                        self.timelines
+                            .insert(agent_id.clone(), Timeline::from_page(page));
+                    }
+                }
+                let len = self
+                    .timelines
+                    .get(&agent_id)
+                    .map(|t| t.entries.len())
+                    .unwrap_or(0);
+                let view = self.view_mut(&agent_id);
+                if len == 0 {
+                    view.selected_entry = None;
+                } else if view.selected_entry.is_none_or(|selected| selected >= len) {
+                    view.selected_entry = Some(len - 1);
+                }
+                let mut actions = Vec::new();
+                if needs_refresh {
+                    actions.push(self.fetch_timeline_request(agent_id, false));
+                }
+                actions
+            }
+            "agent.timeline.set_subscription.request" => {
+                let state = self.host_registry.ensure(host_id);
+                if let Some(id) = result.get("subscriptionId").and_then(Value::as_str) {
+                    state.timeline_subscription_id = Some(id.to_owned());
+                }
+                if let Some(first) = result
+                    .get("agentIds")
+                    .and_then(Value::as_array)
+                    .and_then(|ids| ids.first())
+                    .and_then(Value::as_str)
+                {
+                    state.timeline_subscription_agent = Some(first.to_owned());
+                }
+                Vec::new()
+            }
+            "provider.available.list.request" => {
+                let parsed = ProvidersResult::from_value(&result);
+                let local = effective_host_id(host_id) == LOCAL_HOST_ID;
+                if local && !parsed.providers.is_empty() {
+                    self.provider_list_cache = Some(parsed.providers.clone());
+                }
+                let mut actions: Vec<Action> = Vec::new();
+                if local && let Some(Modal::NewAgent(modal)) = &mut self.modal {
+                    modal.set_providers(parsed.providers.clone(), &self.provider_models_cache);
+                    // Background-refresh models for every available provider
+                    // so global search and the model list stay fresh; cached
+                    // lists remain visible until each response replaces them.
+                    let providers_to_fetch: Vec<String> = modal
+                        .providers
+                        .iter()
+                        .filter(|provider| provider.available)
+                        .map(|provider| provider.provider.clone())
+                        .collect();
+                    for provider in providers_to_fetch {
+                        if actions.iter().any(|action| {
+                            action.rpc_method() == Some("provider.models.list.request")
+                                && action
+                                    .rpc_params()
+                                    .and_then(|params| params.get("provider"))
+                                    .and_then(Value::as_str)
+                                    == Some(provider.as_str())
+                        }) {
+                            continue;
+                        }
+                        actions.push(self.fetch_models_action(provider));
+                    }
+                }
+                actions.extend(self.apply_bot_provider_list(host_id, &parsed.providers));
+                actions.extend(self.apply_bot_agent_config_providers(host_id, &parsed.providers));
+                actions.extend(self.apply_schedule_provider_list(host_id, parsed.providers.clone()));
+                actions
+            }
+            "provider.models.list.request" => {
+                let parsed = ModelsResult::from_value(&result);
+                let local = effective_host_id(host_id) == LOCAL_HOST_ID;
+                if local && parsed.error.is_none() && !parsed.provider.is_empty() {
+                    self.provider_models_cache
+                        .insert(parsed.provider.clone(), parsed.models.clone());
+                }
+                let picker_agent_model = match &self.modal {
+                    Some(Modal::Picker(picker)) => self
+                        .agent_by_id(&picker.agent_id)
+                        .and_then(|a| a.model.clone()),
+                    _ => None,
+                };
+                self.apply_schedule_models_result(host_id, &parsed);
+                self.apply_bot_models_result(host_id, &parsed);
+                let bot_agent_actions = self.apply_bot_agent_config_models(host_id, &parsed);
+                match &mut self.modal {
+                    Some(Modal::NewAgent(modal)) if local => {
+                        let is_current = match modal.selected_provider() {
+                            Some(provider) => provider.provider == parsed.provider,
+                            None => modal.desired_provider == parsed.provider,
+                        };
+                        if is_current {
+                            modal.models_loading = false;
+                            if let Some(error) = parsed.error {
+                                // A failed background refresh keeps the
+                                // cached list visible; only surface the error
+                                // when there is no cached data to show.
+                                if modal.models.is_empty() {
+                                    modal.models_error = Some(error);
+                                    modal.model_idx = 0;
+                                }
+                            } else {
+                                modal.models_error = None;
+                                modal.models = parsed.models;
+                                modal.model_idx = modal
+                                    .models
+                                    .iter()
+                                    .position(|m| m.id == modal.desired_model)
+                                    .unwrap_or(0);
+                                if let Some(model) = modal.models.get(modal.model_idx) {
+                                    modal.desired_model = model.id.clone();
+                                }
+                            }
+                        }
+                    }
+                    Some(Modal::Picker(picker))
+                        if local
+                            && picker.provider == parsed.provider
+                            && matches!(&picker.kind, PickerKind::Model | PickerKind::Thinking) =>
+                    {
+                        picker.loading = false;
+                        if let Some(error) = parsed.error {
+                            picker.error = Some(error);
+                        } else {
+                            let options = match &picker.kind {
+                                PickerKind::Model => parsed
+                                    .models
+                                    .iter()
+                                    .map(|m| SelectOption {
+                                        id: m.id.clone(),
+                                        label: m.label.clone(),
+                                    })
+                                    .collect(),
+                                PickerKind::Thinking => thinking_options_for_model(
+                                    &parsed.models,
+                                    picker_agent_model.as_deref(),
+                                ),
+                                _ => picker.options.clone(),
+                            };
+                            picker.options = options;
+                            picker.select_current_if_present();
+                        }
+                    }
+                    _ => {}
+                }
+                bot_agent_actions
+            }
+            PROVIDER_MODES_LIST_METHOD => {
+                let parsed = ModesResult::from_value(&result);
+                self.apply_bot_agent_config_modes(host_id, &parsed)
+            }
+            PROVIDER_FEATURES_LIST_METHOD => {
+                let parsed = FeaturesResult::from_value(&result);
+                self.apply_bot_agent_config_features(host_id, &parsed);
+                Vec::new()
+            }
+            "agent.update.request" => {
+                let accepted = result
+                    .get("accepted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if accepted {
+                    let renamed = match &self.modal {
+                        Some(Modal::RenameAgent(modal)) => {
+                            Some((modal.agent_id.clone(), modal.name.text().trim().to_owned()))
+                        }
+                        _ => None,
+                    };
+                    let mut agent_renamed = false;
+                    if let Some((agent_id, name)) = renamed.filter(|(_, name)| !name.is_empty())
+                        && let Some(agent) = self.agents.iter_mut().find(|a| a.id == agent_id)
+                    {
+                        agent.title = Some(name);
+                        agent_renamed = true;
+                    }
+                    if agent_renamed {
+                        self.bump_directory_rev();
+                    }
+                    if matches!(self.modal, Some(Modal::RenameAgent(_))) {
+                        self.modal = None;
+                    }
+                    self.status_message = "Tab renamed".to_owned();
+                } else {
+                    let error = result
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("rename rejected")
+                        .to_owned();
+                    if let Some(Modal::RenameAgent(modal)) = &mut self.modal {
+                        modal.pending = false;
+                        modal.error = Some(error);
+                    }
+                    self.status_message = "Rename failed".to_owned();
+                }
+                Vec::new()
+            }
+            "workspace.title.set.request" => {
+                let accepted = result
+                    .get("accepted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let error = result
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+                    .map(str::to_owned);
+                if accepted && error.is_none() {
+                    let renamed = match &self.modal {
+                        Some(Modal::RenameWorkspace(modal)) => Some((
+                            modal.workspace_id.clone(),
+                            modal.name.text().trim().to_owned(),
+                        )),
+                        _ => None,
+                    };
+                    let mut workspace_renamed = false;
+                    if let Some((workspace_id, name)) = renamed.filter(|(_, name)| !name.is_empty())
+                        && let Some(workspace) =
+                            self.workspaces.iter_mut().find(|w| w.id == workspace_id)
+                    {
+                        workspace.title = Some(name);
+                        workspace_renamed = true;
+                    }
+                    if workspace_renamed {
+                        self.bump_directory_rev();
+                    }
+                    if matches!(self.modal, Some(Modal::RenameWorkspace(_))) {
+                        self.modal = None;
+                    }
+                    self.status_message = "Workspace renamed".to_owned();
+                } else {
+                    let error = error.unwrap_or_else(|| "rename rejected".to_owned());
+                    if let Some(Modal::RenameWorkspace(modal)) = &mut self.modal {
+                        modal.pending = false;
+                        modal.error = Some(error);
+                    }
+                    self.status_message = "Rename failed".to_owned();
+                }
+                Vec::new()
+            }
+            "agent.model.set.request" | "agent.thinking.set.request" | "agent.mode.set.request" => {
+                if let Some(agent) = result.get("agent").and_then(AgentSnapshot::from_value) {
+                    self.upsert_agent(agent);
+                }
+                self.status_message = match method {
+                    "agent.model.set.request" => "Model updated".to_owned(),
+                    "agent.thinking.set.request" => "Thinking updated".to_owned(),
+                    _ => "Mode updated".to_owned(),
+                };
+                Vec::new()
+            }
+            "workspace.create.request" => {
+                let mut actions = Vec::new();
+                let error = result
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                if let Some(error) = error {
+                    if let Some(Modal::NewWorkspace(modal)) = &mut self.modal {
+                        modal.pending = false;
+                        modal.error = Some(error.clone());
+                        modal.idempotency_key = uuid::Uuid::new_v4().to_string();
+                    }
+                    self.status_message = format!("Create workspace failed: {error}");
+                    return actions;
+                }
+                let Some(mut workspace) = result.get("workspace").and_then(Workspace::from_value)
+                else {
+                    if let Some(Modal::NewWorkspace(modal)) = &mut self.modal {
+                        modal.pending = false;
+                        modal.error = Some("Workspace was not returned".to_owned());
+                        modal.idempotency_key = uuid::Uuid::new_v4().to_string();
+                    }
+                    self.status_message = "Create workspace failed: empty response".to_owned();
+                    return actions;
+                };
+                workspace.host_id = host_id.to_owned();
+                let workspace_id = workspace.id.clone();
+                let workspace_name = workspace.display_name().to_owned();
+                if let Some(existing) = self
+                    .workspaces
+                    .iter_mut()
+                    .find(|existing| existing.id == workspace_id)
+                {
+                    *existing = workspace;
+                } else {
+                    self.workspaces.push(workspace);
+                }
+                self.bump_directory_rev();
+                if matches!(self.modal, Some(Modal::NewWorkspace(_))) {
+                    self.modal = None;
+                }
+                self.mode = InputMode::Normal;
+                self.status_message = format!("Created workspace {workspace_name}");
+                actions.extend(self.select_workspace(workspace_id));
+                actions
+            }
+            "workspace.archive.request" => {
+                let mut actions = Vec::new();
+                let workspace_id = result
+                    .get("workspaceId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let archived = result
+                    .get("archivedAt")
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| !value.is_empty());
+                let error = result
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+                    .map(str::to_owned);
+                if let Some(error) = error {
+                    if let Some(Modal::ArchiveWorkspace(modal)) = &mut self.modal {
+                        modal.pending = false;
+                        modal.error = Some(error.clone());
+                    }
+                    self.status_message = format!("Archive workspace failed: {error}");
+                    return actions;
+                }
+                if !archived {
+                    if let Some(Modal::ArchiveWorkspace(modal)) = &mut self.modal {
+                        modal.pending = false;
+                        modal.error = Some("Workspace was not archived".to_owned());
+                    }
+                    self.status_message = "Archive workspace failed: not archived".to_owned();
+                    return actions;
+                }
+                let Some(workspace_id) = workspace_id else {
+                    if let Some(Modal::ArchiveWorkspace(modal)) = &mut self.modal {
+                        modal.pending = false;
+                        modal.error = Some("Workspace was not returned".to_owned());
+                    }
+                    self.status_message = "Archive workspace failed: empty response".to_owned();
+                    return actions;
+                };
+                if matches!(self.modal, Some(Modal::ArchiveWorkspace(_))) {
+                    self.modal = None;
+                }
+                actions.extend(self.remove_workspace_and_reselect(&workspace_id));
+                self.status_message = "Workspace archived".to_owned();
+                actions
+            }
+            crate::rewind::AGENT_REWIND_METHOD => {
+                let mut actions = Vec::new();
+                if let Err(err) = crate::rewind::parse_rewind_response(&result) {
+                    if let Some(Modal::Rewind(modal)) = &mut self.modal {
+                        modal.pending = false;
+                        modal.error = Some(err.clone());
+                    }
+                    self.status_message = format!("回退失败: {err}");
+                    return actions;
+                }
+                let modal_info = match self.modal.take() {
+                    Some(Modal::Rewind(modal)) => {
+                        let mode = modal
+                            .selected_mode()
+                            .unwrap_or(crate::rewind::RewindMode::Conversation);
+                        Some((modal.agent_id, mode, modal.rewound_text))
+                    }
+                    other => {
+                        self.modal = other;
+                        None
+                    }
+                };
+                let agent_id = modal_info
+                    .as_ref()
+                    .map(|(id, _, _)| id.clone())
+                    .or_else(|| {
+                        result
+                            .get("agentId")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    });
+                let mode = modal_info
+                    .as_ref()
+                    .map(|(_, mode, _)| *mode)
+                    .unwrap_or(crate::rewind::RewindMode::Conversation);
+                let rewound_text = modal_info.map(|(_, _, text)| text).unwrap_or_default();
+
+                if let Some(agent_id) = agent_id {
+                    if mode.restores_composer() {
+                        if let Some(tl) = self.timelines.get_mut(&agent_id) {
+                            tl.epoch = None;
+                            tl.entries.clear();
+                            tl.revision = tl.revision.wrapping_add(1);
+                        }
+                        if let Some(view) = self.timeline_views.get_mut(&agent_id) {
+                            view.selected_entry = None;
+                            view.selected_collapsed = None;
+                            view.lines_cache = None;
+                            view.follow = true;
+                        }
+                        let restored =
+                            self.restore_rewound_draft_if_empty(&agent_id, &rewound_text);
+                        self.status_message = if restored {
+                            format!("已{}，原消息已放回草稿", mode.label())
+                        } else {
+                            format!("已{}", mode.label())
+                        };
+                    } else {
+                        self.status_message = format!("已{}", mode.label());
+                    }
+                    actions.push(self.fetch_timeline_request(agent_id, false));
+                } else {
+                    self.status_message = format!("已{}", mode.label());
+                }
+                actions
+            }
+            "agent.create.request" => {
+                let fork_create = match context {
+                    Some(ctx) => ctx.kind == RequestKind::ForkCreate,
+                    None => matches!(
+                        &self.modal,
+                        Some(Modal::Fork(modal))
+                            if modal.pending
+                                && modal.stage == crate::fork::ForkStage::CreatingAgent
+                    ),
+                };
+                if fork_create {
+                    return self.handle_fork_create_result(host_id, &result);
+                }
+                let mut actions = Vec::new();
+                if let Some(agent) = result.get("agent").and_then(AgentSnapshot::from_value) {
+                    self.upsert_agent(agent);
+                }
+                let agent_id = result
+                    .get("agentId")
+                    .or_else(|| result.get("agent").and_then(|a| a.get("id")))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                if let Some(error) = result.get("error").and_then(Value::as_str) {
+                    self.status_message = format!("Create agent failed: {error}");
+                    return actions;
+                }
+                if let Some(id) = agent_id {
+                    self.status_message = format!("Created agent {}", short_id(&id));
+                    actions.extend(self.select_agent(id));
+                } else {
+                    self.status_message = "Create agent failed: missing agent id".to_owned();
+                }
+                actions
+            }
+            "agent.message.send.request" => {
+                let queued = matches!(
+                    context.map(|ctx| &ctx.kind),
+                    Some(RequestKind::SendMessage { queued: true, .. })
+                );
+                let accepted = result
+                    .get("accepted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if accepted {
+                    let agent_id = context.and_then(|ctx| ctx.agent_id.clone()).or_else(|| {
+                        result
+                            .get("agentId")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    });
+                    if let Some(agent_id) = agent_id {
+                        self.pending_fork_contexts.remove(&agent_id);
+                    }
+                    self.status_message = if queued {
+                        "Message queued".to_owned()
+                    } else {
+                        "Message sent".to_owned()
+                    };
+                } else {
+                    let error = result
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("rejected");
+                    self.status_message = format!("Send failed: {error}");
+                }
+                Vec::new()
+            }
+            "agent.cancel.request" => {
+                let mut still_running = true;
+                if let Some(agent) = result.get("agent").and_then(AgentSnapshot::from_value) {
+                    still_running = matches!(agent.status.as_str(), "running" | "initializing");
+                    self.upsert_agent(agent);
+                }
+                if let Some(error) = result.get("error").and_then(Value::as_str) {
+                    self.status_message = format!("Cancel failed: {error}");
+                } else if still_running {
+                    self.status_message = "Cancel requested".to_owned();
+                } else {
+                    self.status_message = "Agent stopped".to_owned();
+                }
+                Vec::new()
+            }
+            "agent.archive.request" => {
+                if let Some(actions) = self.handle_history_archive_result(host_id, &result) {
+                    return actions;
+                }
+                let mut actions = Vec::new();
+                if let Some(agent_id) = result.get("agentId").and_then(Value::as_str) {
+                    actions.extend(self.remove_agent_and_reselect(agent_id));
+                }
+                self.status_message = "Tab closed".to_owned();
+                actions
+            }
+            "agent.attention.clear.request" => {
+                self.handle_task_board_attention_result(host_id, &result);
+                Vec::new()
+            }
+            "agent.permission.resolve.request" => {
+                let request_id = result
+                    .get("requestId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let agent_id = result
+                    .get("agentId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                if let (Some(agent_id), Some(request_id)) = (agent_id, request_id) {
+                    self.remove_permission(&agent_id, &request_id);
+                    self.permission_detail_preserved
+                        .remove(&(agent_id, request_id));
+                }
+                self.reconcile_question_modal();
+                self.reconcile_permission_detail_modal();
+                self.status_message = "Permission resolved".to_owned();
+                Vec::new()
+            }
+            FILE_UPLOAD_METHOD => {
+                if host_id != LOCAL_HOST_ID || self.pending_send.is_none() {
+                    return Vec::new();
+                }
+                let error = result
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .filter(|error| !error.trim().is_empty())
+                    .map(str::to_owned);
+                let file = result.get("file").filter(|file| file.is_object()).cloned();
+                if let Some(error) = error {
+                    self.fail_pending_send(format!(
+                        "Attachment upload failed: {error}; draft restored"
+                    ));
+                    return Vec::new();
+                }
+                let Some(file) = file else {
+                    self.fail_pending_send(
+                        "Attachment upload failed: empty response; draft restored".to_owned(),
+                    );
+                    return Vec::new();
+                };
+                if let Some(pending) = &mut self.pending_send {
+                    pending.uploaded.push(file);
+                }
+                let remaining = self
+                    .pending_send
+                    .as_ref()
+                    .map(|pending| pending.files.len())
+                    .unwrap_or(0);
+                if remaining == 0 {
+                    self.status_message = "Upload complete".to_owned();
+                    self.finalize_pending_send()
+                } else {
+                    self.status_message = "Uploading attachment…".to_owned();
+                    self.next_upload_action().into_iter().collect()
+                }
+            }
+            usage::USAGE_LIST_METHOD => {
+                self.usage.list = Some(UsageListResult::from_value(&result));
+                self.usage.list_loading = false;
+                self.usage.list_refreshing = false;
+                self.usage.list_inflight = false;
+                self.usage.list_error = None;
+                if matches!(self.modal, Some(Modal::Usage(_))) {
+                    self.sync_usage_selection();
+                }
+                Vec::new()
+            }
+            usage::USAGE_LEDGER_METHOD => {
+                let parsed = UsageLedgerSummary::from_value(&result, 0);
+                let mut rerequest = false;
+                if let Some(Modal::Usage(modal)) = &mut self.modal {
+                    let inflight = modal.ledger_inflight.take();
+                    let from = modal.ledger_from.take().unwrap_or(0);
+                    if inflight == Some(modal.range) {
+                        let mut summary = parsed;
+                        summary.from = from;
+                        modal.ledger = Some(summary);
+                        modal.ledger_loading = false;
+                        modal.ledger_error = None;
+                    } else if modal.supports_ledger {
+                        rerequest = true;
+                    }
+                }
+                if rerequest {
+                    return self.request_usage_ledger_action().into_iter().collect();
+                }
+                Vec::new()
+            }
+            crate::history::AGENT_HISTORY_METHOD => {
+                self.handle_history_result(host_id, &result);
+                Vec::new()
+            }
+            crate::command_center::DIRECTORY_SUGGESTIONS_METHOD => {
+                match context.map(|ctx| &ctx.kind) {
+                    Some(RequestKind::CommandCenterFileSearch { .. }) => {
+                        self.on_directory_suggestions_result(host_id, result, context);
+                    }
+                    Some(RequestKind::ComposerFileSearch { .. }) => {
+                        self.on_composer_directory_suggestions_result(host_id, result, context);
+                    }
+                    _ if matches!(self.modal, Some(Modal::CommandCenter(_))) => {
+                        self.on_directory_suggestions_result(host_id, result, context);
+                    }
+                    _ => {
+                        self.on_composer_directory_suggestions_result(host_id, result, context);
+                    }
+                }
+                Vec::new()
+            }
+            crate::autocomplete::AGENT_COMMANDS_LIST_METHOD => {
+                self.on_agent_commands_list_result(host_id, result);
+                Vec::new()
+            }
+            crate::file_tab::FS_EXPLORER_METHOD => {
+                self.handle_file_explorer_result(host_id, &result, context);
+                Vec::new()
+            }
+            crate::file_tab::FS_FILE_SUBSCRIBE_METHOD => {
+                self.handle_file_subscribe_result(host_id, &result, context)
+            }
+            crate::file_tab::FS_FILE_UNSUBSCRIBE_METHOD => Vec::new(),
+            crate::git_diff::CHECKOUT_STATUS_GET_METHOD => {
+                self.handle_checkout_status_result(host_id, &result);
+                Vec::new()
+            }
+            crate::git_diff::CHECKOUT_DIFF_GET_METHOD => {
+                self.handle_checkout_diff_result(host_id, &result, context);
+                Vec::new()
+            }
+            crate::history::AGENT_REFRESH_METHOD => {
+                self.handle_agent_refresh_result(host_id, &result)
+            }
+            SCHEDULE_LIST_METHOD => {
+                self.handle_schedule_list_result(host_id, &result);
+                Vec::new()
+            }
+            SCHEDULE_INSPECT_METHOD => {
+                self.handle_schedule_inspect_result(host_id, &result);
+                Vec::new()
+            }
+            SCHEDULE_LOGS_METHOD => {
+                self.handle_schedule_logs_result(host_id, &result);
+                Vec::new()
+            }
+            SCHEDULE_DELETE_METHOD => {
+                self.handle_schedule_delete_result(host_id, &result);
+                Vec::new()
+            }
+            SCHEDULE_CREATE_METHOD
+            | SCHEDULE_UPDATE_METHOD
+            | SCHEDULE_PAUSE_METHOD
+            | SCHEDULE_RESUME_METHOD
+            | SCHEDULE_RUN_ONCE_METHOD => {
+                self.handle_schedule_mutation_result(host_id, method, &result);
+                Vec::new()
+            }
+            BOT_GET_METHOD
+            | BOT_SETUP_METHOD
+            | BOT_UPDATE_METHOD
+            | BOT_PERMISSIONS_UPDATE_METHOD
+            | BOT_PAUSE_METHOD
+            | BOT_RESUME_METHOD
+            | BOT_REMOVE_METHOD
+            | BOT_CONVERSATION_OPEN_METHOD
+            | BOT_CONVERSATION_LIST_METHOD
+            | BOT_CONVERSATION_RESET_METHOD
+            | BOT_CONTEXT_RESET_METHOD
+            | BOT_MESSAGE_SEND_METHOD
+            | BOT_HISTORY_GET_METHOD
+            | BOT_TURN_GET_METHOD
+            | BOT_TURN_CANCEL_METHOD
+            | BOT_MEMORY_GET_METHOD
+            | BOT_MEMORY_UPDATE_METHOD
+            | BOT_CHANNEL_LIST_METHOD
+            | BOT_TICKET_LIST_METHOD
+            | BOT_TICKET_GET_METHOD
+            | BOT_TICKET_UPDATE_METHOD
+            | BOT_TICKET_ANSWER_METHOD => {
+                self.handle_bot_rpc_result(host_id, method, &result, context)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn on_event(&mut self, method: &str, params: &Value) -> Vec<Action> {
+        self.on_event_for_host(method, params, LOCAL_HOST_ID)
+    }
+
+    pub fn on_event_for_host(
+        &mut self,
+        method: &str,
+        params: &Value,
+        host_id: &str,
+    ) -> Vec<Action> {
+        if self.is_local_duplicate_host(host_id) {
+            return Vec::new();
+        }
+        if let Some(actions) = self.maybe_refresh_schedules_on_event(method, params) {
+            return actions;
+        }
+        match method {
+            crate::file_tab::FS_FILE_UPDATE_EVENT => self.handle_file_update_event(host_id, params),
+            "workspace.update" => {
+                let kind = params
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("upsert");
+                if kind == "remove" {
+                    if let Some(id) = params.get("id").and_then(Value::as_str) {
+                        return self.remove_workspace_and_reselect(id);
+                    }
+                } else if let Some(mut workspace) =
+                    params.get("workspace").and_then(Workspace::from_value)
+                {
+                    workspace.host_id = host_id.to_owned();
+                    if let Some(existing) = self
+                        .workspaces
+                        .iter_mut()
+                        .find(|w| w.id == workspace.id && effective_host_id(&w.host_id) == host_id)
+                    {
+                        *existing = workspace;
+                    } else {
+                        self.workspaces.push(workspace);
+                    }
+                    self.bump_directory_rev();
+                }
+                Vec::new()
+            }
+            "agent.update" => self.apply_agent_update(params, host_id),
+            "agent_stream"
+            | "agent.stream"
+            | "agent.timeline.replacement"
+            | "agent.timeline.append" => {
+                let Some(event) = parse_live_event(method, params) else {
+                    return Vec::new();
+                };
+                let mut actions = Vec::new();
+                match event {
+                    LiveEvent::TimelineItem {
+                        agent_id,
+                        epoch,
+                        seq,
+                        provider,
+                        timestamp,
+                        turn_id,
+                        item,
+                    } => {
+                        let entry = crate::client::protocol::TimelineEntry::from_item(
+                            provider, item, timestamp, turn_id, seq,
+                        );
+                        let timeline = self.timelines.entry(agent_id.clone()).or_default();
+                        let reset = timeline.append_live(entry, epoch.as_deref());
+                        let len = timeline.entries.len();
+                        let view = self.view_mut(&agent_id);
+                        if len == 0 {
+                            view.selected_entry = None;
+                        } else if view.selected_entry.is_none_or(|selected| selected >= len) {
+                            view.selected_entry = Some(len - 1);
+                        }
+                        if reset && self.selected_agent.as_deref() == Some(agent_id.as_str()) {
+                            actions.push(self.fetch_timeline_action(agent_id));
+                        }
+                    }
+                    LiveEvent::Replacement { agent_id, epoch } => {
+                        let timeline = self.timelines.entry(agent_id.clone()).or_default();
+                        timeline.replace_epoch(epoch.as_deref());
+                        let view = self.view_mut(&agent_id);
+                        view.selected_entry = None;
+                        if self.selected_agent.as_deref() == Some(agent_id.as_str()) {
+                            actions.push(self.fetch_timeline_action(agent_id));
+                        }
+                    }
+                    LiveEvent::PermissionRequested { agent_id, request } => {
+                        if let Some(agent) = self.agents.iter_mut().find(|a| a.id == agent_id) {
+                            agent.pending_permissions.retain(|p| p.id != request.id);
+                            agent.pending_permissions.push(request);
+                            agent.requires_attention = true;
+                            agent.attention_reason = Some("permission".to_owned());
+                        }
+                    }
+                    LiveEvent::PermissionResolved {
+                        agent_id,
+                        request_id,
+                    } => {
+                        self.remove_permission(&agent_id, &request_id);
+                        self.reconcile_question_modal();
+                        self.reconcile_permission_detail_modal();
+                    }
+                    LiveEvent::TurnStatus {
+                        agent_id,
+                        status,
+                        error,
+                    } => {
+                        if let Some(agent) = self.agents.iter_mut().find(|a| a.id == agent_id) {
+                            agent.status = status;
+                            if let Some(error) = error {
+                                agent.last_error = Some(error);
+                            }
+                        }
+                    }
+                }
+                actions
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    pub(crate) fn apply_agent_update(&mut self, params: &Value, host_id: &str) -> Vec<Action> {
+        let kind = params
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("upsert");
+        if kind == "remove" {
+            let removed = params
+                .get("agentId")
+                .or_else(|| params.get("agent").and_then(|a| a.get("id")))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            if let Some(id) = removed {
+                self.agents.retain(|agent| agent.id != id);
+                self.open_subagent_tabs.remove(&id);
+                self.discard_agent_draft(&id);
+                if self.selected_agent.as_deref() == Some(id.as_str()) {
+                    self.selected_agent = None;
+                    if let Some(next) = self.first_tab_agent_id() {
+                        let actions = self.select_agent(next);
+                        self.reconcile_question_modal();
+                        self.reconcile_permission_detail_modal();
+                        return actions;
+                    }
+                }
+            }
+            self.reconcile_question_modal();
+            self.reconcile_permission_detail_modal();
+            return Vec::new();
+        }
+        let mut actions = Vec::new();
+        let agent_value = params.get("agent");
+        if let Some(mut agent) = agent_value.and_then(AgentSnapshot::from_value) {
+            agent.host_id = host_id.to_owned();
+            let opens_tab_by_default = self.is_workspace_root_agent(&agent);
+            let agent_id = agent.id.clone();
+            self.upsert_agent(agent);
+            if self.selected_agent.is_none() && opens_tab_by_default {
+                actions.extend(self.select_agent(agent_id));
+            }
+        }
+        self.reconcile_question_modal();
+        self.reconcile_permission_detail_modal();
+        actions
+    }
+
+    pub(crate) fn upsert_agent(&mut self, agent: AgentSnapshot) {
+        let mut agent = agent;
+        if let Some(existing) = self.agents.iter_mut().find(|a| a.id == agent.id) {
+            if agent.host_id.is_empty() {
+                agent.host_id = existing.host_id.clone();
+            }
+            *existing = agent;
+        } else {
+            self.agents.push(agent);
+        }
+    }
+
+    pub(crate) fn remove_permission(&mut self, agent_id: &str, request_id: &str) {
+        let mut matched_ids: Vec<String> = Vec::new();
+        for agent in &mut self.agents {
+            let matches_agent = agent.id == agent_id
+                || (!request_id.is_empty()
+                    && agent
+                        .pending_permissions
+                        .iter()
+                        .any(|p| p.id == request_id && p.action_agent_id(&agent.id) == agent_id));
+            if !matches_agent {
+                continue;
+            }
+            matched_ids.push(agent.id.clone());
+            if request_id.is_empty() {
+                agent.pending_permissions.clear();
+            } else {
+                agent
+                    .pending_permissions
+                    .retain(|permission| permission.id != request_id);
+            }
+            if agent.pending_permissions.is_empty()
+                && agent.attention_reason.as_deref() == Some("permission")
+            {
+                agent.requires_attention = false;
+                agent.attention_reason = None;
+            }
+        }
+        for matched_id in matched_ids {
+            if request_id.is_empty() {
+                self.question_drafts
+                    .retain(|(aid, _), _| aid != &matched_id);
+                self.pending_permission_offsets.remove(&matched_id);
+            } else {
+                self.question_drafts
+                    .remove(&(matched_id.clone(), request_id.to_owned()));
+                if let Some(agent) = self.agents.iter().find(|a| a.id == matched_id) {
+                    if agent.pending_permissions.is_empty() {
+                        self.pending_permission_offsets.remove(&matched_id);
+                    } else if let Some(offset) =
+                        self.pending_permission_offsets.get_mut(&matched_id)
+                    {
+                        *offset %= agent.pending_permissions.len();
+                    }
+                }
+            }
+        }
+    }
+
+}
+

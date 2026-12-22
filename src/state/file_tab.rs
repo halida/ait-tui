@@ -18,7 +18,9 @@ use crate::file_tab::{
 };
 use crate::ui::composer::Composer;
 
-use super::{Action, AppState, Focus, InputMode, RequestContext, RequestOrigin, effective_host_id};
+use super::{
+    Action, AppState, Focus, InputMode, PendingRequest, RequestKind, effective_host_id,
+};
 
 pub const FILE_TAB_ID_PREFIX: &str = "file-tab:";
 
@@ -337,14 +339,7 @@ impl FileTabState {
 
 impl AppState {
     pub fn host_supports_method(&self, host_id: &str, method: &str) -> bool {
-        let host_id = effective_host_id(host_id);
-        if host_id == LOCAL_HOST_ID {
-            self.supports_method(method)
-        } else {
-            self.host_capabilities
-                .get(host_id)
-                .is_some_and(|caps| caps.iter().any(|c| c == method))
-        }
+        self.supports_method_for_host(host_id, method)
     }
 
     pub fn is_file_tab_active(&self) -> bool {
@@ -409,20 +404,14 @@ impl AppState {
             .collect()
     }
 
-    fn routed_request(&self, host_id: &str, method: &str, params: Value) -> Action {
-        let host = effective_host_id(host_id);
-        if host == LOCAL_HOST_ID {
-            Action::Request {
-                method: method.to_owned(),
-                params,
-            }
-        } else {
-            Action::RequestTo {
-                host_id: host.to_owned(),
-                method: method.to_owned(),
-                params,
-            }
-        }
+    fn routed_request(
+        &mut self,
+        host_id: &str,
+        method: &str,
+        params: Value,
+        kind: RequestKind,
+    ) -> Action {
+        self.issue_host_rpc(host_id, method, params, kind)
     }
 
     /// Open a file preview tab (or focus an existing one for the same workspace + path).
@@ -473,26 +462,21 @@ impl AppState {
 
         if explorer_supported {
             let params = explorer_file_request_params(&cwd, &rel_path);
-            self.queue_request_hint(
-                &host_id,
-                FS_EXPLORER_METHOD,
-                &params,
-                RequestOrigin::FileExplorer {
-                    tab_id: tab_id.clone(),
-                },
-            );
-            actions.push(self.routed_request(&host_id, FS_EXPLORER_METHOD, params));
+            let kind = RequestKind::FileExplorer {
+                tab_id: tab_id.clone(),
+            };
+            actions.push(self.routed_request(&host_id, FS_EXPLORER_METHOD, params, kind));
             if subscribe_supported {
                 let params = file_subscribe_request_params(&cwd, &rel_path);
-                self.queue_request_hint(
+                let kind = RequestKind::FileSubscribe {
+                    tab_id: tab_id.clone(),
+                };
+                actions.push(self.routed_request(
                     &host_id,
                     FS_FILE_SUBSCRIBE_METHOD,
-                    &params,
-                    RequestOrigin::FileSubscribe {
-                        tab_id: tab_id.clone(),
-                    },
-                );
-                actions.push(self.routed_request(&host_id, FS_FILE_SUBSCRIBE_METHOD, params));
+                    params,
+                    kind,
+                ));
             }
         }
         self.status_message = format!("打开文件: {rel_path}");
@@ -579,26 +563,21 @@ impl AppState {
             tab.bump_revision();
         }
         let params = explorer_file_request_params(&cwd, &rel_path);
-        self.queue_request_hint(
-            &host_id,
-            FS_EXPLORER_METHOD,
-            &params,
-            RequestOrigin::FileExplorer {
-                tab_id: tab_id.to_owned(),
-            },
-        );
-        let mut actions = vec![self.routed_request(&host_id, FS_EXPLORER_METHOD, params)];
+        let kind = RequestKind::FileExplorer {
+            tab_id: tab_id.to_owned(),
+        };
+        let mut actions = vec![self.routed_request(&host_id, FS_EXPLORER_METHOD, params, kind)];
         if subscribe_supported && !has_subscription {
             let params = file_subscribe_request_params(&cwd, &rel_path);
-            self.queue_request_hint(
+            let kind = RequestKind::FileSubscribe {
+                tab_id: tab_id.to_owned(),
+            };
+            actions.push(self.routed_request(
                 &host_id,
                 FS_FILE_SUBSCRIBE_METHOD,
-                &params,
-                RequestOrigin::FileSubscribe {
-                    tab_id: tab_id.to_owned(),
-                },
-            );
-            actions.push(self.routed_request(&host_id, FS_FILE_SUBSCRIBE_METHOD, params));
+                params,
+                kind,
+            ));
         }
         actions
     }
@@ -626,6 +605,7 @@ impl AppState {
                 &tab.host_id,
                 FS_FILE_UNSUBSCRIBE_METHOD,
                 file_unsubscribe_request_params(sub_id),
+                RequestKind::Generic,
             ));
         }
         if let Some(order) = self.workspace_tab_order.get_mut(&tab.workspace_id) {
@@ -668,6 +648,7 @@ impl AppState {
                     &tab.host_id,
                     FS_FILE_UNSUBSCRIBE_METHOD,
                     file_unsubscribe_request_params(sub_id),
+                    RequestKind::Generic,
                 ));
             }
         }
@@ -693,13 +674,13 @@ impl AppState {
         &mut self,
         host_id: &str,
         result: &Value,
-        context: Option<&RequestContext>,
+        context: Option<&PendingRequest>,
     ) {
         let parsed = parse_file_explorer_response(result);
         let host = effective_host_id(host_id);
         let rel_path = normalize_rel_path(&parsed.path);
-        let matched_ids: Vec<String> = match context.map(|ctx| &ctx.origin) {
-            Some(RequestOrigin::FileExplorer { tab_id }) => self
+        let matched_ids: Vec<String> = match context.map(|ctx| &ctx.kind) {
+            Some(RequestKind::FileExplorer { tab_id }) => self
                 .file_tabs
                 .get(tab_id)
                 .filter(|tab| effective_host_id(&tab.host_id) == host)
@@ -739,7 +720,7 @@ impl AppState {
         &mut self,
         host_id: &str,
         result: &Value,
-        context: Option<&RequestContext>,
+        context: Option<&PendingRequest>,
     ) -> Vec<Action> {
         let Some(parsed) = parse_file_subscribe_response(result) else {
             return Vec::new();
@@ -750,7 +731,7 @@ impl AppState {
         };
         let cwd = initial.cwd();
         let rel_path = normalize_rel_path(initial.path());
-        if let Some(RequestOrigin::FileSubscribe { tab_id }) = context.map(|ctx| &ctx.origin) {
+        if let Some(RequestKind::FileSubscribe { tab_id }) = context.map(|ctx| &ctx.kind) {
             let bindable = self.file_tabs.get(tab_id).is_some_and(|tab| {
                 effective_host_id(&tab.host_id) == host
                     && tab.cwd == cwd
@@ -770,6 +751,7 @@ impl AppState {
                     host,
                     FS_FILE_UNSUBSCRIBE_METHOD,
                     file_unsubscribe_request_params(&parsed.subscription_id),
+                    RequestKind::Generic,
                 )];
             }
             return Vec::new();
@@ -853,60 +835,6 @@ impl AppState {
                 self.sync_synthetic_agents();
                 Vec::new()
             }
-        }
-    }
-
-    pub(super) fn handle_file_rpc_error(
-        &mut self,
-        host_id: &str,
-        method: &str,
-        message: &str,
-        context: Option<&RequestContext>,
-    ) {
-        let host = effective_host_id(host_id);
-        match method {
-            FS_EXPLORER_METHOD => {
-                if let Some(RequestOrigin::FileExplorer { tab_id }) = context.map(|ctx| &ctx.origin)
-                {
-                    if let Some(tab) = self.file_tabs.get_mut(tab_id)
-                        && effective_host_id(&tab.host_id) == host
-                        && tab.request_inflight
-                    {
-                        tab.request_inflight = false;
-                        tab.load_state = FileLoadState::Error(message.to_owned());
-                        tab.bump_revision();
-                    }
-                } else {
-                    for tab in self.file_tabs.values_mut() {
-                        if effective_host_id(&tab.host_id) == host && tab.request_inflight {
-                            tab.request_inflight = false;
-                            tab.load_state = FileLoadState::Error(message.to_owned());
-                            tab.bump_revision();
-                        }
-                    }
-                }
-                self.sync_synthetic_agents();
-            }
-            FS_FILE_SUBSCRIBE_METHOD => {
-                if let Some(RequestOrigin::FileSubscribe { tab_id }) =
-                    context.map(|ctx| &ctx.origin)
-                {
-                    if let Some(tab) = self.file_tabs.get_mut(tab_id)
-                        && effective_host_id(&tab.host_id) == host
-                        && tab.subscription_id.is_none()
-                    {
-                        tab.subscribe_supported = false;
-                    }
-                } else {
-                    for tab in self.file_tabs.values_mut() {
-                        if effective_host_id(&tab.host_id) == host && tab.subscription_id.is_none()
-                        {
-                            tab.subscribe_supported = false;
-                        }
-                    }
-                }
-            }
-            _ => {}
         }
     }
 
@@ -1019,6 +947,7 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use crate::state::RpcRequest;
     use super::*;
     use crate::client::protocol::Workspace;
     use crate::state::HostInfo;
@@ -1026,11 +955,11 @@ mod tests {
 
     fn setup_state() -> AppState {
         let mut state = AppState::new("ws://127.0.0.1:7316/v1/ws".to_owned());
-        state.server_capabilities = vec![
+        state.host_registry.set_capabilities(LOCAL_HOST_ID, vec![
             FS_EXPLORER_METHOD.to_owned(),
             FS_FILE_SUBSCRIBE_METHOD.to_owned(),
             FS_FILE_UNSUBSCRIBE_METHOD.to_owned(),
-        ];
+        ]);
         state.workspaces.push(Workspace {
             id: "ws_1".to_owned(),
             name: "demo".to_owned(),
@@ -1061,7 +990,7 @@ mod tests {
         let actions = state.open_file_link(&target);
         assert!(actions.iter().any(|action| matches!(
             action,
-            Action::Request { method, params }
+            Action::Rpc(RpcRequest { method, params, .. })
                 if method == FS_EXPLORER_METHOD && params["path"] == "src/auth.rs"
         )));
         let tab_id = file_tab_id("ws_1", "src/auth.rs");
@@ -1120,12 +1049,12 @@ mod tests {
         assert_eq!(actions.len(), 2);
         assert!(matches!(
             &actions[0],
-            Action::Request { method, params }
+            Action::Rpc(RpcRequest { method, params, .. })
                 if method == FS_EXPLORER_METHOD && params["path"] == "src/ui/mod.rs" && params["mode"] == "file"
         ));
         assert!(matches!(
             &actions[1],
-            Action::Request { method, params }
+            Action::Rpc(RpcRequest { method, params, .. })
                 if method == FS_FILE_SUBSCRIBE_METHOD && params["path"] == "src/ui/mod.rs"
         ));
 
@@ -1175,7 +1104,7 @@ mod tests {
         let close_actions = state.close_agent_tab(file_tab_id("ws_1", "src/ui/mod.rs"));
         assert!(close_actions.iter().any(|a| matches!(
             a,
-            Action::Request { method, params }
+            Action::Rpc(RpcRequest { method, params, .. })
                 if method == FS_FILE_UNSUBSCRIBE_METHOD && params["subscriptionId"] == "sub-1"
         )));
         assert_eq!(state.file_tabs.len(), 1);
@@ -1227,7 +1156,7 @@ mod tests {
         );
         assert!(actions.iter().any(|a| matches!(
             a,
-            Action::Request { method, .. } if method == FS_EXPLORER_METHOD
+            Action::Rpc(RpcRequest { method, .. }) if method == FS_EXPLORER_METHOD
         )));
 
         // Switch away to ag_1; background update marks tab stale without immediate request
@@ -1246,7 +1175,7 @@ mod tests {
         let focus_actions = state.select_agent(tab_id.clone());
         assert!(focus_actions.iter().any(|a| matches!(
             a,
-            Action::Request { method, .. } if method == FS_EXPLORER_METHOD
+            Action::Rpc(RpcRequest { method, .. }) if method == FS_EXPLORER_METHOD
         )));
         assert!(!state.file_tabs.get(&tab_id).unwrap().stale);
     }
@@ -1259,9 +1188,7 @@ mod tests {
             label: "Remote".to_owned(),
             server_id: "srv-2".to_owned(),
         });
-        state
-            .host_capabilities
-            .insert("node-2".to_owned(), vec![FS_EXPLORER_METHOD.to_owned()]);
+        state.host_registry.set_capabilities("node-2", vec![FS_EXPLORER_METHOD.to_owned()]);
         state.workspaces.push(Workspace {
             id: "ws_remote".to_owned(),
             name: "remote-app".to_owned(),
@@ -1280,7 +1207,7 @@ mod tests {
         assert_eq!(actions.len(), 1);
         assert!(matches!(
             &actions[0],
-            Action::RequestTo { host_id, method, .. }
+            Action::Rpc(RpcRequest { host_id, method, .. })
                 if host_id == "node-2" && method == FS_EXPLORER_METHOD
         ));
         assert!(!state.active_file_tab().unwrap().subscribe_supported);
@@ -1363,15 +1290,14 @@ mod tests {
         );
         let tab1 = file_tab_id("ws_1", "README.md");
         let tab2 = file_tab_id("ws_2", "README.md");
-        let p1 = match &a1[0] {
-            Action::Request { method, params } if method == FS_EXPLORER_METHOD => params.clone(),
-            other => panic!("unexpected action {other:?}"),
-        };
-        state.register_request(LOCAL_HOST_ID, "r1", FS_EXPLORER_METHOD, &p1);
+        let r1 = a1[0]
+            .rpc_request_id()
+            .expect("explorer request id")
+            .to_owned();
         let _ = state.on_client_event(crate::client::ClientEvent::RpcResult {
             host_id: LOCAL_HOST_ID.to_owned(),
             method: FS_EXPLORER_METHOD.to_owned(),
-            request_id: "r1".to_owned(),
+            request_id: r1,
             result: json!({
                 "cwd": "/repo", "path": "README.md", "mode": "file",
                 "file": {"path": "README.md", "kind": "text", "encoding": "utf-8", "content": "one", "size": 3, "modifiedAt": "t", "revision": "1"},
@@ -1387,15 +1313,14 @@ mod tests {
             FileLoadState::Loading
         ));
 
-        let p2 = match &a2[0] {
-            Action::Request { method, params } if method == FS_EXPLORER_METHOD => params.clone(),
-            other => panic!("unexpected action {other:?}"),
-        };
-        state.register_request(LOCAL_HOST_ID, "r2", FS_EXPLORER_METHOD, &p2);
+        let r2 = a2[0]
+            .rpc_request_id()
+            .expect("explorer request id")
+            .to_owned();
         let _ = state.on_client_event(crate::client::ClientEvent::RpcError {
             host_id: LOCAL_HOST_ID.to_owned(),
             method: FS_EXPLORER_METHOD.to_owned(),
-            request_id: Some("r2".to_owned()),
+            request_id: Some(r2),
             code: "io".to_owned(),
             message: "denied".to_owned(),
         });
@@ -1418,26 +1343,18 @@ mod tests {
             "/repo".to_owned(),
             "late.rs".to_owned(),
         );
-        let subscribe_params = actions
+        let subscribe_id = actions
             .iter()
-            .find_map(|action| match action {
-                Action::Request { method, params } if method == FS_FILE_SUBSCRIBE_METHOD => {
-                    Some(params.clone())
-                }
-                _ => None,
+            .find_map(|action| {
+                (action.rpc_method() == Some(FS_FILE_SUBSCRIBE_METHOD))
+                    .then(|| action.rpc_request_id().expect("subscribe id").to_owned())
             })
             .expect("subscribe request");
-        state.register_request(
-            LOCAL_HOST_ID,
-            "sub-late",
-            FS_FILE_SUBSCRIBE_METHOD,
-            &subscribe_params,
-        );
         let _ = state.close_agent_tab(file_tab_id("ws_1", "late.rs"));
         let actions = state.on_client_event(crate::client::ClientEvent::RpcResult {
             host_id: LOCAL_HOST_ID.to_owned(),
             method: FS_FILE_SUBSCRIBE_METHOD.to_owned(),
-            request_id: "sub-late".to_owned(),
+            request_id: subscribe_id,
             result: json!({
                 "subscriptionId": "sub-9",
                 "initial": {"status": "ready", "cwd": "/repo", "path": "late.rs", "size": 1, "modifiedAt": "t"}
@@ -1446,7 +1363,7 @@ mod tests {
         assert!(
             actions.iter().any(|action| matches!(
                 action,
-                Action::Request { method, params }
+                Action::Rpc(RpcRequest { method, params, .. })
                     if method == FS_FILE_UNSUBSCRIBE_METHOD && params["subscriptionId"] == "sub-9"
             )),
             "expected unsubscribe action, got {actions:?}"
@@ -1456,9 +1373,7 @@ mod tests {
     #[test]
     fn reconnect_refreshes_local_file_tabs_stuck_loading() {
         let mut state = setup_state();
-        state
-            .server_capabilities
-            .push("workspace.list.request".to_owned());
+        state.host_registry.ensure(LOCAL_HOST_ID).capabilities.push("workspace.list.request".to_owned());
         let _ = state.open_file_tab(
             "ws_1".to_owned(),
             LOCAL_HOST_ID.to_owned(),
@@ -1478,7 +1393,7 @@ mod tests {
         });
         assert!(actions.iter().any(|action| matches!(
             action,
-            Action::Request { method, .. } if method == FS_EXPLORER_METHOD
+            Action::Rpc(RpcRequest { method, .. }) if method == FS_EXPLORER_METHOD
         )));
         assert!(state.file_tabs.values().all(|tab| tab.request_inflight));
     }

@@ -255,7 +255,7 @@ fn build_list_lines(
 ) -> (Vec<Line<'static>>, Option<usize>, Vec<(usize, usize)>) {
     let mut lines = Vec::new();
     let mut row_positions = Vec::new();
-    let Some(modal) = state.schedules_panel.as_deref() else {
+    let Some(modal) = state.schedules_panel() else {
         return (lines, None, row_positions);
     };
     for host in &modal.hosts {
@@ -1142,7 +1142,7 @@ pub fn render_schedules_sidebar(
     focused: bool,
 ) -> SidebarRenderResult {
     let header = Rect::new(area.x, area.y, area.width, 1.min(area.height));
-    let Some(modal) = state.schedules_panel.as_deref() else {
+    let Some(modal) = state.schedules_panel() else {
         return SidebarRenderResult {
             header,
             ..Default::default()
@@ -1194,7 +1194,7 @@ pub fn render_schedules_sidebar(
         height: inner.height - 1,
     };
     let compact_hints = body_area.height < 8;
-    let hints = match state.schedules_panel.as_deref() {
+    let hints = match state.schedules_panel() {
         Some(modal) => hints_for(view, modal, compact_hints),
         None => return result,
     };
@@ -1218,7 +1218,7 @@ pub fn render_schedules_sidebar(
             let total = lines.len();
             let height = content_area.height as usize;
             let max_scroll = total.saturating_sub(height);
-            let scroll = match state.schedules_panel.as_mut() {
+            let scroll = match state.schedules_panel_mut() {
                 Some(modal) => {
                     let mut scroll = (modal.scroll as usize).min(max_scroll);
                     if let Some(line) = selected_line {
@@ -1248,8 +1248,7 @@ pub fn render_schedules_sidebar(
         }
         SchedulesView::Detail => {
             let detail = state
-                .schedules_panel
-                .as_ref()
+                .schedules_panel()
                 .and_then(|modal| modal.detail.clone());
             let Some(detail) = detail else {
                 return result;
@@ -1259,7 +1258,7 @@ pub fn render_schedules_sidebar(
             let total = lines.len();
             let height = content_area.height as usize;
             let max_scroll = total.saturating_sub(height);
-            let scroll = match state.schedules_panel.as_mut() {
+            let scroll = match state.schedules_panel_mut() {
                 Some(modal) => {
                     let Some(detail) = modal.detail.as_mut() else {
                         return result;
@@ -1297,8 +1296,7 @@ pub fn render_schedules_sidebar(
         }
         SchedulesView::Form => {
             let form = state
-                .schedules_panel
-                .as_ref()
+                .schedules_panel()
                 .and_then(|modal| modal.form.clone());
             let Some(form) = form else {
                 return result;
@@ -1307,7 +1305,7 @@ pub fn render_schedules_sidebar(
             let total = lines.len();
             let height = content_area.height as usize;
             let max_scroll = total.saturating_sub(height);
-            let scroll = match state.schedules_panel.as_mut() {
+            let scroll = match state.schedules_panel_mut() {
                 Some(modal) => {
                     let Some(form) = modal.form.as_mut() else {
                         return result;
@@ -1344,7 +1342,7 @@ pub fn render_schedules_sidebar(
     frame.render_widget(Paragraph::new(hint_lines), hint_area);
 
     if view == SchedulesView::ConfirmDelete
-        && let Some(modal) = state.schedules_panel.as_deref()
+        && let Some(modal) = state.schedules_panel()
     {
         render_delete_confirm(frame, body_area, modal);
         result.schedule_rows.clear();

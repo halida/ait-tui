@@ -17,10 +17,8 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
-
-#[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use ratatui::Frame;
 use ratatui::layout::{Position, Rect, Size};
@@ -53,21 +51,6 @@ const JUMP_HIGHLIGHT_BG: Color = Color::Rgb(35, 62, 88);
 
 static SYNTAX_SET: OnceLock<SyntaxSet> = OnceLock::new();
 static THEME_SET: OnceLock<EmbeddedLazyThemeSet> = OnceLock::new();
-static BASE_CACHE: OnceLock<Mutex<BaseRenderCache>> = OnceLock::new();
-static SEARCH_CACHE: OnceLock<Mutex<SearchMatchCache>> = OnceLock::new();
-
-#[cfg(test)]
-static SOURCE_HIGHLIGHT_BUILDS: AtomicU64 = AtomicU64::new(0);
-#[cfg(test)]
-static MARKDOWN_RENDER_BUILDS: AtomicU64 = AtomicU64::new(0);
-
-#[cfg(test)]
-pub fn render_build_counts() -> (u64, u64) {
-    (
-        SOURCE_HIGHLIGHT_BUILDS.load(Ordering::Relaxed),
-        MARKDOWN_RENDER_BUILDS.load(Ordering::Relaxed),
-    )
-}
 
 fn syntax_set() -> &'static SyntaxSet {
     SYNTAX_SET.get_or_init(two_face::syntax::extra_newlines)
@@ -161,11 +144,140 @@ impl SearchMatchCache {
     }
 }
 
+/// Per-`AppState` file-tab render caches. Each instance owns its base-line
+/// highlight cache, search-match cache and build counters; nothing mutable is
+/// shared between independent states/tests.
+#[derive(Default)]
+pub struct FileTabRenderCaches {
+    base: Mutex<BaseRenderCache>,
+    search: Mutex<SearchMatchCache>,
+    source_highlight_builds: AtomicU64,
+    markdown_render_builds: AtomicU64,
+}
+
+impl FileTabRenderCaches {
+    #[cfg(test)]
+    pub fn render_build_counts(&self) -> (u64, u64) {
+        (
+            self.source_highlight_builds.load(Ordering::Relaxed),
+            self.markdown_render_builds.load(Ordering::Relaxed),
+        )
+    }
+
+    fn get_or_build_base_lines(
+        &self,
+        key: &BaseCacheKey,
+        path: &str,
+        text: &str,
+        view_mode: FileViewMode,
+        wrap: bool,
+        viewport_width: usize,
+    ) -> Arc<CachedBaseLines> {
+        if let Ok(guard) = self.base.lock()
+            && let Some(hit) = guard.get(key)
+        {
+            return hit;
+        }
+
+        let source_line_count = text.lines().count().max(1);
+        let mut lines: Vec<Line<'static>> = Vec::new();
+        let mut source_line_to_visual: Vec<usize> = Vec::new();
+
+        match view_mode {
+            FileViewMode::RenderedMarkdown => {
+                self.markdown_render_builds.fetch_add(1, Ordering::Relaxed);
+                lines = render_markdown_with_limits(
+                    text,
+                    viewport_width.max(1),
+                    FILE_MARKDOWN_MAX_LINES,
+                    FILE_MARKDOWN_MAX_CODE_LINES,
+                );
+            }
+            FileViewMode::Source => {
+                self.source_highlight_builds.fetch_add(1, Ordering::Relaxed);
+                let highlighted = highlight_source_lines(path, text);
+                let digits = highlighted.len().max(1).to_string().len().max(3);
+                let gutter_width = digits + 3; // "{num:>digits} │ "
+                let content_width = viewport_width.saturating_sub(gutter_width).max(1);
+                let gutter_style = Style::default().fg(Color::DarkGray);
+                let blank_gutter = format!("{} │ ", " ".repeat(digits));
+                source_line_to_visual.reserve(highlighted.len());
+
+                for (src_idx, raw_line) in highlighted.into_iter().enumerate() {
+                    source_line_to_visual.push(lines.len());
+                    let chunks = if wrap {
+                        wrap_styled_line(raw_line, content_width)
+                    } else {
+                        vec![raw_line]
+                    };
+                    for (sub_idx, chunk) in chunks.into_iter().enumerate() {
+                        let gutter = if sub_idx == 0 {
+                            format!("{:>width$} │ ", src_idx + 1, width = digits)
+                        } else {
+                            blank_gutter.clone()
+                        };
+                        let mut spans = Vec::with_capacity(chunk.spans.len() + 1);
+                        spans.push(Span::styled(gutter, gutter_style));
+                        spans.extend(chunk.spans);
+                        lines.push(Line::from(spans));
+                    }
+                }
+            }
+        }
+
+        let max_width = lines
+            .iter()
+            .map(line_display_width)
+            .max()
+            .unwrap_or(1)
+            .max(1);
+        let built = Arc::new(CachedBaseLines {
+            lines,
+            max_width,
+            source_line_count,
+            source_line_to_visual,
+        });
+        if let Ok(mut guard) = self.base.lock() {
+            guard.insert(key.clone(), Arc::clone(&built));
+        }
+        built
+    }
+
+    fn get_or_build_search_matches(
+        &self,
+        base_key: &BaseCacheKey,
+        base: &CachedBaseLines,
+        search_query: &str,
+    ) -> Option<Arc<Vec<usize>>> {
+        let query_lower = search_query.trim().to_lowercase();
+        if query_lower.is_empty() {
+            return None;
+        }
+        let key = SearchCacheKey {
+            base: base_key.clone(),
+            query_lower: query_lower.clone(),
+        };
+        if let Ok(guard) = self.search.lock()
+            && let Some(hit) = guard.get(&key)
+        {
+            return Some(hit);
+        }
+        let mut matches = Vec::new();
+        for (idx, line) in base.lines.iter().enumerate() {
+            if line_plain_text(line).to_lowercase().contains(&query_lower) {
+                matches.push(idx);
+            }
+        }
+        let built = Arc::new(matches);
+        if let Ok(mut guard) = self.search.lock() {
+            guard.insert(key, Arc::clone(&built));
+        }
+        Some(built)
+    }
+}
+
 /// Highlight source code into styled lines using `two-face` + `syntect-tui`.
 pub fn highlight_source_lines(path: &str, text: &str) -> Vec<Line<'static>> {
-    #[cfg(test)]
-    SOURCE_HIGHLIGHT_BUILDS.fetch_add(1, Ordering::Relaxed);
-
     let ps = syntax_set();
     let syntax = find_syntax(ps, path);
     let theme = highlight_theme();
@@ -385,119 +497,6 @@ fn make_base_cache_key(
     }
 }
 
-fn get_or_build_base_lines(
-    key: &BaseCacheKey,
-    path: &str,
-    text: &str,
-    view_mode: FileViewMode,
-    wrap: bool,
-    viewport_width: usize,
-) -> Arc<CachedBaseLines> {
-    let cache = BASE_CACHE.get_or_init(|| Mutex::new(BaseRenderCache::default()));
-    if let Ok(guard) = cache.lock()
-        && let Some(hit) = guard.get(key)
-    {
-        return hit;
-    }
-
-    let source_line_count = text.lines().count().max(1);
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let mut source_line_to_visual: Vec<usize> = Vec::new();
-
-    match view_mode {
-        FileViewMode::RenderedMarkdown => {
-            #[cfg(test)]
-            MARKDOWN_RENDER_BUILDS.fetch_add(1, Ordering::Relaxed);
-
-            lines = render_markdown_with_limits(
-                text,
-                viewport_width.max(1),
-                FILE_MARKDOWN_MAX_LINES,
-                FILE_MARKDOWN_MAX_CODE_LINES,
-            );
-        }
-        FileViewMode::Source => {
-            let highlighted = highlight_source_lines(path, text);
-            let digits = highlighted.len().max(1).to_string().len().max(3);
-            let gutter_width = digits + 3; // "{num:>digits} │ "
-            let content_width = viewport_width.saturating_sub(gutter_width).max(1);
-            let gutter_style = Style::default().fg(Color::DarkGray);
-            let blank_gutter = format!("{} │ ", " ".repeat(digits));
-            source_line_to_visual.reserve(highlighted.len());
-
-            for (src_idx, raw_line) in highlighted.into_iter().enumerate() {
-                source_line_to_visual.push(lines.len());
-                let chunks = if wrap {
-                    wrap_styled_line(raw_line, content_width)
-                } else {
-                    vec![raw_line]
-                };
-                for (sub_idx, chunk) in chunks.into_iter().enumerate() {
-                    let gutter = if sub_idx == 0 {
-                        format!("{:>width$} │ ", src_idx + 1, width = digits)
-                    } else {
-                        blank_gutter.clone()
-                    };
-                    let mut spans = Vec::with_capacity(chunk.spans.len() + 1);
-                    spans.push(Span::styled(gutter, gutter_style));
-                    spans.extend(chunk.spans);
-                    lines.push(Line::from(spans));
-                }
-            }
-        }
-    }
-
-    let max_width = lines
-        .iter()
-        .map(line_display_width)
-        .max()
-        .unwrap_or(1)
-        .max(1);
-    let built = Arc::new(CachedBaseLines {
-        lines,
-        max_width,
-        source_line_count,
-        source_line_to_visual,
-    });
-    if let Ok(mut guard) = cache.lock() {
-        guard.insert(key.clone(), Arc::clone(&built));
-    }
-    built
-}
-
-fn get_or_build_search_matches(
-    base_key: &BaseCacheKey,
-    base: &CachedBaseLines,
-    search_query: &str,
-) -> Option<Arc<Vec<usize>>> {
-    let query_lower = search_query.trim().to_lowercase();
-    if query_lower.is_empty() {
-        return None;
-    }
-    let key = SearchCacheKey {
-        base: base_key.clone(),
-        query_lower: query_lower.clone(),
-    };
-    let cache = SEARCH_CACHE.get_or_init(|| Mutex::new(SearchMatchCache::default()));
-    if let Ok(guard) = cache.lock()
-        && let Some(hit) = guard.get(&key)
-    {
-        return Some(hit);
-    }
-
-    let mut matches = Vec::new();
-    for (idx, line) in base.lines.iter().enumerate() {
-        if line_plain_text(line).to_lowercase().contains(&query_lower) {
-            matches.push(idx);
-        }
-    }
-    let built = Arc::new(matches);
-    if let Ok(mut guard) = cache.lock() {
-        guard.insert(key, Arc::clone(&built));
-    }
-    Some(built)
-}
-
 pub fn render_file_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
     let focused = state.focus == Focus::Timeline;
     let show_host = state.hosts.len() > 1;
@@ -508,6 +507,60 @@ pub fn render_file_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
     let preview_width = inner_width.saturating_sub(1).max(1); // Reserve 1 col for vertical scrollbar
 
     // Phase 1: borrow active file tab immutably (ZERO cloning of 512 KiB content).
+    let tab_snapshot = {
+        let caches = &state.file_tab_caches;
+        state.active_file_tab().map(|tab| {
+            let base_key = make_base_cache_key(
+                &tab.id,
+                tab.cache_epoch,
+                tab.content_version,
+                tab.view_mode,
+                tab.wrap,
+                preview_width,
+            );
+            let (base_cached, search_matches_arc, loaded_empty_text) =
+                if let Some(text) = tab.loaded_text() {
+                    if text.is_empty() {
+                        (None, None, true)
+                    } else {
+                        let base = caches.get_or_build_base_lines(
+                            &base_key,
+                            &tab.rel_path,
+                            text,
+                            tab.view_mode,
+                            tab.wrap,
+                            preview_width,
+                        );
+                        let matches = caches.get_or_build_search_matches(
+                            &base_key,
+                            &base,
+                            &tab.search_query,
+                        );
+                        (Some(base), matches, false)
+                    }
+                } else {
+                    (None, None, false)
+                };
+            (
+                tab.id.clone(),
+                tab.host_id.clone(),
+                tab.rel_path.clone(),
+                tab.view_mode,
+                tab.wrap,
+                tab.stale,
+                tab.request_inflight,
+                tab.subscribe_supported,
+                tab.is_markdown(),
+                tab.search_active,
+                tab.goto_line_active,
+                tab.search_query.clone(),
+                tab.jump_highlight_line,
+                base_cached,
+                search_matches_arc,
+                loaded_empty_text,
+            )
+        })
+    };
     let Some((
         tab_id,
         host_id,
@@ -525,53 +578,8 @@ pub fn render_file_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
         base_cached,
         search_matches_arc,
         loaded_empty_text,
-    )) = state.active_file_tab().map(|tab| {
-        let base_key = make_base_cache_key(
-            &tab.id,
-            tab.cache_epoch,
-            tab.content_version,
-            tab.view_mode,
-            tab.wrap,
-            preview_width,
-        );
-        let (base_cached, search_matches_arc, loaded_empty_text) =
-            if let Some(text) = tab.loaded_text() {
-                if text.is_empty() {
-                    (None, None, true)
-                } else {
-                    let base = get_or_build_base_lines(
-                        &base_key,
-                        &tab.rel_path,
-                        text,
-                        tab.view_mode,
-                        tab.wrap,
-                        preview_width,
-                    );
-                    let matches = get_or_build_search_matches(&base_key, &base, &tab.search_query);
-                    (Some(base), matches, false)
-                }
-            } else {
-                (None, None, false)
-            };
-        (
-            tab.id.clone(),
-            tab.host_id.clone(),
-            tab.rel_path.clone(),
-            tab.view_mode,
-            tab.wrap,
-            tab.stale,
-            tab.request_inflight,
-            tab.subscribe_supported,
-            tab.is_markdown(),
-            tab.search_active,
-            tab.goto_line_active,
-            tab.search_query.clone(),
-            tab.jump_highlight_line,
-            base_cached,
-            search_matches_arc,
-            loaded_empty_text,
-        )
-    }) else {
+    )) = tab_snapshot
+    else {
         let block = Block::bordered().title(" 文件预览 ");
         frame.render_widget(Paragraph::new("未打开文件").block(block), area);
         return;
@@ -1196,10 +1204,13 @@ mod tests {
         state.connection = ConnectionStatus::Connected {
             version: "0.3.21".to_owned(),
         };
-        state.server_capabilities = vec![
-            FS_EXPLORER_METHOD.to_owned(),
-            FS_FILE_SUBSCRIBE_METHOD.to_owned(),
-        ];
+        state.host_registry.set_capabilities(
+            LOCAL_HOST_ID,
+            vec![
+                FS_EXPLORER_METHOD.to_owned(),
+                FS_FILE_SUBSCRIBE_METHOD.to_owned(),
+            ],
+        );
         state.workspaces.push(Workspace {
             id: "ws_1".to_owned(),
             name: "demo".to_owned(),
@@ -1374,7 +1385,7 @@ mod tests {
 
         // First render populates base syntax highlight cache.
         let _ = render_to_string(&mut state, 100, 26);
-        let (src_after_first, _) = render_build_counts();
+        let (src_after_first, _) = state.file_tab_caches.render_build_counts();
 
         // Scroll 25 times, page down/up, and jump to line 420 -> zero rebuilds!
         for _ in 0..25 {
@@ -1397,7 +1408,7 @@ mod tests {
             Some(419)
         );
 
-        let (src_after_scrolls, _) = render_build_counts();
+        let (src_after_scrolls, _) = state.file_tab_caches.render_build_counts();
         assert_eq!(
             src_after_first, src_after_scrolls,
             "scrolling and goto-line must not re-run syntax highlighting"
@@ -1480,7 +1491,7 @@ mod tests {
         );
         let first = render_to_string(&mut state, 100, 26);
         assert!(first.contains("old_symbol"));
-        let (builds_before, _) = render_build_counts();
+        let (builds_before, _) = state.file_tab_caches.render_build_counts();
         let _ = state.close_agent_tab(crate::state::file_tab_id("ws_1", path));
         let _ = state.open_file_tab(
             "ws_1".to_owned(),
@@ -1503,7 +1514,7 @@ mod tests {
         let second = render_to_string(&mut state, 100, 26);
         assert!(second.contains("new_symbol"), "{second}");
         assert!(!second.contains("old_symbol"), "{second}");
-        let (builds_after, _) = render_build_counts();
+        let (builds_after, _) = state.file_tab_caches.render_build_counts();
         assert!(builds_after > builds_before, "reopened file must not reuse stale cache");
     }
 
@@ -1533,6 +1544,62 @@ mod tests {
         let tab = state.active_file_tab().unwrap();
         assert!(tab.max_scroll_x > 0);
         assert!(usize::from(tab.max_scroll_x) <= MAX_SCROLLVIEW_WIDTH);
+    }
+
+    #[test]
+    fn render_caches_are_instance_isolated_between_states() {
+        fn state_with_file(path: &str, content: &str) -> AppState {
+            let mut state = sample_file_state();
+            let _ = state.open_file_tab(
+                "ws_1".to_owned(),
+                LOCAL_HOST_ID.to_owned(),
+                "/repo".to_owned(),
+                path.to_owned(),
+            );
+            state.on_rpc_result(
+                FS_EXPLORER_METHOD,
+                json!({
+                    "cwd": "/repo", "path": path, "mode": "file",
+                    "file": {
+                        "path": path, "kind": "text", "encoding": "utf-8",
+                        "content": content, "size": content.len(),
+                        "modifiedAt": "2026-12-21T00:00:00Z"
+                    },
+                    "error": null
+                }),
+            );
+            state
+        }
+
+        let path = "src/instance_cache_isolation.rs";
+        let content = "pub fn alpha() {}\npub fn beta() {}\n";
+        let mut first = state_with_file(path, content);
+        let mut second = state_with_file(path, content);
+        assert_eq!(first.file_tab_caches.render_build_counts(), (0, 0));
+        assert_eq!(second.file_tab_caches.render_build_counts(), (0, 0));
+
+        // Each state builds its own highlight cache; neither shares the other.
+        let _ = render_to_string(&mut first, 100, 26);
+        assert_eq!(first.file_tab_caches.render_build_counts(), (1, 0));
+        assert_eq!(second.file_tab_caches.render_build_counts(), (0, 0));
+        let _ = render_to_string(&mut second, 100, 26);
+        assert_eq!(second.file_tab_caches.render_build_counts(), (1, 0));
+
+        // Repeated renders reuse only their own instance cache.
+        let _ = render_to_string(&mut first, 100, 26);
+        let _ = render_to_string(&mut second, 100, 26);
+        assert_eq!(first.file_tab_caches.render_build_counts(), (1, 0));
+        assert_eq!(second.file_tab_caches.render_build_counts(), (1, 0));
+
+        // Markdown caches/counters are likewise instance-scoped.
+        let md_path = "README.md";
+        let mut md_first = state_with_file(md_path, "# Hello\n\n- item\n");
+        let mut md_second = state_with_file(md_path, "# Hello\n\n- item\n");
+        let _ = render_to_string(&mut md_first, 100, 24);
+        assert_eq!(md_first.file_tab_caches.render_build_counts(), (0, 1));
+        assert_eq!(md_second.file_tab_caches.render_build_counts(), (0, 0));
+        let _ = render_to_string(&mut md_second, 100, 24);
+        assert_eq!(md_second.file_tab_caches.render_build_counts(), (0, 1));
     }
 
 }

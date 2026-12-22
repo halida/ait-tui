@@ -8,7 +8,9 @@ use crate::task_board::{
 };
 use crate::ui::composer::Composer;
 
-use super::{Action, AppState, Focus, HostInfo, InputMode, effective_host_id};
+use super::{
+    Action, AppState, Focus, HostInfo, InputMode, RequestKind, SidebarPanel, effective_host_id,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TaskBoardFocus {
@@ -77,15 +79,17 @@ impl AppState {
     }
 
     pub fn is_task_board_open(&self) -> bool {
-        self.task_board_panel.is_some()
+        matches!(self.sidebar_panel, SidebarPanel::TaskBoard(_))
     }
 
     pub fn close_task_board_panel(&mut self) {
-        self.task_board_panel = None;
+        if self.is_task_board_open() {
+            self.sidebar_panel = SidebarPanel::Workspaces;
+        }
     }
 
     pub fn toggle_task_board_panel(&mut self) -> Vec<Action> {
-        if self.task_board_panel.is_some() {
+        if self.is_task_board_open() {
             self.close_task_board_panel();
             Vec::new()
         } else {
@@ -96,20 +100,17 @@ impl AppState {
     /// Open the Task Board in the left sidebar (replacing the Workspace list
     /// like History/Schedules/Bot) while keeping Timeline/Composer visible.
     pub fn open_task_board(&mut self) -> Vec<Action> {
-        self.bot_directory = None;
-        self.history_panel = None;
-        self.schedules_panel = None;
         self.sidebar_visible = true;
         self.focus = Focus::Sidebar;
         self.mode = InputMode::Normal;
-        if self.task_board_panel.is_none() {
-            self.task_board_panel = Some(Box::new(TaskBoardModal::default()));
+        if !self.is_task_board_open() {
+            self.sidebar_panel = SidebarPanel::TaskBoard(Box::default());
         }
         Vec::new()
     }
 
     pub fn task_board_host_filter_id(&self) -> Option<String> {
-        let panel = self.task_board_panel.as_deref()?;
+        let panel = self.task_board_panel()?;
         if panel.host_filter == 0 {
             return None;
         }
@@ -120,7 +121,7 @@ impl AppState {
     }
 
     pub fn task_board_host_filter_label(&self) -> String {
-        let panel = match self.task_board_panel.as_deref() {
+        let panel = match self.task_board_panel() {
             Some(panel) => panel,
             None => return "全部".to_owned(),
         };
@@ -161,7 +162,7 @@ impl AppState {
     }
 
     pub(crate) fn task_board_visible_keys(&self) -> Vec<String> {
-        let Some(panel) = self.task_board_panel.as_deref() else {
+        let Some(panel) = self.task_board_panel() else {
             return Vec::new();
         };
         let model = self.task_board_model();
@@ -179,8 +180,7 @@ impl AppState {
             return None;
         }
         let selected = self
-            .task_board_panel
-            .as_deref()
+            .task_board_panel()
             .map(|panel| panel.selected.min(keys.len() - 1))
             .unwrap_or(0);
         Some(keys[selected].clone())
@@ -193,14 +193,14 @@ impl AppState {
     }
 
     fn task_board_set_error(&mut self, message: &str) {
-        if let Some(panel) = self.task_board_panel.as_mut() {
+        if let Some(panel) = self.task_board_panel_mut() {
             panel.error = Some(message.to_owned());
         }
     }
 
     pub fn task_board_move_selection(&mut self, delta: isize) {
         let len = self.task_board_visible_keys().len();
-        let Some(panel) = self.task_board_panel.as_mut() else {
+        let Some(panel) = self.task_board_panel_mut() else {
             return;
         };
         if len == 0 {
@@ -213,7 +213,7 @@ impl AppState {
 
     pub fn task_board_move_selection_page(&mut self, delta: isize) {
         let len = self.task_board_visible_keys().len();
-        let Some(panel) = self.task_board_panel.as_mut() else {
+        let Some(panel) = self.task_board_panel_mut() else {
             return;
         };
         if len == 0 {
@@ -224,31 +224,31 @@ impl AppState {
     }
 
     pub fn task_board_selection_home(&mut self) {
-        if let Some(panel) = self.task_board_panel.as_mut() {
+        if let Some(panel) = self.task_board_panel_mut() {
             panel.selected = 0;
         }
     }
 
     pub fn task_board_selection_end(&mut self) {
         let len = self.task_board_visible_keys().len();
-        if let Some(panel) = self.task_board_panel.as_mut() {
+        if let Some(panel) = self.task_board_panel_mut() {
             panel.selected = len.saturating_sub(1);
         }
     }
 
     pub fn task_board_toggle_children(&mut self) {
-        if let Some(panel) = self.task_board_panel.as_mut() {
+        if let Some(panel) = self.task_board_panel_mut() {
             panel.show_children = !panel.show_children;
             panel.error = None;
         }
         let len = self.task_board_visible_keys().len();
-        if let Some(panel) = self.task_board_panel.as_mut() {
+        if let Some(panel) = self.task_board_panel_mut() {
             panel.selected = panel.selected.min(len.saturating_sub(1));
         }
     }
 
     pub fn task_board_toggle_sort(&mut self) {
-        let label = if let Some(panel) = self.task_board_panel.as_mut() {
+        let label = if let Some(panel) = self.task_board_panel_mut() {
             panel.sort = panel.sort.toggle();
             panel.selected = 0;
             panel.error = None;
@@ -261,7 +261,7 @@ impl AppState {
 
     pub fn task_board_cycle_host_filter(&mut self, forward: bool) {
         let host_count = self.task_board_hosts().len();
-        let Some(panel) = self.task_board_panel.as_mut() else {
+        let Some(panel) = self.task_board_panel_mut() else {
             return;
         };
         let total = host_count + 1;
@@ -279,7 +279,7 @@ impl AppState {
         let model = self.task_board_model();
         let host_id = self.task_board_host_filter_id();
         let options = project_options(&model.roots, host_id.as_deref());
-        let Some(panel) = self.task_board_panel.as_mut() else {
+        let Some(panel) = self.task_board_panel_mut() else {
             return;
         };
         let total = options.len() + 1;
@@ -300,14 +300,14 @@ impl AppState {
     }
 
     pub fn task_board_focus_search(&mut self) {
-        if let Some(panel) = self.task_board_panel.as_mut() {
+        if let Some(panel) = self.task_board_panel_mut() {
             panel.focus = TaskBoardFocus::Search;
             panel.error = None;
         }
     }
 
     pub fn task_board_search_paste(&mut self, text: &str) {
-        let Some(panel) = self.task_board_panel.as_mut() else {
+        let Some(panel) = self.task_board_panel_mut() else {
             return;
         };
         if panel.focus != TaskBoardFocus::Search || panel.confirm_archive.is_some() {
@@ -319,14 +319,14 @@ impl AppState {
     }
 
     pub fn task_board_submit_search(&mut self) {
-        let query = match self.task_board_panel.as_mut() {
+        let query = match self.task_board_panel_mut() {
             Some(panel) => {
                 panel.focus = TaskBoardFocus::List;
                 panel.search.text().trim().to_owned()
             }
             None => return,
         };
-        if let Some(panel) = self.task_board_panel.as_mut() {
+        if let Some(panel) = self.task_board_panel_mut() {
             panel.applied_search = query;
             panel.selected = 0;
             panel.error = None;
@@ -334,7 +334,7 @@ impl AppState {
     }
 
     pub fn task_board_clear_search(&mut self) {
-        if let Some(panel) = self.task_board_panel.as_mut() {
+        if let Some(panel) = self.task_board_panel_mut() {
             panel.search = Composer::default();
             panel.applied_search.clear();
             panel.selected = 0;
@@ -347,7 +347,7 @@ impl AppState {
             self.task_board_set_error("关联的 Agent 已不存在");
             return Vec::new();
         }
-        if let Some(panel) = self.task_board_panel.as_mut() {
+        if let Some(panel) = self.task_board_panel_mut() {
             panel.error = None;
             panel.focus = TaskBoardFocus::List;
         }
@@ -369,7 +369,7 @@ impl AppState {
             return Vec::new();
         };
         let visible_keys = self.task_board_visible_keys();
-        if let Some(panel) = self.task_board_panel.as_mut()
+        if let Some(panel) = self.task_board_panel_mut()
             && let Some(position) = visible_keys.iter().position(|visible| visible == &key)
         {
             panel.selected = position;
@@ -395,13 +395,18 @@ impl AppState {
             self.task_board_set_error("任务未在运行");
             return Vec::new();
         }
-        if let Some(panel) = self.task_board_panel.as_mut() {
+        if let Some(panel) = self.task_board_panel_mut() {
             panel.error = None;
         }
         let agent_id = task.agent.id.clone();
         let host_id = effective_host_id(&task.agent.host_id).to_owned();
         self.status_message = format!("正在停止 {}…", task.title());
-        vec![Action::CancelAgent { agent_id, host_id }]
+        vec![self.issue_host_rpc(
+            &host_id,
+            "agent.cancel.request",
+            json!({ "agentId": agent_id }),
+            RequestKind::Generic,
+        )]
     }
 
     pub fn task_board_clear_selected_attention(&mut self) -> Vec<Action> {
@@ -419,23 +424,17 @@ impl AppState {
             self.task_board_set_error("当前主机不支持清除 attention（需更新主机）");
             return Vec::new();
         }
-        if let Some(panel) = self.task_board_panel.as_mut() {
+        if let Some(panel) = self.task_board_panel_mut() {
             panel.error = None;
         }
         let params = json!({ "agentId": task.agent.id });
         self.status_message = "正在清除任务 attention…".to_owned();
-        if host_id == LOCAL_HOST_ID {
-            vec![Action::Request {
-                method: AGENT_ATTENTION_CLEAR_METHOD.to_owned(),
-                params,
-            }]
-        } else {
-            vec![Action::RequestTo {
-                host_id,
-                method: AGENT_ATTENTION_CLEAR_METHOD.to_owned(),
-                params,
-            }]
-        }
+        vec![self.issue_host_rpc(
+            &host_id,
+            AGENT_ATTENTION_CLEAR_METHOD,
+            params,
+            RequestKind::Generic,
+        )]
     }
 
     pub fn task_board_request_archive(&mut self) -> Vec<Action> {
@@ -454,7 +453,7 @@ impl AppState {
             title: task.title(),
             host_label: task.host_label.clone(),
         };
-        if let Some(panel) = self.task_board_panel.as_mut() {
+        if let Some(panel) = self.task_board_panel_mut() {
             panel.confirm_archive = Some(confirm);
             panel.error = None;
         }
@@ -462,7 +461,7 @@ impl AppState {
     }
 
     pub fn task_board_cancel_archive(&mut self) {
-        if let Some(panel) = self.task_board_panel.as_mut() {
+        if let Some(panel) = self.task_board_panel_mut() {
             panel.confirm_archive = None;
             panel.error = None;
         }
@@ -470,24 +469,25 @@ impl AppState {
 
     pub fn task_board_confirm_archive(&mut self) -> Vec<Action> {
         let Some(confirm) = self
-            .task_board_panel
-            .as_mut()
+            .task_board_panel_mut()
             .and_then(|panel| panel.confirm_archive.take())
         else {
             return Vec::new();
         };
-        if let Some(panel) = self.task_board_panel.as_mut() {
+        if let Some(panel) = self.task_board_panel_mut() {
             panel.error = None;
         }
         self.status_message = format!("正在归档任务 {}…", confirm.title);
-        vec![Action::ArchiveAgent {
-            agent_id: confirm.agent_id,
-            host_id: confirm.host_id,
-        }]
+        vec![self.issue_host_rpc(
+            &confirm.host_id,
+            "agent.archive.request",
+            json!({ "agentId": confirm.agent_id }),
+            RequestKind::Generic,
+        )]
     }
 
     pub fn task_board_refresh(&mut self) -> Vec<Action> {
-        if let Some(panel) = self.task_board_panel.as_mut() {
+        if let Some(panel) = self.task_board_panel_mut() {
             panel.error = None;
         }
         let actions = self.refresh_actions();
@@ -516,7 +516,7 @@ impl AppState {
         }
         if updated > 0 {
             self.status_message = "已清除任务 attention".to_owned();
-            if let Some(panel) = self.task_board_panel.as_mut() {
+            if let Some(panel) = self.task_board_panel_mut() {
                 panel.error = None;
             }
         } else if let Some(error) = result
@@ -535,7 +535,7 @@ impl AppState {
         ) {
             return;
         }
-        if let Some(panel) = self.task_board_panel.as_mut() {
+        if let Some(panel) = self.task_board_panel_mut() {
             panel.confirm_archive = None;
             panel.error = Some(format!("任务操作失败：{error}"));
         }
@@ -544,6 +544,7 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use crate::state::RpcRequest;
     use super::*;
     use crate::client::protocol::Workspace;
     use crate::state::{StatusBucket, TaskBoardFocus};
@@ -598,9 +599,7 @@ mod tests {
                 server_id: "srv-b".to_owned(),
             },
         ];
-        state
-            .server_capabilities
-            .push(AGENT_ATTENTION_CLEAR_METHOD.to_owned());
+        state.host_registry.ensure(LOCAL_HOST_ID).capabilities.push(AGENT_ATTENTION_CLEAR_METHOD.to_owned());
         state.workspaces = vec![
             workspace("w1", "ait", LOCAL_HOST_ID),
             workspace("w2", "docs", "node-b"),
@@ -672,9 +671,9 @@ mod tests {
             "handshake must advertise attention clear capability"
         );
         let mut state = state_with_tasks();
-        state.bot_directory = Some(Default::default());
-        state.history_panel = Some(Default::default());
-        state.schedules_panel = Some(Default::default());
+        state.sidebar_panel = SidebarPanel::BotDirectory(Default::default());
+        state.sidebar_panel = SidebarPanel::History(Default::default());
+        state.sidebar_panel = SidebarPanel::Schedules(Default::default());
         state.focus = Focus::Timeline;
         state.mode = InputMode::Insert;
         state.sidebar_visible = false;
@@ -682,7 +681,7 @@ mod tests {
         let actions = state.open_task_board();
         assert!(actions.is_empty());
         assert!(state.is_task_board_open());
-        assert!(state.bot_directory.is_none());
+        assert!(state.bot_directory().is_none());
         assert!(!state.is_history_open());
         assert!(!state.is_schedules_open());
         assert_eq!(state.active_sidebar_panel(), crate::state::SidebarPanelKind::TaskBoard);
@@ -716,7 +715,7 @@ mod tests {
             .iter()
             .position(|key| key.ends_with(&suffix))
             .unwrap_or_else(|| panic!("task {id} not visible in {keys:?}"));
-        state.task_board_panel.as_mut().unwrap().selected = position;
+        state.task_board_panel_mut().unwrap().selected = position;
     }
 
     #[test]
@@ -738,7 +737,7 @@ mod tests {
         assert_eq!(keys.len(), 5);
         assert!(keys.iter().all(|key| !key.ends_with("a-child")));
         // Selection stays in range after child rows disappear.
-        assert_eq!(state.task_board_panel.as_ref().unwrap().selected, 2);
+        assert_eq!(state.task_board_panel().unwrap().selected, 2);
 
         state.task_board_selection_home();
         assert_eq!(state.task_board_selected_key().unwrap(), crate::task_board::task_key(LOCAL_HOST_ID, "a-needs"));
@@ -778,15 +777,14 @@ mod tests {
         state.task_board_cycle_host_filter(true);
         state.task_board_cycle_project_filter(true);
         let project_key = state
-            .task_board_panel
-            .as_ref()
+            .task_board_panel()
             .unwrap()
             .project_filter
             .clone()
             .expect("project filter selected");
         assert_eq!(state.task_board_project_label(&project_key), "Ait");
         state.task_board_cycle_project_filter(true);
-        assert!(state.task_board_panel.as_ref().unwrap().project_filter.is_none());
+        assert!(state.task_board_panel().unwrap().project_filter.is_none());
 
         // Search submit filters across host/project; clear resets.
         state.task_board_cycle_host_filter(true);
@@ -794,7 +792,7 @@ mod tests {
         state.task_board_focus_search();
         state.task_board_search_paste("helper");
         state.task_board_submit_search();
-        assert_eq!(state.task_board_panel.as_ref().unwrap().focus, TaskBoardFocus::List);
+        assert_eq!(state.task_board_panel().unwrap().focus, TaskBoardFocus::List);
         assert_eq!(visible_ids(&state), vec!["a-run", "a-child"]);
         state.task_board_clear_search();
         assert_eq!(visible_ids(&state).len(), 6);
@@ -802,7 +800,7 @@ mod tests {
         // Sort toggles oldest first inside the Review lane.
         state.task_board_toggle_sort();
         let model = state.task_board_model();
-        let filters = state.task_board_filters(state.task_board_panel.as_deref().unwrap());
+        let filters = state.task_board_filters(state.task_board_panel().unwrap());
         let visible = filter_task_board(&model.roots, &filters);
         let review: Vec<&str> = visible
             .iter()
@@ -822,8 +820,7 @@ mod tests {
         assert!(actions.is_empty(), "needs_input task has no running turn to stop");
         assert!(
             state
-                .task_board_panel
-                .as_ref()
+                .task_board_panel()
                 .unwrap()
                 .error
                 .as_deref()
@@ -831,24 +828,25 @@ mod tests {
         );
         let actions = state.task_board_request_archive();
         assert!(actions.is_empty());
-        assert!(state.task_board_panel.as_ref().unwrap().confirm_archive.is_none());
+        assert!(state.task_board_panel().unwrap().confirm_archive.is_none());
 
         // Move to running root -> stop emits CancelAgent; archive blocked while active.
         state.task_board_move_selection(1);
         let actions = state.task_board_cancel_selected();
         assert!(matches!(
             actions.as_slice(),
-            [Action::CancelAgent { agent_id, .. }] if agent_id == "a-run"
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.cancel.request" && params["agentId"] == "a-run"
         ));
         assert!(state.task_board_request_archive().is_empty());
-        assert!(state.task_board_panel.as_ref().unwrap().confirm_archive.is_none());
+        assert!(state.task_board_panel().unwrap().confirm_archive.is_none());
 
         // Detail on a-review (attention, not active): clear attention emits request, archive asks confirmation.
         select_task(&mut state, "a-review");
         let actions = state.task_board_clear_selected_attention();
         assert!(matches!(
             actions.as_slice(),
-            [Action::Request { method, params }]
+            [Action::Rpc(RpcRequest { method, params, .. })]
                 if method == AGENT_ATTENTION_CLEAR_METHOD && params["agentId"] == "a-review"
         ));
 
@@ -856,8 +854,7 @@ mod tests {
         assert!(actions.is_empty());
         assert_eq!(
             state
-                .task_board_panel
-                .as_ref()
+                .task_board_panel()
                 .unwrap()
                 .confirm_archive
                 .as_ref()
@@ -865,19 +862,17 @@ mod tests {
             Some("a-review")
         );
         state.task_board_cancel_archive();
-        assert!(state.task_board_panel.as_ref().unwrap().confirm_archive.is_none());
+        assert!(state.task_board_panel().unwrap().confirm_archive.is_none());
         state.task_board_request_archive();
         let actions = state.task_board_confirm_archive();
         assert!(matches!(
             actions.as_slice(),
-            [Action::ArchiveAgent { agent_id, .. }] if agent_id == "a-review"
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.archive.request" && params["agentId"] == "a-review"
         ));
 
         // Remote host attention clear routes via RequestTo.
-        state.host_capabilities.insert(
-            "node-b".to_owned(),
-            vec![AGENT_ATTENTION_CLEAR_METHOD.to_owned()],
-        );
+        state.host_registry.set_capabilities("node-b", vec![AGENT_ATTENTION_CLEAR_METHOD.to_owned()]);
         let mut remote_attention = agent(
             "a-remote-attn",
             "Remote attention",
@@ -893,7 +888,7 @@ mod tests {
         let actions = state.task_board_clear_selected_attention();
         assert!(matches!(
             actions.as_slice(),
-            [Action::RequestTo { host_id, method, params }]
+            [Action::Rpc(RpcRequest { host_id, method, params, .. })]
                 if host_id == "node-b"
                     && method == AGENT_ATTENTION_CLEAR_METHOD
                     && params["agentId"] == "a-remote-attn"
@@ -909,7 +904,8 @@ mod tests {
         let actions = state.task_board_confirm_archive();
         assert!(matches!(
             actions.as_slice(),
-            [Action::ArchiveAgent { agent_id, .. }] if agent_id == "a-review"
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.archive.request" && params["agentId"] == "a-review"
         ));
         state.on_rpc_result(
             "agent.archive.request",
@@ -918,8 +914,7 @@ mod tests {
         assert!(state.agent_by_id("a-review").is_none());
         assert!(
             state
-                .task_board_panel
-                .as_ref()
+                .task_board_panel()
                 .unwrap()
                 .confirm_archive
                 .is_none()
@@ -942,7 +937,9 @@ mod tests {
         assert_eq!(state.focus, Focus::Timeline);
         assert!(actions.iter().any(|action| matches!(
             action,
-            Action::SubscribeTimeline { agent_id } if agent_id == "a-run"
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == "agent.timeline.set_subscription.request"
+                    && params["agentIds"][0] == "a-run"
         )));
         assert!(!state.open_subagent_tabs.contains("a-run"));
 
@@ -957,7 +954,9 @@ mod tests {
         assert_eq!(state.focus, Focus::Timeline);
         assert!(actions.iter().any(|action| matches!(
             action,
-            Action::SubscribeTimeline { agent_id } if agent_id == "a-child"
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == "agent.timeline.set_subscription.request"
+                    && params["agentIds"][0] == "a-child"
         )));
 
         // Bot dispatched top-level task also opens as explicit subagent tab.
@@ -1014,8 +1013,7 @@ mod tests {
         state.handle_task_board_rpc_error(AGENT_ATTENTION_CLEAR_METHOD, "boom");
         assert!(
             state
-                .task_board_panel
-                .as_ref()
+                .task_board_panel()
                 .unwrap()
                 .error
                 .as_deref()
@@ -1051,18 +1049,18 @@ mod tests {
             KeyEvent::new(KeyCode::Char('K'), KeyModifiers::NONE),
         );
         assert!(actions.is_empty());
-        assert!(state.task_board_panel.is_some(), "K in search must not close panel");
-        assert_eq!(state.task_board_panel.as_ref().unwrap().search.text(), "K");
+        assert!(state.task_board_panel().is_some(), "K in search must not close panel");
+        assert_eq!(state.task_board_panel().unwrap().search.text(), "K");
 
-        state.task_board_panel.as_mut().unwrap().focus = TaskBoardFocus::List;
+        state.task_board_panel_mut().unwrap().focus = TaskBoardFocus::List;
         select_task(&mut state, "a-review");
         let _ = state.task_board_request_archive();
-        assert!(state.task_board_panel.as_ref().unwrap().confirm_archive.is_some());
+        assert!(state.task_board_panel().unwrap().confirm_archive.is_some());
         let actions = crate::ui::input::handle_key(
             &mut state,
             KeyEvent::new(KeyCode::Char('K'), KeyModifiers::NONE),
         );
         assert!(actions.is_empty());
-        assert!(state.task_board_panel.as_ref().unwrap().confirm_archive.is_some());
+        assert!(state.task_board_panel().unwrap().confirm_archive.is_some());
     }
 }

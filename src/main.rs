@@ -294,6 +294,39 @@ fn apply_mouse(state: &mut AppState, mouse: MouseEvent) -> (Vec<Action>, bool) {
     (actions, redraw)
 }
 
+/// Pure redraw gate used by the 120ms tick branch: redraw only when something
+/// visible is animating, a poll changed visible state, an action was emitted,
+/// or the online snapshot changed.
+fn tick_needs_redraw(
+    has_active_animation: bool,
+    poll_changed: bool,
+    has_actions: bool,
+    online_changed: bool,
+) -> bool {
+    has_active_animation || poll_changed || has_actions || online_changed
+}
+
+/// Rebind the watch receiver after `online_account` is created, replaced or
+/// cleared, marking the current snapshot as already observed.
+fn subscribe_online_account(
+    online_account: &Option<online::Account>,
+    online_rx: &mut Option<tokio::sync::watch::Receiver<online::Snapshot>>,
+    online_snapshot: &mut Option<online::Snapshot>,
+) {
+    match online_account {
+        Some(account) => {
+            let mut rx = account.subscribe();
+            let snapshot = rx.borrow_and_update().clone();
+            *online_rx = Some(rx);
+            *online_snapshot = Some(snapshot);
+        }
+        None => {
+            *online_rx = None;
+            *online_snapshot = None;
+        }
+    }
+}
+
 async fn tui_loop(
     terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
     state: &mut AppState,
@@ -317,6 +350,8 @@ async fn tui_loop(
     // sibling host and aborted when it leaves the online snapshot.
     let mut remotes: HashMap<String, (client::ClientHandle, tokio::task::JoinHandle<()>)> =
         HashMap::new();
+    let mut online_rx: Option<tokio::sync::watch::Receiver<online::Snapshot>> = None;
+    let mut online_snapshot: Option<online::Snapshot> = None;
     let mut needs_redraw = true;
     let mut pending_event: Option<Event> = None;
     let mut pending_editor: Option<ExternalEditorRequest> = None;
@@ -329,6 +364,7 @@ async fn tui_loop(
         ev_tx,
         logger,
     );
+    subscribe_online_account(&online_account, &mut online_rx, &mut online_snapshot);
 
     loop {
         if let Some(req) = pending_editor.take() {
@@ -412,6 +448,11 @@ async fn tui_loop(
                             ev_tx,
                             logger,
                         );
+                        subscribe_online_account(
+                            &online_account,
+                            &mut online_rx,
+                            &mut online_snapshot,
+                        );
                     }
                     needs_redraw = true;
                     if quit {
@@ -419,23 +460,49 @@ async fn tui_loop(
                     }
                     continue;
                 }
+                maybe_online = async {
+                    match online_rx.as_mut() {
+                        Some(rx) => rx.changed().await.map_err(|_| ()),
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    match maybe_online {
+                        Ok(()) => {
+                            let snapshot = online_rx
+                                .as_mut()
+                                .map(|rx| rx.borrow_and_update().clone());
+                            if let Some(snapshot) = snapshot
+                                && online_snapshot.as_ref() != Some(&snapshot)
+                            {
+                                online_snapshot = Some(snapshot);
+                                sync_online_state(
+                                    &online_account,
+                                    state,
+                                    &mut remotes,
+                                    &mut synced_login_url,
+                                    ev_tx,
+                                    logger,
+                                );
+                                needs_redraw = true;
+                            }
+                        }
+                        Err(()) => {
+                            online_rx = None;
+                        }
+                    }
+                    continue;
+                }
                 _ = tick.tick() => {
                     state.animation_tick = state.animation_tick.wrapping_add(1);
-                    state.poll_share_file();
-                    state.poll_question_timeout();
-                    state.poll_permission_detail_timeout();
-                    sync_online_state(
-                        &online_account,
-                        state,
-                        &mut remotes,
-                        &mut synced_login_url,
-                        ev_tx,
-                        logger,
-                    );
+                    let share_changed = state.poll_share_file();
+                    let question_changed = state.poll_question_timeout();
+                    let permission_changed = state.poll_permission_detail_timeout();
+                    let poll_changed = share_changed || question_changed || permission_changed;
                     let mut actions = state.poll_bot();
                     actions.extend(state.poll_usage());
                     actions.extend(state.poll_command_center());
                     actions.extend(state.poll_composer_autocomplete());
+                    let has_actions = !actions.is_empty();
                     let mut online_changed = false;
                     let quit = run_actions(
                         actions,
@@ -455,8 +522,20 @@ async fn tui_loop(
                             ev_tx,
                             logger,
                         );
+                        subscribe_online_account(
+                            &online_account,
+                            &mut online_rx,
+                            &mut online_snapshot,
+                        );
                     }
-                    needs_redraw = true;
+                    if tick_needs_redraw(
+                        state.has_active_animation(),
+                        poll_changed,
+                        has_actions,
+                        online_changed,
+                    ) {
+                        needs_redraw = true;
+                    }
                     if quit {
                         state.should_quit = true;
                     }
@@ -487,6 +566,11 @@ async fn tui_loop(
                         &mut synced_login_url,
                         ev_tx,
                         logger,
+                    );
+                    subscribe_online_account(
+                        &online_account,
+                        &mut online_rx,
+                        &mut online_snapshot,
                     );
                 }
                 needs_redraw = true;
@@ -537,6 +621,11 @@ async fn tui_loop(
                         ev_tx,
                         logger,
                     );
+                    subscribe_online_account(
+                        &online_account,
+                        &mut online_rx,
+                        &mut online_snapshot,
+                    );
                 }
                 if redraw || online_changed {
                     needs_redraw = true;
@@ -566,6 +655,11 @@ async fn tui_loop(
                         &mut synced_login_url,
                         ev_tx,
                         logger,
+                    );
+                    subscribe_online_account(
+                        &online_account,
+                        &mut online_rx,
+                        &mut online_snapshot,
                     );
                 }
                 needs_redraw = true;
@@ -638,72 +732,38 @@ fn handle_for_host(
     }
 }
 
-/// Send one request to the client owning `host_id`; when that host is not
-/// connected, notify state so pending UI callbacks are unlocked.
-async fn send_request_to(
+/// Send one ready-to-dispatch RPC to the client owning its host; when that
+/// host is not connected, notify state so the exact pending UI state unlocks.
+async fn send_rpc_request(
     state: &mut AppState,
     client: &client::ClientHandle,
     remotes: &Remotes,
-    host_id: &str,
-    method: String,
-    params: serde_json::Value,
+    request: state::RpcRequest,
 ) {
+    let host_id = request.host_id.clone();
     let connected = if host_id == LOCAL_HOST_ID {
         state.connection.is_connected()
     } else {
-        remotes.contains_key(host_id)
+        remotes.contains_key(&host_id)
     };
     let Some(handle) = connected
-        .then(|| handle_for_host(client, remotes, host_id))
+        .then(|| handle_for_host(client, remotes, &host_id))
         .flatten()
     else {
-        state.on_request_send_failed(host_id, &method, &params);
+        state.on_request_send_failed(&request.request_id);
         return;
     };
-    let request_id = uuid::Uuid::new_v4().to_string();
-    state.register_request(host_id, &request_id, &method, &params);
     if let Err(error) = handle
         .send(ClientCommand::Request {
-            request_id: request_id.clone(),
-            method: method.clone(),
-            params,
+            request_id: request.request_id.clone(),
+            method: request.method,
+            params: request.params,
         })
         .await
     {
-        state.take_pending_request(&request_id);
-        state.on_request_send_failed(host_id, &method, &serde_json::Value::Null);
+        state.on_request_send_failed(&request.request_id);
         state.status_message = format!("Send request failed: {error}");
     }
-}
-
-fn permission_resolve_params(
-    agent_id: &str,
-    request_id: &str,
-    behavior: &str,
-    selected_action_id: Option<&str>,
-    requesting_agent_id: Option<&str>,
-    updated_input: Option<&serde_json::Value>,
-    message: Option<&str>,
-) -> serde_json::Value {
-    let mut response = serde_json::json!({ "behavior": behavior });
-    if let Some(selected) = selected_action_id {
-        response["selectedActionId"] = serde_json::Value::String(selected.to_owned());
-    }
-    if let Some(updated_input) = updated_input {
-        response["updatedInput"] = updated_input.clone();
-    }
-    if let Some(message) = message {
-        response["message"] = serde_json::Value::String(message.to_owned());
-    }
-    let mut params = serde_json::json!({
-        "agentId": agent_id,
-        "requestId": request_id,
-        "response": response,
-    });
-    if let Some(requesting) = requesting_agent_id {
-        params["requestingAgentId"] = serde_json::Value::String(requesting.to_owned());
-    }
-    params
 }
 
 async fn dispatch_action(
@@ -717,6 +777,10 @@ async fn dispatch_action(
 ) -> bool {
     match action {
         Action::Quit => true,
+        Action::Rpc(request) => {
+            send_rpc_request(state, client, remotes, request).await;
+            false
+        }
         Action::OnlineLogin { entry, manual } => {
             *online_changed = true;
             if let Some(previous) = online_account.take() {
@@ -764,70 +828,11 @@ async fn dispatch_action(
             *pending_editor = Some(ExternalEditorRequest { tab_id, path, line });
             false
         }
-        Action::Request { method, params } => {
-            send_request_to(state, client, remotes, LOCAL_HOST_ID, method, params).await;
-            false
-        }
-        Action::RequestTo {
-            host_id,
-            method,
-            params,
-        } => {
-            send_request_to(state, client, remotes, &host_id, method, params).await;
-            false
-        }
-        Action::ReleaseSubscription(id) => {
-            send_request_to(
-                state,
-                client,
-                remotes,
-                LOCAL_HOST_ID,
-                "subscription.release.request".to_owned(),
-                serde_json::json!({ "subscriptionId": id }),
-            )
-            .await;
-            false
-        }
-        Action::SendMessage {
-            agent_id,
-            text,
-            active_turn_behavior,
-            images,
-            attachments,
-        } => {
-            let host_id = state.host_for_agent(&agent_id);
-            let message_id = uuid::Uuid::new_v4().to_string();
-            let mut params = serde_json::json!({
-                "agentId": agent_id,
-                "text": text,
-                "messageId": message_id,
-            });
-            if let Some(behavior) = active_turn_behavior {
-                params["activeTurnBehavior"] = serde_json::json!(behavior);
-            }
-            if !images.is_empty() {
-                params["images"] = serde_json::json!(images);
-            }
-            if !attachments.is_empty() {
-                params["attachments"] = serde_json::json!(attachments);
-            }
-            send_request_to(
-                state,
-                client,
-                remotes,
-                &host_id,
-                "agent.message.send.request".to_owned(),
-                params,
-            )
-            .await;
-            false
-        }
         Action::UploadFile {
             request_id,
             params,
             path,
         } => {
-            state.register_request(LOCAL_HOST_ID, &request_id, "file.upload.request", &params);
             let _ = client
                 .send(ClientCommand::Upload {
                     request_id,
@@ -835,236 +840,6 @@ async fn dispatch_action(
                     path,
                 })
                 .await;
-            false
-        }
-        Action::CancelAgent { agent_id, host_id } => {
-            send_request_to(
-                state,
-                client,
-                remotes,
-                &host_id,
-                "agent.cancel.request".to_owned(),
-                serde_json::json!({ "agentId": agent_id }),
-            )
-            .await;
-            false
-        }
-        Action::ArchiveAgent { agent_id, host_id } => {
-            send_request_to(
-                state,
-                client,
-                remotes,
-                &host_id,
-                "agent.archive.request".to_owned(),
-                serde_json::json!({ "agentId": agent_id }),
-            )
-            .await;
-            false
-        }
-        Action::ArchiveWorkspace { workspace_id } => {
-            let host_id = state.host_for_workspace(&workspace_id);
-            send_request_to(
-                state,
-                client,
-                remotes,
-                &host_id,
-                "workspace.archive.request".to_owned(),
-                serde_json::json!({ "workspaceId": workspace_id }),
-            )
-            .await;
-            false
-        }
-        Action::RewindAgent {
-            agent_id,
-            host_id,
-            message_id,
-            mode,
-        } => {
-            send_request_to(
-                state,
-                client,
-                remotes,
-                &host_id,
-                rewind::AGENT_REWIND_METHOD.to_owned(),
-                rewind::build_rewind_params(&agent_id, &message_id, mode),
-            )
-            .await;
-            false
-        }
-        Action::SetAgentModel { agent_id, model_id } => {
-            let host_id = state.host_for_agent(&agent_id);
-            send_request_to(
-                state,
-                client,
-                remotes,
-                &host_id,
-                "agent.model.set.request".to_owned(),
-                serde_json::json!({
-                    "agentId": agent_id,
-                    "modelId": model_id,
-                }),
-            )
-            .await;
-            false
-        }
-        Action::SetAgentThinking {
-            agent_id,
-            thinking_option_id,
-        } => {
-            let host_id = state.host_for_agent(&agent_id);
-            send_request_to(
-                state,
-                client,
-                remotes,
-                &host_id,
-                "agent.thinking.set.request".to_owned(),
-                serde_json::json!({
-                    "agentId": agent_id,
-                    "thinkingOptionId": thinking_option_id,
-                }),
-            )
-            .await;
-            false
-        }
-        Action::SetAgentMode { agent_id, mode_id } => {
-            let host_id = state.host_for_agent(&agent_id);
-            send_request_to(
-                state,
-                client,
-                remotes,
-                &host_id,
-                "agent.mode.set.request".to_owned(),
-                serde_json::json!({
-                    "agentId": agent_id,
-                    "modeId": mode_id,
-                }),
-            )
-            .await;
-            false
-        }
-        Action::ResolvePermission {
-            agent_id,
-            host_id,
-            request_id,
-            behavior,
-            selected_action_id,
-            requesting_agent_id,
-            updated_input,
-            message,
-        } => {
-            let params = permission_resolve_params(
-                &agent_id,
-                &request_id,
-                &behavior,
-                selected_action_id.as_deref(),
-                requesting_agent_id.as_deref(),
-                updated_input.as_ref(),
-                message.as_deref(),
-            );
-            send_request_to(
-                state,
-                client,
-                remotes,
-                &host_id,
-                "agent.permission.resolve.request".to_owned(),
-                params,
-            )
-            .await;
-            false
-        }
-        Action::FetchTimeline {
-            agent_id,
-            allow_cached,
-        } => {
-            let host_id = state.host_for_agent(&agent_id);
-            let mut params = serde_json::json!({
-                "agentId": agent_id,
-                "direction": "tail",
-                "limit": 200,
-            });
-            if allow_cached {
-                params["allowCached"] = serde_json::Value::Bool(true);
-            }
-            send_request_to(
-                state,
-                client,
-                remotes,
-                &host_id,
-                "agent.timeline.get.request".to_owned(),
-                params,
-            )
-            .await;
-            false
-        }
-        Action::SubscribeTimeline { agent_id } => {
-            let host_id = state.host_for_agent(&agent_id);
-            send_request_to(
-                state,
-                client,
-                remotes,
-                &host_id,
-                "agent.timeline.set_subscription.request".to_owned(),
-                serde_json::json!({ "agentIds": [agent_id] }),
-            )
-            .await;
-            false
-        }
-        Action::FetchProviders => {
-            send_request_to(
-                state,
-                client,
-                remotes,
-                LOCAL_HOST_ID,
-                "provider.available.list.request".to_owned(),
-                serde_json::json!({}),
-            )
-            .await;
-            false
-        }
-        Action::FetchModels { provider } => {
-            send_request_to(
-                state,
-                client,
-                remotes,
-                LOCAL_HOST_ID,
-                "provider.models.list.request".to_owned(),
-                serde_json::json!({ "provider": provider }),
-            )
-            .await;
-            false
-        }
-        Action::CreateAgent {
-            provider,
-            model,
-            prompt,
-            workspace_id,
-            cwd,
-        } => {
-            let mut config = serde_json::json!({ "provider": provider, "cwd": cwd });
-            if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
-                config["model"] = serde_json::Value::String(model);
-            }
-            let mut params = serde_json::json!({
-                "config": config,
-                "idempotencyKey": uuid::Uuid::new_v4().to_string(),
-            });
-            if let Some(workspace_id) = workspace_id {
-                params["workspaceId"] = serde_json::Value::String(workspace_id);
-            }
-            if !prompt.trim().is_empty() {
-                params["initialPrompt"] = serde_json::Value::String(prompt);
-                params["clientMessageId"] =
-                    serde_json::Value::String(uuid::Uuid::new_v4().to_string());
-            }
-            send_request_to(
-                state,
-                client,
-                remotes,
-                LOCAL_HOST_ID,
-                "agent.create.request".to_owned(),
-                params,
-            )
-            .await;
             false
         }
     }
@@ -1088,10 +863,11 @@ mod tests {
     #[test]
     fn mouse_move_inside_same_target_does_not_request_redraw() {
         let mut state = AppState::new("ws://example.invalid".to_owned());
-        state.layout.click_targets = vec![state::ClickTarget {
-            kind: state::ClickKind::Composer,
-            rect: Rect::new(1, 1, 10, 3),
-        }];
+        state.layout.hit_map.push(
+            state::HitLayer::Base,
+            Rect::new(1, 1, 10, 3),
+            state::ClickKind::Composer,
+        );
 
         let (_, redraw) = apply_mouse(&mut state, mouse(MouseEventKind::Moved, 2, 2));
         assert!(redraw, "entering a hover target must redraw");
@@ -1109,13 +885,15 @@ mod tests {
         assert!(!redraw, "moving with no hover target must not redraw");
 
         // Plain timeline entries stay clickable but never become hover targets.
-        state.layout.click_targets = vec![state::ClickTarget {
-            kind: state::ClickKind::TimelineEntry {
+        state.layout.hit_map = Default::default();
+        state.layout.hit_map.push(
+            state::HitLayer::Base,
+            Rect::new(1, 1, 10, 3),
+            state::ClickKind::TimelineEntry {
                 index: 0,
                 is_tool: false,
             },
-            rect: Rect::new(1, 1, 10, 3),
-        }];
+        );
         let (_, redraw) = apply_mouse(&mut state, mouse(MouseEventKind::Moved, 2, 2));
         assert!(!redraw);
         assert_eq!(state.hover_target, None);
@@ -1130,7 +908,7 @@ mod tests {
 
     #[test]
     fn permission_resolve_params_include_selected_action_when_present() {
-        let with_action = permission_resolve_params(
+        let with_action = state::permission_resolve_params(
             "a1",
             "perm-1",
             "allow",
@@ -1145,14 +923,14 @@ mod tests {
         assert!(with_action["response"].get("updatedInput").is_none());
         assert!(with_action["response"].get("message").is_none());
 
-        let fallback = permission_resolve_params("a1", "perm-2", "deny", None, None, None, None);
+        let fallback = state::permission_resolve_params("a1", "perm-2", "deny", None, None, None, None);
         assert_eq!(
             fallback["response"],
             serde_json::json!({"behavior": "deny"})
         );
         assert!(fallback.get("requestingAgentId").is_none());
 
-        let question_submit = permission_resolve_params(
+        let question_submit = state::permission_resolve_params(
             "owner-1",
             "q-1",
             "allow",
@@ -1171,7 +949,7 @@ mod tests {
             })
         );
 
-        let question_dismiss = permission_resolve_params(
+        let question_dismiss = state::permission_resolve_params(
             "a1",
             "q-2",
             "deny",
@@ -1221,5 +999,14 @@ mod tests {
         );
         assert_eq!(err.err().as_deref(), Some("spawn failed"));
         assert_eq!(err_log, vec!["suspend", "resume"]);
+    }
+
+    #[test]
+    fn tick_needs_redraw_only_on_animation_poll_actions_or_online_change() {
+        assert!(!tick_needs_redraw(false, false, false, false));
+        assert!(tick_needs_redraw(true, false, false, false));
+        assert!(tick_needs_redraw(false, true, false, false));
+        assert!(tick_needs_redraw(false, false, true, false));
+        assert!(tick_needs_redraw(false, false, false, true));
     }
 }

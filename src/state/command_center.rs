@@ -13,7 +13,7 @@ use crate::command_center::{
 use crate::ui::composer::Composer;
 
 use super::{
-    Action, AppState, Focus, InputMode, Modal, RequestContext, RequestOrigin, effective_host_id,
+    Action, AppState, Focus, InputMode, Modal, PendingRequest, RequestKind, effective_host_id,
     page_selection,
 };
 
@@ -137,14 +137,7 @@ impl CommandCenterModal {
 
 impl AppState {
     pub fn host_supports_directory_suggestions(&self, host_id: &str) -> bool {
-        let host_id = effective_host_id(host_id);
-        if host_id == LOCAL_HOST_ID {
-            self.supports_method(DIRECTORY_SUGGESTIONS_METHOD)
-        } else {
-            self.host_capabilities
-                .get(host_id)
-                .is_some_and(|caps| caps.iter().any(|c| c == DIRECTORY_SUGGESTIONS_METHOD))
-        }
+        self.supports_method_for_host(host_id, DIRECTORY_SUGGESTIONS_METHOD)
     }
 
     fn command_center_file_target(&self) -> (Option<String>, String, Option<String>) {
@@ -235,25 +228,23 @@ impl AppState {
             "includeDirectories": false,
             "limit": FILE_SEARCH_LIMIT,
         });
-        if effective_host_id(&host_id) == LOCAL_HOST_ID {
-            vec![Action::Request {
-                method: DIRECTORY_SUGGESTIONS_METHOD.to_owned(),
-                params,
-            }]
-        } else {
-            vec![Action::RequestTo {
-                host_id,
-                method: DIRECTORY_SUGGESTIONS_METHOD.to_owned(),
-                params,
-            }]
-        }
+        let kind = RequestKind::CommandCenterFileSearch {
+            cwd: params["cwd"].as_str().unwrap_or_default().to_owned(),
+            query: params["query"].as_str().unwrap_or_default().to_owned(),
+        };
+        vec![self.issue_host_rpc(
+            &host_id,
+            DIRECTORY_SUGGESTIONS_METHOD,
+            params,
+            kind,
+        )]
     }
 
     pub(super) fn on_directory_suggestions_result(
         &mut self,
         host_id: &str,
         result: Value,
-        context: Option<&RequestContext>,
+        context: Option<&PendingRequest>,
     ) {
         let Some(Modal::CommandCenter(modal)) = &mut self.modal else {
             return;
@@ -262,8 +253,8 @@ impl AppState {
             return;
         }
         let expected = modal.effective_file_query();
-        let context_query = context.and_then(|ctx| match &ctx.origin {
-            RequestOrigin::CommandCenterFileSearch { cwd, query } => {
+        let context_query = context.and_then(|ctx| match &ctx.kind {
+            RequestKind::CommandCenterFileSearch { cwd, query } => {
                 Some((cwd.clone(), query.clone()))
             }
             _ => None,
@@ -289,7 +280,7 @@ impl AppState {
         &mut self,
         host_id: &str,
         message: String,
-        context: Option<&RequestContext>,
+        context: Option<&PendingRequest>,
     ) {
         let Some(Modal::CommandCenter(modal)) = &mut self.modal else {
             return;
@@ -298,8 +289,8 @@ impl AppState {
             return;
         }
         let expected = modal.effective_file_query();
-        let context_query = context.and_then(|ctx| match &ctx.origin {
-            RequestOrigin::CommandCenterFileSearch { cwd, query } => {
+        let context_query = context.and_then(|ctx| match &ctx.kind {
+            RequestKind::CommandCenterFileSearch { cwd, query } => {
                 Some((cwd.clone(), query.clone()))
             }
             _ => None,
@@ -931,6 +922,7 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use crate::state::RpcRequest;
     use super::*;
     use crate::client::protocol::{AgentSnapshot, Workspace};
     use crate::state::HostInfo;
@@ -992,7 +984,7 @@ mod tests {
 
     fn test_state() -> AppState {
         let mut state = AppState::new("ws://127.0.0.1:7316/v1/ws".to_owned());
-        state.server_capabilities = vec![DIRECTORY_SUGGESTIONS_METHOD.to_owned()];
+        state.host_registry.set_capabilities(LOCAL_HOST_ID, vec![DIRECTORY_SUGGESTIONS_METHOD.to_owned()]);
         state.workspaces = vec![
             make_workspace(
                 "ws_1",
@@ -1154,7 +1146,7 @@ mod tests {
         let actions = state.poll_command_center();
         assert_eq!(actions.len(), 1);
         match &actions[0] {
-            Action::Request { method, params } => {
+            Action::Rpc(RpcRequest { method, params, .. }) => {
                 assert_eq!(method, DIRECTORY_SUGGESTIONS_METHOD);
                 assert_eq!(params["cwd"], "/repo/alpha");
                 assert_eq!(params["query"], "main");
@@ -1185,16 +1177,14 @@ mod tests {
             .expect("file result");
 
         // Enter / click opens (or focuses) a File Tab instead of inserting @path.
-        state
-            .server_capabilities
-            .push(crate::file_tab::FS_EXPLORER_METHOD.to_owned());
+        state.host_registry.ensure(LOCAL_HOST_ID).capabilities.push(crate::file_tab::FS_EXPLORER_METHOD.to_owned());
         let open_actions = state.execute_command_center_item(file_item);
         assert!(state.modal.is_none());
         assert_eq!(state.mode, InputMode::Normal);
         assert!(state.is_file_tab_active());
         assert!(open_actions.iter().any(|a| matches!(
             a,
-            Action::Request { method, .. } if method == crate::file_tab::FS_EXPLORER_METHOD
+            Action::Rpc(RpcRequest { method, .. }) if method == crate::file_tab::FS_EXPLORER_METHOD
         )));
 
         // Switch back to Agent Tab and verify Ctrl+I inserts `@path ` and enters Insert mode.
@@ -1214,7 +1204,7 @@ mod tests {
     fn command_center_file_search_respects_capability_and_remote_host() {
         let mut state = test_state();
         // Old daemon without directory.suggestions.request
-        state.server_capabilities.clear();
+        state.host_registry.ensure(LOCAL_HOST_ID).capabilities.clear();
         state.open_command_center();
         if let Some(Modal::CommandCenter(modal)) = &mut state.modal {
             assert!(!modal.file_supported);
@@ -1229,10 +1219,7 @@ mod tests {
             label: "RemoteBox".to_owned(),
             server_id: "srv-remote".to_owned(),
         });
-        state.host_capabilities.insert(
-            "node-remote".to_owned(),
-            vec![DIRECTORY_SUGGESTIONS_METHOD.to_owned()],
-        );
+        state.host_registry.set_capabilities("node-remote", vec![DIRECTORY_SUGGESTIONS_METHOD.to_owned()]);
         state.workspaces.push(make_workspace(
             "ws_r",
             "Remote WS",
@@ -1249,7 +1236,7 @@ mod tests {
         let actions = state.poll_command_center();
         assert!(matches!(
             actions.first(),
-            Some(Action::RequestTo { host_id, method, .. })
+            Some(Action::Rpc(RpcRequest { host_id, method, .. }))
                 if host_id == "node-remote" && method == DIRECTORY_SUGGESTIONS_METHOD
         ));
     }
@@ -1292,40 +1279,24 @@ mod tests {
         }
         let _ = state.poll_command_center();
         let old_actions = state.poll_command_center();
-        let old_params = match &old_actions[0] {
-            Action::Request { method, params } if method == DIRECTORY_SUGGESTIONS_METHOD => {
-                params.clone()
-            }
-            other => panic!("unexpected action {other:?}"),
-        };
-        state.register_request(
-            LOCAL_HOST_ID,
-            "old",
-            DIRECTORY_SUGGESTIONS_METHOD,
-            &old_params,
-        );
+        let old_id = old_actions[0]
+            .rpc_request_id()
+            .expect("old request id")
+            .to_owned();
         if let Some(Modal::CommandCenter(modal)) = &mut state.modal {
             modal.query.set_text("new");
             modal.on_query_changed();
         }
         let _ = state.poll_command_center();
         let new_actions = state.poll_command_center();
-        let new_params = match &new_actions[0] {
-            Action::Request { method, params } if method == DIRECTORY_SUGGESTIONS_METHOD => {
-                params.clone()
-            }
-            other => panic!("unexpected action {other:?}"),
-        };
-        state.register_request(
-            LOCAL_HOST_ID,
-            "new",
-            DIRECTORY_SUGGESTIONS_METHOD,
-            &new_params,
-        );
+        let new_id = new_actions[0]
+            .rpc_request_id()
+            .expect("new request id")
+            .to_owned();
         let _ = state.on_client_event(crate::client::ClientEvent::RpcResult {
             host_id: LOCAL_HOST_ID.to_owned(),
             method: DIRECTORY_SUGGESTIONS_METHOD.to_owned(),
-            request_id: "old".to_owned(),
+            request_id: old_id,
             result: json!({"entries": [{"path": "src/old.rs", "kind": "file"}], "error": null}),
         });
         if let Some(Modal::CommandCenter(modal)) = &state.modal {
@@ -1335,7 +1306,7 @@ mod tests {
         let _ = state.on_client_event(crate::client::ClientEvent::RpcResult {
             host_id: LOCAL_HOST_ID.to_owned(),
             method: DIRECTORY_SUGGESTIONS_METHOD.to_owned(),
-            request_id: "new".to_owned(),
+            request_id: new_id,
             result: json!({"entries": [{"path": "src/new.rs", "kind": "file"}], "error": null}),
         });
         if let Some(Modal::CommandCenter(modal)) = &state.modal {

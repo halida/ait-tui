@@ -1,0 +1,4997 @@
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn agent_list_and_events_update_pending_permissions() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        let actions = state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [{
+                    "agent": {"id": "a1", "provider": "codex", "status": "running",
+                              "title": "fix bug", "pendingPermissions": []}
+                }]
+            }),
+        );
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == "agent.timeline.get.request"
+                    && params["agentId"] == "a1"
+                    && params.get("allowCached").is_none()
+        )));
+
+        let actions = state.on_event(
+            "agent_stream",
+            &json!({
+                "agentId": "a1",
+                "event": {"type": "permission_requested", "request": {
+                    "id": "perm-1", "provider": "codex", "name": "bash", "kind": "tool",
+                    "detail": {"type": "shell", "command": "cargo test"}
+                }}
+            }),
+        );
+        assert!(actions.is_empty());
+        assert_eq!(state.total_pending_permissions(), 1);
+        let resolve = state.resolve_current_permission(true);
+        assert!(matches!(
+            resolve.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.permission.resolve.request"
+                    && params["requestId"] == "perm-1"
+                    && params["response"]["behavior"] == "allow"
+        ));
+
+        state.on_event(
+            "agent_stream",
+            &json!({"agentId":"a1","event":{"type":"permission_resolved","requestId":"perm-1"}}),
+        );
+        assert_eq!(state.total_pending_permissions(), 0);
+        assert!(state.current_permission().is_none());
+    }
+
+    #[test]
+    fn resolve_permission_selects_allow_and_deny_review_actions() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [{
+                    "agent": {"id": "a1", "provider": "codex", "status": "running",
+                              "title": "plan", "pendingPermissions": []}
+                }]
+            }),
+        );
+        state.selected_agent = Some("a1".to_owned());
+        state.on_event(
+            "agent_stream",
+            &json!({
+                "agentId": "a1",
+                "event": {"type": "permission_requested", "request": {
+                    "id": "perm-plan", "provider": "codex", "name": "CodexPlanApproval",
+                    "kind": "plan",
+                    "actions": [
+                        {"id": "dismiss", "label": "Dismiss", "behavior": "deny",
+                         "variant": "danger", "intent": "dismiss"},
+                        {"id": "implement", "label": "Implement", "behavior": "allow",
+                         "variant": "primary", "intent": "implement"}
+                    ]
+                }}
+            }),
+        );
+        let allow = state.resolve_current_permission(true);
+        assert!(matches!(
+            allow.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.permission.resolve.request"
+                    && params["response"]["behavior"] == "allow"
+                    && params["response"]["selectedActionId"] == "implement"
+        ));
+        let deny = state.resolve_current_permission(false);
+        assert!(matches!(
+            deny.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.permission.resolve.request"
+                    && params["response"]["behavior"] == "deny"
+                    && params["response"]["selectedActionId"] == "dismiss"
+        ));
+    }
+
+    #[test]
+    fn quick_reply_sends_yes_continue_and_no_deny_without_touching_draft() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        let mut agent = AgentSnapshot {
+            id: "a1".to_owned(),
+            provider: "codex".to_owned(),
+            status: "idle".to_owned(),
+            ..Default::default()
+        };
+        state.agents.push(agent.clone());
+        state.selected_agent = Some("a1".to_owned());
+        state.composer.set_text("unsent draft");
+        assert!(state.current_agent_awaiting_confirmation());
+
+        let yes = state.quick_reply_current(true);
+        assert!(matches!(
+            yes.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.message.send.request"
+                    && params["agentId"] == "a1"
+                    && params["text"] == "yes, continue"
+        ));
+        let no = state.quick_reply_current(false);
+        assert!(matches!(
+            no.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.message.send.request"
+                    && params["agentId"] == "a1"
+                    && params["text"] == "no, deny"
+        ));
+        assert_eq!(state.composer.text(), "unsent draft");
+
+        // Pending permission review still takes precedence in quick_reply_current.
+        agent.pending_permissions.push(
+            PendingPermission::from_value(&json!({
+                "id": "perm-1", "provider": "codex", "name": "bash", "kind": "tool",
+                "actions": [{"id": "allow", "label": "Allow", "behavior": "allow",
+                             "variant": "primary"}]
+            }))
+            .expect("permission"),
+        );
+        state.agents[0] = agent;
+        assert!(!state.current_agent_awaiting_confirmation());
+        let review = state.quick_reply_current(true);
+        assert!(matches!(
+            review.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.permission.resolve.request"
+                    && params["requestId"] == "perm-1"
+                    && params["response"]["behavior"] == "allow"
+        ));
+
+        // Running agents are not waiting for confirmation.
+        state.agents[0].pending_permissions.clear();
+        state.agents[0].status = "running".to_owned();
+        assert!(!state.current_agent_awaiting_confirmation());
+        let running = state.quick_reply_current(true);
+        assert!(running.is_empty());
+        assert_eq!(state.status_message, "Agent is still running");
+    }
+
+    #[test]
+    fn cached_timeline_page_is_shown_then_revalidated() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_client_event(ClientEvent::Connected {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            url: "ws://test/v1/ws".to_owned(),
+            server_info: json!({
+                "version": "0.3.21",
+                "features": ["agent-timeline-cached-reads-v1"]
+            }),
+            connection_id: "conn-1".to_owned(),
+            negotiated_capabilities: Vec::new(),
+        });
+        assert!(state.supports_cached_timeline());
+
+        let actions = state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [{
+                    "agent": {"id": "a1", "provider": "opencode", "status": "idle",
+                              "title": "cached", "pendingPermissions": []}
+                }]
+            }),
+        );
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == "agent.timeline.get.request"
+                    && params["agentId"] == "a1"
+                    && params["allowCached"] == true
+        )));
+
+        let actions = state.on_rpc_result(
+            "agent.timeline.get.request",
+            json!({
+                "agentId": "a1",
+                "epoch": "e1",
+                "historyNeedsRefresh": true,
+                "entries": [{
+                    "provider": "opencode", "timestamp": "t1",
+                    "seqStart": 1, "seqEnd": 1,
+                    "item": {"type": "user_message", "text": "history"}
+                }]
+            }),
+        );
+        assert_eq!(state.current_timeline().unwrap().entries.len(), 1);
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.timeline.get.request"
+                    && params["agentId"] == "a1"
+                    && params.get("allowCached").is_none()
+        ));
+
+        let actions = state.on_rpc_result(
+            "agent.timeline.get.request",
+            json!({
+                "agentId": "a1",
+                "epoch": "e1",
+                "entries": [{
+                    "provider": "opencode", "timestamp": "t1",
+                    "seqStart": 1, "seqEnd": 1,
+                    "item": {"type": "user_message", "text": "history"}
+                }]
+            }),
+        );
+        assert!(actions.is_empty());
+        assert_eq!(state.current_timeline().unwrap().entries.len(), 1);
+    }
+
+    #[test]
+    fn online_modal_selects_entry_and_handles_custom_url() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.open_online_modal();
+        assert!(matches!(state.modal, Some(Modal::Online(_))));
+        state.move_online_choice(2);
+        let actions = state.confirm_online_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::OnlineLogin {
+                entry: OnlineEntry::Global,
+                manual: false
+            }]
+        ));
+        assert!(state.online_active);
+        assert_eq!(state.online.phase, OnlinePhase::SigningIn);
+        let actions = state.online_logout();
+        assert!(matches!(actions.as_slice(), [Action::OnlineLogout]));
+        assert!(!state.online_active);
+
+        state.open_online_modal();
+        if let Some(Modal::Online(modal)) = &mut state.modal {
+            modal.choice = 3;
+            modal.editing_custom = false;
+            modal.custom_url = Composer::default();
+            modal.error = None;
+        }
+        assert!(state.confirm_online_modal().is_empty());
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Online(modal)) if modal.editing_custom
+        ));
+        for ch in "https://example.org/api".chars() {
+            if let Some(Modal::Online(modal)) = &mut state.modal {
+                modal.custom_url.insert_char(ch);
+            }
+        }
+        let actions = state.confirm_online_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::OnlineLogin { entry: OnlineEntry::Custom(center), manual: false }]
+                if center == "https://example.org/api"
+        ));
+
+        state.online_logout();
+        state.apply_online_snapshot(OnlineSnapshot {
+            center: "https://aitapp.cn/api".to_owned(),
+            name: "User".to_owned(),
+            phase: OnlinePhase::Online,
+            ..Default::default()
+        });
+        assert!(state.online_active);
+        assert_eq!(state.online.name, "User");
+        state.apply_online_snapshot(OnlineSnapshot::default());
+        assert!(!state.online_active);
+    }
+
+    #[test]
+    fn new_agent_defaults_to_last_selected_agent_and_keeps_selection_after_lists_load() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [{
+                    "agent": {"id": "a1", "provider": "opencode", "model": "m2",
+                              "cwd": "/tmp/w", "status": "idle",
+                              "title": "current", "pendingPermissions": []}
+                }]
+            }),
+        );
+        assert_eq!(state.selected_agent.as_deref(), Some("a1"));
+        state.provider_models_cache.insert(
+            "opencode".to_owned(),
+            vec![
+                ModelInfo {
+                    id: "m1".to_owned(),
+                    label: "M1".to_owned(),
+                    thinking_options: vec![],
+                },
+                ModelInfo {
+                    id: "m2".to_owned(),
+                    label: "M2".to_owned(),
+                    thinking_options: vec![],
+                },
+            ],
+        );
+
+        let actions = state.open_new_agent_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == "provider.available.list.request"
+        ));
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal");
+        };
+        assert_eq!(modal.focus, ModalFocus::Search);
+        assert_eq!(modal.desired_provider, "opencode");
+        assert_eq!(modal.desired_model, "m2");
+        assert_eq!(modal.model_idx, 1);
+        assert_eq!(modal.models.len(), 2);
+
+        // providers 到达后仍定位到上次的 provider，并为全部可用 provider
+        // 拉取模型（未缓存的 codex + 当前选中的 opencode 刷新）。
+        let actions = state.on_rpc_result(
+            "provider.available.list.request",
+            json!({"providers": [
+                {"provider": "codex", "available": true},
+                {"provider": "opencode", "available": true}
+            ]}),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [
+                Action::Rpc(RpcRequest { method: first_method, params: first_params, .. }),
+                Action::Rpc(RpcRequest { method: second_method, params: second_params, .. }),
+            ] if first_method == "provider.models.list.request"
+                && second_method == "provider.models.list.request"
+                && first_params["provider"] == "codex"
+                && second_params["provider"] == "opencode"
+        ));
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal");
+        };
+        assert_eq!(modal.provider_idx, 1);
+        assert_eq!(modal.desired_model, "m2");
+        assert_eq!(modal.focus, ModalFocus::Search);
+
+        // 最新模型列表返回后按 id 保持上次模型选中。
+        state.on_rpc_result(
+            "provider.models.list.request",
+            json!({
+                "provider": "opencode",
+                "models": [
+                    {"id": "m0", "label": "M0"},
+                    {"id": "m1", "label": "M1"},
+                    {"id": "m2", "label": "M2"}
+                ]
+            }),
+        );
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal");
+        };
+        assert_eq!(modal.model_idx, 2);
+        assert_eq!(modal.desired_model, "m2");
+    }
+
+    #[test]
+    fn new_agent_global_model_search_matches_across_providers_and_applies_selection() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [{
+                    "agent": {"id": "a1", "provider": "opencode", "model": "m1",
+                              "cwd": "/tmp/w", "status": "idle",
+                              "title": "current", "pendingPermissions": []}
+                }]
+            }),
+        );
+        state.provider_models_cache.insert(
+            "codex".to_owned(),
+            vec![ModelInfo {
+                id: "gpt-5".to_owned(),
+                label: "GPT-5".to_owned(),
+                thinking_options: vec![],
+            }],
+        );
+        state.provider_models_cache.insert(
+            "opencode".to_owned(),
+            vec![ModelInfo {
+                id: "m1".to_owned(),
+                label: "Model One".to_owned(),
+                thinking_options: vec![],
+            }],
+        );
+        state.open_new_agent_modal();
+        state.on_rpc_result(
+            "provider.available.list.request",
+            json!({"providers": [
+                {"provider": "codex", "available": true},
+                {"provider": "opencode", "available": true}
+            ]}),
+        );
+        // 其他 provider 的模型响应不应覆盖当前选中 provider 的模型列表。
+        state.on_rpc_result(
+            "provider.models.list.request",
+            json!({"provider": "codex", "models": [{"id": "gpt-5", "label": "GPT-5"}]}),
+        );
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal");
+        };
+        assert_eq!(modal.models.first().map(|m| m.id.as_str()), Some("m1"));
+        let all = modal.global_matches(&state.provider_models_cache);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].0, "codex");
+        assert_eq!(all[1].0, "opencode");
+
+        if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+            modal.focus = ModalFocus::Search;
+            modal.search_filter = "gpt".to_owned();
+        }
+        state.move_new_agent_search(1);
+        assert!(state.choose_new_agent_search_match());
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal");
+        };
+        assert_eq!(modal.focus, ModalFocus::Prompt);
+        assert_eq!(modal.desired_provider, "codex");
+        assert_eq!(modal.desired_model, "gpt-5");
+        assert_eq!(modal.models.first().map(|m| m.id.as_str()), Some("gpt-5"));
+        assert!(modal.search_filter.is_empty());
+
+        let actions = state.submit_new_agent_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.create.request"
+                    && params["config"]["provider"] == "codex"
+                    && params["config"]["model"] == "gpt-5"
+        ));
+        assert!(
+            state.modal.is_none(),
+            "submit must close the modal immediately"
+        );
+    }
+
+    #[test]
+    fn new_agent_submit_closes_modal_immediately_and_reports_result_via_status() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [{
+                    "agent": {"id": "a1", "provider": "codex", "model": "gpt-5",
+                              "cwd": "/tmp/w", "status": "idle",
+                              "title": "current", "pendingPermissions": []}
+                }]
+            }),
+        );
+        state.open_new_agent_modal();
+        if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+            modal.prompt.set_text("fix login");
+        }
+        let actions = state.submit_new_agent_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.create.request"
+                    && params["config"]["provider"] == "codex"
+                    && params["initialPrompt"] == "fix login"
+        ));
+        assert!(state.modal.is_none(), "modal closes before create response");
+        assert_eq!(state.status_message, "Creating agent with codex…");
+
+        let actions = state.on_rpc_result(
+            "agent.create.request",
+            json!({
+                "agentId": "a2",
+                "agent": {"id": "a2", "provider": "codex", "cwd": "/tmp/w",
+                          "status": "idle", "title": "new", "pendingPermissions": []},
+                "error": null
+            }),
+        );
+        assert_eq!(state.selected_agent.as_deref(), Some("a2"));
+        assert_eq!(state.status_message, "Created agent a2");
+        assert!(actions.iter().any(
+            |action| matches!(
+                action,
+                Action::Rpc(RpcRequest { method, params, .. })
+                    if method == "agent.timeline.get.request" && params["agentId"] == "a2"
+            )
+        ));
+
+        // Failure still reports through the status line, and an older create
+        // response must not close or mutate a newly reopened modal.
+        state.open_new_agent_modal();
+        let _ = state.submit_new_agent_modal();
+        assert!(state.modal.is_none());
+        state.open_new_agent_modal();
+        state.on_rpc_result("agent.create.request", json!({"error": "boom"}));
+        assert_eq!(state.status_message, "Create agent failed: boom");
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("reopened modal must stay open");
+        };
+        assert!(modal.error.is_none());
+    }
+
+    #[test]
+    fn new_agent_can_submit_with_last_agent_before_provider_lists_load() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [{
+                    "agent": {"id": "a1", "provider": "codex", "model": "gpt-5",
+                              "cwd": "/tmp/w", "status": "idle",
+                              "title": "current", "pendingPermissions": []}
+                }]
+            }),
+        );
+        state.open_new_agent_modal();
+        if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+            modal.prompt.set_text("fix login");
+        }
+        // providers/models 列表都还没返回，直接提交也应使用上次 Agent 的配置。
+        let actions = state.submit_new_agent_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.create.request"
+                    && params["config"]["provider"] == "codex"
+                    && params["config"]["model"] == "gpt-5"
+                    && params["initialPrompt"] == "fix login"
+        ));
+        assert_eq!(
+            state.last_agent_selection,
+            Some(("codex".to_owned(), Some("gpt-5".to_owned())))
+        );
+        assert!(
+            state.modal.is_none(),
+            "submit must close the modal immediately"
+        );
+    }
+
+    fn subagent_test_state() -> AppState {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces = vec![
+            Workspace {
+                id: "w1".to_owned(),
+                workspace_directory: "/tmp/w1".to_owned(),
+                ..Default::default()
+            },
+            Workspace {
+                id: "w2".to_owned(),
+                workspace_directory: "/tmp/w2".to_owned(),
+                ..Default::default()
+            },
+        ];
+        state.agents = vec![
+            AgentSnapshot {
+                id: "parent".to_owned(),
+                provider: "codex".to_owned(),
+                workspace_id: Some("w1".to_owned()),
+                status: "idle".to_owned(),
+                title: Some("parent".to_owned()),
+                updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
+                ..Default::default()
+            },
+            AgentSnapshot {
+                id: "child".to_owned(),
+                provider: "codex".to_owned(),
+                workspace_id: Some("w1".to_owned()),
+                parent_agent_id: Some("parent".to_owned()),
+                status: "running".to_owned(),
+                title: Some("child-task".to_owned()),
+                updated_at: Some("2026-12-20T10:01:00Z".to_owned()),
+                ..Default::default()
+            },
+        ];
+        state.selected_workspace = Some("w1".to_owned());
+        state.selected_agent = Some("parent".to_owned());
+        state
+    }
+
+    #[test]
+    fn subagent_parsing_fallbacks_and_tab_visibility() {
+        // Same-workspace subagent stays out of tabs but still drives sidebar status.
+        let mut state = subagent_test_state();
+        let tab_ids = |state: &AppState| -> Vec<String> {
+            state
+                .current_workspace_tabs()
+                .into_iter()
+                .map(|agent| agent.id.clone())
+                .collect()
+        };
+        assert_eq!(tab_ids(&state), ["parent"]);
+        let item = state
+            .sidebar_groups()
+            .into_iter()
+            .flat_map(|group| group.items)
+            .find(|item| item.workspace_id == "w1")
+            .expect("w1 sidebar item");
+        assert_eq!(item.bucket, StatusBucket::Running);
+        assert_eq!(item.agent_count, 2);
+
+        // Pending permission on the hidden child still surfaces needs-input.
+        if let Some(child) = state.agents.iter_mut().find(|agent| agent.id == "child") {
+            child.requires_attention = true;
+            child.attention_reason = Some("permission".to_owned());
+        }
+        let item = state
+            .sidebar_groups()
+            .into_iter()
+            .flat_map(|group| group.items)
+            .find(|item| item.workspace_id == "w1")
+            .expect("w1 sidebar item");
+        assert_eq!(item.bucket, StatusBucket::NeedsInput);
+        assert_eq!(item.pending_count, 1);
+        assert_eq!(tab_ids(&state), ["parent"]);
+
+        // Cross-workspace, orphan, and workspace-unresolved children are all
+        // still subagents: none auto-opens a tab in any workspace.
+        state.agents.push(AgentSnapshot {
+            id: "cross".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w2".to_owned()),
+            parent_agent_id: Some("parent".to_owned()),
+            status: "idle".to_owned(),
+            title: Some("cross-ws".to_owned()),
+            ..Default::default()
+        });
+        state.agents.push(AgentSnapshot {
+            id: "orphan".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            parent_agent_id: Some("missing-parent".to_owned()),
+            status: "idle".to_owned(),
+            title: Some("orphan".to_owned()),
+            ..Default::default()
+        });
+        state.agents.push(AgentSnapshot {
+            id: "worktree-child".to_owned(),
+            provider: "codex".to_owned(),
+            cwd: "/tmp/child-worktree".to_owned(),
+            parent_agent_id: Some("parent".to_owned()),
+            status: "idle".to_owned(),
+            title: Some("worktree-child".to_owned()),
+            ..Default::default()
+        });
+        assert!(
+            state.tab_agents_in_workspace(OTHER_WORKSPACE_ID).is_empty(),
+            "unresolved child workspace must not create an orphan tab"
+        );
+        state.select_workspace("w1".to_owned());
+        assert_eq!(tab_ids(&state), ["parent"]);
+        state.select_workspace("w2".to_owned());
+        assert!(tab_ids(&state).is_empty());
+        assert!(!state.is_workspace_root_agent(&state.agent_by_id("orphan").unwrap().clone()));
+        assert!(!state.is_workspace_root_agent(&state.agent_by_id("cross").unwrap().clone()));
+        assert!(
+            !state.is_workspace_root_agent(&state.agent_by_id("worktree-child").unwrap().clone())
+        );
+    }
+
+    #[test]
+    fn new_subagent_update_does_not_auto_select_or_open_tab() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces = vec![Workspace {
+            id: "w1".to_owned(),
+            workspace_directory: "/tmp/w1".to_owned(),
+            ..Default::default()
+        }];
+        state.selected_workspace = Some("w1".to_owned());
+        state.on_event(
+            "agent.update",
+            &json!({
+                "kind": "upsert",
+                "agent": {
+                    "id": "parent", "provider": "codex", "workspaceId": "w1",
+                    "status": "idle", "title": "parent"
+                }
+            }),
+        );
+        assert_eq!(state.selected_agent.as_deref(), Some("parent"));
+
+        // A root agent arriving while nothing is selected still gets selected.
+        let mut fresh = AppState::new("ws://test/v1/ws".to_owned());
+        fresh.workspaces = state.workspaces.clone();
+        fresh.selected_workspace = Some("w1".to_owned());
+        fresh.on_event(
+            "agent.update",
+            &json!({
+                "kind": "upsert",
+                "agent": {
+                    "id": "sub", "provider": "codex", "workspaceId": "w1",
+                    "parentAgentId": "parent", "status": "running", "title": "sub"
+                }
+            }),
+        );
+        assert_eq!(fresh.selected_agent, None);
+        assert!(fresh.current_workspace_tabs().is_empty());
+        fresh.on_event(
+            "agent.update",
+            &json!({
+                "kind": "upsert",
+                "agent": {
+                    "id": "root", "provider": "codex", "workspaceId": "w1",
+                    "status": "idle", "title": "root"
+                }
+            }),
+        );
+        assert_eq!(fresh.selected_agent.as_deref(), Some("root"));
+        let tabs: Vec<String> = fresh
+            .current_workspace_tabs()
+            .into_iter()
+            .map(|agent| agent.id)
+            .collect();
+        assert_eq!(tabs, ["root"]);
+    }
+
+    #[test]
+    fn subagents_picker_opens_selected_child_as_tab() {
+        let mut state = subagent_test_state();
+        let actions = state.open_subagents_picker();
+        assert!(actions.is_empty());
+        match &state.modal {
+            Some(Modal::Picker(picker)) => {
+                assert!(matches!(
+                    &picker.kind,
+                    PickerKind::Subagent { parent_agent_id } if parent_agent_id == "parent"
+                ));
+                assert_eq!(picker.title, "Subagents (1)");
+                assert_eq!(picker.options[0].id, "child");
+                assert!(picker.options[0].label.contains("child-task"));
+                assert!(picker.options[0].label.contains("[running · codex]"));
+                assert!(!picker.options[0].label.contains("[open]"));
+            }
+            other => panic!("expected subagent picker, got {other:?}"),
+        }
+        state.confirm_picker_selection();
+        assert!(state.open_subagent_tabs.contains("child"));
+        assert_eq!(state.selected_agent.as_deref(), Some("child"));
+        assert_eq!(state.focus, Focus::Timeline);
+        let tabs: Vec<String> = state
+            .current_workspace_tabs()
+            .into_iter()
+            .map(|agent| agent.id.clone())
+            .collect();
+        assert_eq!(tabs.len(), 2);
+        assert!(tabs.contains(&"parent".to_owned()));
+        assert!(tabs.contains(&"child".to_owned()));
+
+        // Selecting the parent again marks the already-open child as [open].
+        state.select_agent("parent".to_owned());
+        state.open_subagents_picker();
+        match &state.modal {
+            Some(Modal::Picker(picker)) => {
+                assert!(picker.options[0].label.contains("[open]"));
+            }
+            other => panic!("expected subagent picker, got {other:?}"),
+        }
+        state.modal = None;
+
+        // A child without subagents only sets a status hint.
+        state.select_agent("child".to_owned());
+        assert!(state.open_subagents_picker().is_empty());
+        assert_eq!(state.status_message, "No subagents for current agent");
+    }
+
+    #[test]
+    fn pending_jump_to_subagent_opens_its_tab() {
+        let mut state = subagent_test_state();
+        if let Some(child) = state.agents.iter_mut().find(|agent| agent.id == "child") {
+            child.requires_attention = true;
+            child.attention_reason = Some("permission".to_owned());
+        }
+        assert_eq!(state.selected_agent.as_deref(), Some("parent"));
+        state.select_next_pending();
+        assert_eq!(state.selected_agent.as_deref(), Some("child"));
+        assert!(state.open_subagent_tabs.contains("child"));
+        let tabs: Vec<String> = state
+            .current_workspace_tabs()
+            .into_iter()
+            .map(|agent| agent.id.clone())
+            .collect();
+        assert_eq!(tabs.len(), 2);
+        assert!(tabs.contains(&"parent".to_owned()));
+        assert!(tabs.contains(&"child".to_owned()));
+    }
+
+    #[test]
+    fn closing_subagent_tab_is_layout_only_while_root_tab_archives() {
+        let mut state = subagent_test_state();
+        state.open_subagent_tabs.insert("child".to_owned());
+        state.select_agent("child".to_owned());
+
+        // Root-close entry (Ctrl+W) on a subagent only removes the tab view.
+        let actions = state.archive_current();
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(
+                    action,
+                    Action::Rpc(RpcRequest { method, .. }) if method == "agent.archive.request"
+                )),
+            "closing a subagent tab must not archive: {actions:?}"
+        );
+        assert!(!state.open_subagent_tabs.contains("child"));
+        assert_eq!(state.selected_agent.as_deref(), Some("parent"));
+        assert_eq!(
+            state.status_message,
+            format!("Closed subagent tab {}", short_id("child"))
+        );
+
+        // Tab close button / middle click path behaves the same.
+        state.open_subagent_tabs.insert("child".to_owned());
+        state.select_agent("child".to_owned());
+        let actions = state.close_agent_tab("child".to_owned());
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(
+                    action,
+                    Action::Rpc(RpcRequest { method, .. }) if method == "agent.archive.request"
+                )),
+            "closing a subagent tab must not archive: {actions:?}"
+        );
+        assert!(!state.open_subagent_tabs.contains("child"));
+        assert_eq!(state.selected_agent.as_deref(), Some("parent"));
+
+        // Root agent tabs still emit ArchiveAgent.
+        let actions = state.close_agent_tab("parent".to_owned());
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.archive.request" && params["agentId"] == "parent"
+        ));
+    }
+
+    #[test]
+    fn cross_workspace_subagent_stays_hidden_until_opened_and_closes_layout_only() {
+        let mut state = subagent_test_state();
+        state.workspaces.push(Workspace {
+            id: "w3".to_owned(),
+            workspace_directory: "/tmp/w3".to_owned(),
+            ..Default::default()
+        });
+        state.agents.push(AgentSnapshot {
+            id: "w3-root".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w3".to_owned()),
+            status: "idle".to_owned(),
+            ..Default::default()
+        });
+        state.agents.push(AgentSnapshot {
+            id: "w3-child".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w3".to_owned()),
+            parent_agent_id: Some("parent".to_owned()),
+            status: "idle".to_owned(),
+            ..Default::default()
+        });
+        let ids: Vec<String> = state
+            .tab_agents_in_workspace("w3")
+            .into_iter()
+            .map(|agent| agent.id.clone())
+            .collect();
+        assert_eq!(ids, ["w3-root"]);
+
+        // The parent's picker opens the cross-workspace child on demand only.
+        state.open_subagents_picker();
+        let cross_idx = match &state.modal {
+            Some(Modal::Picker(picker)) => picker
+                .options
+                .iter()
+                .position(|option| option.id == "w3-child")
+                .unwrap(),
+            other => panic!("expected subagent picker, got {other:?}"),
+        };
+        if let Some(Modal::Picker(picker)) = &mut state.modal {
+            picker.selected_idx = cross_idx;
+        }
+        state.confirm_picker_selection();
+        assert_eq!(state.selected_workspace.as_deref(), Some("w3"));
+        assert_eq!(state.selected_agent.as_deref(), Some("w3-child"));
+        assert!(state.open_subagent_tabs.contains("w3-child"));
+
+        // Closing a subagent tab is layout-only; it returns to a sibling tab.
+        let actions = state.close_agent_tab("w3-child".to_owned());
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(
+                    action,
+                    Action::Rpc(RpcRequest { method, .. }) if method == "agent.archive.request"
+                )),
+            "closing a subagent tab must not archive: {actions:?}"
+        );
+        assert!(!state.open_subagent_tabs.contains("w3-child"));
+        assert_eq!(state.selected_agent.as_deref(), Some("w3-root"));
+    }
+
+    #[test]
+    fn move_current_tab_reorders_tabs_and_keeps_explicit_order() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces = vec![Workspace {
+            id: "w1".to_owned(),
+            workspace_directory: "/tmp/w".to_owned(),
+            ..Default::default()
+        }];
+        let agent = |id: &str, updated_at: &str| AgentSnapshot {
+            id: id.to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            updated_at: Some(updated_at.to_owned()),
+            status: "idle".to_owned(),
+            ..Default::default()
+        };
+        state.agents = vec![
+            agent("a1", "2026-12-19T10:00:03Z"),
+            agent("a2", "2026-12-19T10:00:02Z"),
+            agent("a3", "2026-12-19T10:00:01Z"),
+        ];
+        state.selected_workspace = Some("w1".to_owned());
+        state.selected_agent = Some("a1".to_owned());
+
+        let ids = |state: &AppState| -> Vec<String> {
+            state
+                .agents_in_workspace("w1")
+                .into_iter()
+                .map(|agent| agent.id.clone())
+                .collect()
+        };
+        assert_eq!(ids(&state), ["a1", "a2", "a3"]);
+
+        // 向右移动 a1 一位，再右移一次到末尾。
+        state.move_current_tab(1);
+        assert_eq!(ids(&state), ["a2", "a1", "a3"]);
+        assert_eq!(state.selected_agent.as_deref(), Some("a1"));
+        state.move_current_tab(1);
+        assert_eq!(ids(&state), ["a2", "a3", "a1"]);
+
+        // 到边界后保持顺序并提示。
+        state.move_current_tab(1);
+        assert_eq!(ids(&state), ["a2", "a3", "a1"]);
+        assert_eq!(state.status_message, "Tab is already last");
+
+        // 向左移动。
+        state.move_current_tab(-1);
+        assert_eq!(ids(&state), ["a2", "a1", "a3"]);
+        state.move_current_tab(-1);
+        assert_eq!(ids(&state), ["a1", "a2", "a3"]);
+        state.move_current_tab(-1);
+        assert_eq!(ids(&state), ["a1", "a2", "a3"]);
+        assert_eq!(state.status_message, "Tab is already first");
+
+        // 某个 Agent 的 updated_at 变新也不会打乱用户排序。
+        state.move_current_tab(1);
+        if let Some(agent) = state.agents.iter_mut().find(|agent| agent.id == "a3") {
+            agent.updated_at = Some("2026-12-19T11:00:00Z".to_owned());
+        }
+        assert_eq!(ids(&state), ["a2", "a1", "a3"]);
+    }
+
+    #[test]
+    fn rename_agent_modal_submits_update_and_applies_result() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces = vec![Workspace {
+            id: "w1".to_owned(),
+            workspace_directory: "/tmp/w".to_owned(),
+            ..Default::default()
+        }];
+        state.agents = vec![AgentSnapshot {
+            id: "a1".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            title: Some("old title".to_owned()),
+            status: "idle".to_owned(),
+            ..Default::default()
+        }];
+        state.selected_workspace = Some("w1".to_owned());
+        state.selected_agent = Some("a1".to_owned());
+
+        state.open_rename_agent_modal();
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::RenameAgent(modal)) if modal.name.text() == "old title"
+        ));
+        if let Some(Modal::RenameAgent(modal)) = &mut state.modal {
+            modal.name.set_text("new title");
+        }
+        let actions = state.submit_rename_agent_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.update.request"
+                    && params["agentId"] == "a1"
+                    && params["name"] == "new title"
+        ));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::RenameAgent(modal)) if modal.pending
+        ));
+        // pending 期间重复提交无效果。
+        assert!(state.submit_rename_agent_modal().is_empty());
+
+        state.on_rpc_result(
+            "agent.update.request",
+            json!({"agentId": "a1", "accepted": true}),
+        );
+        assert!(state.modal.is_none());
+        assert_eq!(
+            state.agent_by_id("a1").unwrap().title.as_deref(),
+            Some("new title")
+        );
+        assert_eq!(state.status_message, "Tab renamed");
+    }
+
+    #[test]
+    fn rename_agent_modal_rejects_empty_name_and_shows_failure() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces = vec![Workspace {
+            id: "w1".to_owned(),
+            workspace_directory: "/tmp/w".to_owned(),
+            ..Default::default()
+        }];
+        state.agents = vec![AgentSnapshot {
+            id: "a1".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            title: Some("old".to_owned()),
+            status: "idle".to_owned(),
+            ..Default::default()
+        }];
+        state.selected_workspace = Some("w1".to_owned());
+        state.selected_agent = Some("a1".to_owned());
+
+        state.open_rename_agent_modal();
+        if let Some(Modal::RenameAgent(modal)) = &mut state.modal {
+            modal.name.set_text("   ");
+        }
+        assert!(state.submit_rename_agent_modal().is_empty());
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::RenameAgent(modal))
+                if modal.error.as_deref() == Some("Tab name cannot be empty")
+        ));
+
+        if let Some(Modal::RenameAgent(modal)) = &mut state.modal {
+            modal.name.set_text("new");
+        }
+        state.submit_rename_agent_modal();
+        state.on_rpc_result(
+            "agent.update.request",
+            json!({"agentId": "a1", "accepted": false, "error": "Agent not found"}),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::RenameAgent(modal))
+                if !modal.pending && modal.error.as_deref() == Some("Agent not found")
+        ));
+        assert_eq!(
+            state.agent_by_id("a1").unwrap().title.as_deref(),
+            Some("old")
+        );
+    }
+
+    #[test]
+    fn rename_workspace_modal_submits_title_and_applies_result() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces = vec![Workspace {
+            id: "w1".to_owned(),
+            name: "old".to_owned(),
+            title: Some("old".to_owned()),
+            workspace_directory: "/tmp/w".to_owned(),
+            ..Default::default()
+        }];
+        state.selected_workspace = Some("w1".to_owned());
+
+        state.open_rename_workspace_modal();
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::RenameWorkspace(modal)) if modal.name.text() == "old"
+        ));
+        if let Some(Modal::RenameWorkspace(modal)) = &mut state.modal {
+            modal.name.set_text("new workspace");
+        }
+        let actions = state.submit_rename_workspace_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { host_id, method, params, .. })]
+                if host_id == "local"
+                    && method == "workspace.title.set.request"
+                    && params["workspaceId"] == "w1"
+                    && params["title"] == "new workspace"
+        ));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::RenameWorkspace(modal)) if modal.pending
+        ));
+        assert!(state.submit_rename_workspace_modal().is_empty());
+
+        state.on_rpc_result(
+            "workspace.title.set.request",
+            json!({"workspaceId": "w1", "accepted": true, "title": "new workspace"}),
+        );
+        assert!(state.modal.is_none());
+        assert_eq!(state.workspaces[0].title.as_deref(), Some("new workspace"));
+        assert_eq!(state.workspaces[0].display_name(), "new workspace");
+        assert_eq!(state.status_message, "Workspace renamed");
+    }
+
+    #[test]
+    fn rename_workspace_modal_rejects_empty_name_and_shows_failure() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces = vec![Workspace {
+            id: "w1".to_owned(),
+            name: "old".to_owned(),
+            title: Some("old".to_owned()),
+            workspace_directory: "/tmp/w".to_owned(),
+            ..Default::default()
+        }];
+        state.selected_workspace = Some("w1".to_owned());
+
+        state.open_rename_workspace_modal();
+        if let Some(Modal::RenameWorkspace(modal)) = &mut state.modal {
+            modal.name.set_text("   ");
+        }
+        assert!(state.submit_rename_workspace_modal().is_empty());
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::RenameWorkspace(modal))
+                if modal.error.as_deref() == Some("Workspace name cannot be empty")
+        ));
+
+        if let Some(Modal::RenameWorkspace(modal)) = &mut state.modal {
+            modal.name.set_text("new");
+        }
+        state.submit_rename_workspace_modal();
+        state.on_rpc_result(
+            "workspace.title.set.request",
+            json!({"workspaceId": "w1", "accepted": false, "error": "Workspace not found"}),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::RenameWorkspace(modal))
+                if !modal.pending && modal.error.as_deref() == Some("Workspace not found")
+        ));
+        assert_eq!(state.workspaces[0].title.as_deref(), Some("old"));
+    }
+
+    #[test]
+    fn online_modal_restores_saved_custom_service_entry() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.online_saved = crate::online::SavedEntry {
+            mode: "custom".to_owned(),
+            center: Some("https://ait.example.com/api".to_owned()),
+        };
+        state.open_online_modal();
+        let Some(Modal::Online(modal)) = &state.modal else {
+            panic!("online modal");
+        };
+        assert_eq!(modal.choice, 3);
+        assert_eq!(modal.custom_url.text(), "https://ait.example.com/api");
+        let actions = state.confirm_online_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::OnlineLogin { entry: OnlineEntry::Custom(center), .. }]
+                if center == "https://ait.example.com/api"
+        ));
+        state.online_logout();
+        state.online_saved = crate::online::SavedEntry::default();
+        state.open_online_modal();
+        state.edit_online_custom();
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Online(modal)) if modal.editing_custom && modal.choice == 3
+        ));
+    }
+
+    #[test]
+    fn online_manual_mode_pastes_callback_and_copies_url() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.open_online_modal();
+        if let Some(Modal::Online(modal)) = &mut state.modal {
+            modal.manual = false;
+        }
+        state.online_toggle_manual();
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Online(modal)) if modal.manual
+        ));
+        let actions = state.confirm_online_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::OnlineLogin {
+                entry: OnlineEntry::Auto,
+                manual: true
+            }]
+        ));
+        state.apply_online_snapshot(OnlineSnapshot {
+            center: "https://aitapp.cn/api".to_owned(),
+            phase: OnlinePhase::SigningIn,
+            browser_url: Some("https://aitapp.cn/api/v1/auth/authorize?x=1".to_owned()),
+            manual_callback: true,
+            awaiting_callback: true,
+            ..Default::default()
+        });
+        let actions = state.copy_online_url();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::CopyText { text }] if text.contains("/v1/auth/authorize")
+        ));
+        for ch in "https://aitapp.cn/dash?code=abc&state=s".chars() {
+            if let Some(Modal::Online(modal)) = &mut state.modal {
+                modal.callback_url.insert_char(ch);
+            }
+        }
+        let actions = state.submit_online_callback();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::OnlineCallback { url }] if url.contains("code=abc")
+        ));
+    }
+
+    #[test]
+    fn cancel_current_stops_running_agent_and_applies_response() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.agents.push(
+            AgentSnapshot::from_value(&json!({
+                "id": "a1",
+                "provider": "opencode",
+                "status": "running",
+                "title": "working",
+                "pendingPermissions": []
+            }))
+            .unwrap(),
+        );
+        state.selected_agent = Some("a1".to_owned());
+
+        let actions = state.cancel_current();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.cancel.request" && params["agentId"] == "a1"
+        ));
+        assert_eq!(state.status_message, "Cancelling agent…");
+
+        state.on_rpc_result(
+            "agent.cancel.request",
+            json!({
+                "agentId": "a1",
+                "error": null,
+                "agent": {
+                    "id": "a1",
+                    "provider": "opencode",
+                    "status": "idle",
+                    "title": "working",
+                    "pendingPermissions": []
+                }
+            }),
+        );
+        assert_eq!(state.current_agent().unwrap().status, "idle");
+        assert_eq!(state.status_message, "Agent stopped");
+        assert!(state.cancel_current().is_empty());
+        assert_eq!(state.status_message, "Agent is idle; nothing to cancel");
+    }
+
+    #[test]
+    fn usage_modal_requests_quota_and_ledger_and_handles_results() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        let connected = state.on_client_event(ClientEvent::Connected {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            url: "ws://test/v1/ws".to_owned(),
+            server_info: json!({
+                "version": "0.3.21",
+                "features": [],
+                "implemented_capabilities": [
+                    "provider.usage.list.request",
+                    "provider.usage.ledger.request"
+                ]
+            }),
+            connection_id: "conn-1".to_owned(),
+            negotiated_capabilities: vec![],
+        });
+        assert!(state.supports_usage_list());
+        assert!(state.supports_usage_ledger());
+        // Connect seeds the shared quota snapshot for the status badge.
+        assert!(connected.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == "provider.usage.list.request" && params == &json!({})
+        )));
+        assert!(state.usage.list_inflight);
+        assert!(state.usage.list_loading);
+        // Concurrent badge/modal requests share the in-flight list fetch;
+        // explicit force refresh still goes out.
+        assert!(state.request_usage_list(false).is_none());
+        assert!(matches!(
+            state.request_usage_list(true),
+            Some(Action::Rpc(RpcRequest { method, params, .. }))
+                if method == "provider.usage.list.request"
+                    && params == json!({ "forceRefresh": true })
+        ));
+        assert!(state.poll_usage().is_empty());
+        state.on_rpc_result(
+            "provider.usage.list.request",
+            json!({
+                "fetchedAt": "2026-12-19T11:34:42Z",
+                "providers": [{
+                    "providerId": "minimax-code",
+                    "displayName": "MiniMax Code",
+                    "status": "available",
+                    "planLabel": "Go",
+                    "windows": [{
+                        "id": "five_hour", "label": "5 hours", "shortLabel": "5h",
+                        "usedPct": 27.7
+                    }]
+                }]
+            }),
+        );
+        assert!(!state.usage.list_loading);
+        assert_eq!(state.usage.list.as_ref().unwrap().reports.len(), 1);
+
+        let actions = state.open_usage_modal();
+        assert_eq!(actions.len(), 2);
+        assert!(matches!(
+            &actions[0],
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == "provider.usage.list.request" && params == &json!({})
+        ));
+        assert!(matches!(
+            &actions[1],
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == "provider.usage.ledger.request"
+                    && params["groupBy"] == json!(["provider", "model", "day"])
+                    && params["from"].as_i64().unwrap() < params["to"].as_i64().unwrap()
+        ));
+
+        state.on_rpc_result(
+            "provider.usage.list.request",
+            json!({
+                "fetchedAt": "2026-12-19T11:34:42Z",
+                "providers": [{
+                    "providerId": "minimax-code",
+                    "displayName": "MiniMax Code",
+                    "status": "available",
+                    "planLabel": "Go",
+                    "windows": [{
+                        "id": "five_hour", "label": "5 hours", "shortLabel": "5h",
+                        "usedPct": 27.7
+                    }]
+                }, {
+                    "providerId": "hidden",
+                    "displayName": "Hidden",
+                    "status": "unavailable"
+                }]
+            }),
+        );
+        assert!(!state.usage.list_loading);
+        assert_eq!(state.usage.list.as_ref().unwrap().reports.len(), 1);
+        let Some(Modal::Usage(modal)) = &state.modal else {
+            panic!("usage modal closed");
+        };
+        assert!(modal.ledger_loading);
+
+        // Switching range while the default request is still in flight is deferred: no second
+        // request goes out until the in-flight one is answered.
+        let deferred = state.set_usage_range(UsageRange::Hours24);
+        assert!(deferred.is_empty());
+        // The in-flight request for the previous range is answered first: its result is dropped
+        // and a fresh request for the newly selected range is issued.
+        let refetch = state.on_rpc_result(
+            "provider.usage.ledger.request",
+            json!({
+                "rows": [{
+                    "key": {"provider": "codex", "model": "gpt-5", "day": "2026-12-18"},
+                    "calls": 1, "requests": 1, "inputTokens": 10, "outputTokens": 5
+                }],
+                "since": 1_700_000_000_000i64
+            }),
+        );
+        assert!(matches!(
+            refetch.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "provider.usage.ledger.request"
+                    && params["to"].as_i64().unwrap() - params["from"].as_i64().unwrap()
+                        == UsageRange::Hours24.duration_ms()
+        ));
+        state.on_rpc_result(
+            "provider.usage.ledger.request",
+            json!({
+                "rows": [{
+                    "key": {"provider": "codex", "model": "gpt-5", "day": "2026-12-18"},
+                    "calls": 1, "requests": 1, "inputTokens": 10, "outputTokens": 5
+                }],
+                "since": 1_700_000_000_000i64
+            }),
+        );
+        let Some(Modal::Usage(modal)) = &state.modal else {
+            panic!("usage modal closed");
+        };
+        assert!(!modal.ledger_loading);
+        let history = modal.ledger.as_ref().unwrap().history();
+        assert_eq!(history.totals.total_tokens(), 15);
+        assert_eq!(history.by_model.len(), 1);
+    }
+
+    #[test]
+    fn usage_modal_requires_host_usage_capability() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_client_event(ClientEvent::Connected {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            url: "ws://test/v1/ws".to_owned(),
+            server_info: json!({
+                "version": "0.3.21",
+                "features": [],
+                "implemented_capabilities": ["workspace.list.request"]
+            }),
+            connection_id: "conn-1".to_owned(),
+            negotiated_capabilities: vec![],
+        });
+        assert!(state.open_usage_modal().is_empty());
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Usage(modal)) if !modal.supports_list
+        ));
+        assert!(state.refresh_usage_modal().is_empty());
+        assert!(state.set_usage_range(UsageRange::Days30).is_empty());
+    }
+
+    #[test]
+    fn usage_badge_refreshes_on_tick_without_duplicate_requests() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        let connected = state.on_client_event(ClientEvent::Connected {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            url: "ws://test/v1/ws".to_owned(),
+            server_info: json!({
+                "version": "0.3.21",
+                "implemented_capabilities": ["provider.usage.list.request"]
+            }),
+            connection_id: "conn-1".to_owned(),
+            negotiated_capabilities: vec![],
+        });
+        assert_eq!(
+            connected
+                .iter()
+                .filter(|action| matches!(
+                    action,
+                    Action::Rpc(RpcRequest { method, .. }) if method == "provider.usage.list.request"
+                ))
+                .count(),
+            1
+        );
+        state.on_rpc_result(
+            "provider.usage.list.request",
+            json!({
+                "fetchedAt": "2026-12-19T11:34:42Z",
+                "providers": [{
+                    "providerId": "codex", "displayName": "Codex", "status": "available",
+                    "windows": [{"id": "5h", "label": "5h", "shortLabel": "5h", "usedPct": 10.0}]
+                }]
+            }),
+        );
+        assert!(!state.usage.list_inflight);
+
+        state.animation_tick = 499;
+        assert!(state.poll_usage().is_empty());
+        state.animation_tick = 500;
+        let actions = state.poll_usage();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "provider.usage.list.request" && params == &json!({})
+        ));
+        assert!(
+            state.poll_usage().is_empty(),
+            "no duplicate while in flight"
+        );
+
+        // A failed refresh keeps the last good snapshot for the indicator.
+        state.on_client_event(ClientEvent::RpcError {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: "provider.usage.list.request".to_owned(),
+            request_id: Some("req-1".to_owned()),
+            code: "unavailable".to_owned(),
+            message: "offline".to_owned(),
+        });
+        assert!(!state.usage.list_inflight);
+        assert!(state.usage.list_error.is_some());
+        assert_eq!(state.usage.list.as_ref().unwrap().reports.len(), 1);
+    }
+
+    #[test]
+    fn usage_pin_selection_space_toggles_and_feeds_badge_order() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_client_event(ClientEvent::Connected {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            url: "ws://test/v1/ws".to_owned(),
+            server_info: json!({
+                "version": "0.3.21",
+                "implemented_capabilities": ["provider.usage.list.request"]
+            }),
+            connection_id: "conn-1".to_owned(),
+            negotiated_capabilities: vec![],
+        });
+        state.on_rpc_result(
+            "provider.usage.list.request",
+            json!({
+                "fetchedAt": "2026-12-19T11:34:42Z",
+                "providers": [{
+                    "providerId": "codex", "displayName": "Codex", "status": "available",
+                    "windows": [
+                        {"id": "5h", "label": "5-hour", "shortLabel": "5h", "usedPct": 27.7},
+                        {"id": "weekly", "label": "Weekly", "shortLabel": "wk",
+                         "usedPct": 43.0, "summary": true}
+                    ]
+                }]
+            }),
+        );
+        state.open_usage_modal();
+        let five_hour = UsagePin {
+            provider_id: "codex".to_owned(),
+            window_id: "5h".to_owned(),
+        };
+        let weekly = UsagePin {
+            provider_id: "codex".to_owned(),
+            window_id: "weekly".to_owned(),
+        };
+        assert_eq!(state.usage.selected_window.as_ref(), Some(&five_hour));
+        assert!(state.usage.pins.is_none());
+        let default_badges = usage::resolve_usage_badges(
+            state.usage.list.as_ref().unwrap(),
+            state.usage.display_as,
+            state.usage.pins.as_deref(),
+        );
+        assert_eq!(default_badges.len(), 1);
+        assert_eq!(default_badges[0].percent, 43.0);
+
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        crate::ui::input::handle_key(&mut state, key(KeyCode::Char('j')));
+        assert_eq!(state.usage.selected_window.as_ref(), Some(&weekly));
+        crate::ui::input::handle_key(&mut state, key(KeyCode::Char('k')));
+        assert_eq!(state.usage.selected_window.as_ref(), Some(&five_hour));
+        crate::ui::input::handle_key(&mut state, key(KeyCode::Up));
+        assert_eq!(state.usage.selected_window.as_ref(), Some(&five_hour));
+        crate::ui::input::handle_key(&mut state, key(KeyCode::Down));
+        assert_eq!(state.usage.selected_window.as_ref(), Some(&weekly));
+
+        // First toggle snapshots the default pin and removes the selected one.
+        crate::ui::input::handle_key(&mut state, key(KeyCode::Char(' ')));
+        assert_eq!(state.usage.pins, Some(vec![]));
+        assert!(
+            usage::resolve_usage_badges(
+                state.usage.list.as_ref().unwrap(),
+                state.usage.display_as,
+                state.usage.pins.as_deref(),
+            )
+            .is_empty()
+        );
+
+        // Toggling again pins it explicitly; pinning 5h keeps selection order.
+        crate::ui::input::handle_key(&mut state, key(KeyCode::Char(' ')));
+        assert_eq!(state.usage.pins, Some(vec![weekly.clone()]));
+        crate::ui::input::handle_key(&mut state, key(KeyCode::Up));
+        crate::ui::input::handle_key(&mut state, key(KeyCode::Char(' ')));
+        assert_eq!(
+            state.usage.pins,
+            Some(vec![weekly.clone(), five_hour.clone()])
+        );
+        let badges = usage::resolve_usage_badges(
+            state.usage.list.as_ref().unwrap(),
+            state.usage.display_as,
+            state.usage.pins.as_deref(),
+        );
+        assert_eq!(
+            badges
+                .iter()
+                .map(|badge| (badge.percent, badge.period.as_deref()))
+                .collect::<Vec<_>>(),
+            vec![(43.0, Some("wk")), (27.7, Some("5h"))]
+        );
+
+        // Closing/reopening the modal keeps the explicit pins and selection.
+        state.modal = None;
+        state.open_usage_modal();
+        assert_eq!(state.usage.pins, Some(vec![weekly, five_hour.clone()]));
+        assert_eq!(state.usage.selected_window.as_ref(), Some(&five_hour));
+    }
+
+    #[test]
+    fn remote_host_lists_merge_and_group_by_host() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_rpc_result(
+            "workspace.list.request",
+            json!({"entries": [{
+                "id": "wks-local", "name": "local-proj",
+                "workspaceDirectory": "/tmp/local", "status": "done"
+            }]}),
+        );
+        let status_before = state.status_message.clone();
+        let actions = state.on_client_event(ClientEvent::Connected {
+            host_id: "node-1".to_owned(),
+            url: "t14".to_owned(),
+            server_info: json!({"version": "0.3.21"}),
+            connection_id: "conn-remote".to_owned(),
+            negotiated_capabilities: Vec::new(),
+        });
+        // Remote bootstrap is routed to that host and leaves local status alone.
+        assert_eq!(state.status_message, status_before);
+        assert_eq!(actions.len(), 2);
+        assert!(actions.iter().all(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { host_id, .. }) if host_id == "node-1"
+        )));
+
+        state.on_rpc_result_for_host(
+            "workspace.list.request",
+            json!({"entries": [{
+                "id": "wks-remote", "name": "remote-proj",
+                "workspaceDirectory": "/tmp/remote", "status": "done"
+            }]}),
+            "node-1",
+        );
+        assert_eq!(
+            state.workspaces.len(),
+            2,
+            "local entries survive remote list"
+        );
+        let remote = state
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.id == "wks-remote")
+            .expect("remote workspace");
+        assert_eq!(remote.host_id, "node-1");
+
+        // Status grouping tags each row with its host name for the sidebar.
+        state.sidebar_group_mode = SidebarGroupMode::Status;
+        let status_groups = state.sidebar_groups();
+        let status_rows: Vec<(String, String)> = status_groups
+            .iter()
+            .flat_map(|group| group.items.iter())
+            .map(|item| (item.workspace_id.clone(), item.host_label.clone()))
+            .collect();
+        assert!(status_rows.contains(&("wks-local".to_owned(), "Local".to_owned())));
+        assert!(status_rows.contains(&("wks-remote".to_owned(), "t14".to_owned())));
+
+        state.sidebar_group_mode = SidebarGroupMode::Host;
+        let groups = state.sidebar_groups();
+        let labels: Vec<&str> = groups.iter().map(|group| group.label.as_str()).collect();
+        assert_eq!(labels, ["Local", "t14"]);
+        assert_eq!(groups[0].items[0].workspace_id, "wks-local");
+        assert_eq!(groups[1].items[0].workspace_id, "wks-remote");
+        // Host grouping's header already names the host; rows stay clean.
+        assert!(groups[1].items[0].host_label.is_empty());
+        assert_eq!(SidebarGroupMode::Project.toggle(), SidebarGroupMode::Host);
+        assert_eq!(SidebarGroupMode::Host.toggle(), SidebarGroupMode::Status);
+    }
+
+    #[test]
+    fn local_daemon_online_twin_is_deduped_by_server_id() {
+        use crate::online::{Host as OnlineHost, Snapshot as OnlineSnapshot};
+
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_client_event(ClientEvent::Connected {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            url: "ws://test/v1/ws".to_owned(),
+            server_info: json!({"version": "0.3.21", "server_id": "srv-local"}),
+            connection_id: "conn-1".to_owned(),
+            negotiated_capabilities: Vec::new(),
+        });
+        let mk_host = |name: &str, node: &str, server: &str| OnlineHost {
+            host_id: format!("host-{name}"),
+            name: name.to_owned(),
+            node_id: Some(node.to_owned()),
+            server_id: Some(server.to_owned()),
+            instance_id: Some("inst".to_owned()),
+            state: "online".to_owned(),
+            ..Default::default()
+        };
+        state.apply_online_snapshot(OnlineSnapshot {
+            phase: crate::online::Phase::Online,
+            own_node: Some("node-tui".to_owned()),
+            hosts: vec![
+                mk_host("t14-daemon", "node-dup", "srv-local"),
+                mk_host("e490", "node-1", "srv-remote"),
+            ],
+            ..Default::default()
+        });
+        let ids: Vec<&str> = state.hosts.iter().map(|host| host.id.as_str()).collect();
+        assert_eq!(ids, ["local", "node-1"], "local twin node-dup excluded");
+
+        // Even if a duplicate session slips through, its lists are dropped.
+        state.hosts.push(HostInfo {
+            id: "node-dup".to_owned(),
+            label: "t14-daemon".to_owned(),
+            server_id: "srv-local".to_owned(),
+        });
+        assert!(state.is_local_duplicate_host("node-dup"));
+        state.on_rpc_result_for_host(
+            "workspace.list.request",
+            json!({"entries": [{
+                "id": "wks-dup", "name": "dup-proj",
+                "workspaceDirectory": "/tmp/dup", "status": "done"
+            }]}),
+            "node-dup",
+        );
+        assert!(
+            !state.workspaces.iter().any(|w| w.id == "wks-dup"),
+            "duplicate host list must not enter the sidebar"
+        );
+
+        // Teardown of a remote task drops its records (abort path).
+        state.on_rpc_result_for_host(
+            "workspace.list.request",
+            json!({"entries": [{
+                "id": "wks-remote", "name": "remote-proj",
+                "workspaceDirectory": "/tmp/remote", "status": "done"
+            }]}),
+            "node-1",
+        );
+        assert!(state.workspaces.iter().any(|w| w.id == "wks-remote"));
+        state.remove_host_records("node-1");
+        assert!(!state.workspaces.iter().any(|w| w.id == "wks-remote"));
+    }
+
+    #[test]
+    fn send_with_image_attachment_inlines_base64() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+
+        let dir =
+            std::env::temp_dir().join(format!("ait-tui-attach-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shot.png");
+        std::fs::write(&path, b"\x89PNGdata").unwrap();
+
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.selected_agent = Some("agent-1".to_owned());
+        state.agents.push(
+            AgentSnapshot::from_value(&json!({
+                "id": "agent-1", "provider": "codex", "status": "idle", "title": "t"
+            }))
+            .unwrap(),
+        );
+        state.draft_attachments.push(DraftAttachment {
+            path: path.clone(),
+            file_name: "shot.png".to_owned(),
+            mime_type: "image/png".to_owned(),
+            size: 8,
+        });
+        state.composer.set_text("看图");
+
+        let actions = state.send_current_composer();
+        assert_eq!(actions.len(), 1);
+        match &actions[0] {
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == "agent.message.send.request" =>
+            {
+                assert_eq!(params["text"], "看图");
+                let images = params["images"].as_array().expect("images");
+                assert_eq!(images.len(), 1);
+                assert_eq!(images[0]["mimeType"], "image/png");
+                assert_eq!(images[0]["data"], BASE64.encode(b"\x89PNGdata"));
+                assert!(params.get("attachments").is_none());
+            }
+            other => panic!("expected SendMessage, got {other:?}"),
+        }
+        assert!(state.draft_attachments.is_empty());
+        assert!(state.pending_send.is_none());
+        assert!(!path.exists(), "attachment file cleaned after send");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn send_with_file_attachment_uploads_then_sends_and_restores_on_failure() {
+        let dir =
+            std::env::temp_dir().join(format!("ait-tui-attach-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("log.txt");
+        std::fs::write(&path, b"hello log").unwrap();
+
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.selected_agent = Some("agent-1".to_owned());
+        state.agents.push(
+            AgentSnapshot::from_value(&json!({
+                "id": "agent-1", "provider": "codex", "status": "idle", "title": "t"
+            }))
+            .unwrap(),
+        );
+        state.draft_attachments.push(DraftAttachment {
+            path: path.clone(),
+            file_name: "log.txt".to_owned(),
+            mime_type: "text/plain".to_owned(),
+            size: 9,
+        });
+        state.composer.set_text("看日志");
+
+        // First send only starts the upload; the message waits.
+        let actions = state.send_current_composer();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::UploadFile { params, path: upload_path, .. }]
+                if params["fileName"] == "log.txt" && params["mimeType"] == "text/plain"
+                    && params["size"] == 9 && upload_path == &path
+        ));
+        assert!(state.pending_send.is_some());
+        assert!(state.draft_attachments.is_empty());
+        assert!(state.composer.is_empty());
+
+        // Upload failure restores text and attachments.
+        let actions = state.on_rpc_result_for_host(
+            FILE_UPLOAD_METHOD,
+            json!({"file": null, "error": "boom"}),
+            LOCAL_HOST_ID,
+        );
+        assert!(actions.is_empty());
+        assert!(state.pending_send.is_none());
+        assert_eq!(state.composer.text(), "看日志");
+        assert_eq!(state.draft_attachments.len(), 1);
+        assert!(state.status_message.contains("boom"));
+
+        // Retry: upload again, then success finalizes into SendMessage.
+        let actions = state.send_current_composer();
+        assert!(matches!(actions.as_slice(), [Action::UploadFile { .. }]));
+        let actions = state.on_rpc_result_for_host(
+            FILE_UPLOAD_METHOD,
+            json!({
+                "file": {
+                    "type": "uploaded_file", "id": "f1", "fileName": "log.txt",
+                    "mimeType": "text/plain", "size": 9, "path": "/tmp/uploaded/log.txt"
+                },
+                "error": null
+            }),
+            LOCAL_HOST_ID,
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.message.send.request"
+                    && params["text"] == "看日志"
+                    && params["attachments"].as_array().is_some_and(|attachments| attachments.len() == 1
+                        && attachments[0]["type"] == "uploaded_file"
+                        && attachments[0]["path"] == "/tmp/uploaded/log.txt")
+        ));
+        assert!(state.pending_send.is_none());
+        assert!(!path.exists(), "attachment file cleaned after send");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn bot_test_state() -> AppState {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces = vec![Workspace {
+            id: "w1".to_owned(),
+            name: "bot-workspace".to_owned(),
+            workspace_directory: "/tmp/bot".to_owned(),
+            ..Default::default()
+        }];
+        state.selected_workspace = Some("w1".to_owned());
+        state.host_registry.set_capabilities(LOCAL_HOST_ID, crate::bot::BOT_CORE_CAPABILITIES
+            .iter()
+            .map(|method| (*method).to_owned())
+            .chain(
+                [
+                    crate::bot::BOT_CONVERSATION_LIST_METHOD,
+                    crate::bot::BOT_CONVERSATION_RESET_METHOD,
+                    crate::bot::BOT_CONTEXT_RESET_METHOD,
+                    crate::bot::BOT_MEMORY_GET_METHOD,
+                    crate::bot::BOT_MEMORY_UPDATE_METHOD,
+                    crate::bot::BOT_CHANNEL_LIST_METHOD,
+                ]
+                .into_iter()
+                .map(str::to_owned),
+            )
+            .collect());
+        state
+    }
+
+    fn bot_view_json(state: &str) -> Value {
+        json!({
+            "workspaceId": "w1",
+            "execution": {"provider": "codex", "model": "gpt-5", "modeId": "auto", "thinking": "high"},
+            "builtinChannelId": "chan-1",
+            "state": {"kind": state},
+            "permissions": {
+                "groups": ["observe", "create_agents", "manage_agents", "stop", "schedules"],
+                "modes": {}
+            },
+            "wakeScope": "own",
+            "createdAt": "t"
+        })
+    }
+
+    fn bot_conversation_json(next_sequence: u64) -> Value {
+        json!({
+            "conversation": {
+                "id": "conv-1", "channelId": "chan-1", "peer": "owner",
+                "sender": "owner", "generation": 0, "nextSequence": next_sequence
+            }
+        })
+    }
+
+    fn bot_turns_json(conversation_id: &str, first: u64, last: u64) -> Value {
+        let turns: Vec<Value> = (first..=last)
+            .map(|sequence| {
+                json!({
+                    "id": format!("turn-{sequence}"),
+                    "conversationId": conversation_id,
+                    "messageId": format!("m-{sequence}"),
+                    "sequence": sequence,
+                    "generation": 0,
+                    "text": format!("message {sequence}"),
+                    "reply": format!("reply {sequence}"),
+                    "status": "completed",
+                    "delivery": "delivered",
+                    "createdAt": "t"
+                })
+            })
+            .collect();
+        json!({"turns": turns, "nextSequence": last})
+    }
+
+    fn history_request_after(actions: &[Action]) -> Option<u64> {
+        actions.iter().find_map(|action| match action {
+            Action::Rpc(RpcRequest { method, params, .. }) if method == BOT_HISTORY_GET_METHOD => {
+                params["afterSequence"].as_u64()
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn bot_modal_requires_host_support_and_setup_creates_active_bot() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces = vec![Workspace {
+            id: "w1".to_owned(),
+            workspace_directory: "/tmp/bot".to_owned(),
+            ..Default::default()
+        }];
+        state.selected_workspace = Some("w1".to_owned());
+        assert!(state.open_bot_tab().is_empty());
+        assert!(matches!(
+            state.active_bot(),
+            Some(modal) if !modal.supported
+        ));
+
+        let mut state = bot_test_state();
+        let actions = state.open_bot_tab();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == BOT_GET_METHOD && params["workspaceId"] == "w1"
+        ));
+        assert!(matches!(state.active_bot(), Some(modal) if modal.loading));
+
+        // No Bot yet: bot.get returns null and opens the setup editor.
+        let actions = state.on_rpc_result(BOT_GET_METHOD, json!({"bot": null}));
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == "provider.available.list.request"
+        ));
+        let Some(modal) = state.active_bot() else {
+            panic!("bot modal");
+        };
+        assert_eq!(modal.view, BotPane::Setup);
+        assert_eq!(modal.editor.as_ref().map(|e| e.editing), Some(false));
+
+        let actions = state.on_rpc_result(
+            "provider.available.list.request",
+            json!({"providers": [
+                {"provider": "codex", "available": true},
+                {"provider": "opencode", "available": true}
+            ]}),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [
+                Action::Rpc(RpcRequest { method: first_method, params: first_params, .. }),
+                Action::Rpc(RpcRequest { method: second_method, params: second_params, .. }),
+            ] if first_method == "provider.models.list.request"
+                && second_method == "provider.models.list.request"
+                && first_params["provider"] == "codex"
+                && second_params["provider"] == "opencode"
+        ), "expected selected + cross-provider prefetch, got {actions:?}");
+        state.on_rpc_result(
+            "provider.models.list.request",
+            json!({"provider": "codex", "models": [
+                {"id": "gpt-5", "label": "GPT-5"},
+                {"id": "gpt-4", "label": "GPT-4"}
+            ]}),
+        );
+        let Some(modal) = state.active_bot() else {
+            panic!("bot modal");
+        };
+        assert_eq!(modal.editor.as_ref().map(|e| e.models.len()), Some(2));
+
+        // Switch to Model field and submit setup.
+        state.bot_editor_cycle_field(false);
+        let actions = state.bot_editor_submit();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == BOT_SETUP_METHOD
+                    && params["workspaceId"] == "w1"
+                    && params["execution"]["provider"] == "codex"
+                    && params["execution"]["model"] == "gpt-5"
+                    && params["execution"]["modeId"].is_null()
+        ));
+
+        let actions = state.on_rpc_result(
+            BOT_SETUP_METHOD,
+            json!({"bot": bot_view_json("active"), "created": true}),
+        );
+        assert_eq!(state.status_message, "Bot 已创建");
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, .. }) if method == BOT_CONVERSATION_OPEN_METHOD
+        )));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, .. }) if method == BOT_CHANNEL_LIST_METHOD
+        )));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, .. }) if method == BOT_MEMORY_GET_METHOD
+        )));
+        let Some(modal) = state.active_bot() else {
+            panic!("bot modal");
+        };
+        assert_eq!(modal.view, BotPane::Chat);
+        assert!(modal.bot.as_ref().is_some_and(|bot| bot.state.is_active()));
+        assert!(!modal.pending);
+    }
+
+    #[test]
+    fn bot_chat_history_send_poll_save_memory_reset_and_remove() {
+        let mut state = bot_test_state();
+        state.open_bot_tab();
+        state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
+        let actions = state.on_rpc_result(
+            BOT_CONVERSATION_OPEN_METHOD,
+            json!({"conversation": {
+                "id": "conv-1", "channelId": "chan-1", "peer": "owner",
+                "sender": "owner", "generation": 0, "nextSequence": 1
+            }}),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == BOT_HISTORY_GET_METHOD && params["conversationId"] == "conv-1"
+        ));
+        state.on_rpc_result(
+            BOT_HISTORY_GET_METHOD,
+            json!({"turns": [{
+                "id": "turn-1", "conversationId": "conv-1", "messageId": "m1",
+                "sequence": 1, "generation": 0, "text": "hi", "reply": "hello",
+                "status": "completed", "delivery": "delivered", "createdAt": "t"
+            }], "nextSequence": 1}),
+        );
+        let Some(modal) = state.active_bot() else {
+            panic!("bot modal");
+        };
+        assert_eq!(modal.turns.len(), 1);
+        assert_eq!(modal.turns[0].reply.as_deref(), Some("hello"));
+        assert!(modal.history_loaded);
+
+        // Type and send a message; retry identity is kept until accepted.
+        state.composer.set_text("next task");
+        state.mode = InputMode::Insert;
+        let actions = state.send_bot_message();
+        let message_id = match actions.as_slice() {
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == BOT_MESSAGE_SEND_METHOD
+                    && params["workspaceId"] == "w1"
+                    && params["conversationId"] == "conv-1"
+                    && params["text"] == "next task" =>
+            {
+                params["messageId"].as_str().unwrap().to_owned()
+            }
+            other => panic!("unexpected send action: {other:?}"),
+        };
+        assert!(
+            state.send_bot_message().is_empty(),
+            "pending send blocks retry click"
+        );
+        state.on_rpc_result(
+            BOT_MESSAGE_SEND_METHOD,
+            json!({"accepted": true, "duplicate": false, "turn": {
+                "id": "turn-2", "conversationId": "conv-1", "messageId": message_id,
+                "sequence": 2, "generation": 0, "text": "next task",
+                "status": "queued", "delivery": "pending", "createdAt": "t"
+            }}),
+        );
+        let Some(modal) = state.active_bot() else {
+            panic!("bot modal");
+        };
+        assert!(state.composer.is_empty());
+        assert!(modal.message_id.is_none());
+        assert_eq!(modal.turns.len(), 2);
+        assert!(modal.turns[1].is_pending());
+
+        // Polling asks for the pending turn and only newer history.
+        state.animation_tick = 8;
+        let actions = state.poll_bot();
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == BOT_TURN_GET_METHOD && params["turnId"] == "turn-2"
+        )));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == BOT_HISTORY_GET_METHOD && params["afterSequence"] == 2
+        )));
+        state.on_rpc_result(
+            BOT_TURN_GET_METHOD,
+            json!({"turn": {
+                "id": "turn-2", "conversationId": "conv-1", "messageId": "m2",
+                "sequence": 2, "generation": 0, "text": "next task",
+                "messages": [{"id": "a1", "text": "done", "status": "completed"}],
+                "status": "completed", "delivery": "delivered", "createdAt": "t"
+            }}),
+        );
+        let Some(modal) = state.active_bot() else {
+            panic!("bot modal");
+        };
+        assert!(!modal.turns[1].is_pending());
+        assert_eq!(modal.turns[1].visible_messages()[0].text, "done");
+
+        // Settings loads channels and memory; memory edits use revision conflict protection.
+        let actions = state.open_bot_settings();
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, .. }) if method == BOT_MEMORY_GET_METHOD
+        )));
+        state.on_rpc_result(
+            BOT_MEMORY_GET_METHOD,
+            json!({"text": "old memory", "revision": "rev-1"}),
+        );
+        state.on_rpc_result(
+            BOT_CHANNEL_LIST_METHOD,
+            json!({"channels": [
+                {"id": "chan-1", "config": {"kind": "builtin"}, "enabled": true},
+                {"id": "chan-2", "config": {"kind": "telegram"}, "enabled": true, "access": "observe"}
+            ]}),
+        );
+        let Some(modal) = state.active_bot() else {
+            panic!("bot modal");
+        };
+        assert_eq!(modal.channels.len(), 2);
+        assert_eq!(modal.channels[1].access_label(), "只查看");
+        state.open_bot_memory_edit();
+        if let Some(modal) = state.active_bot_mut() {
+            modal.memory_draft.set_text("new memory");
+        }
+        let actions = state.save_bot_memory();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == BOT_MEMORY_UPDATE_METHOD
+                    && params["expected"] == "rev-1"
+                    && params["text"] == "new memory"
+        ));
+        state.on_rpc_result(BOT_MEMORY_UPDATE_METHOD, json!({"revision": "rev-2"}));
+        let Some(modal) = state.active_bot() else {
+            panic!("bot modal");
+        };
+        assert_eq!(modal.view, BotPane::Settings);
+        assert_eq!(
+            modal
+                .memory
+                .as_ref()
+                .map(|(text, rev)| (text.as_str(), rev.as_str())),
+            Some(("new memory", "rev-2"))
+        );
+
+        // Pause / resume and context reset.
+        let actions = state.toggle_bot_pause();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == BOT_PAUSE_METHOD
+        ));
+        state.on_rpc_result(BOT_PAUSE_METHOD, json!({"bot": bot_view_json("paused")}));
+        assert!(matches!(
+            state.active_bot(),
+            Some(modal) if modal.bot.as_ref().is_some_and(|b| b.state.is_paused())
+        ));
+        let actions = state.toggle_bot_pause();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == BOT_RESUME_METHOD
+        ));
+        let actions =
+            state.on_rpc_result(BOT_RESUME_METHOD, json!({"bot": bot_view_json("active")}));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, .. }) if method == BOT_CONVERSATION_OPEN_METHOD
+        )));
+
+        state.open_bot_confirm_reset();
+        let actions = state.confirm_bot_reset();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == BOT_CONTEXT_RESET_METHOD && params["workspaceId"] == "w1"
+        ));
+        let actions = state.on_rpc_result(
+            BOT_CONTEXT_RESET_METHOD,
+            json!({"conversation": {
+                "id": "conv-1", "channelId": "chan-1", "generation": 1, "nextSequence": 1
+            }}),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == BOT_HISTORY_GET_METHOD
+        ));
+        assert!(matches!(
+            state.active_bot(),
+            Some(modal) if modal.turns.is_empty() && modal.view == BotPane::Chat
+        ));
+
+        // Remove flow confirms and clears the Bot.
+        state.open_bot_settings();
+        state.open_bot_confirm_remove();
+        let actions = state.confirm_bot_remove();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == BOT_REMOVE_METHOD
+        ));
+        state.on_rpc_result(BOT_REMOVE_METHOD, json!({"removed": true}));
+        let Some(modal) = state.active_bot() else {
+            panic!("bot modal");
+        };
+        assert!(modal.bot.is_none());
+        assert_eq!(state.status_message, "Bot 已移除");
+    }
+
+    #[test]
+    fn bot_model_editor_updates_existing_bot_and_preserves_mode_for_same_provider() {
+        let mut state = bot_test_state();
+        let cache_key = state.bot_catalog_cache_key(LOCAL_HOST_ID);
+        state.bot_catalog_cache.providers.insert(
+            cache_key.clone(),
+            vec![ProviderInfo {
+                provider: "codex".to_owned(),
+                available: true,
+                error: None,
+            }],
+        );
+        state.bot_catalog_cache.models.entry(cache_key).or_default().insert(
+            "codex".to_owned(),
+            vec![ModelInfo {
+                id: "gpt-5-mini".to_owned(),
+                label: "GPT-5 mini".to_owned(),
+                thinking_options: vec![],
+            }],
+        );
+        state.open_bot_tab();
+        state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
+        let actions = state.open_bot_model_editor();
+        assert!(
+            !actions.iter().any(|action| matches!(
+                action.rpc_method(),
+                Some("provider.available.list.request" | "provider.models.list.request")
+            )),
+            "cached self-model editor must not refetch catalogs: {actions:?}"
+        );
+        let editor = state
+            .active_bot()
+            .unwrap()
+            .editor
+            .as_ref()
+            .expect("editor");
+        assert!(!editor.providers_loading);
+        assert!(!editor.models_loading);
+        assert_eq!(editor.providers.len(), 1);
+        assert_eq!(editor.models.len(), 1);
+        assert_eq!(editor.desired_model, "gpt-5-mini");
+        let actions = state.bot_editor_submit();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == BOT_UPDATE_METHOD
+                    && params["execution"]["provider"] == "codex"
+                    && params["execution"]["model"] == "gpt-5-mini"
+                    && params["execution"]["modeId"] == "auto"
+                    && params["execution"]["thinking"] == "high"
+        ));
+        state.on_rpc_result(
+            BOT_UPDATE_METHOD,
+            json!({"bot": {
+                "workspaceId": "w1",
+                "execution": {"provider": "codex", "model": "gpt-5-mini", "modeId": "auto", "thinking": "high"},
+                "builtinChannelId": "chan-1",
+                "state": {"kind": "active"},
+                "createdAt": "t"
+            }}),
+        );
+        assert!(matches!(
+            state.active_bot(),
+            Some(modal)
+                if modal.view == BotPane::Settings
+                    && modal.bot.as_ref().unwrap().execution.model.as_deref() == Some("gpt-5-mini")
+        ));
+    }
+
+    #[test]
+    fn bot_self_model_editor_reuses_shared_catalog_cache() {
+        let mut state = bot_test_state();
+        let actions = state.open_bot_tab();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == BOT_GET_METHOD
+        ));
+        let actions = state.on_rpc_result(BOT_GET_METHOD, json!({"bot": null}));
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == "provider.available.list.request"
+        ));
+
+        // Fresh open fetches providers, then selected + cross-provider models.
+        let actions = state.on_rpc_result(
+            "provider.available.list.request",
+            json!({"providers": [
+                {"provider": "codex", "available": true},
+                {"provider": "opencode", "available": true}
+            ]}),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [
+                Action::Rpc(RpcRequest { method: first_method, params: first_params, .. }),
+                Action::Rpc(RpcRequest { method: second_method, params: second_params, .. }),
+            ] if first_method == "provider.models.list.request"
+                && second_method == "provider.models.list.request"
+                && first_params["provider"] == "codex"
+                && second_params["provider"] == "opencode"
+        ), "expected selected + prefetch, got {actions:?}");
+        state.on_rpc_result(
+            "provider.models.list.request",
+            json!({"provider": "codex", "models": [
+                {"id": "gpt-5.4", "label": "GPT-5.4"},
+                {"id": "gpt-4o", "label": "GPT-4o"}
+            ]}),
+        );
+        state.on_rpc_result(
+            "provider.models.list.request",
+            json!({"provider": "opencode", "models": [
+                {"id": "claude-x", "label": "Claude X"}
+            ]}),
+        );
+        let cache_key = state.bot_catalog_cache_key(LOCAL_HOST_ID);
+        assert_eq!(
+            state.bot_catalog_cache.providers.get(&cache_key).map(Vec::len),
+            Some(2)
+        );
+        let cached_models = state.bot_catalog_cache.models.get(&cache_key).unwrap();
+        assert_eq!(cached_models["codex"].len(), 2);
+        assert_eq!(cached_models["opencode"][0].id, "claude-x");
+
+        // Reopening hits the shared catalog cache and sends no duplicate fetch.
+        let actions = state.open_bot_model_editor();
+        assert!(actions.is_empty(), "cache hit must not refetch: {actions:?}");
+        let editor = state.active_bot().unwrap().editor.as_ref().unwrap();
+        assert!(!editor.providers_loading);
+        assert!(!editor.models_loading);
+        assert_eq!(editor.providers.len(), 2);
+        assert_eq!(editor.desired_provider, "codex");
+        assert_eq!(editor.models.len(), 2);
+    }
+
+    #[test]
+    fn bot_self_model_search_applies_match_and_keeps_editor_on_save_failure() {
+        let mut state = bot_test_state();
+        let key = state.bot_catalog_cache_key(LOCAL_HOST_ID);
+        state.bot_catalog_cache.providers.insert(
+            key.clone(),
+            vec![
+                ProviderInfo {
+                    provider: "codex".to_owned(),
+                    available: true,
+                    error: None,
+                },
+                ProviderInfo {
+                    provider: "opencode".to_owned(),
+                    available: true,
+                    error: None,
+                },
+            ],
+        );
+        {
+            let models = state.bot_catalog_cache.models.entry(key).or_default();
+            models.insert(
+                "codex".to_owned(),
+                vec![ModelInfo {
+                    id: "gpt-5.4".to_owned(),
+                    label: "GPT-5.4".to_owned(),
+                    thinking_options: vec![],
+                }],
+            );
+            models.insert(
+                "opencode".to_owned(),
+                vec![ModelInfo {
+                    id: "claude-x".to_owned(),
+                    label: "Claude X".to_owned(),
+                    thinking_options: vec![],
+                }],
+            );
+        }
+        state.open_bot_tab();
+        state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
+        let actions = state.open_bot_model_editor();
+        assert!(actions.is_empty(), "cache hit: {actions:?}");
+
+        // Search selects the matching provider/model from cache.
+        state.bot_editor_focus_search();
+        state.bot_editor_search_paste("CLAUDE");
+        let actions = state.bot_editor_choose_search_match();
+        assert!(actions.is_empty());
+        let editor = state.active_bot().unwrap().editor.as_ref().unwrap();
+        assert_eq!(editor.field, BotEditorField::Model);
+        assert_eq!(editor.desired_provider, "opencode");
+        assert_eq!(editor.desired_model, "claude-x");
+        assert!(editor.search_filter.is_empty());
+        assert_eq!(editor.models[0].id, "claude-x");
+
+        // Save failure keeps the editor open with its edited selection.
+        let actions = state.bot_editor_submit();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == BOT_UPDATE_METHOD
+        ));
+        state.on_client_event(crate::client::ClientEvent::RpcError {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: BOT_UPDATE_METHOD.to_owned(),
+            request_id: None,
+            code: "invalid_message".to_owned(),
+            message: "denied".to_owned(),
+        });
+        let modal = state.active_bot().unwrap();
+        assert_eq!(modal.view, BotPane::Setup);
+        assert!(!modal.pending);
+        assert!(modal.error.is_some());
+        let editor = modal.editor.as_ref().expect("editor kept");
+        assert_eq!(editor.desired_provider, "opencode");
+        assert_eq!(editor.desired_model, "claude-x");
+
+        // Retry succeeds and returns to Settings with the new model.
+        let actions = state.bot_editor_submit();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == BOT_UPDATE_METHOD
+                    && params["execution"]["provider"] == "opencode"
+                    && params["execution"]["model"] == "claude-x"
+        ));
+        state.on_rpc_result(
+            BOT_UPDATE_METHOD,
+            json!({"bot": {
+                "workspaceId": "w1",
+                "execution": {"provider": "opencode", "model": "claude-x", "modeId": null, "thinking": null},
+                "builtinChannelId": "chan-1",
+                "state": {"kind": "active"},
+                "createdAt": "t"
+            }}),
+        );
+        let modal = state.active_bot().unwrap();
+        assert_eq!(modal.view, BotPane::Settings);
+        assert_eq!(
+            modal.bot.as_ref().unwrap().execution.model.as_deref(),
+            Some("claude-x")
+        );
+    }
+
+    #[test]
+    fn bot_directory_queries_all_hosts_lists_bots_and_opens_selected() {
+        let mut state = bot_test_state();
+        state.workspaces.push(Workspace {
+            id: "w2".to_owned(),
+            name: "remote-workspace".to_owned(),
+            host_id: "node-1".to_owned(),
+            workspace_directory: "/tmp/remote".to_owned(),
+            ..Default::default()
+        });
+        state.workspaces.push(Workspace {
+            id: "w3".to_owned(),
+            name: "empty-workspace".to_owned(),
+            workspace_directory: "/tmp/empty".to_owned(),
+            ..Default::default()
+        });
+        state.hosts.push(HostInfo {
+            id: "node-1".to_owned(),
+            label: "Remote".to_owned(),
+            server_id: "srv-remote".to_owned(),
+        });
+        state.host_registry.set_capabilities("node-1", crate::bot::BOT_CORE_CAPABILITIES
+                .iter()
+                .map(|method| (*method).to_owned())
+                .collect());
+
+        let actions = state.open_bot_directory();
+        assert_eq!(
+            actions.len(),
+            2,
+            "one in-flight request per host: {actions:?}"
+        );
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == BOT_GET_METHOD && params["workspaceId"] == "w1"
+        )));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { host_id, method, params, .. })
+                if host_id == "node-1" && method == BOT_GET_METHOD && params["workspaceId"] == "w2"
+        )));
+        assert!(
+            state.modal.is_none(),
+            "bot directory lives in sidebar, not modal"
+        );
+        assert!(matches!(state.bot_directory(), Some(dir) if dir.loading));
+        assert!(state.sidebar_visible);
+        assert_eq!(state.focus, Focus::Sidebar);
+
+        // Local active bot response queues the next local workspace.
+        let actions = state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == BOT_GET_METHOD && params["workspaceId"] == "w3"
+        ));
+        // Remote paused bot response.
+        let actions = state.on_rpc_result_for_host(
+            BOT_GET_METHOD,
+            json!({"bot": {
+                "workspaceId": "w2",
+                "execution": {"provider": "opencode", "model": "m1", "modeId": null, "thinking": null},
+                "builtinChannelId": "chan-2",
+                "state": {"kind": "paused", "reason": "user"},
+                "createdAt": "t"
+            }}),
+            "node-1",
+        );
+        assert!(actions.is_empty());
+        // Empty workspace response finishes loading.
+        let actions = state.on_rpc_result(BOT_GET_METHOD, json!({"bot": null}));
+        assert!(actions.is_empty());
+        let Some(dir) = state.bot_directory() else {
+            panic!("directory state");
+        };
+        assert!(dir.loaded && !dir.loading);
+        assert_eq!(dir.rows.len(), 2);
+        assert_eq!(dir.rows[0].workspace_id, "w1");
+        assert_eq!(dir.rows[0].host_label, "Local");
+        assert_eq!(dir.rows[1].workspace_id, "w2");
+        assert_eq!(dir.rows[1].host_label, "Remote");
+        assert_eq!(dir.rows[1].workspace_title, "remote-workspace");
+        assert!(dir.rows[1].bot.state.is_paused());
+
+        state.move_bot_directory_selection(1);
+        let actions = state.open_selected_bot_directory_entry();
+        assert!(
+            state.is_bot_directory_open(),
+            "opening a bot keeps the left directory open"
+        );
+        assert!(matches!(state.active_bot(), Some(modal) if modal.workspace_id == "w2"));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { host_id, method, params, .. })
+                if host_id == "node-1" && method == BOT_GET_METHOD && params["workspaceId"] == "w2"
+        )));
+
+        // Bot Tab RPC responses still reach the active Bot tab while the sidebar directory is open.
+        let _ = state.on_rpc_result_for_host(
+            BOT_GET_METHOD,
+            json!({"bot": {
+                "workspaceId": "w2",
+                "execution": {"provider": "opencode", "model": "m1", "modeId": null, "thinking": null},
+                "builtinChannelId": "chan-2",
+                "state": {"kind": "paused", "reason": "user"},
+                "createdAt": "t"
+            }}),
+            "node-1",
+        );
+        assert!(matches!(state.active_bot(), Some(modal) if modal.loaded && modal.bot.is_some()));
+
+        // Toggle closes the directory and restores workspaces sidebar.
+        assert!(state.toggle_bot_directory().is_empty());
+        assert!(!state.is_bot_directory_open());
+    }
+    #[test]
+    fn bot_tab_is_preserved_per_workspace_and_routes_responses_after_switching() {
+        let mut state = bot_test_state();
+        state.workspaces.push(Workspace {
+            id: "w2".to_owned(),
+            workspace_directory: "/tmp/w2".to_owned(),
+            ..Default::default()
+        });
+        state.agents.push(AgentSnapshot {
+            id: "a1".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            status: "idle".to_owned(),
+            ..Default::default()
+        });
+        state.selected_agent = Some("a1".to_owned());
+
+        let actions = state.open_bot_tab();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == BOT_GET_METHOD && params["workspaceId"] == "w1"
+        ));
+        assert!(state.is_bot_tab_active());
+        assert!(state.has_bot_tab("w1"));
+        assert_eq!(state.focus, Focus::Timeline);
+        assert_eq!(state.mode, InputMode::Normal);
+
+        // Switch workspace while the GET is in flight: the response still lands
+        // in w1's Bot tab instead of being dropped.
+        state.select_workspace("w2".to_owned());
+        assert!(!state.is_bot_tab_active());
+        assert!(state.has_bot_tab("w1"));
+        state.on_rpc_result(
+            BOT_GET_METHOD,
+            json!({"bot": bot_view_json("active"), "workspaceId": "w1"}),
+        );
+        assert!(state.active_bot().is_none());
+        let w1 = state.bot_tabs.get("w1").expect("w1 bot tab");
+        assert!(w1.loaded);
+        assert!(w1.bot.is_some());
+        state.on_rpc_result(
+            BOT_CONVERSATION_OPEN_METHOD,
+            json!({"conversation": {
+                "id": "conv-1", "channelId": "chan-1", "peer": "owner",
+                "sender": "owner", "generation": 0, "nextSequence": 1
+            }}),
+        );
+        assert_eq!(
+            state
+                .bot_tabs
+                .get("w1")
+                .and_then(|modal| modal.conversation.as_ref())
+                .map(|conversation| conversation.id.as_str()),
+            Some("conv-1")
+        );
+
+        // Mutate local Bot tab state, leave, and reopen with `b`: the tab is
+        // reused (singleton) and chat/scroll/draft state is preserved.
+        state.select_workspace("w1".to_owned());
+        let actions = state.open_bot_tab();
+        assert!(
+            actions.is_empty(),
+            "already loaded Bot tab should just activate"
+        );
+        assert!(state.is_bot_tab_active());
+        {
+            let modal = state.bot_tabs.get_mut("w1").unwrap();
+            modal.scroll = 7;
+            modal.follow = false;
+        }
+        state.composer.set_text("draft message");
+        state.mode = InputMode::Insert;
+        state.select_workspace("w2".to_owned());
+        assert!(!state.is_bot_tab_active());
+        state.select_workspace("w1".to_owned());
+        assert!(!state.is_bot_tab_active());
+        let actions = state.open_bot_tab();
+        assert!(
+            actions.is_empty(),
+            "already loaded Bot tab should just activate"
+        );
+        assert!(state.is_bot_tab_active());
+        let modal = state.active_bot().expect("active bot");
+        assert_eq!(state.composer.text(), "draft message");
+        assert_eq!(state.mode, InputMode::Normal);
+        assert_eq!(modal.scroll, 7);
+        assert!(!modal.follow);
+        assert_eq!(state.bot_tabs.len(), 1);
+        assert!(state.open_bot_tab().is_empty());
+        assert_eq!(state.bot_tabs.len(), 1);
+    }
+
+    #[test]
+    fn bot_tab_navigation_includes_bot_tab_and_close_is_view_only() {
+        let mut state = bot_test_state();
+        for id in ["a1", "a2"] {
+            state.agents.push(AgentSnapshot {
+                id: id.to_owned(),
+                workspace_id: Some("w1".to_owned()),
+                status: "idle".to_owned(),
+                ..Default::default()
+            });
+        }
+        state.select_agent("a1".to_owned());
+        state.open_bot_tab();
+        state.on_rpc_result(
+            BOT_GET_METHOD,
+            json!({"bot": bot_view_json("active"), "workspaceId": "w1"}),
+        );
+        assert!(state.is_bot_tab_active());
+
+        // From Bot (last tab), l wraps to the first Agent tab; h wraps back.
+        state.move_agent_tab(1);
+        assert!(!state.is_bot_tab_active());
+        assert_eq!(state.selected_agent.as_deref(), Some("a1"));
+        state.move_agent_tab(-1);
+        assert!(state.is_bot_tab_active());
+
+        // Numeric selection covers Agent tabs then the Bot tab.
+        state.select_agent_tab_index(0);
+        assert_eq!(state.selected_agent.as_deref(), Some("a1"));
+        assert!(!state.is_bot_tab_active());
+        state.select_agent_tab_index(1);
+        assert_eq!(state.selected_agent.as_deref(), Some("a2"));
+        state.select_agent_tab_index(2);
+        assert!(state.is_bot_tab_active());
+
+        // Closing the Bot tab returns to a workspace Agent tab and never
+        // sends bot.remove.request.
+        let actions = state.close_bot_tab();
+        assert!(
+            !actions.iter().any(|action| matches!(
+                action,
+                Action::Rpc(RpcRequest { method, .. })
+                    | Action::Rpc(RpcRequest { method, .. })
+                    if method == BOT_REMOVE_METHOD
+            )),
+            "closing Bot tab must not remove the Bot itself: {actions:?}"
+        );
+        assert!(!state.has_bot_tab("w1"));
+        assert!(!state.is_bot_tab_active());
+        assert!(state.selected_agent.is_some());
+        assert_eq!(state.mode, InputMode::Normal);
+        assert_eq!(state.focus, Focus::Timeline);
+
+        // Workspace switch clears the active Bot view, but the Bot tab remains
+        // available in the target workspace's tab bar.
+        state.open_bot_tab();
+        assert!(state.is_bot_tab_active());
+        state.select_agent("a2".to_owned());
+        assert!(!state.is_bot_tab_active());
+        assert!(state.has_bot_tab("w1"));
+        state.open_bot_tab();
+        assert!(state.is_bot_tab_active());
+        state.select_workspace("w1".to_owned());
+        assert!(!state.is_bot_tab_active());
+        assert!(state.has_bot_tab("w1"));
+    }
+
+    fn bot_turn_json(generation: u64, status: &str) -> Value {
+        json!({
+            "id": "turn-1",
+            "conversationId": "conv-1",
+            "sequence": 1,
+            "generation": generation,
+            "status": status,
+            "createdAt": "2026-12-20T10:00:00Z"
+        })
+    }
+
+    #[test]
+    fn bot_tab_lists_hidden_session_as_subagent_and_opens_it_without_archive() {
+        let mut state = bot_test_state();
+        state.agents.push(AgentSnapshot {
+            id: "root".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            status: "idle".to_owned(),
+            title: Some("root".to_owned()),
+            ..Default::default()
+        });
+        state.agents.push(AgentSnapshot {
+            id: "root-child".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            parent_agent_id: Some("root".to_owned()),
+            status: "idle".to_owned(),
+            title: Some("root-child-task".to_owned()),
+            ..Default::default()
+        });
+        state.select_agent("root".to_owned());
+        state.open_bot_tab();
+        state.on_rpc_result(
+            BOT_GET_METHOD,
+            json!({"bot": bot_view_json("active"), "workspaceId": "w1"}),
+        );
+        let actions = state.on_rpc_result(
+            BOT_CONVERSATION_OPEN_METHOD,
+            json!({"conversation": {
+                "id": "conv-1", "channelId": "chan-1", "peer": "owner",
+                "sender": "owner", "generation": 0, "nextSequence": 1,
+                "sessionAgentId": "bot-session"
+            }}),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == BOT_HISTORY_GET_METHOD
+        ));
+        assert_eq!(
+            state
+                .bot_tabs
+                .get("w1")
+                .and_then(|modal| modal.conversation.as_ref())
+                .and_then(|conversation| conversation.session_agent_id.as_deref()),
+            Some("bot-session")
+        );
+        let bot_tab = bot_tab_id("w1");
+        assert_eq!(
+            state.subagent_parent_id().as_deref(),
+            Some(bot_tab.as_str())
+        );
+
+        // The daemon excludes the hidden Bot session from agent.list.request,
+        // and before a started turn it has no snapshot or subagent row yet.
+        let tab_ids = |state: &AppState| -> Vec<String> {
+            state
+                .current_workspace_tabs()
+                .into_iter()
+                .map(|agent| agent.id.clone())
+                .collect()
+        };
+        assert_eq!(tab_ids(&state), ["root", bot_tab.as_str()]);
+        assert!(state.current_subagents().is_empty());
+        assert!(state.open_subagents_picker().is_empty());
+        assert_eq!(state.status_message, "No subagents for current agent");
+
+        // History for the current generation proves the hidden session exists.
+        state.on_rpc_result(
+            BOT_HISTORY_GET_METHOD,
+            json!({"turns": [bot_turn_json(0, "running")]}),
+        );
+        let current: Vec<String> = state
+            .current_subagents()
+            .into_iter()
+            .map(|agent| agent.id.clone())
+            .collect();
+        assert_eq!(current, ["bot-session"]);
+        let snapshot = state.synthetic_agents.get("bot-session").unwrap();
+        assert_eq!(snapshot.status, "running");
+        assert_eq!(snapshot.provider, "codex");
+        assert_eq!(snapshot.display_title(), "Bot session");
+        assert_eq!(snapshot.parent_agent_id.as_deref(), Some(bot_tab.as_str()));
+        assert_eq!(tab_ids(&state), ["root", bot_tab.as_str()]);
+
+        // Same picker as an Agent Tab, listing the hidden session itself.
+        assert!(state.open_subagents_picker().is_empty());
+        match &state.modal {
+            Some(Modal::Picker(picker)) => {
+                assert!(matches!(
+                    &picker.kind,
+                    PickerKind::Subagent { parent_agent_id } if *parent_agent_id == bot_tab
+                ));
+                assert_eq!(picker.title, "Subagents (1)");
+                assert_eq!(picker.options[0].id, "bot-session");
+                assert!(picker.options[0].label.contains("Bot session"));
+                assert!(picker.options[0].label.contains("[running · codex]"));
+            }
+            other => panic!("expected subagent picker, got {other:?}"),
+        }
+        state.confirm_picker_selection();
+        assert!(state.open_subagent_tabs.contains("bot-session"));
+        assert_eq!(state.selected_agent.as_deref(), Some("bot-session"));
+        assert!(!state.is_bot_tab_active());
+        assert_eq!(state.focus, Focus::Timeline);
+        assert!(tab_ids(&state).contains(&"bot-session".to_owned()));
+        assert!(tab_ids(&state).contains(&bot_tab));
+
+        // Directory refresh excludes the hidden session, but the opened tab and
+        // selection survive because the snapshot is tracked separately.
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({"entries": [
+                {"agent": {"id": "root", "provider": "codex", "workspaceId": "w1", "status": "idle"}},
+                {"agent": {"id": "root-child", "provider": "codex", "workspaceId": "w1",
+                    "parentAgentId": "root", "status": "idle"}}
+            ]}),
+        );
+        assert_eq!(state.selected_agent.as_deref(), Some("bot-session"));
+        assert!(state.open_subagent_tabs.contains("bot-session"));
+        assert!(!state.agents.iter().any(|agent| agent.id == "bot-session"));
+
+        // Timeline responses carrying the hidden snapshot must not inject it into
+        // the public Agent list.
+        state.on_rpc_result(
+            "agent.timeline.get.request",
+            json!({
+                "agentId": "bot-session",
+                "agent": {"id": "bot-session", "provider": "codex", "workspaceId": "w1", "status": "running"},
+                "entries": []
+            }),
+        );
+        assert!(!state.agents.iter().any(|agent| agent.id == "bot-session"));
+
+        // Closing the hidden session tab is layout-only and returns to the Bot Tab.
+        let actions = state.close_agent_tab("bot-session".to_owned());
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(
+                    action,
+                    Action::Rpc(RpcRequest { method, .. }) if method == "agent.archive.request"
+                ))
+        );
+        assert!(!state.open_subagent_tabs.contains("bot-session"));
+        assert!(state.is_bot_tab_active());
+        assert_eq!(state.selected_workspace.as_deref(), Some("w1"));
+
+        // Switching back to a normal Agent Tab uses that Agent as the subagent parent.
+        state.select_agent("root".to_owned());
+        assert_eq!(state.subagent_parent_id().as_deref(), Some("root"));
+        state.open_subagents_picker();
+        match &state.modal {
+            Some(Modal::Picker(picker)) => {
+                assert!(matches!(
+                    &picker.kind,
+                    PickerKind::Subagent { parent_agent_id } if parent_agent_id == "root"
+                ));
+                assert_eq!(picker.options[0].id, "root-child");
+            }
+            other => panic!("expected root subagent picker, got {other:?}"),
+        }
+        state.modal = None;
+    }
+
+    #[test]
+    fn bot_session_subagent_waits_for_started_turn_of_current_generation() {
+        let mut state = bot_test_state();
+        state.open_bot_tab();
+        state.on_rpc_result(
+            BOT_GET_METHOD,
+            json!({"bot": bot_view_json("active"), "workspaceId": "w1"}),
+        );
+        state.on_rpc_result(
+            BOT_CONVERSATION_OPEN_METHOD,
+            json!({"conversation": {
+                "id": "conv-1", "channelId": "chan-1", "generation": 0,
+                "sessionAgentId": "bot-session"
+            }}),
+        );
+        // A queued receipt has not created/started the hidden session yet.
+        state.on_rpc_result(
+            BOT_HISTORY_GET_METHOD,
+            json!({"turns": [bot_turn_json(0, "queued")]}),
+        );
+        assert!(state.current_subagents().is_empty());
+        assert!(!state.synthetic_agents.contains_key("bot-session"));
+
+        // Once the turn starts running the row appears and reports running.
+        state.on_rpc_result(
+            BOT_TURN_GET_METHOD,
+            json!({"turn": {
+                "id": "turn-1", "conversationId": "conv-1", "sequence": 1,
+                "generation": 0, "status": "running", "createdAt": "2026-12-20T10:00:00Z"
+            }}),
+        );
+        let snapshot = state
+            .synthetic_agents
+            .get("bot-session")
+            .expect("running snapshot");
+        assert_eq!(snapshot.status, "running");
+        assert_eq!(state.current_subagents().len(), 1);
+
+        // Completing the turn keeps the row visible but idle.
+        state.on_rpc_result(
+            BOT_TURN_GET_METHOD,
+            json!({"turn": {
+                "id": "turn-1", "conversationId": "conv-1", "sequence": 1,
+                "generation": 0, "status": "completed", "createdAt": "2026-12-20T10:00:00Z"
+            }}),
+        );
+        assert_eq!(
+            state.synthetic_agents.get("bot-session").unwrap().status,
+            "idle"
+        );
+        // A turn from another generation does not prove the new session exists.
+        state.on_rpc_result(
+            BOT_CONVERSATION_RESET_METHOD,
+            json!({"conversation": {
+                "id": "conv-1", "channelId": "chan-1", "generation": 1,
+                "sessionAgentId": "session-new"
+            }}),
+        );
+        state.on_rpc_result(
+            BOT_HISTORY_GET_METHOD,
+            json!({"turns": [
+                {"id": "turn-old", "generation": 0, "status": "completed"},
+                {"id": "turn-new", "generation": 1, "status": "queued"}
+            ]}),
+        );
+        assert!(state.current_subagents().is_empty());
+        assert!(!state.synthetic_agents.contains_key("session-new"));
+    }
+
+    #[test]
+    fn bot_session_change_retires_old_subagent_tabs_and_tracks_new_session() {
+        let mut state = bot_test_state();
+        state.agents.push(AgentSnapshot {
+            id: "root".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            status: "idle".to_owned(),
+            title: Some("root".to_owned()),
+            ..Default::default()
+        });
+        state.open_bot_tab();
+        state.on_rpc_result(
+            BOT_GET_METHOD,
+            json!({"bot": bot_view_json("active"), "workspaceId": "w1"}),
+        );
+        state.on_rpc_result(
+            BOT_CONVERSATION_OPEN_METHOD,
+            json!({"conversation": {
+                "id": "conv-1", "channelId": "chan-1", "generation": 0,
+                "sessionAgentId": "session-old"
+            }}),
+        );
+        state.on_rpc_result(
+            BOT_HISTORY_GET_METHOD,
+            json!({"turns": [bot_turn_json(0, "completed")]}),
+        );
+        state.open_subagents_picker();
+        state.confirm_picker_selection();
+        assert!(state.open_subagent_tabs.contains("session-old"));
+        assert_eq!(state.selected_agent.as_deref(), Some("session-old"));
+        state.select_bot_tab();
+
+        // Reset rotates the hidden session: the old session tab is retired and
+        // the picker follows the new session only after its first started turn.
+        state.open_bot_confirm_reset();
+        state.confirm_bot_reset();
+        state.on_rpc_result(
+            BOT_CONTEXT_RESET_METHOD,
+            json!({"conversation": {
+                "id": "conv-1", "channelId": "chan-1", "generation": 1,
+                "sessionAgentId": "session-new"
+            }}),
+        );
+        assert!(!state.open_subagent_tabs.contains("session-old"));
+        assert!(!state.synthetic_agents.contains_key("session-old"));
+        assert!(!state.synthetic_agents.contains_key("session-new"));
+        let bot_tab = bot_tab_id("w1");
+        assert_eq!(
+            state.subagent_parent_id().as_deref(),
+            Some(bot_tab.as_str())
+        );
+        state.open_subagents_picker();
+        assert!(!matches!(state.modal, Some(Modal::Picker(_))));
+        assert_eq!(state.status_message, "No subagents for current agent");
+
+        state.on_rpc_result(
+            BOT_HISTORY_GET_METHOD,
+            json!({"turns": [{
+                "id": "turn-2", "conversationId": "conv-1", "sequence": 1,
+                "generation": 1, "status": "idle", "createdAt": "2026-12-20T11:00:00Z"
+            }]}),
+        );
+        state.open_subagents_picker();
+        match &state.modal {
+            Some(Modal::Picker(picker)) => {
+                assert_eq!(picker.title, "Subagents (1)");
+                assert_eq!(picker.options[0].id, "session-new");
+            }
+            other => panic!("expected new session subagent picker, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bot_created_subagent_stays_hidden_until_picked_but_opens_on_demand() {
+        let mut state = bot_test_state();
+        state.agents.push(AgentSnapshot {
+            id: "root".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            status: "idle".to_owned(),
+            title: Some("root".to_owned()),
+            ..Default::default()
+        });
+        state.agents.push(AgentSnapshot {
+            id: "bot-child".to_owned(),
+            provider: "codex".to_owned(),
+            cwd: "/tmp/bot-child-worktree".to_owned(),
+            parent_agent_id: Some("bot-session".to_owned()),
+            status: "running".to_owned(),
+            title: Some("bot-child-task".to_owned()),
+            ..Default::default()
+        });
+        state.agents.push(AgentSnapshot {
+            id: "bot-same-child".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            parent_agent_id: Some("bot-session".to_owned()),
+            status: "idle".to_owned(),
+            title: Some("bot-same-child".to_owned()),
+            ..Default::default()
+        });
+        state.select_agent("root".to_owned());
+        state.open_bot_tab();
+        state.on_rpc_result(
+            BOT_GET_METHOD,
+            json!({"bot": bot_view_json("active"), "workspaceId": "w1"}),
+        );
+        state.on_rpc_result(
+            BOT_CONVERSATION_OPEN_METHOD,
+            json!({"conversation": {
+                "id": "conv-1", "channelId": "chan-1", "generation": 0,
+                "sessionAgentId": "bot-session"
+            }}),
+        );
+        state.on_rpc_result(
+            BOT_HISTORY_GET_METHOD,
+            json!({"turns": [bot_turn_json(0, "running")]}),
+        );
+        let bot_tab = bot_tab_id("w1");
+        let tab_ids = |state: &AppState| -> Vec<String> {
+            state
+                .current_workspace_tabs()
+                .into_iter()
+                .map(|agent| agent.id.clone())
+                .collect()
+        };
+        assert_eq!(tab_ids(&state), ["root", bot_tab.as_str()]);
+        assert!(
+            state.tab_agents_in_workspace(OTHER_WORKSPACE_ID).is_empty(),
+            "Bot-created subagent in an unresolved workspace must not create a tab"
+        );
+
+        // Picking the hidden Bot session opens its tab on demand.
+        state.open_subagents_picker();
+        state.confirm_picker_selection();
+        assert!(state.open_subagent_tabs.contains("bot-session"));
+        assert_eq!(state.selected_agent.as_deref(), Some("bot-session"));
+        assert_eq!(state.subagent_parent_id().as_deref(), Some("bot-session"));
+
+        // Its native Bot-created children are listed and open only on demand.
+        state.open_subagents_picker();
+        let bot_child_idx = match &state.modal {
+            Some(Modal::Picker(picker)) => {
+                assert_eq!(picker.title, "Subagents (2)");
+                picker
+                    .options
+                    .iter()
+                    .position(|option| option.id == "bot-child")
+                    .expect("bot-child in picker")
+            }
+            other => panic!("expected Bot session subagent picker, got {other:?}"),
+        };
+        if let Some(Modal::Picker(picker)) = &mut state.modal {
+            picker.selected_idx = bot_child_idx;
+        }
+        state.confirm_picker_selection();
+        assert!(state.open_subagent_tabs.contains("bot-child"));
+        assert_eq!(state.selected_agent.as_deref(), Some("bot-child"));
+        let child_workspace = state.selected_workspace.clone().unwrap();
+        let child_tabs: Vec<String> = state
+            .tab_agents_in_workspace(&child_workspace)
+            .into_iter()
+            .map(|agent| agent.id.clone())
+            .collect();
+        assert_eq!(child_tabs, ["bot-child"]);
+    }
+
+    #[test]
+    fn bot_dispatched_tasks_do_not_auto_open_tabs_and_open_on_demand() {
+        let mut state = bot_test_state();
+        state.workspaces.push(Workspace {
+            id: "w2".to_owned(),
+            name: "worktree-2".to_owned(),
+            workspace_directory: "/tmp/w2".to_owned(),
+            status: "done".to_owned(),
+            ..Default::default()
+        });
+        let tab_ids = |state: &AppState, ws_id: &str| -> Vec<String> {
+            state
+                .tab_agents_in_workspace(ws_id)
+                .into_iter()
+                .map(|agent| agent.id)
+                .collect()
+        };
+
+        // 1. Initial agent.list containing ONLY Bot-dispatched tasks (real payload:
+        // no parentAgentId, daemon-reserved ait.bot.* labels) must not auto-open or
+        // auto-select any tab.
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [
+                    {
+                        "id": "bot-task-1",
+                        "title": "Bot dispatched task 1",
+                        "provider": "antigravity",
+                        "cwd": "/tmp/w1",
+                        "workspaceId": "w1",
+                        "status": "running",
+                        "labels": {
+                            "ait.bot.scope": "w1",
+                            "ait.bot.conversation": "conv-1",
+                            "ait.bot.ticket": "ticket-1"
+                        },
+                        "updatedAt": "2026-12-21T06:13:10Z"
+                    },
+                    {
+                        "id": "bot-task-wt",
+                        "title": "Bot worktree task",
+                        "provider": "antigravity",
+                        "cwd": "/tmp/w2",
+                        "workspaceId": "w2",
+                        "status": "idle",
+                        "labels": {
+                            "ait.bot.scope": "w1",
+                            "ait.bot.conversation": "conv-1",
+                            "ait.bot.ticket": "ticket-2"
+                        },
+                        "updatedAt": "2026-12-21T06:12:00Z"
+                    }
+                ]
+            }),
+        );
+        assert!(tab_ids(&state, "w1").is_empty());
+        assert!(tab_ids(&state, "w2").is_empty());
+        assert_eq!(state.selected_agent, None);
+        state.select_workspace("w1".to_owned());
+        assert_eq!(state.selected_agent, None);
+
+        // 2. Subsequent agent.update for a new Bot-dispatched task must also stay
+        // hidden and not auto-select, even when selected_agent is None.
+        state.on_event(
+            "agent.update",
+            &json!({
+                "kind": "upsert",
+                "agent": {
+                    "id": "bot-task-2",
+                    "title": "Bot dispatched task 2",
+                    "provider": "codex",
+                    "cwd": "/tmp/w1",
+                    "workspaceId": "w1",
+                    "status": "running",
+                    "labels": {
+                        "ait.bot.scope": "w1",
+                        "ait.bot.ticket": "ticket-3"
+                    },
+                    "pendingPermissions": [{
+                        "id": "perm-bot-2",
+                        "provider": "codex",
+                        "name": "bash",
+                        "kind": "tool"
+                    }],
+                    "updatedAt": "2026-12-21T06:14:00Z"
+                }
+            }),
+        );
+        assert!(tab_ids(&state, "w1").is_empty());
+        assert_eq!(state.selected_agent, None);
+
+        // 3. Normal user-created agent arriving via agent.update still opens and selects.
+        state.on_event(
+            "agent.update",
+            &json!({
+                "kind": "upsert",
+                "agent": {
+                    "id": "user-root",
+                    "title": "User root agent",
+                    "provider": "antigravity",
+                    "cwd": "/tmp/w1",
+                    "workspaceId": "w1",
+                    "status": "idle",
+                    "labels": {},
+                    "updatedAt": "2026-12-21T06:10:00Z"
+                }
+            }),
+        );
+        assert_eq!(tab_ids(&state, "w1"), ["user-root"]);
+        assert_eq!(state.selected_agent.as_deref(), Some("user-root"));
+
+        // 4. Bot Tab lists Bot-dispatched tasks in its Subagents picker (c key),
+        // and explicitly opening one shows its tab and survives agent.list refreshes.
+        state.open_bot_tab();
+        let bot_tab = bot_tab_id("w1");
+        assert_eq!(state.selected_agent.as_deref(), Some(bot_tab.as_str()));
+        state.open_subagents_picker();
+        let task1_idx = match &state.modal {
+            Some(Modal::Picker(picker)) => {
+                assert_eq!(picker.title, "Subagents (3)");
+                picker
+                    .options
+                    .iter()
+                    .position(|option| option.id == "bot-task-1")
+                    .expect("bot-task-1 in Bot picker")
+            }
+            other => panic!("expected Bot subagent picker, got {other:?}"),
+        };
+        if let Some(Modal::Picker(picker)) = &mut state.modal {
+            picker.selected_idx = task1_idx;
+        }
+        state.confirm_picker_selection();
+        assert!(state.open_subagent_tabs.contains("bot-task-1"));
+        assert_eq!(state.selected_agent.as_deref(), Some("bot-task-1"));
+        assert!(tab_ids(&state, "w1").contains(&"bot-task-1".to_owned()));
+
+        // Refreshing agent.list keeps the explicitly opened Bot task tab and keeps
+        // unopened Bot tasks hidden.
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [
+                    {
+                        "id": "user-root",
+                        "title": "User root agent",
+                        "provider": "antigravity",
+                        "cwd": "/tmp/w1",
+                        "workspaceId": "w1",
+                        "status": "idle",
+                        "labels": {}
+                    },
+                    {
+                        "id": "bot-task-1",
+                        "title": "Bot dispatched task 1",
+                        "provider": "antigravity",
+                        "cwd": "/tmp/w1",
+                        "workspaceId": "w1",
+                        "status": "running",
+                        "labels": {
+                            "ait.bot.scope": "w1",
+                            "ait.bot.ticket": "ticket-1"
+                        }
+                    },
+                    {
+                        "id": "bot-task-2",
+                        "title": "Bot dispatched task 2",
+                        "provider": "codex",
+                        "cwd": "/tmp/w1",
+                        "workspaceId": "w1",
+                        "status": "running",
+                        "labels": {
+                            "ait.bot.scope": "w1",
+                            "ait.bot.ticket": "ticket-3"
+                        },
+                        "pendingPermissions": [{
+                            "id": "perm-bot-2",
+                            "provider": "codex",
+                            "name": "bash",
+                            "kind": "tool"
+                        }]
+                    }
+                ]
+            }),
+        );
+        let tabs_after_refresh = tab_ids(&state, "w1");
+        assert!(tabs_after_refresh.contains(&"user-root".to_owned()));
+        assert!(tabs_after_refresh.contains(&"bot-task-1".to_owned()));
+        assert!(tabs_after_refresh.contains(&bot_tab));
+        assert!(!tabs_after_refresh.contains(&"bot-task-2".to_owned()));
+        assert_eq!(state.selected_agent.as_deref(), Some("bot-task-1"));
+
+        // 5. Closing an explicitly opened Bot task tab only closes the view (no
+        // ArchiveAgent) and returns focus to its Bot tab.
+        let close_actions = state.close_agent_tab("bot-task-1".to_owned());
+        assert!(
+            !close_actions
+                .iter()
+                .any(|action| matches!(
+                    action,
+                    Action::Rpc(RpcRequest { method, .. }) if method == "agent.archive.request"
+                )),
+            "closing a Bot task tab must not archive the agent"
+        );
+        assert!(!state.open_subagent_tabs.contains("bot-task-1"));
+        assert_eq!(state.selected_agent.as_deref(), Some(bot_tab.as_str()));
+
+        // 6. Explicit pending-approval jump opens a hidden Bot task tab on demand.
+        state.select_next_pending();
+        assert_eq!(state.selected_agent.as_deref(), Some("bot-task-2"));
+        assert!(state.open_subagent_tabs.contains("bot-task-2"));
+        assert!(tab_ids(&state, "w1").contains(&"bot-task-2".to_owned()));
+    }
+
+    #[test]
+    fn bot_tab_shares_agent_tab_selection_composer_and_quick_reply() {
+        let mut state = bot_test_state();
+        state.agents.push(AgentSnapshot {
+            id: "root".to_owned(),
+            provider: "codex".to_owned(),
+            workspace_id: Some("w1".to_owned()),
+            status: "idle".to_owned(),
+            title: Some("root".to_owned()),
+            ..Default::default()
+        });
+        state.select_agent("root".to_owned());
+        state.open_bot_tab();
+        state.on_rpc_result(
+            BOT_GET_METHOD,
+            json!({"bot": bot_view_json("active"), "workspaceId": "w1"}),
+        );
+        state.on_rpc_result(
+            BOT_CONVERSATION_OPEN_METHOD,
+            json!({"conversation": {
+                "id": "conv-1", "channelId": "chan-1", "generation": 0,
+                "sessionAgentId": "bot-session"
+            }}),
+        );
+        state.on_rpc_result(
+            BOT_HISTORY_GET_METHOD,
+            json!({"turns": [bot_turn_json(0, "completed")]}),
+        );
+
+        // The Bot tab is a normal selected AgentSnapshot-backed tab.
+        let bot_tab = bot_tab_id("w1");
+        assert_eq!(state.selected_agent.as_deref(), Some(bot_tab.as_str()));
+        let tabs: Vec<String> = state
+            .current_workspace_tabs()
+            .into_iter()
+            .map(|agent| agent.id)
+            .collect();
+        assert_eq!(tabs, ["root", bot_tab.as_str()]);
+        let current = state.current_agent().expect("synthetic Bot agent");
+        assert_eq!(current.id, bot_tab);
+        assert_eq!(current.provider, "codex");
+        assert_eq!(current.model.as_deref(), Some("gpt-5"));
+        assert_eq!(current.status, "idle");
+        assert_eq!(
+            state
+                .current_subagents()
+                .into_iter()
+                .map(|agent| agent.id.as_str())
+                .collect::<Vec<_>>(),
+            ["bot-session"]
+        );
+
+        // y / d use the unified quick-reply path and send Bot messages without
+        // touching the shared composer draft.
+        state.composer.set_text("draft keeps");
+        let actions = state.quick_reply_current(true);
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == BOT_MESSAGE_SEND_METHOD
+                    && params["workspaceId"] == "w1"
+                    && params["conversationId"] == "conv-1"
+                    && params["text"] == "yes, continue"
+        ));
+        assert_eq!(state.composer.text(), "draft keeps");
+        state.on_rpc_result(BOT_MESSAGE_SEND_METHOD, json!({"accepted": true}));
+        let actions = state.quick_reply_current(false);
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == BOT_MESSAGE_SEND_METHOD && params["text"] == "no, deny"
+        ));
+        assert_eq!(state.composer.text(), "draft keeps");
+        state.on_rpc_result(BOT_MESSAGE_SEND_METHOD, json!({"accepted": true}));
+
+        // Sending uses the same live composer/draft storage as Agent tabs.
+        state.composer.set_text("next task");
+        let actions = state.send_current_composer();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == BOT_MESSAGE_SEND_METHOD && params["text"] == "next task"
+        ));
+        assert!(state.composer.is_empty());
+
+        // Tab reordering includes the Bot tab through the shared operation.
+        state.move_current_tab(-1);
+        let tabs: Vec<String> = state
+            .current_workspace_tabs()
+            .into_iter()
+            .map(|agent| agent.id)
+            .collect();
+        assert_eq!(tabs, [bot_tab.as_str(), "root"]);
+    }
+
+    #[test]
+    fn archive_or_host_removal_cleans_up_bot_tabs() {
+        let mut state = bot_test_state();
+        state.workspaces.push(Workspace {
+            id: "w2".to_owned(),
+            name: "remote".to_owned(),
+            host_id: "node-1".to_owned(),
+            workspace_directory: "/tmp/remote".to_owned(),
+            ..Default::default()
+        });
+        state.host_registry.set_capabilities("node-1", crate::bot::BOT_CORE_CAPABILITIES
+                .iter()
+                .map(|method| (*method).to_owned())
+                .collect());
+        state.open_bot_tab();
+        assert!(state.has_bot_tab("w1"));
+        state.remove_host_records("node-1");
+        assert!(state.has_bot_tab("w1"));
+        assert!(state.is_bot_tab_active());
+
+        state.select_workspace("w1".to_owned());
+        state.open_bot_tab();
+        let actions = state.remove_workspace_and_reselect("w1");
+        assert!(!state.has_bot_tab("w1"));
+        assert!(!state.is_bot_tab_active());
+        assert!(actions.is_empty() || !state.is_bot_tab_active());
+    }
+
+    fn draft_test_state() -> AppState {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces = vec![
+            Workspace {
+                id: "w1".to_owned(),
+                workspace_directory: "/tmp/w1".to_owned(),
+                ..Default::default()
+            },
+            Workspace {
+                id: "w2".to_owned(),
+                workspace_directory: "/tmp/w2".to_owned(),
+                ..Default::default()
+            },
+        ];
+        state.agents = vec![
+            AgentSnapshot {
+                id: "a1".to_owned(),
+                provider: "codex".to_owned(),
+                workspace_id: Some("w1".to_owned()),
+                status: "idle".to_owned(),
+                ..Default::default()
+            },
+            AgentSnapshot {
+                id: "a2".to_owned(),
+                provider: "codex".to_owned(),
+                workspace_id: Some("w1".to_owned()),
+                status: "idle".to_owned(),
+                ..Default::default()
+            },
+            AgentSnapshot {
+                id: "a3".to_owned(),
+                provider: "codex".to_owned(),
+                workspace_id: Some("w2".to_owned()),
+                status: "idle".to_owned(),
+                ..Default::default()
+            },
+        ];
+        state
+    }
+
+    #[test]
+    fn unsent_drafts_are_kept_per_agent_across_tabs() {
+        let mut state = draft_test_state();
+        state.select_agent("a1".to_owned());
+        state.composer.set_text("draft for a1");
+
+        // 切到另一个 Tab 不应看到 a1 的草稿。
+        state.move_agent_tab(1);
+        assert_eq!(state.selected_agent.as_deref(), Some("a2"));
+        assert!(state.composer.is_empty());
+        state.composer.set_text("draft for a2");
+
+        // 切回来各自恢复，互不串台。
+        state.select_agent("a1".to_owned());
+        assert_eq!(state.composer.text(), "draft for a1");
+        state.select_agent("a2".to_owned());
+        assert_eq!(state.composer.text(), "draft for a2");
+
+        // 跨 Workspace 切换也保持各自的草稿。
+        state.select_workspace("w2".to_owned());
+        assert_eq!(state.selected_agent.as_deref(), Some("a3"));
+        assert!(state.composer.is_empty());
+        state.composer.set_text("draft for a3");
+        state.select_workspace("w1".to_owned());
+        assert_eq!(state.selected_agent.as_deref(), Some("a2"));
+        assert_eq!(state.composer.text(), "draft for a2");
+        state.select_agent("a1".to_owned());
+        assert_eq!(state.composer.text(), "draft for a1");
+        state.select_agent("a3".to_owned());
+        assert_eq!(state.composer.text(), "draft for a3");
+    }
+
+    #[test]
+    fn draft_attachments_follow_agent_and_are_removed_with_agent() {
+        let dir = std::env::temp_dir().join(format!("ait-tui-draft-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("note.txt");
+        std::fs::write(&path, b"note").unwrap();
+
+        let mut state = draft_test_state();
+        state.select_agent("a1".to_owned());
+        state.composer.set_text("with file");
+        state.draft_attachments.push(DraftAttachment {
+            path: path.clone(),
+            file_name: "note.txt".to_owned(),
+            mime_type: "text/plain".to_owned(),
+            size: 4,
+        });
+
+        state.select_agent("a2".to_owned());
+        assert!(state.draft_attachments.is_empty());
+        assert!(path.exists());
+        state.select_agent("a1".to_owned());
+        assert_eq!(state.draft_attachments.len(), 1);
+        assert_eq!(state.composer.text(), "with file");
+
+        // 归档当前 Agent：草稿附件文件也随之清理，不会恢复到别人身上。
+        state.select_agent("a2".to_owned());
+        state.on_event("agent.update", &json!({"kind": "remove", "agentId": "a1"}));
+        assert!(!path.exists(), "attachment removed with its agent draft");
+        assert!(!state.agent_drafts.contains_key("a1"));
+        assert!(!state.agents.iter().any(|agent| agent.id == "a1"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_upload_restores_draft_to_original_agent_after_tab_switch() {
+        let dir = std::env::temp_dir().join(format!("ait-tui-draft-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("log.txt");
+        std::fs::write(&path, b"hello log").unwrap();
+
+        let mut state = draft_test_state();
+        state.select_agent("a1".to_owned());
+        state.composer.set_text("看日志");
+        state.draft_attachments.push(DraftAttachment {
+            path: path.clone(),
+            file_name: "log.txt".to_owned(),
+            mime_type: "text/plain".to_owned(),
+            size: 9,
+        });
+
+        let actions = state.send_current_composer();
+        assert!(matches!(actions.as_slice(), [Action::UploadFile { .. }]));
+        assert!(state.pending_send.is_some());
+
+        // 上传期间切到另一个 Tab 并输入新草稿。
+        state.select_agent("a2".to_owned());
+        state.composer.set_text("draft for a2");
+
+        state.on_rpc_result_for_host(
+            FILE_UPLOAD_METHOD,
+            json!({"file": null, "error": "boom"}),
+            LOCAL_HOST_ID,
+        );
+        assert_eq!(state.composer.text(), "draft for a2");
+        assert!(state.draft_attachments.is_empty());
+
+        // 回到 a1：恢复失败的消息和附件。
+        state.select_agent("a1".to_owned());
+        assert_eq!(state.composer.text(), "看日志");
+        assert_eq!(state.draft_attachments.len(), 1);
+        assert!(path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_agent_provider_and_model_lists_cache_and_background_refresh() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [{
+                    "agent": {"id": "a1", "provider": "codex", "model": "gpt-5",
+                              "cwd": "/tmp/w", "status": "idle",
+                              "title": "current", "pendingPermissions": []}
+                }]
+            }),
+        );
+
+        // 首次打开：无缓存，先进入加载态并请求 provider 列表。
+        let actions = state.open_new_agent_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == "provider.available.list.request"
+        ));
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal");
+        };
+        assert!(modal.providers_loading);
+        assert!(modal.providers.is_empty());
+        assert!(modal.models.is_empty());
+        assert!(modal.models_loading);
+
+        // provider 响应写入缓存，并为全部可用 provider 后台刷新模型。
+        let actions = state.on_rpc_result(
+            "provider.available.list.request",
+            json!({"providers": [
+                {"provider": "codex", "available": true},
+                {"provider": "opencode", "available": true}
+            ]}),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [
+                Action::Rpc(RpcRequest { method: first_method, params: first_params, .. }),
+                Action::Rpc(RpcRequest { method: second_method, params: second_params, .. }),
+            ] if first_method == "provider.models.list.request"
+                && second_method == "provider.models.list.request"
+                && first_params["provider"] == "codex"
+                && second_params["provider"] == "opencode"
+        ));
+        assert_eq!(
+            state
+                .provider_list_cache
+                .as_ref()
+                .map(|providers| providers.len()),
+            Some(2)
+        );
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal");
+        };
+        assert!(!modal.providers_loading);
+        assert_eq!(modal.providers.len(), 2);
+
+        state.on_rpc_result(
+            "provider.models.list.request",
+            json!({"provider": "codex", "models": [
+                {"id": "gpt-5", "label": "GPT-5"},
+                {"id": "gpt-4", "label": "GPT-4"}
+            ]}),
+        );
+        state.on_rpc_result(
+            "provider.models.list.request",
+            json!({"provider": "opencode", "models": [{"id": "m1", "label": "M1"}]}),
+        );
+        assert_eq!(
+            state
+                .provider_models_cache
+                .get("codex")
+                .map(|models| models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>()),
+            Some(vec!["gpt-5", "gpt-4"])
+        );
+
+        // 再次打开：先用缓存立即展示，不等后台刷新。
+        state.modal = None;
+        let actions = state.open_new_agent_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == "provider.available.list.request"
+        ));
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal");
+        };
+        assert!(!modal.providers_loading);
+        assert_eq!(modal.providers.len(), 2);
+        assert!(!modal.models_loading);
+        assert_eq!(modal.models.len(), 2);
+        assert_eq!(modal.desired_model, "gpt-5");
+
+        // 后台 provider 刷新返回前，缓存保持旧数据。
+        assert_eq!(state.provider_list_cache.as_ref().map(|p| p.len()), Some(2));
+        let actions = state.on_rpc_result(
+            "provider.available.list.request",
+            json!({"providers": [
+                {"provider": "codex", "available": true},
+                {"provider": "opencode", "available": true},
+                {"provider": "claude", "available": true}
+            ]}),
+        );
+        assert_eq!(
+            state.provider_list_cache.as_ref().map(|p| p.len()),
+            Some(3),
+            "provider cache replaced after refresh response"
+        );
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == "provider.models.list.request" && params["provider"] == "claude"
+        )));
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal");
+        };
+        assert_eq!(modal.providers.len(), 3);
+        assert_eq!(modal.desired_provider, "codex");
+        assert_eq!(
+            modal.models.len(),
+            2,
+            "old model list still shown before refresh"
+        );
+        assert_eq!(
+            state
+                .provider_models_cache
+                .get("codex")
+                .and_then(|models| models.first())
+                .map(|model| model.id.as_str()),
+            Some("gpt-5")
+        );
+
+        // 后台模型刷新返回后替换缓存与当前列表，并按 id 保持选中的模型。
+        state.on_rpc_result(
+            "provider.models.list.request",
+            json!({"provider": "codex", "models": [
+                {"id": "gpt-6", "label": "GPT-6"},
+                {"id": "gpt-5", "label": "GPT-5"}
+            ]}),
+        );
+        assert_eq!(
+            state
+                .provider_models_cache
+                .get("codex")
+                .map(|models| models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>()),
+            Some(vec!["gpt-6", "gpt-5"])
+        );
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal");
+        };
+        assert_eq!(
+            modal
+                .models
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["gpt-6", "gpt-5"]
+        );
+        assert_eq!(modal.model_idx, 1);
+        assert_eq!(modal.desired_model, "gpt-5");
+
+        // 后台刷新失败时保留缓存列表，不被空错误结果覆盖。
+        state.on_rpc_result(
+            "provider.models.list.request",
+            json!({"provider": "codex", "models": [], "error": "boom"}),
+        );
+        assert_eq!(
+            state
+                .provider_models_cache
+                .get("codex")
+                .map(|models| models.len()),
+            Some(2)
+        );
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal");
+        };
+        assert_eq!(modal.models.len(), 2);
+        assert!(modal.models_error.is_none());
+    }
+
+    #[test]
+    fn new_agent_switching_provider_uses_cached_models_immediately() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.last_agent_selection = Some(("codex".to_owned(), Some("gpt-5".to_owned())));
+        state.provider_list_cache = Some(vec![
+            ProviderInfo {
+                provider: "codex".to_owned(),
+                available: true,
+                error: None,
+            },
+            ProviderInfo {
+                provider: "opencode".to_owned(),
+                available: true,
+                error: None,
+            },
+        ]);
+        state.provider_models_cache.insert(
+            "codex".to_owned(),
+            vec![ModelInfo {
+                id: "gpt-5".to_owned(),
+                label: "GPT-5".to_owned(),
+                thinking_options: vec![],
+            }],
+        );
+        state.provider_models_cache.insert(
+            "opencode".to_owned(),
+            vec![
+                ModelInfo {
+                    id: "m1".to_owned(),
+                    label: "M1".to_owned(),
+                    thinking_options: vec![],
+                },
+                ModelInfo {
+                    id: "m2".to_owned(),
+                    label: "M2".to_owned(),
+                    thinking_options: vec![],
+                },
+            ],
+        );
+
+        let _ = state.open_new_agent_modal();
+        {
+            let Some(Modal::NewAgent(modal)) = &state.modal else {
+                panic!("new agent modal");
+            };
+            assert!(!modal.providers_loading);
+            assert!(!modal.models_loading);
+            assert_eq!(modal.models.len(), 1);
+            assert_eq!(modal.desired_model, "gpt-5");
+        }
+
+        // 切换 provider：立刻显示缓存的模型列表，同时后台刷新该 provider。
+        let actions = state.new_agent_move_provider(1);
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "provider.models.list.request" && params["provider"] == "opencode"
+        ));
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal");
+        };
+        assert_eq!(modal.desired_provider, "opencode");
+        assert_eq!(
+            modal
+                .models
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["m1", "m2"]
+        );
+        assert!(!modal.models_loading);
+        assert_eq!(modal.desired_model, "m1");
+
+        if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+            modal.move_model(1);
+        }
+        state.on_rpc_result(
+            "provider.models.list.request",
+            json!({"provider": "opencode", "models": [
+                {"id": "m0", "label": "M0"},
+                {"id": "m2", "label": "M2"},
+                {"id": "m3", "label": "M3"}
+            ]}),
+        );
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("new agent modal");
+        };
+        assert_eq!(
+            modal
+                .models
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["m0", "m2", "m3"]
+        );
+        assert_eq!(modal.desired_model, "m2");
+        assert_eq!(modal.model_idx, 1);
+    }
+
+    #[test]
+    fn rewind_state_flow_capabilities_confirm_response_and_draft_restore() {
+        use crate::client::protocol::{TimelineEntry, Workspace};
+        use crate::rewind::{AGENT_REWIND_METHOD, RewindCapabilities, RewindMode, RewindStep};
+
+        let mut state = AppState::new("ws://127.0.0.1:7316/v1/ws".to_owned());
+        state.workspaces.push(Workspace {
+            id: "ws-1".to_owned(),
+            title: Some("Repo".to_owned()),
+            workspace_directory: "/repo".to_owned(),
+            ..Default::default()
+        });
+        let mut agent = AgentSnapshot {
+            id: "a1".to_owned(),
+            provider: "claude".to_owned(),
+            cwd: "/repo".to_owned(),
+            workspace_id: Some("ws-1".to_owned()),
+            status: "idle".to_owned(),
+            rewind: RewindCapabilities {
+                conversation: true,
+                files: true,
+                both: true,
+            },
+            ..Default::default()
+        };
+        let agent2 = AgentSnapshot {
+            id: "a2".to_owned(),
+            provider: "claude".to_owned(),
+            cwd: "/repo".to_owned(),
+            workspace_id: Some("ws-1".to_owned()),
+            status: "idle".to_owned(),
+            ..Default::default()
+        };
+        state.agents = vec![agent.clone(), agent2];
+        state.selected_workspace = Some("ws-1".to_owned());
+        state.selected_agent = Some("a1".to_owned());
+        state.timelines.insert(
+            "a1".to_owned(),
+            Timeline {
+                epoch: Some("ep-1".to_owned()),
+                entries: vec![
+                    TimelineEntry::from_item(
+                        "claude".to_owned(),
+                        json!({"type": "user_message", "text": "fix bug", "messageId": "m-1"}),
+                        String::new(),
+                        None,
+                        1,
+                    ),
+                    TimelineEntry::from_item(
+                        "claude".to_owned(),
+                        json!({"type": "assistant_message", "text": "done"}),
+                        String::new(),
+                        None,
+                        2,
+                    ),
+                    TimelineEntry::from_item(
+                        "claude".to_owned(),
+                        json!({"type": "user_message", "text": "no id"}),
+                        String::new(),
+                        None,
+                        3,
+                    ),
+                ],
+                ..Default::default()
+            },
+        );
+        let view = TimelineView {
+            selected_entry: Some(0),
+            ..Default::default()
+        };
+        state.timeline_views.insert("a1".to_owned(), view);
+
+        // 1) 旧 daemon 无 agent.rewind.request 能力时隐藏且不弹窗。
+        assert!(!state.can_rewind_agent(&agent));
+        let _ = state.open_rewind_modal();
+        assert!(state.modal.is_none());
+
+        // 2) 开启能力后，选中非 user_message 或缺 messageId 的消息均拒绝打开。
+        state.host_registry.set_capabilities(LOCAL_HOST_ID, vec![AGENT_REWIND_METHOD.to_owned()]);
+        assert!(state.can_rewind_agent(&agent));
+        state.timeline_views.get_mut("a1").unwrap().selected_entry = Some(1);
+        let _ = state.open_rewind_modal();
+        assert!(state.modal.is_none());
+        assert!(state.status_message.contains("用户消息"));
+
+        state.timeline_views.get_mut("a1").unwrap().selected_entry = Some(2);
+        let _ = state.open_rewind_modal();
+        assert!(state.modal.is_none());
+        assert!(state.status_message.contains("messageId"));
+
+        // 3) 选中合法 user_message 打开 RewindModal，进入二次确认并提交。
+        state.timeline_views.get_mut("a1").unwrap().selected_entry = Some(0);
+        let _ = state.open_rewind_modal();
+        let Some(Modal::Rewind(modal)) = &mut state.modal else {
+            panic!("expected rewind modal");
+        };
+        assert_eq!(modal.step, RewindStep::SelectMode);
+        assert_eq!(
+            modal.options,
+            vec![
+                RewindMode::Conversation,
+                RewindMode::Files,
+                RewindMode::Both
+            ]
+        );
+        // 选择 Both (index 2)
+        modal.select_index(2);
+        state.rewind_enter_confirm();
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Rewind(m)) if m.step == RewindStep::Confirm && m.selected_mode() == Some(RewindMode::Both)
+        ));
+
+        let actions = state.submit_rewind_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == AGENT_REWIND_METHOD
+                    && params["agentId"] == "a1"
+                    && params["messageId"] == "m-1"
+                    && params["mode"] == RewindMode::Both.as_str()
+        ));
+        assert!(matches!(&state.modal, Some(Modal::Rewind(m)) if m.pending));
+        // pending 期间重复提交被忽略。
+        assert!(state.submit_rewind_modal().is_empty());
+
+        // 4) 失败响应解除 pending 并保留弹窗显示错误。
+        let _ = state.on_rpc_result(
+            AGENT_REWIND_METHOD,
+            json!({"agentId": "a1", "ok": false, "error": "cannot rewind files"}),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Rewind(m)) if !m.pending && m.error.as_deref() == Some("cannot rewind files")
+        ));
+
+        // 5) 重新提交并成功（Both）：关闭弹窗、清空旧 timeline、刷新 tail、恢复原消息到空草稿。
+        let _ = state.submit_rewind_modal();
+        let actions = state.on_rpc_result(
+            AGENT_REWIND_METHOD,
+            json!({"agentId": "a1", "ok": true, "error": null}),
+        );
+        assert!(state.modal.is_none());
+        assert_eq!(state.composer.text(), "fix bug");
+        assert!(state.timelines.get("a1").unwrap().entries.is_empty());
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.timeline.get.request"
+                    && params["agentId"] == "a1"
+                    && params.get("allowCached").is_none()
+        ));
+
+        // 6) 若当前草稿非空，conversation 回退不覆盖现有草稿；files 回退也不修改草稿。
+        state.composer.set_text("in-progress draft".to_owned());
+        state
+            .timelines
+            .get_mut("a1")
+            .unwrap()
+            .entries
+            .push(TimelineEntry::from_item(
+                "claude".to_owned(),
+                json!({"type": "user_message", "text": "earlier", "messageId": "m-0"}),
+                String::new(),
+                None,
+                1,
+            ));
+        state.timeline_views.get_mut("a1").unwrap().selected_entry = Some(0);
+        let _ = state.open_rewind_modal();
+        state.rewind_enter_confirm();
+        let _ = state.submit_rewind_modal();
+        let _ = state.on_rpc_result(
+            AGENT_REWIND_METHOD,
+            json!({"agentId": "a1", "ok": true, "error": null}),
+        );
+        assert_eq!(state.composer.text(), "in-progress draft");
+
+        // 7) 切到别的 Tab 后，rewind 成功仍按 Tab 隔离恢复到原 Agent 草稿。
+        state.composer.set_text(String::new());
+        state
+            .timelines
+            .get_mut("a1")
+            .unwrap()
+            .entries
+            .push(TimelineEntry::from_item(
+                "claude".to_owned(),
+                json!({"type": "user_message", "text": "isolated prompt", "messageId": "m-9"}),
+                String::new(),
+                None,
+                1,
+            ));
+        state.timeline_views.get_mut("a1").unwrap().selected_entry = Some(0);
+        let _ = state.open_rewind_modal();
+        state.rewind_enter_confirm();
+        let _ = state.submit_rewind_modal();
+        let _ = state.select_agent("a2".to_owned());
+        let _ = state.on_rpc_result(
+            AGENT_REWIND_METHOD,
+            json!({"agentId": "a1", "ok": true, "error": null}),
+        );
+        assert_eq!(state.composer.text(), "");
+        assert_eq!(
+            state.agent_drafts.get("a1").map(|d| d.composer.text()),
+            Some("isolated prompt")
+        );
+
+        // 8) Agent 无 rewind 能力时 can_rewind_agent 为 false。
+        agent.rewind = RewindCapabilities::default();
+        assert!(!state.can_rewind_agent(&agent));
+    }
+
+    #[test]
+    fn fork_state_flow_capabilities_requests_errors_create_and_first_message_attachment() {
+        use crate::client::protocol::{TimelineEntry, Workspace};
+        use crate::fork::{
+            AGENT_CREATE_METHOD, AGENT_FORK_CONTEXT_METHOD, ForkStage, PendingForkContext,
+        };
+
+        let mut state = AppState::new("ws://127.0.0.1:7316/v1/ws".to_owned());
+        state.workspaces.push(Workspace {
+            id: "ws-1".to_owned(),
+            title: Some("Repo".to_owned()),
+            workspace_directory: "/repo".to_owned(),
+            ..Default::default()
+        });
+        let agent = AgentSnapshot {
+            id: "a1".to_owned(),
+            provider: "claude".to_owned(),
+            cwd: "/repo".to_owned(),
+            workspace_id: Some("ws-1".to_owned()),
+            model: Some("sonnet".to_owned()),
+            thinking: Some("high".to_owned()),
+            mode_id: Some("plan".to_owned()),
+            mode: Some("Plan".to_owned()),
+            status: "idle".to_owned(),
+            title: Some("Fix login".to_owned()),
+            ..Default::default()
+        };
+        state.agents = vec![agent.clone()];
+        state.selected_workspace = Some("ws-1".to_owned());
+        state.selected_agent = Some("a1".to_owned());
+        state.timelines.insert(
+            "a1".to_owned(),
+            Timeline {
+                epoch: Some("ep-1".to_owned()),
+                entries: vec![
+                    TimelineEntry::from_item(
+                        "claude".to_owned(),
+                        json!({"type": "assistant_message", "text": "no id"}),
+                        String::new(),
+                        None,
+                        1,
+                    ),
+                    TimelineEntry::from_item(
+                        "claude".to_owned(),
+                        json!({"type": "user_message", "text": "hello", "messageId": "u-1"}),
+                        String::new(),
+                        None,
+                        2,
+                    ),
+                    TimelineEntry::from_item(
+                        "claude".to_owned(),
+                        json!({"type": "assistant_message", "text": "done analyzing login", "messageId": "msg-a1"}),
+                        String::new(),
+                        None,
+                        3,
+                    ),
+                ],
+                ..Default::default()
+            },
+        );
+        state.timeline_views.insert(
+            "a1".to_owned(),
+            TimelineView {
+                selected_entry: Some(2),
+                ..Default::default()
+            },
+        );
+
+        // 1) Old daemon without agent.fork_context.request hides/rejects the action.
+        assert!(!state.can_fork_agent(&agent));
+        let _ = state.open_fork_modal();
+        assert!(state.modal.is_none());
+        assert!(state.status_message.contains("不支持 Fork"));
+
+        // 2) Capability enabled: only assistant messages with messageId can be forked.
+        state.host_registry.set_capabilities(LOCAL_HOST_ID, vec![AGENT_FORK_CONTEXT_METHOD.to_owned()]);
+        assert!(state.can_fork_agent(&agent));
+        state.timeline_views.get_mut("a1").unwrap().selected_entry = Some(0);
+        let _ = state.open_fork_modal();
+        assert!(state.modal.is_none());
+        assert!(state.status_message.contains("messageId"));
+        state.timeline_views.get_mut("a1").unwrap().selected_entry = Some(1);
+        let _ = state.open_fork_modal();
+        assert!(state.modal.is_none());
+        assert!(state.status_message.contains("Assistant"));
+
+        // 3) Valid assistant message opens the confirm modal.
+        state.timeline_views.get_mut("a1").unwrap().selected_entry = Some(2);
+        let _ = state.open_fork_modal();
+        let (idempotency_key, boundary_preview) = match &state.modal {
+            Some(Modal::Fork(modal)) => {
+                assert_eq!(modal.agent_id, "a1");
+                assert_eq!(modal.host_id, LOCAL_HOST_ID);
+                assert_eq!(modal.boundary_message_id, "msg-a1");
+                assert_eq!(modal.source_title, "Fix login");
+                assert_eq!(modal.provider, "claude");
+                assert_eq!(modal.model.as_deref(), Some("sonnet"));
+                assert_eq!(modal.workspace_id.as_deref(), Some("ws-1"));
+                assert_eq!(modal.mode_id.as_deref(), Some("plan"));
+                assert_eq!(modal.thinking_option_id.as_deref(), Some("high"));
+                assert_eq!(modal.new_title, "Fork · Fix login");
+                assert!(!modal.pending);
+                assert_eq!(modal.stage, ForkStage::Confirm);
+                (
+                    modal.idempotency_key.clone(),
+                    modal.boundary_preview.clone(),
+                )
+            }
+            other => panic!("expected fork modal, got {other:?}"),
+        };
+        assert_eq!(boundary_preview, "done analyzing login");
+        let mut expected_key = idempotency_key.clone();
+
+        // 4) Submit requests fork context, locks duplicate submits, and surfaces errors.
+        let actions = state.submit_fork_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { host_id, method, params, .. })]
+                if host_id == LOCAL_HOST_ID
+                    && method == AGENT_FORK_CONTEXT_METHOD
+                    && params == &json!({"agentId": "a1", "boundaryMessageId": "msg-a1"})
+        ));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Fork(m)) if m.pending && m.stage == ForkStage::RequestingContext
+        ));
+        assert!(state.submit_fork_modal().is_empty());
+
+        // Context error unlocks the modal for retry.
+        let _ = state.on_rpc_result(
+            AGENT_FORK_CONTEXT_METHOD,
+            json!({"attachment": null, "error": "boundary not found"}),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Fork(m)) if !m.pending
+                && m.stage == ForkStage::Confirm
+                && m.error.as_deref().is_some_and(|e| e.contains("boundary not found"))
+        ));
+        let retry_key = match &state.modal {
+            Some(Modal::Fork(modal)) => {
+                assert_ne!(modal.idempotency_key, expected_key);
+                modal.idempotency_key.clone()
+            }
+            other => panic!("expected fork modal, got {other:?}"),
+        };
+        expected_key = retry_key;
+        let retry = state.submit_fork_modal();
+        assert!(matches!(
+            retry.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == AGENT_FORK_CONTEXT_METHOD
+        ));
+
+        // 5) Context success immediately creates the fork Agent (no initial prompt).
+        let attachment = json!({
+            "type": "text",
+            "mimeType": "text/plain",
+            "contextKind": "chat_history",
+            "title": "Chat history",
+            "text": "<chat-history-summary>done analyzing login</chat-history-summary>"
+        });
+        let actions = state.on_rpc_result(
+            AGENT_FORK_CONTEXT_METHOD,
+            json!({
+                "requestId": "r1",
+                "agentId": "a1",
+                "attachment": attachment,
+                "itemCount": 2,
+                "boundaryMessageId": "msg-a1",
+                "error": null
+            }),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { host_id, method, params, .. })]
+                if host_id == LOCAL_HOST_ID
+                    && method == AGENT_CREATE_METHOD
+                    && params["config"]["provider"] == "claude"
+                    && params["config"]["cwd"] == "/repo"
+                    && params["config"]["model"] == "sonnet"
+                    && params["config"]["modeId"] == "plan"
+                    && params["config"]["thinkingOptionId"] == "high"
+                    && params["config"]["title"] == "Fork · Fix login"
+                    && params["workspaceId"] == "ws-1"
+                    && params["idempotencyKey"] == expected_key
+                    && params.get("initialPrompt").is_none()
+                    && params.get("attachments").is_none()
+        ));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Fork(m)) if m.pending && m.stage == ForkStage::CreatingAgent
+        ));
+
+        // Create error keeps the fetched attachment; retry goes straight to create.
+        let _ = state.on_rpc_result(
+            AGENT_CREATE_METHOD,
+            json!({"agent": null, "error": "provider busy"}),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Fork(m)) if !m.pending
+                && m.stage == ForkStage::Confirm
+                && m.attachment.is_some()
+                && m.error.as_deref().is_some_and(|e| e.contains("provider busy"))
+        ));
+        let retry_key = match &state.modal {
+            Some(Modal::Fork(modal)) => {
+                assert_ne!(modal.idempotency_key, expected_key);
+                modal.idempotency_key.clone()
+            }
+            other => panic!("expected fork modal, got {other:?}"),
+        };
+        expected_key = retry_key;
+        let retry = state.submit_fork_modal();
+        assert!(matches!(
+            retry.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == AGENT_CREATE_METHOD && params["idempotencyKey"] == expected_key
+        ));
+
+        // 6) Create success upserts/selects the new Agent Tab and holds the context attachment.
+        let actions = state.on_rpc_result(
+            AGENT_CREATE_METHOD,
+            json!({
+                "agentId": "a2",
+                "agent": {
+                    "id": "a2",
+                    "provider": "claude",
+                    "cwd": "/repo",
+                    "workspaceId": "ws-1",
+                    "model": "sonnet",
+                    "status": "idle",
+                    "title": "Fork · Fix login"
+                },
+                "error": null
+            }),
+        );
+        assert!(state.modal.is_none());
+        assert_eq!(state.selected_agent.as_deref(), Some("a2"));
+        assert_eq!(state.selected_workspace.as_deref(), Some("ws-1"));
+        assert!(state.agents.iter().any(|agent| agent.id == "a2"));
+        assert!(actions.iter().any(
+            |action| matches!(
+                action,
+                Action::Rpc(RpcRequest { method, params, .. })
+                    if method == "agent.timeline.get.request" && params["agentId"] == "a2"
+            )
+        ));
+        assert!(matches!(
+            state.pending_fork_contexts.get("a2"),
+            Some(PendingForkContext { attachment: stored, item_count: 2, source_agent_id })
+                if stored == &attachment && source_agent_id == "a1"
+        ));
+        assert_eq!(
+            state
+                .current_fork_context()
+                .map(|context| context.item_count),
+            Some(2)
+        );
+
+        // 7) The first message of the forked Agent sends the chat_history attachment once.
+        state.composer.set_text("continue from here".to_owned());
+        let actions = state.send_current_composer();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.message.send.request"
+                    && params["agentId"] == "a2"
+                    && params["text"] == "continue from here"
+                    && params["attachments"].as_array().is_some_and(|attachments| attachments.len() == 1
+                        && attachments[0]["contextKind"] == "chat_history")
+        ));
+        // Attachment stays pending until the host accepts the send.
+        assert!(state.pending_fork_contexts.contains_key("a2"));
+        let _ = state.on_rpc_result(
+            "agent.message.send.request",
+            json!({"agentId": "a2", "accepted": true, "error": null}),
+        );
+        assert!(!state.pending_fork_contexts.contains_key("a2"));
+        let actions = state.send_current_composer();
+        assert!(actions.is_empty());
+        assert!(state.pending_fork_contexts.is_empty());
+    }
+
+    #[test]
+    fn fork_routes_remote_host_and_removing_agent_clears_pending_context() {
+        use crate::client::protocol::TimelineEntry;
+        use crate::fork::{AGENT_CREATE_METHOD, AGENT_FORK_CONTEXT_METHOD};
+        let mut state = AppState::new("ws://127.0.0.1:7316/v1/ws".to_owned());
+        let host = "node-remote";
+        state.host_registry.set_capabilities(host, vec![AGENT_FORK_CONTEXT_METHOD.to_owned()]);
+        state.agents = vec![AgentSnapshot {
+            id: "remote-a1".to_owned(),
+            provider: "claude".to_owned(),
+            cwd: "/repo".to_owned(),
+            status: "idle".to_owned(),
+            host_id: host.to_owned(),
+            ..Default::default()
+        }];
+        state.selected_agent = Some("remote-a1".to_owned());
+        state.timelines.insert(
+            "remote-a1".to_owned(),
+            Timeline {
+                entries: vec![TimelineEntry::from_item(
+                    "claude".to_owned(),
+                    json!({"type":"assistant_message","text":"hi","messageId":"m1"}),
+                    String::new(),
+                    None,
+                    1,
+                )],
+                ..Default::default()
+            },
+        );
+        state.timeline_views.insert(
+            "remote-a1".to_owned(),
+            TimelineView {
+                selected_entry: Some(0),
+                ..Default::default()
+            },
+        );
+        assert!(state.can_fork_agent(&state.agents[0]));
+        let _ = state.open_fork_modal();
+        let actions = state.submit_fork_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { host_id, method, .. })]
+                if host_id == host && method == AGENT_FORK_CONTEXT_METHOD
+        ));
+        let actions = state.on_rpc_result_for_host(
+            AGENT_FORK_CONTEXT_METHOD,
+            json!({
+                "attachment": {"type":"text","mimeType":"text/plain","text":"ctx"},
+                "itemCount": 1,
+                "error": null
+            }),
+            host,
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { host_id, method, .. })]
+                if host_id == host && method == AGENT_CREATE_METHOD
+        ));
+        let _ = state.on_rpc_result_for_host(
+            AGENT_CREATE_METHOD,
+            json!({
+                "agent": {"id":"remote-a2","provider":"claude","cwd":"/repo","status":"idle"},
+                "error": null
+            }),
+            host,
+        );
+        assert_eq!(
+            state.agent_by_id("remote-a2").map(|a| a.host_id.as_str()),
+            Some(host)
+        );
+        assert!(state.pending_fork_contexts.contains_key("remote-a2"));
+        // Removing the Agent drops its pending context attachment.
+        let _ = state.remove_agent_and_reselect("remote-a2");
+        assert!(!state.pending_fork_contexts.contains_key("remote-a2"));
+    }
+
+    #[test]
+    fn rpc_context_routes_bot_get_and_tickets_by_workspace() {
+        let mut state = bot_test_state();
+        state.workspaces.push(Workspace {
+            id: "w2".to_owned(),
+            name: "two".to_owned(),
+            workspace_directory: "/tmp/two".to_owned(),
+            ..Default::default()
+        });
+        for ws in ["w1", "w2"] {
+            state.bot_tabs.insert(
+                ws.to_owned(),
+                BotModal {
+                    host_id: LOCAL_HOST_ID.to_owned(),
+                    workspace_id: ws.to_owned(),
+                    supported: true,
+                    loading: true,
+                    ..Default::default()
+                },
+            );
+        }
+        let params = json!({ "workspaceId": "w2" });
+        let bot_get = state.issue_rpc(
+            LOCAL_HOST_ID,
+            BOT_GET_METHOD,
+            params,
+            RequestKind::BotTab {
+                workspace_id: "w2".to_owned(),
+            },
+        );
+        let bot_get_id = bot_get.rpc_request_id().expect("bot get id").to_owned();
+        let _ = state.on_client_event(ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: BOT_GET_METHOD.to_owned(),
+            request_id: bot_get_id,
+            result: json!({"workspaceId": "w2", "bot": bot_view_json("active")}),
+        });
+        assert!(!state.bot_tabs["w2"].loading);
+        assert!(state.bot_tabs["w2"].loaded);
+        assert!(
+            state.bot_tabs["w1"].loading,
+            "other workspace tab must not be touched"
+        );
+
+        // Ticket responses route to the exact workspace tab as well.
+        for ws in ["w1", "w2"] {
+            if let Some(modal) = state.bot_tabs.get_mut(ws) {
+                modal.loaded = true;
+                modal.loading = false;
+                modal.view = BotPane::TicketDetail;
+                modal.tickets.detail_loading = true;
+                modal.tickets.detail_ticket_id = Some("t1".to_owned());
+            }
+        }
+        let ticket_params = json!({ "workspaceId": "w2", "ticketId": "t1" });
+        let ticket_get = state.issue_rpc(
+            LOCAL_HOST_ID,
+            BOT_TICKET_GET_METHOD,
+            ticket_params,
+            RequestKind::Generic,
+        );
+        let ticket_get_id = ticket_get.rpc_request_id().expect("ticket id").to_owned();
+        let _ = state.on_client_event(ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: BOT_TICKET_GET_METHOD.to_owned(),
+            request_id: ticket_get_id,
+            result: json!({"ticket": {"id": "t1", "title": "T", "status": "open", "request": "x"}}),
+        });
+        assert!(!state.bot_tabs["w2"].tickets.detail_loading);
+        assert!(state.bot_tabs["w2"].tickets.detail.is_some());
+        assert!(state.bot_tabs["w1"].tickets.detail_loading);
+        assert!(state.bot_tabs["w1"].tickets.detail.is_none());
+    }
+
+    #[test]
+    fn local_disconnect_clears_bot_loading_and_directory_queues() {
+        let mut state = bot_test_state();
+        state.open_bot_tab();
+        if let Some(modal) = state.active_bot_mut() {
+            modal.loading = true;
+            modal.pending = true;
+            modal.tickets.action_pending = true;
+            modal.tickets.detail_loading = true;
+        }
+        let mut dir = BotDirectoryState {
+            loading: true,
+            ..Default::default()
+        };
+        dir.pending
+            .push_back((LOCAL_HOST_ID.to_owned(), "w1".to_owned()));
+        dir.inflight
+            .insert(LOCAL_HOST_ID.to_owned(), "w1".to_owned());
+        state.sidebar_panel = SidebarPanel::BotDirectory(dir);
+        let _ = state.on_client_event(ClientEvent::Disconnected {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            reason: "closed".to_owned(),
+        });
+        let modal = state.bot_tabs.get("w1").expect("bot tab");
+        assert!(!modal.loading);
+        assert!(!modal.pending);
+        assert!(!modal.tickets.action_pending);
+        assert!(!modal.tickets.detail_loading);
+        let dir = state.bot_directory().expect("directory");
+        assert!(dir.pending.is_empty());
+        assert!(dir.inflight.is_empty());
+        assert!(!dir.loading);
+    }
+
+    #[test]
+    fn remote_bot_editor_fetches_providers_and_models_from_remote_host() {
+        let mut state = bot_test_state();
+        let host = "node-remote";
+        state.hosts.push(HostInfo {
+            id: host.to_owned(),
+            label: "Remote".to_owned(),
+            server_id: "srv-remote".to_owned(),
+        });
+        state.host_registry.set_capabilities(host, vec![
+                BOT_UPDATE_METHOD.to_owned(),
+                "provider.available.list.request".to_owned(),
+                "provider.models.list.request".to_owned(),
+            ]);
+        state.workspaces.push(Workspace {
+            id: "wr".to_owned(),
+            name: "remote-ws".to_owned(),
+            workspace_directory: "/tmp/remote".to_owned(),
+            host_id: host.to_owned(),
+            ..Default::default()
+        });
+        // A local cached model must not suppress the remote model fetch.
+        state.provider_models_cache.insert(
+            "codex".to_owned(),
+            vec![ModelInfo {
+                id: "local-model".to_owned(),
+                label: "Local".to_owned(),
+                thinking_options: vec![],
+            }],
+        );
+        let mut bot = BotView::from_value(&bot_view_json("active")).expect("bot");
+        bot.workspace_id = "wr".to_owned();
+        bot.execution.provider = "codex".to_owned();
+        bot.execution.model = Some("remote-model".to_owned());
+        state.bot_tabs.insert(
+            "wr".to_owned(),
+            BotModal {
+                host_id: host.to_owned(),
+                workspace_id: "wr".to_owned(),
+                workspace_title: "remote-ws".to_owned(),
+                supported: true,
+                loaded: true,
+                view: BotPane::Settings,
+                bot: Some(bot),
+                ..Default::default()
+            },
+        );
+        state.selected_workspace = Some("wr".to_owned());
+        state.selected_agent = Some(bot_tab_id("wr"));
+        let actions = state.open_bot_model_editor();
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                Action::Rpc(RpcRequest { host_id, method, .. })
+                    if host_id == host && method == "provider.available.list.request"
+            )),
+            "expected remote provider fetch, got {actions:?}"
+        );
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                Action::Rpc(RpcRequest { host_id, method, params, .. })
+                    if host_id == host
+                        && method == "provider.models.list.request"
+                        && params["provider"] == "codex"
+            )),
+            "expected remote model fetch, got {actions:?}"
+        );
+        let actions = state.on_rpc_result_for_host(
+            "provider.available.list.request",
+            json!({"providers": [
+                {"provider": "codex", "available": true},
+                {"provider": "opencode", "available": true}
+            ]}),
+            host,
+        );
+        // The selected remote provider is already in flight from open; only the
+        // other available provider needs an extra prefetch for cross-provider search.
+        assert!(
+            !actions.iter().any(|action| matches!(
+                action,
+                Action::Rpc(RpcRequest { host_id, method, params, .. })
+                    if host_id == host
+                        && method == "provider.models.list.request"
+                        && params["provider"] == "codex"
+            )),
+            "in-flight selected provider must not be fetched twice: {actions:?}"
+        );
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { host_id, method, params, .. })
+                if host_id == host
+                    && method == "provider.models.list.request"
+                    && params["provider"] == "opencode"
+        )));
+        state.on_rpc_result_for_host(
+            "provider.models.list.request",
+            json!({"provider": "codex", "models": [{"id": "remote-model", "label": "Remote"}]}),
+            host,
+        );
+        state.on_rpc_result_for_host(
+            "provider.models.list.request",
+            json!({"provider": "opencode", "models": [{"id": "claude-x", "label": "Claude X"}]}),
+            host,
+        );
+        let editor = state.bot_tabs["wr"].editor.as_ref().expect("editor");
+        assert!(!editor.models_loading);
+        assert_eq!(editor.models.len(), 1);
+        assert_eq!(editor.models[0].id, "remote-model");
+        let cache_key = state.bot_catalog_cache_key(host);
+        let cached_models = state
+            .bot_catalog_cache
+            .models
+            .get(&cache_key)
+            .expect("remote model cache");
+        assert_eq!(cached_models["opencode"][0].id, "claude-x");
+    }
+
+    #[test]
+    fn quick_reply_attaches_pending_fork_context_once_accepted() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.agents.push(AgentSnapshot {
+            id: "a1".to_owned(),
+            provider: "codex".to_owned(),
+            status: "idle".to_owned(),
+            ..Default::default()
+        });
+        state.selected_agent = Some("a1".to_owned());
+        state.pending_fork_contexts.insert(
+            "a1".to_owned(),
+            crate::fork::PendingForkContext {
+                attachment: json!({"type": "text", "contextKind": "chat_history", "text": "ctx"}),
+                item_count: 1,
+                source_agent_id: "src".to_owned(),
+            },
+        );
+        let actions = state.quick_reply_current(true);
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.message.send.request"
+                    && params["attachments"].as_array().is_some_and(|attachments| attachments.len() == 1
+                        && attachments[0]["contextKind"] == "chat_history")
+        ));
+        assert!(state.pending_fork_contexts.contains_key("a1"));
+        let _ = state.on_rpc_result(
+            "agent.message.send.request",
+            json!({"agentId": "a1", "accepted": true, "error": null}),
+        );
+        assert!(!state.pending_fork_contexts.contains_key("a1"));
+    }
+
+    #[test]
+    fn bot_settings_refresh_remove_memory_pending_and_send_failure_state() {
+        let mut state = bot_test_state();
+        state.open_bot_tab();
+        state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
+        state.open_bot_settings();
+        assert_eq!(state.active_bot().unwrap().view, BotPane::Settings);
+
+        // Refreshing bot.get from Settings must update data without jumping to Chat.
+        let _ = state.refresh_bot_modal();
+        let _ = state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
+        let modal = state.active_bot().unwrap();
+        assert_eq!(modal.view, BotPane::Settings);
+        assert!(modal.bot.as_ref().is_some_and(|bot| bot.state.is_active()));
+
+        // Opening the memory editor must not clear an in-flight pending flag.
+        state.active_bot_mut().unwrap().pending = true;
+        let _ = state.open_bot_memory_edit();
+        assert!(state.active_bot().unwrap().pending);
+
+        // Failed Bot message send restores the draft instead of losing it.
+        state.active_bot_mut().unwrap().pending = false;
+        state.open_bot_chat();
+        {
+            let modal = state.active_bot_mut().unwrap();
+            modal.conversation = Some(crate::bot::BotConversation {
+                id: "conv-1".to_owned(),
+                channel_id: "chan-1".to_owned(),
+                ..Default::default()
+            });
+        }
+        state.composer.set_text("unsent bot text".to_owned());
+        let actions = state.send_bot_message();
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, .. }) if method == BOT_MESSAGE_SEND_METHOD
+        )));
+        assert!(state.composer.is_empty());
+        let _ = state.on_client_event(ClientEvent::RpcError {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: BOT_MESSAGE_SEND_METHOD.to_owned(),
+            request_id: None,
+            code: "internal".to_owned(),
+            message: "boom".to_owned(),
+        });
+        assert!(!state.active_bot().unwrap().pending);
+        assert_eq!(state.composer.text(), "unsent bot text");
+
+        // Removing the Bot clears ticket state and message retry bookkeeping.
+        state.open_bot_settings();
+        {
+            let modal = state.active_bot_mut().unwrap();
+            modal.tickets.include_closed = true;
+            modal.tickets.selected = 3;
+            modal.tickets.detail_ticket_id = Some("t1".to_owned());
+        }
+        let actions = state.confirm_bot_remove();
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, .. }) if method == BOT_REMOVE_METHOD
+        )));
+        let _ = state.on_rpc_result(BOT_REMOVE_METHOD, json!({"removed": true}));
+        let modal = state.active_bot().unwrap();
+        assert!(!modal.tickets.include_closed);
+        assert_eq!(modal.tickets.selected, 0);
+        assert!(modal.tickets.detail_ticket_id.is_none());
+        assert!(modal.message_id.is_none());
+    }
+
+
+    #[test]
+    fn bot_history_first_load_fetches_latest_page_and_poll_is_incremental() {
+        let mut state = bot_test_state();
+        state.open_bot_tab();
+        state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
+        let actions =
+            state.on_rpc_result(BOT_CONVERSATION_OPEN_METHOD, bot_conversation_json(151));
+        assert_eq!(
+            history_request_after(&actions),
+            Some(100),
+            "nextSequence 151 must fetch newest page 101..150, not oldest: {actions:?}"
+        );
+        state.on_rpc_result(
+            BOT_HISTORY_GET_METHOD,
+            bot_turns_json("conv-1", 101, 150),
+        );
+        let modal = state.active_bot().unwrap();
+        assert_eq!(modal.turns.len(), 50);
+        assert_eq!(modal.turns.first().unwrap().sequence, 101);
+        assert_eq!(modal.turns.last().unwrap().sequence, 150);
+        assert!(modal.follow);
+        assert!(modal.history_loaded);
+
+        // Polling after the newest page only asks for new turns; repeated empty
+        // responses leave the loaded page and follow state untouched.
+        state.animation_tick = 25;
+        let actions = state.poll_bot();
+        assert_eq!(history_request_after(&actions), Some(150));
+        state.on_rpc_result(BOT_HISTORY_GET_METHOD, json!({"turns": []}));
+        state.animation_tick = 50;
+        let actions = state.poll_bot();
+        assert_eq!(history_request_after(&actions), Some(150));
+        let modal = state.active_bot().unwrap();
+        assert_eq!(modal.turns.len(), 50);
+        assert_eq!(modal.turns.first().unwrap().sequence, 101);
+        assert!(modal.follow);
+
+        // A genuinely new turn still arrives live and stays followed.
+        state.on_rpc_result(
+            BOT_HISTORY_GET_METHOD,
+            bot_turns_json("conv-1", 151, 151),
+        );
+        let modal = state.active_bot().unwrap();
+        assert_eq!(modal.turns.len(), 51);
+        assert_eq!(modal.turns.last().unwrap().sequence, 151);
+        assert!(modal.follow);
+    }
+
+    #[test]
+    fn bot_history_paused_bot_first_load_fetches_latest_page_without_polling() {
+        let mut state = bot_test_state();
+        state.open_bot_tab();
+        let actions =
+            state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("paused")}));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, .. }) if method == BOT_CONVERSATION_LIST_METHOD
+        )));
+        let actions = state.on_rpc_result(
+            BOT_CONVERSATION_LIST_METHOD,
+            json!({"conversations": [{
+                "id": "conv-1", "channelId": "chan-1", "peer": "owner",
+                "generation": 0, "nextSequence": 101
+            }]}),
+        );
+        assert_eq!(history_request_after(&actions), Some(50));
+        state.on_rpc_result(BOT_HISTORY_GET_METHOD, bot_turns_json("conv-1", 51, 100));
+        let modal = state.active_bot().unwrap();
+        assert_eq!(modal.turns.len(), 50);
+        assert_eq!(modal.turns.first().unwrap().sequence, 51);
+        assert_eq!(modal.turns.last().unwrap().sequence, 100);
+        assert!(
+            modal
+                .bot
+                .as_ref()
+                .is_some_and(|bot| bot.state.is_paused())
+        );
+
+        state.animation_tick = 100;
+        let actions = state.poll_bot();
+        assert!(history_request_after(&actions).is_none());
+    }
+
+    #[test]
+    fn bot_history_empty_turns_poll_uses_latest_cursor_not_oldest() {
+        let mut state = bot_test_state();
+        state.open_bot_tab();
+        state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
+        let actions =
+            state.on_rpc_result(BOT_CONVERSATION_OPEN_METHOD, bot_conversation_json(101));
+        assert_eq!(history_request_after(&actions), Some(50));
+        // Before the initial history response lands there are no turns yet; poll
+        // must use the latest-page cursor instead of 0 (the oldest page).
+        state.animation_tick = 25;
+        let actions = state.poll_bot();
+        assert_eq!(history_request_after(&actions), Some(50));
+
+        // An actually empty conversation starts at nextSequence 1 and polls from 0.
+        let mut state = bot_test_state();
+        state.open_bot_tab();
+        state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
+        let actions =
+            state.on_rpc_result(BOT_CONVERSATION_OPEN_METHOD, bot_conversation_json(1));
+        assert_eq!(history_request_after(&actions), Some(0));
+        state.on_rpc_result(BOT_HISTORY_GET_METHOD, json!({"turns": []}));
+        state.animation_tick = 25;
+        let actions = state.poll_bot();
+        assert_eq!(history_request_after(&actions), Some(0));
+        assert!(state.active_bot().unwrap().turns.is_empty());
+    }
+
+    #[test]
+    fn bot_history_switch_and_reopen_do_not_backfill_old_pages() {
+        let mut state = bot_test_state();
+        state.workspaces.push(Workspace {
+            id: "w2".to_owned(),
+            workspace_directory: "/tmp/w2".to_owned(),
+            ..Default::default()
+        });
+        state.open_bot_tab();
+        state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
+        state.on_rpc_result(BOT_CONVERSATION_OPEN_METHOD, bot_conversation_json(151));
+        state.on_rpc_result(
+            BOT_HISTORY_GET_METHOD,
+            bot_turns_json("conv-1", 101, 150),
+        );
+        {
+            let modal = state.bot_tabs.get_mut("w1").unwrap();
+            modal.scroll = 0;
+            modal.follow = false;
+        }
+
+        // Switching away and back reuses the tab without refetching history or
+        // resetting the user's scroll position.
+        state.select_workspace("w2".to_owned());
+        state.select_workspace("w1".to_owned());
+        let actions = state.select_bot_tab();
+        assert!(!actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, .. }) if method == BOT_HISTORY_GET_METHOD
+        )));
+        let modal = state.active_bot().unwrap();
+        assert_eq!(modal.turns.len(), 50);
+        assert_eq!(modal.turns.first().unwrap().sequence, 101);
+        assert_eq!(modal.scroll, 0);
+        assert!(!modal.follow);
+
+        // Closing and reopening the Bot tab starts a fresh view at the latest
+        // page, never at the oldest page.
+        state.close_bot_tab();
+        let actions = state.open_bot_tab();
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, .. }) if method == BOT_GET_METHOD
+        )));
+        state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
+        let actions =
+            state.on_rpc_result(BOT_CONVERSATION_OPEN_METHOD, bot_conversation_json(151));
+        assert_eq!(history_request_after(&actions), Some(100));
+    }
+

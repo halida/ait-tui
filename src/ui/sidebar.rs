@@ -237,7 +237,7 @@ pub fn render_sidebar(
 ) -> SidebarRenderResult {
     match state.active_sidebar_panel() {
         SidebarPanelKind::BotDirectory => {
-            if let Some(dir) = state.bot_directory.as_ref() {
+            if let Some(dir) = state.bot_directory() {
                 return render_bot_directory_sidebar(frame, area, state, dir, focused);
             }
         }

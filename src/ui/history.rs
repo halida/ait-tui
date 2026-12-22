@@ -19,7 +19,7 @@ pub fn render_history_sidebar(
     focused: bool,
 ) -> SidebarRenderResult {
     let header = Rect::new(area.x, area.y, area.width, 1.min(area.height));
-    let Some(modal) = state.history_panel.as_deref() else {
+    let Some(modal) = state.history_panel() else {
         return SidebarRenderResult {
             header,
             ..Default::default()

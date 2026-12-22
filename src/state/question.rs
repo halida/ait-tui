@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use crate::question::{QuestionForm, QuestionItem};
 use crate::ui::composer::Composer;
 
-use super::{Action, AppState, Modal, effective_host_id};
+use super::{Action, AppState, Modal, PermissionResolve, RequestKind, effective_host_id};
 
 pub const QUESTION_SUBMIT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -312,7 +312,7 @@ impl AppState {
         let requesting_agent_id = modal.requesting_agent_id.clone();
         self.status_message = "Submitting answer…".to_owned();
 
-        vec![Action::ResolvePermission {
+        vec![self.resolve_permission_action(PermissionResolve {
             agent_id,
             host_id,
             request_id,
@@ -321,7 +321,7 @@ impl AppState {
             requesting_agent_id,
             updated_input: Some(updated_input),
             message: None,
-        }]
+        })]
     }
 
     pub fn dismiss_question_modal(&mut self) -> Vec<Action> {
@@ -346,7 +346,7 @@ impl AppState {
             let updated_input =
                 QuestionForm::build_updated_input(&modal.original_input, empty_answers);
             self.status_message = "Skipping question…".to_owned();
-            vec![Action::ResolvePermission {
+            vec![self.resolve_permission_action(PermissionResolve {
                 agent_id,
                 host_id,
                 request_id,
@@ -355,10 +355,10 @@ impl AppState {
                 requesting_agent_id,
                 updated_input: Some(updated_input),
                 message: None,
-            }]
+            })]
         } else {
             self.status_message = "Dismissing question…".to_owned();
-            vec![Action::ResolvePermission {
+            vec![self.resolve_permission_action(PermissionResolve {
                 agent_id,
                 host_id,
                 request_id,
@@ -367,7 +367,7 @@ impl AppState {
                 requesting_agent_id,
                 updated_input: None,
                 message: Some("Dismissed by user".to_owned()),
-            }]
+            })]
         }
     }
 
@@ -377,11 +377,12 @@ impl AppState {
         };
         let host_id = modal.host_id.clone();
         self.status_message = "Refreshing question status…".to_owned();
-        vec![Action::RequestTo {
-            host_id,
-            method: "agent.list.request".to_owned(),
-            params: json!({}),
-        }]
+        vec![self.issue_host_rpc(
+            &host_id,
+            "agent.list.request",
+            json!({}),
+            RequestKind::Generic,
+        )]
     }
 
     /// Close the Question modal and drop its saved draft if the underlying
@@ -407,9 +408,11 @@ impl AppState {
         }
     }
 
-    pub fn poll_question_timeout(&mut self) {
+    /// Poll submission timeout; returns true when the modal switched to the
+    /// uncertain/error state.
+    pub fn poll_question_timeout(&mut self) -> bool {
         let Some(Modal::Question(modal)) = &mut self.modal else {
-            return;
+            return false;
         };
         if modal.submitting
             && !modal.uncertain
@@ -422,6 +425,9 @@ impl AppState {
                 "Timed out waiting for response (5s). Press r to refresh, Enter to retry, or Esc to close."
                     .to_owned(),
             );
+            true
+        } else {
+            false
         }
     }
 
@@ -451,6 +457,7 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use crate::state::RpcRequest;
     use super::*;
     use crate::client::protocol::{AgentSnapshot, PendingPermission};
     use crate::client::{ClientEvent, LOCAL_HOST_ID};
@@ -531,7 +538,9 @@ mod tests {
         let actions = state.resolve_current_permission(false);
         assert!(matches!(
             actions.as_slice(),
-            [Action::ResolvePermission { behavior, .. }] if behavior == "deny"
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.permission.resolve.request"
+                    && params["response"]["behavior"] == "deny"
         ));
     }
 
@@ -618,20 +627,13 @@ mod tests {
         }
         let actions = state.dismiss_question_modal();
         match actions.as_slice() {
-            [
-                Action::ResolvePermission {
-                    behavior,
-                    updated_input,
-                    message,
-                    selected_action_id,
-                    ..
-                },
-            ] => {
-                assert_eq!(behavior, "allow");
-                assert_eq!(selected_action_id, &None);
-                assert_eq!(message, &None);
+            [Action::Rpc(RpcRequest { method, params, .. })] => {
+                assert_eq!(method, "agent.permission.resolve.request");
+                assert_eq!(params["response"]["behavior"], "allow");
+                assert!(params["response"].get("selectedActionId").is_none());
+                assert!(params["response"].get("message").is_none());
                 assert_eq!(
-                    updated_input.as_ref().and_then(|v| v.get("answers")),
+                    params["response"].get("updatedInput").and_then(|v| v.get("answers")),
                     Some(&json!({"Comment": ""}))
                 );
             }
@@ -653,17 +655,11 @@ mod tests {
         state2.open_question_modal();
         let actions2 = state2.dismiss_question_modal();
         match actions2.as_slice() {
-            [
-                Action::ResolvePermission {
-                    behavior,
-                    updated_input,
-                    message,
-                    ..
-                },
-            ] => {
-                assert_eq!(behavior, "deny");
-                assert_eq!(updated_input, &None);
-                assert_eq!(message.as_deref(), Some("Dismissed by user"));
+            [Action::Rpc(RpcRequest { method, params, .. })] => {
+                assert_eq!(method, "agent.permission.resolve.request");
+                assert_eq!(params["response"]["behavior"], "deny");
+                assert!(params["response"].get("updatedInput").is_none());
+                assert_eq!(params["response"]["message"], "Dismissed by user");
             }
             other => panic!("unexpected actions: {other:?}"),
         }
@@ -842,18 +838,12 @@ mod tests {
         }
         let actions = state.submit_question_modal();
         match actions.as_slice() {
-            [
-                Action::ResolvePermission {
-                    agent_id,
-                    request_id,
-                    requesting_agent_id,
-                    behavior,
-                    ..
-                },
-            ] => {
-                assert_eq!(agent_id, "owner-9");
-                assert_eq!(request_id, "q-sub-1");
-                assert_eq!(requesting_agent_id.as_deref(), Some("child-3"));
+            [Action::Rpc(RpcRequest { method, params, .. })] => {
+                assert_eq!(method, "agent.permission.resolve.request");
+                assert_eq!(params["agentId"], "owner-9");
+                assert_eq!(params["requestId"], "q-sub-1");
+                assert_eq!(params["requestingAgentId"], "child-3");
+                let behavior = &params["response"]["behavior"];
                 assert_eq!(behavior, "allow");
             }
             other => panic!("unexpected actions: {other:?}"),

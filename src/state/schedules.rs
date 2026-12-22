@@ -10,7 +10,10 @@ use crate::schedules::{
 };
 use crate::ui::composer::Composer;
 
-use super::{Action, AppState, Focus, HostInfo, InputMode, effective_host_id};
+use super::{
+    Action, AppState, Focus, HostInfo, InputMode, RequestKind, SidebarPanel, effective_host_id,
+    scroll_u16,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SchedulePendingOp {
@@ -455,40 +458,18 @@ pub struct ResolvedScheduleRow {
 }
 
 impl AppState {
-    pub fn supports_method_for_host(&self, host_id: &str, method: &str) -> bool {
-        if effective_host_id(host_id) == LOCAL_HOST_ID {
-            self.supports_method(method)
-        } else {
-            self.host_capabilities
-                .get(host_id)
-                .is_some_and(|caps| caps.iter().any(|item| item == method))
-        }
-    }
-
     pub fn agent_directory_loaded(&self, host_id: &str) -> bool {
-        self.agents_loaded_hosts
-            .contains(effective_host_id(host_id))
+        self.host_registry.agents_loaded(host_id)
     }
 
-    fn schedule_request_action(host_id: &str, method: &str, params: Value) -> Action {
-        if host_id == LOCAL_HOST_ID {
-            Action::Request {
-                method: method.to_owned(),
-                params,
-            }
-        } else {
-            Action::RequestTo {
-                host_id: host_id.to_owned(),
-                method: method.to_owned(),
-                params,
-            }
-        }
+    fn schedule_request_action(&mut self, host_id: &str, method: &str, params: Value) -> Action {
+        self.issue_host_rpc(host_id, method, params, RequestKind::Generic)
     }
 
     // -- Schedules modal ----------------------------------------------------
 
     pub fn toggle_schedules_panel(&mut self) -> Vec<Action> {
-        if self.schedules_panel.is_some() {
+        if self.schedules_panel().is_some() {
             self.close_schedules_panel();
             Vec::new()
         } else {
@@ -497,13 +478,10 @@ impl AppState {
     }
 
     pub fn open_schedules_modal(&mut self) -> Vec<Action> {
-        self.bot_directory = None;
-        self.history_panel = None;
-        self.task_board_panel = None;
         self.sidebar_visible = true;
         self.focus = Focus::Sidebar;
         self.mode = InputMode::Normal;
-        if self.schedules_panel.is_some() {
+        if self.is_schedules_open() {
             return Vec::new();
         }
         let mut hosts = self.hosts.clone();
@@ -518,7 +496,7 @@ impl AppState {
         for host in &hosts {
             host_states.insert(host.id.clone(), HostSchedulesState::default());
         }
-        self.schedules_panel = Some(Box::new(SchedulesModal {
+        self.sidebar_panel = SidebarPanel::Schedules(Box::new(SchedulesModal {
             hosts,
             host_filter: 0,
             host_states,
@@ -537,7 +515,7 @@ impl AppState {
     }
 
     pub fn refresh_schedules_modal(&mut self) -> Vec<Action> {
-        let Some(modal) = self.schedules_panel.as_ref() else {
+        let Some(modal) = self.schedules_panel() else {
             return Vec::new();
         };
         let hosts = modal.hosts.clone();
@@ -547,8 +525,8 @@ impl AppState {
                 && self.supports_method_for_host(&host.id, schedules::SCHEDULE_LIST_METHOD);
             states.push((host.id, supported));
         }
-        let mut requests = Vec::new();
-        if let Some(modal) = self.schedules_panel.as_mut() {
+        let mut request_hosts = Vec::new();
+        if let Some(modal) = self.schedules_panel_mut() {
             modal.error = None;
             let host_ids: HashSet<String> =
                 modal.hosts.iter().map(|host| host.id.clone()).collect();
@@ -561,19 +539,24 @@ impl AppState {
                 state.loading = supported;
                 state.error = None;
                 if supported {
-                    requests.push(Self::schedule_request_action(
-                        &host_id,
-                        schedules::SCHEDULE_LIST_METHOD,
-                        json!({}),
-                    ));
+                    request_hosts.push(host_id);
                 }
             }
         }
-        requests
+        request_hosts
+            .into_iter()
+            .map(|host_id| {
+                self.schedule_request_action(
+                    &host_id,
+                    schedules::SCHEDULE_LIST_METHOD,
+                    json!({}),
+                )
+            })
+            .collect()
     }
 
     pub fn cycle_schedule_host_filter(&mut self, forward: bool) -> Vec<Action> {
-        let Some(modal) = self.schedules_panel.as_mut() else {
+        let Some(modal) = self.schedules_panel_mut() else {
             return Vec::new();
         };
         let total = modal.hosts.len() + 1;
@@ -647,7 +630,7 @@ impl AppState {
             workspace_name.as_deref(),
             project_name.as_deref(),
         );
-        let (show_host, host_label, pending) = match self.schedules_panel.as_ref() {
+        let (show_host, host_label, pending) = match self.schedules_panel() {
             Some(modal) => (
                 modal.show_host_in_rows(),
                 modal.host_label(&host_id),
@@ -677,7 +660,7 @@ impl AppState {
         &self,
         now_ms: i64,
     ) -> (Vec<ResolvedScheduleRow>, Vec<ResolvedScheduleRow>) {
-        let Some(modal) = self.schedules_panel.as_ref() else {
+        let Some(modal) = self.schedules_panel() else {
             return (Vec::new(), Vec::new());
         };
         let filter_host = modal.selected_host_selection();
@@ -710,7 +693,7 @@ impl AppState {
     }
 
     pub fn schedule_visible_rows(&self, now_ms: i64) -> Vec<ResolvedScheduleRow> {
-        let limit = match self.schedules_panel.as_ref() {
+        let limit = match self.schedules_panel() {
             Some(modal) => modal.ended_limit,
             _ => 10,
         };
@@ -726,7 +709,7 @@ impl AppState {
         if rows.is_empty() {
             return None;
         }
-        let index = match self.schedules_panel.as_ref() {
+        let index = match self.schedules_panel() {
             Some(modal) => modal.selected.min(rows.len() - 1),
             _ => 0,
         };
@@ -739,7 +722,7 @@ impl AppState {
         schedule_id: &str,
         now_ms: i64,
     ) -> Option<ResolvedScheduleRow> {
-        let modal = self.schedules_panel.as_ref()?;
+        let modal = self.schedules_panel()?;
         if let Some(schedule) = modal
             .entries
             .iter()
@@ -757,7 +740,7 @@ impl AppState {
     }
 
     fn current_schedule_action_row(&self, now_ms: i64) -> Option<ResolvedScheduleRow> {
-        match self.schedules_panel.as_ref() {
+        match self.schedules_panel() {
             Some(modal) if modal.view == SchedulesView::Detail => {
                 modal.detail.as_ref().and_then(|detail| {
                     self.schedule_row_for_key(&detail.host_id, &detail.schedule_id, now_ms)
@@ -770,7 +753,7 @@ impl AppState {
     pub fn move_schedule_selection(&mut self, delta: isize) {
         let now_ms = chrono::Utc::now().timestamp_millis();
         let len = self.schedule_visible_rows(now_ms).len();
-        if let Some(modal) = self.schedules_panel.as_mut() {
+        if let Some(modal) = self.schedules_panel_mut() {
             if len == 0 {
                 modal.selected = 0;
             } else {
@@ -781,13 +764,13 @@ impl AppState {
     }
 
     pub fn load_more_schedules(&mut self) {
-        if let Some(modal) = self.schedules_panel.as_mut() {
+        if let Some(modal) = self.schedules_panel_mut() {
             modal.ended_limit = modal.ended_limit.saturating_add(10);
         }
     }
 
     pub fn schedules_handle_scroll(&mut self, delta: isize) {
-        let view = self.schedules_panel.as_ref().map(|modal| modal.view);
+        let view = self.schedules_panel().map(|modal| modal.view);
         match view {
             Some(SchedulesView::Detail) => {
                 self.scroll_schedule_detail(delta * 3);
@@ -797,17 +780,12 @@ impl AppState {
             }
             Some(SchedulesView::Form) => {
                 if let Some(form) = self
-                    .schedules_panel
-                    .as_mut()
+                    .schedules_panel_mut()
                     .and_then(|modal| modal.form.as_mut())
                 {
                     form.manual_scroll = true;
                     let step = delta * 3;
-                    form.scroll = if step < 0 {
-                        form.scroll.saturating_sub((-step) as u16)
-                    } else {
-                        form.scroll.saturating_add(step as u16)
-                    };
+                    form.scroll = scroll_u16(form.scroll, step);
                 }
             }
             _ => {}
@@ -815,7 +793,7 @@ impl AppState {
     }
 
     fn set_schedules_error(&mut self, message: &str) -> Vec<Action> {
-        if let Some(modal) = self.schedules_panel.as_mut() {
+        if let Some(modal) = self.schedules_panel_mut() {
             modal.error = Some(message.to_owned());
         }
         Vec::new()
@@ -849,7 +827,7 @@ impl AppState {
         if !self.supports_method_for_host(host_id, op.method()) {
             return self.set_schedules_error("当前主机不支持此操作");
         }
-        if let Some(modal) = self.schedules_panel.as_mut() {
+        if let Some(modal) = self.schedules_panel_mut() {
             if modal.pending_for(host_id, &schedule.id).is_some() {
                 return Vec::new();
             }
@@ -862,7 +840,7 @@ impl AppState {
             _ => "",
         }
         .to_owned();
-        vec![Self::schedule_request_action(
+        vec![self.schedule_request_action(
             host_id,
             op.method(),
             json!({ "scheduleId": schedule.id }),
@@ -895,7 +873,7 @@ impl AppState {
         if !self.supports_method_for_host(host_id, schedules::SCHEDULE_RUN_ONCE_METHOD) {
             return self.set_schedules_error("当前主机不支持此操作");
         }
-        if let Some(modal) = self.schedules_panel.as_mut() {
+        if let Some(modal) = self.schedules_panel_mut() {
             if modal.pending_for(host_id, &schedule.id).is_some() {
                 return Vec::new();
             }
@@ -903,7 +881,7 @@ impl AppState {
             modal.error = None;
         }
         self.status_message = "正在运行计划…".to_owned();
-        vec![Self::schedule_request_action(
+        vec![self.schedule_request_action(
             host_id,
             schedules::SCHEDULE_RUN_ONCE_METHOD,
             json!({ "scheduleId": schedule.id }),
@@ -916,7 +894,7 @@ impl AppState {
             return self.set_schedules_error("请选择一个计划");
         };
         let from_detail = matches!(
-            self.schedules_panel.as_ref(),
+            self.schedules_panel(),
             Some(modal) if modal.view == SchedulesView::Detail
         );
         self.open_delete_confirm(&row.host_id, &row.schedule.id, &row.title, from_detail);
@@ -930,7 +908,7 @@ impl AppState {
         title: &str,
         from_detail: bool,
     ) {
-        if let Some(modal) = self.schedules_panel.as_mut() {
+        if let Some(modal) = self.schedules_panel_mut() {
             if modal.pending_for(host_id, schedule_id).is_some() {
                 return;
             }
@@ -946,7 +924,7 @@ impl AppState {
     }
 
     pub fn cancel_schedule_delete(&mut self) {
-        if let Some(modal) = self.schedules_panel.as_mut() {
+        if let Some(modal) = self.schedules_panel_mut() {
             let from_detail = modal
                 .confirm
                 .take()
@@ -961,7 +939,7 @@ impl AppState {
     }
 
     pub fn confirm_schedule_delete(&mut self) -> Vec<Action> {
-        let Some(modal) = self.schedules_panel.as_ref() else {
+        let Some(modal) = self.schedules_panel() else {
             return Vec::new();
         };
         let Some(confirm) = modal.confirm.clone() else {
@@ -976,7 +954,7 @@ impl AppState {
         if !self.supports_method_for_host(&confirm.host_id, schedules::SCHEDULE_DELETE_METHOD) {
             return self.set_schedules_error("当前主机不支持删除计划");
         }
-        if let Some(modal) = self.schedules_panel.as_mut() {
+        if let Some(modal) = self.schedules_panel_mut() {
             modal.mark_pending(
                 &confirm.host_id,
                 &confirm.schedule_id,
@@ -985,7 +963,7 @@ impl AppState {
             modal.error = None;
         }
         self.status_message = "正在删除计划…".to_owned();
-        vec![Self::schedule_request_action(
+        vec![self.schedule_request_action(
             &confirm.host_id,
             schedules::SCHEDULE_DELETE_METHOD,
             json!({ "scheduleId": confirm.schedule_id }),
@@ -999,7 +977,7 @@ impl AppState {
         let host_id = row.host_id.clone();
         let schedule_id = row.schedule.id.clone();
         let supported = self.supports_method_for_host(&host_id, schedules::SCHEDULE_INSPECT_METHOD);
-        if let Some(modal) = self.schedules_panel.as_mut() {
+        if let Some(modal) = self.schedules_panel_mut() {
             modal.detail = Some(ScheduleDetailState {
                 host_id: host_id.clone(),
                 schedule_id: schedule_id.clone(),
@@ -1013,7 +991,7 @@ impl AppState {
             modal.error = None;
         }
         if supported {
-            vec![Self::schedule_request_action(
+            vec![self.schedule_request_action(
                 &host_id,
                 schedules::SCHEDULE_INSPECT_METHOD,
                 json!({ "scheduleId": schedule_id }),
@@ -1024,7 +1002,7 @@ impl AppState {
     }
 
     pub fn refresh_schedule_detail(&mut self) -> Vec<Action> {
-        let Some(modal) = self.schedules_panel.as_ref() else {
+        let Some(modal) = self.schedules_panel() else {
             return Vec::new();
         };
         let Some(detail) = &modal.detail else {
@@ -1035,14 +1013,14 @@ impl AppState {
         if !self.supports_method_for_host(&host_id, schedules::SCHEDULE_INSPECT_METHOD) {
             return self.set_schedules_error("当前主机不支持查看计划详情");
         }
-        if let Some(modal) = self.schedules_panel.as_mut() {
+        if let Some(modal) = self.schedules_panel_mut() {
             if let Some(detail) = &mut modal.detail {
                 detail.loading = true;
                 detail.error = None;
             }
             modal.error = None;
         }
-        vec![Self::schedule_request_action(
+        vec![self.schedule_request_action(
             &host_id,
             schedules::SCHEDULE_INSPECT_METHOD,
             json!({ "scheduleId": schedule_id }),
@@ -1050,7 +1028,7 @@ impl AppState {
     }
 
     pub fn back_to_schedule_list(&mut self) {
-        if let Some(modal) = self.schedules_panel.as_mut() {
+        if let Some(modal) = self.schedules_panel_mut() {
             modal.view = SchedulesView::List;
             modal.detail = None;
             modal.confirm = None;
@@ -1059,7 +1037,7 @@ impl AppState {
     }
 
     pub fn move_schedule_run_selection(&mut self, delta: isize) {
-        if let Some(modal) = self.schedules_panel.as_mut()
+        if let Some(modal) = self.schedules_panel_mut()
             && let Some(detail) = &mut modal.detail
         {
             let len = detail
@@ -1080,39 +1058,24 @@ impl AppState {
     /// Scroll the schedule create/edit form by `delta` rows (PageUp/PageDown).
     pub fn scroll_schedule_form(&mut self, delta: isize) {
         if let Some(form) = self
-            .schedules_panel
-            .as_mut()
+            .schedules_panel_mut()
             .and_then(|modal| modal.form.as_mut())
         {
             form.manual_scroll = true;
-            form.scroll = if delta < 0 {
-                form.scroll
-                    .saturating_sub(delta.unsigned_abs().min(u16::MAX as usize) as u16)
-            } else {
-                form.scroll
-                    .saturating_add(delta.min(u16::MAX as isize) as u16)
-            };
+            form.scroll = scroll_u16(form.scroll, delta);
         }
     }
 
     pub fn scroll_schedule_detail(&mut self, delta: isize) {
-        if let Some(modal) = self.schedules_panel.as_mut()
+        if let Some(modal) = self.schedules_panel_mut()
             && let Some(detail) = &mut modal.detail
         {
-            detail.scroll = if delta < 0 {
-                detail
-                    .scroll
-                    .saturating_sub(delta.unsigned_abs().min(u16::MAX as usize) as u16)
-            } else {
-                detail
-                    .scroll
-                    .saturating_add(delta.min(u16::MAX as isize) as u16)
-            };
+            detail.scroll = scroll_u16(detail.scroll, delta);
         }
     }
 
     pub fn activate_selected_schedule_run(&mut self) -> Vec<Action> {
-        let Some(modal) = self.schedules_panel.as_ref() else {
+        let Some(modal) = self.schedules_panel() else {
             return Vec::new();
         };
         let Some(detail) = &modal.detail else {
@@ -1149,7 +1112,7 @@ impl AppState {
         for schedule in &mut schedules {
             schedule.host_id = host_id.to_owned();
         }
-        if let Some(modal) = self.schedules_panel.as_mut() {
+        if let Some(modal) = self.schedules_panel_mut() {
             let state = modal.host_states.entry(host_id.to_owned()).or_default();
             state.supported = true;
             state.loading = false;
@@ -1171,7 +1134,7 @@ impl AppState {
 
     pub(super) fn handle_schedule_inspect_result(&mut self, host_id: &str, result: &Value) {
         let envelope = schedules::ScheduleEnvelope::from_value(result);
-        let Some(modal) = self.schedules_panel.as_mut() else {
+        let Some(modal) = self.schedules_panel_mut() else {
             return;
         };
         if let Some(error) = envelope.error {
@@ -1212,7 +1175,7 @@ impl AppState {
     pub(super) fn handle_schedule_logs_result(&mut self, host_id: &str, result: &Value) {
         let parsed = schedules::ScheduleLogsPayload::from_value(result);
         if let Some(error) = parsed.error {
-            if let Some(modal) = self.schedules_panel.as_mut()
+            if let Some(modal) = self.schedules_panel_mut()
                 && let Some(detail) = &mut modal.detail
                 && detail.host_id == host_id
             {
@@ -1220,7 +1183,7 @@ impl AppState {
             }
             return;
         }
-        if let Some(modal) = self.schedules_panel.as_mut()
+        if let Some(modal) = self.schedules_panel_mut()
             && let Some(detail) = &mut modal.detail
             && detail.host_id == host_id
         {
@@ -1257,7 +1220,7 @@ impl AppState {
             let summary = schedule.without_runs();
             let is_update = method == schedules::SCHEDULE_UPDATE_METHOD;
             let mut closed_form = false;
-            if let Some(modal) = self.schedules_panel.as_mut() {
+            if let Some(modal) = self.schedules_panel_mut() {
                 if let Some(entry) = modal.entries.iter_mut().find(|entry| {
                     effective_host_id(&entry.host_id) == host_id && entry.id == schedule.id
                 }) {
@@ -1303,7 +1266,7 @@ impl AppState {
             return;
         }
 
-        let pending = match self.schedules_panel.as_mut() {
+        let pending = match self.schedules_panel_mut() {
             Some(modal) => modal.take_pending_by_method(host_id, method),
             _ => None,
         };
@@ -1313,7 +1276,7 @@ impl AppState {
         };
         schedule.host_id = host_id.to_owned();
         let summary = schedule.without_runs();
-        if let Some(modal) = self.schedules_panel.as_mut() {
+        if let Some(modal) = self.schedules_panel_mut() {
             if let Some(entry) = modal.entries.iter_mut().find(|entry| {
                 effective_host_id(&entry.host_id) == host_id && entry.id == schedule.id
             }) {
@@ -1351,7 +1314,7 @@ impl AppState {
     pub(super) fn handle_schedule_delete_result(&mut self, host_id: &str, result: &Value) {
         let payload = schedules::ScheduleDeletePayload::from_value(result);
         let mut removed = false;
-        if let Some(modal) = self.schedules_panel.as_mut() {
+        if let Some(modal) = self.schedules_panel_mut() {
             let pending = modal.take_pending_by_method(host_id, schedules::SCHEDULE_DELETE_METHOD);
             if let Some(error) = payload.error {
                 modal.error = Some(error);
@@ -1388,7 +1351,7 @@ impl AppState {
     pub(super) fn handle_schedule_rpc_error(&mut self, host_id: &str, method: &str, error: &str) {
         match method {
             schedules::SCHEDULE_INSPECT_METHOD => {
-                if let Some(modal) = self.schedules_panel.as_mut()
+                if let Some(modal) = self.schedules_panel_mut()
                     && let Some(detail) = &mut modal.detail
                     && detail.host_id == host_id
                 {
@@ -1397,7 +1360,7 @@ impl AppState {
                 }
             }
             schedules::SCHEDULE_CREATE_METHOD | schedules::SCHEDULE_UPDATE_METHOD => {
-                if let Some(modal) = self.schedules_panel.as_mut() {
+                if let Some(modal) = self.schedules_panel_mut() {
                     if let Some(form) = &mut modal.form {
                         form.pending = false;
                         form.error = Some(format!("无法保存计划：{error}"));
@@ -1407,7 +1370,7 @@ impl AppState {
                 }
             }
             _ => {
-                if let Some(modal) = self.schedules_panel.as_mut() {
+                if let Some(modal) = self.schedules_panel_mut() {
                     modal.take_pending_by_method(host_id, method);
                     modal.error = Some(error.to_owned());
                 }
@@ -1523,12 +1486,12 @@ impl AppState {
             .map(|model| model.id.clone())
     }
 
-    fn schedule_form_provider_actions(&self, form: &ScheduleFormState) -> Vec<Action> {
+    fn schedule_form_provider_actions(&mut self, form: &ScheduleFormState) -> Vec<Action> {
         let host_id = form.selected_host_id();
         let mut actions = Vec::new();
         let can_list = self.supports_method_for_host(&host_id, "provider.available.list.request");
         if form.target_kind == TargetFormKind::NewAgent && form.providers_loading && can_list {
-            actions.push(Self::schedule_request_action(
+            actions.push(self.schedule_request_action(
                 &host_id,
                 "provider.available.list.request",
                 json!({}),
@@ -1539,7 +1502,7 @@ impl AppState {
             && !form.models_provider.is_empty()
             && self.supports_method_for_host(&host_id, "provider.models.list.request")
         {
-            actions.push(Self::schedule_request_action(
+            actions.push(self.schedule_request_action(
                 &host_id,
                 "provider.models.list.request",
                 json!({ "provider": form.models_provider }),
@@ -1569,7 +1532,7 @@ impl AppState {
     }
 
     pub fn open_schedule_create_form(&mut self) -> Vec<Action> {
-        let Some(modal) = self.schedules_panel.as_ref() else {
+        let Some(modal) = self.schedules_panel() else {
             return Vec::new();
         };
         let mut hosts = modal.hosts.clone();
@@ -1639,7 +1602,7 @@ impl AppState {
             form.models_provider = provider;
         }
         let actions = self.schedule_form_provider_actions(&form);
-        if let Some(modal) = self.schedules_panel.as_mut() {
+        if let Some(modal) = self.schedules_panel_mut() {
             modal.form = Some(form);
             modal.view = SchedulesView::Form;
             modal.confirm = None;
@@ -1661,7 +1624,7 @@ impl AppState {
             return self.set_schedules_error("当前主机不支持编辑计划");
         }
         let original = row.schedule.clone();
-        let Some(modal) = self.schedules_panel.as_ref() else {
+        let Some(modal) = self.schedules_panel() else {
             return Vec::new();
         };
         let mut hosts = modal.hosts.clone();
@@ -1767,7 +1730,7 @@ impl AppState {
             form.models_provider = provider;
         }
         let actions = self.schedule_form_provider_actions(&form);
-        if let Some(modal) = self.schedules_panel.as_mut() {
+        if let Some(modal) = self.schedules_panel_mut() {
             modal.form = Some(form);
             modal.view = SchedulesView::Form;
             modal.confirm = None;
@@ -1778,7 +1741,7 @@ impl AppState {
     }
 
     pub fn schedule_form_cycle_field(&mut self, backward: bool) {
-        if let Some(modal) = self.schedules_panel.as_mut()
+        if let Some(modal) = self.schedules_panel_mut()
             && let Some(form) = &mut modal.form
         {
             form.cycle_field(backward);
@@ -1786,7 +1749,7 @@ impl AppState {
     }
 
     pub fn schedule_form_move_host(&mut self, delta: isize) -> Vec<Action> {
-        let host_id = match self.schedules_panel.as_ref() {
+        let host_id = match self.schedules_panel() {
             Some(modal) => {
                 let Some(form) = &modal.form else {
                     return Vec::new();
@@ -1812,7 +1775,7 @@ impl AppState {
                 .first()
                 .map(|workspace| workspace.workspace_directory.clone())
         };
-        if let Some(modal) = self.schedules_panel.as_mut()
+        if let Some(modal) = self.schedules_panel_mut()
             && let Some(form) = &mut modal.form
         {
             let index =
@@ -1842,18 +1805,16 @@ impl AppState {
                 }
             }
         }
-        match self.schedules_panel.as_ref() {
-            Some(modal) => modal
-                .form
-                .as_ref()
-                .map(|form| self.schedule_form_provider_actions(form))
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        }
+        let form_snapshot = self
+            .schedules_panel()
+            .and_then(|modal| modal.form.clone());
+        form_snapshot
+            .map(|form| self.schedule_form_provider_actions(&form))
+            .unwrap_or_default()
     }
 
     pub fn schedule_form_move_workspace(&mut self, delta: isize) {
-        let (host_id, len) = match self.schedules_panel.as_ref() {
+        let (host_id, len) = match self.schedules_panel() {
             Some(modal) => {
                 let Some(form) = &modal.form else {
                     return;
@@ -1867,7 +1828,7 @@ impl AppState {
         if len == 0 {
             return;
         }
-        let index = match self.schedules_panel.as_ref() {
+        let index = match self.schedules_panel() {
             Some(modal) => {
                 let Some(form) = &modal.form else {
                     return;
@@ -1880,7 +1841,7 @@ impl AppState {
             .form_workspaces_for(&host_id)
             .get(index)
             .map(|workspace| workspace.workspace_directory.clone());
-        if let Some(modal) = self.schedules_panel.as_mut()
+        if let Some(modal) = self.schedules_panel_mut()
             && let Some(form) = &mut modal.form
         {
             form.workspace_idx = index;
@@ -1897,7 +1858,7 @@ impl AppState {
     }
 
     pub fn schedule_form_cycle_cadence(&mut self, forward: bool) {
-        let Some(modal) = self.schedules_panel.as_mut() else {
+        let Some(modal) = self.schedules_panel_mut() else {
             return;
         };
         let Some(form) = &mut modal.form else {
@@ -1929,7 +1890,7 @@ impl AppState {
     }
 
     pub fn schedule_form_toggle_target(&mut self) -> Vec<Action> {
-        let host_id = match self.schedules_panel.as_mut() {
+        let host_id = match self.schedules_panel_mut() {
             Some(modal) => {
                 let Some(form) = &mut modal.form else {
                     return Vec::new();
@@ -1958,7 +1919,7 @@ impl AppState {
         };
         let can_list = self.supports_method_for_host(&host_id, "provider.available.list.request");
         let can_models = self.supports_method_for_host(&host_id, "provider.models.list.request");
-        let form_snapshot = match self.schedules_panel.as_ref() {
+        let form_snapshot = match self.schedules_panel() {
             Some(modal) => modal.form.clone(),
             _ => None,
         };
@@ -1972,14 +1933,14 @@ impl AppState {
             form.models_loading = false;
         }
         let actions = self.schedule_form_provider_actions(&form);
-        if let Some(modal) = self.schedules_panel.as_mut() {
+        if let Some(modal) = self.schedules_panel_mut() {
             modal.form = Some(form);
         }
         actions
     }
 
     pub fn schedule_form_move_provider(&mut self, delta: isize) -> Vec<Action> {
-        let host_id = match self.schedules_panel.as_ref() {
+        let host_id = match self.schedules_panel() {
             Some(modal) => modal.form.as_ref().map(|form| form.selected_host_id()),
             _ => None,
         };
@@ -1987,7 +1948,7 @@ impl AppState {
             return Vec::new();
         };
         let can_models = self.supports_method_for_host(&host_id, "provider.models.list.request");
-        let provider = match self.schedules_panel.as_mut() {
+        let provider = match self.schedules_panel_mut() {
             Some(modal) => {
                 let Some(form) = &mut modal.form else {
                     return Vec::new();
@@ -2028,7 +1989,7 @@ impl AppState {
             _ => return Vec::new(),
         };
         if can_models {
-            vec![Self::schedule_request_action(
+            vec![self.schedule_request_action(
                 &host_id,
                 "provider.models.list.request",
                 json!({ "provider": provider }),
@@ -2039,7 +2000,7 @@ impl AppState {
     }
 
     pub fn schedule_form_move_model(&mut self, delta: isize) {
-        if let Some(modal) = self.schedules_panel.as_mut()
+        if let Some(modal) = self.schedules_panel_mut()
             && let Some(form) = &mut modal.form
         {
             if form.models.is_empty() {
@@ -2057,14 +2018,14 @@ impl AppState {
     }
 
     pub fn schedule_form_move_agent(&mut self, delta: isize) {
-        let workspace_id = match self.schedules_panel.as_ref() {
+        let workspace_id = match self.schedules_panel() {
             Some(modal) => modal.form.as_ref().and_then(|form| {
                 self.schedule_form_selected_workspace(form)
                     .map(|workspace| workspace.id.clone())
             }),
             _ => None,
         };
-        let agent_ids: Vec<String> = match self.schedules_panel.as_ref() {
+        let agent_ids: Vec<String> = match self.schedules_panel() {
             Some(modal) => modal
                 .form
                 .as_ref()
@@ -2081,7 +2042,7 @@ impl AppState {
         if len == 0 {
             return;
         }
-        if let Some(modal) = self.schedules_panel.as_mut()
+        if let Some(modal) = self.schedules_panel_mut()
             && let Some(form) = &mut modal.form
         {
             form.agent_idx = (form.agent_idx as isize + delta).rem_euclid(len as isize) as usize;
@@ -2092,7 +2053,7 @@ impl AppState {
     }
 
     pub fn schedule_form_toggle_run_on_create(&mut self) {
-        if let Some(modal) = self.schedules_panel.as_mut()
+        if let Some(modal) = self.schedules_panel_mut()
             && let Some(form) = &mut modal.form
         {
             form.run_on_create = !form.run_on_create;
@@ -2102,7 +2063,7 @@ impl AppState {
     }
 
     pub fn schedule_form_advance_field(&mut self) {
-        if let Some(modal) = self.schedules_panel.as_mut()
+        if let Some(modal) = self.schedules_panel_mut()
             && let Some(form) = &mut modal.form
             && form.field != ScheduleField::Prompt
         {
@@ -2111,7 +2072,7 @@ impl AppState {
     }
 
     pub fn schedule_form_paste(&mut self, text: &str) {
-        let Some(modal) = self.schedules_panel.as_mut() else {
+        let Some(modal) = self.schedules_panel_mut() else {
             return;
         };
         let Some(form) = &mut modal.form else {
@@ -2140,7 +2101,7 @@ impl AppState {
     }
 
     pub fn submit_schedule_form(&mut self) -> Vec<Action> {
-        let Some(modal) = self.schedules_panel.as_ref() else {
+        let Some(modal) = self.schedules_panel() else {
             return Vec::new();
         };
         let Some(form) = &modal.form else {
@@ -2292,7 +2253,7 @@ impl AppState {
                 .find(|field| errors.contains_key(field))
                 .or_else(|| errors.keys().next().copied())
                 .unwrap_or(ScheduleField::Workspace);
-            if let Some(modal) = self.schedules_panel.as_mut()
+            if let Some(modal) = self.schedules_panel_mut()
                 && let Some(form) = &mut modal.form
             {
                 form.errors = errors;
@@ -2318,7 +2279,7 @@ impl AppState {
             match schedules::update_params(&original, &draft) {
                 Ok(params) => (schedules::SCHEDULE_UPDATE_METHOD, params),
                 Err(message) => {
-                    if let Some(modal) = self.schedules_panel.as_mut()
+                    if let Some(modal) = self.schedules_panel_mut()
                         && let Some(form) = &mut modal.form
                     {
                         form.error = Some(message);
@@ -2333,14 +2294,14 @@ impl AppState {
             )
         };
         if !self.supports_method_for_host(&host_id, method) {
-            if let Some(modal) = self.schedules_panel.as_mut()
+            if let Some(modal) = self.schedules_panel_mut()
                 && let Some(form) = &mut modal.form
             {
                 form.error = Some("当前主机不支持此操作".to_owned());
             }
             return Vec::new();
         }
-        if let Some(modal) = self.schedules_panel.as_mut()
+        if let Some(modal) = self.schedules_panel_mut()
             && let Some(form) = &mut modal.form
         {
             form.pending = true;
@@ -2352,7 +2313,7 @@ impl AppState {
         } else {
             "正在创建计划…".to_owned()
         };
-        vec![Self::schedule_request_action(&host_id, method, params)]
+        vec![self.schedule_request_action(&host_id, method, params)]
     }
 }
 
@@ -2364,7 +2325,7 @@ impl AppState {
     ) -> Vec<Action> {
         let host = effective_host_id(host_id);
         let mut schedule_model_request: Option<(String, String)> = None;
-        if let Some(modal) = self.schedules_panel.as_mut()
+        if let Some(modal) = self.schedules_panel_mut()
             && let Some(form) = &mut modal.form
             && effective_host_id(&form.selected_host_id()) == host
         {
@@ -2408,7 +2369,7 @@ impl AppState {
         }
         let mut actions = Vec::new();
         if let Some((host_id, provider)) = schedule_model_request {
-            actions.push(Self::schedule_request_action(
+            actions.push(self.schedule_request_action(
                 &host_id,
                 "provider.models.list.request",
                 json!({ "provider": provider }),
@@ -2423,7 +2384,7 @@ impl AppState {
         parsed: &ModelsResult,
     ) {
         let host = effective_host_id(host_id);
-        if let Some(modal) = self.schedules_panel.as_mut()
+        if let Some(modal) = self.schedules_panel_mut()
             && let Some(form) = &mut modal.form
             && effective_host_id(&form.selected_host_id()) == host
             && (form.models_provider == parsed.provider
@@ -2450,7 +2411,7 @@ impl AppState {
 
     pub(super) fn handle_schedule_provider_error(&mut self, host_id: &str, text: &str) {
         let host = effective_host_id(host_id);
-        if let Some(modal) = self.schedules_panel.as_mut()
+        if let Some(modal) = self.schedules_panel_mut()
             && let Some(form) = &mut modal.form
             && effective_host_id(&form.selected_host_id()) == host
         {
@@ -2461,17 +2422,16 @@ impl AppState {
     }
 
     pub(super) fn record_schedule_host_capabilities(&mut self, host_id: String, caps: Vec<String>) {
-        self.host_capabilities.insert(host_id.clone(), caps);
-        self.agents_loaded_hosts.remove(&host_id);
+        self.host_registry.set_capabilities(&host_id, caps);
+        self.host_registry.clear_agents_loaded(&host_id);
     }
 
     pub(super) fn clear_schedule_host_state(&mut self, host_id: &str) {
-        self.host_capabilities.remove(host_id);
-        self.agents_loaded_hosts.remove(host_id);
+        self.host_registry.remove(host_id);
     }
 
     pub(super) fn mark_schedule_agents_loaded(&mut self, host_id: &str) {
-        self.agents_loaded_hosts.insert(host_id.to_owned());
+        self.host_registry.mark_agents_loaded(host_id);
     }
 
     pub(super) fn maybe_refresh_schedules_on_event(
@@ -2486,7 +2446,7 @@ impl AppState {
                 .get("kind")
                 .and_then(Value::as_str)
                 .is_some_and(|kind| kind == "schedule_succeeded" || kind == "schedule_failed");
-        if is_schedule_event && self.schedules_panel.is_some() {
+        if is_schedule_event && self.schedules_panel().is_some() {
             Some(self.refresh_schedules_modal())
         } else {
             None
@@ -2496,6 +2456,7 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use crate::state::RpcRequest;
     use super::*;
     use crate::client::ClientEvent;
     use crate::state::ConnectionStatus;
@@ -2506,17 +2467,15 @@ mod tests {
         state.connection = ConnectionStatus::Connected {
             version: "0.3.21".to_owned(),
         };
-        state.server_capabilities = schedules::SCHEDULE_METHODS
+        state.host_registry.set_capabilities(LOCAL_HOST_ID, schedules::SCHEDULE_METHODS
             .iter()
             .map(|method| (*method).to_owned())
             .chain([
                 "provider.available.list.request".to_owned(),
                 "provider.models.list.request".to_owned(),
             ])
-            .collect();
-        state
-            .host_capabilities
-            .insert(LOCAL_HOST_ID.to_owned(), state.server_capabilities.clone());
+            .collect());
+        state.host_registry.set_capabilities(LOCAL_HOST_ID, state.host_registry.capabilities(LOCAL_HOST_ID).to_vec());
         state.workspaces.push(Workspace {
             id: "wks_1".to_owned(),
             project_id: "prj_1".to_owned(),
@@ -2576,23 +2535,20 @@ mod tests {
             label: "t14".to_owned(),
             server_id: "srv-remote".to_owned(),
         });
-        state.host_capabilities.insert(
-            "node-1".to_owned(),
-            schedules::SCHEDULE_METHODS
+        state.host_registry.set_capabilities("node-1", schedules::SCHEDULE_METHODS
                 .iter()
                 .map(|method| (*method).to_owned())
-                .collect(),
-        );
+                .collect());
         let actions = state.open_schedules_modal();
         assert_eq!(actions.len(), 2);
         assert!(matches!(
             &actions[0],
-            Action::Request { method, params }
+            Action::Rpc(RpcRequest { method, params, .. })
                 if method == schedules::SCHEDULE_LIST_METHOD && params == &json!({})
         ));
         assert!(matches!(
             &actions[1],
-            Action::RequestTo { host_id, method, .. }
+            Action::Rpc(RpcRequest { host_id, method, .. })
                 if host_id == "node-1" && method == schedules::SCHEDULE_LIST_METHOD
         ));
 
@@ -2613,7 +2569,7 @@ mod tests {
         assert_eq!(runnable.len(), 2, "remote failure keeps local schedules");
         assert!(runnable[0].meta.starts_with("Local · "));
         {
-            let Some(modal) = state.schedules_panel.as_ref() else {
+            let Some(modal) = state.schedules_panel() else {
                 panic!("schedules modal open");
             };
             assert_eq!(
@@ -2650,7 +2606,7 @@ mod tests {
         assert!(runnable.is_empty());
         assert_eq!(ended.len(), 1);
         state.cycle_schedule_host_filter(true);
-        let Some(modal) = state.schedules_panel.as_ref() else {
+        let Some(modal) = state.schedules_panel() else {
             panic!("schedules modal open");
         };
         assert_eq!(modal.host_filter, 0);
@@ -2674,7 +2630,7 @@ mod tests {
         let actions = state.toggle_selected_schedule_pause();
         assert!(matches!(
             actions.as_slice(),
-            [Action::Request { method, params }]
+            [Action::Rpc(RpcRequest { method, params, .. })]
                 if method == schedules::SCHEDULE_PAUSE_METHOD && params["scheduleId"] == "s-1"
         ));
         state.on_rpc_result(
@@ -2688,7 +2644,7 @@ mod tests {
             }),
         );
         {
-            let Some(modal) = state.schedules_panel.as_ref() else {
+            let Some(modal) = state.schedules_panel() else {
                 panic!("schedules modal open");
             };
             assert!(modal.pending_ops.is_empty());
@@ -2703,7 +2659,7 @@ mod tests {
         let actions = state.run_selected_schedule_now();
         assert!(matches!(
             actions.as_slice(),
-            [Action::Request { method, params }]
+            [Action::Rpc(RpcRequest { method, params, .. })]
                 if method == schedules::SCHEDULE_RUN_ONCE_METHOD && params["scheduleId"] == "s-1"
         ));
         state.on_rpc_result(
@@ -2724,7 +2680,7 @@ mod tests {
         let actions = state.run_selected_schedule_now();
         assert!(actions.is_empty());
         {
-            let Some(modal) = state.schedules_panel.as_ref() else {
+            let Some(modal) = state.schedules_panel() else {
                 panic!("schedules modal open");
             };
             assert!(modal.error.as_deref().is_some());
@@ -2732,12 +2688,12 @@ mod tests {
         // Delete needs confirmation, then removes the entry on response.
         state.request_delete_selected_schedule();
         assert!(matches!(
-            state.schedules_panel.as_ref(),
+            state.schedules_panel(),
             Some(modal) if modal.view == SchedulesView::ConfirmDelete
         ));
         assert!(state.confirm_schedule_delete().iter().any(|action| matches!(
             action,
-            Action::Request { method, params }
+            Action::Rpc(RpcRequest { method, params, .. })
                 if method == schedules::SCHEDULE_DELETE_METHOD && params["scheduleId"] == "s-2"
         )));
         state.on_rpc_result(
@@ -2745,7 +2701,7 @@ mod tests {
             json!({"scheduleId": "s-2", "error": null}),
         );
         {
-            let Some(modal) = state.schedules_panel.as_ref() else {
+            let Some(modal) = state.schedules_panel() else {
                 panic!("schedules modal open");
             };
             assert_eq!(modal.view, SchedulesView::List);
@@ -2765,7 +2721,7 @@ mod tests {
             code: "schedule_request_failed".to_owned(),
             message: "failed".to_owned(),
         });
-        let Some(modal) = state.schedules_panel.as_ref() else {
+        let Some(modal) = state.schedules_panel() else {
             panic!("schedules modal open");
         };
         assert!(modal.pending_ops.is_empty());
@@ -2788,10 +2744,10 @@ mod tests {
         let actions = state.open_schedule_create_form();
         assert!(actions.iter().any(|action| matches!(
             action,
-            Action::Request { method, .. } if method == "provider.available.list.request"
+            Action::Rpc(RpcRequest { method, .. }) if method == "provider.available.list.request"
         )));
         {
-            let Some(modal) = state.schedules_panel.as_mut() else {
+            let Some(modal) = state.schedules_panel_mut() else {
                 panic!("schedules modal open");
             };
             let Some(form) = &mut modal.form else {
@@ -2814,7 +2770,7 @@ mod tests {
         let actions = state.submit_schedule_form();
         assert!(matches!(
             actions.as_slice(),
-            [Action::Request { method, params }]
+            [Action::Rpc(RpcRequest { method, params, .. })]
                 if method == schedules::SCHEDULE_CREATE_METHOD
                     && params["workspaceId"] == "wks_1"
                     && params["name"] == "每日总结"
@@ -2842,7 +2798,7 @@ mod tests {
             json!({"schedule": created, "error": null}),
         );
         {
-            let Some(modal) = state.schedules_panel.as_ref() else {
+            let Some(modal) = state.schedules_panel() else {
                 panic!("schedules modal open");
             };
             assert_eq!(modal.view, SchedulesView::List);
@@ -2853,11 +2809,11 @@ mod tests {
         let actions = state.open_schedule_edit_form();
         assert!(actions.iter().all(|action| !matches!(
             action,
-            Action::Request { method, .. } if method == schedules::SCHEDULE_CREATE_METHOD
+            Action::Rpc(RpcRequest { method, .. }) if method == schedules::SCHEDULE_CREATE_METHOD
         )));
         state.schedule_form_cycle_field(false); // Name -> Prompt
         {
-            let Some(modal) = state.schedules_panel.as_mut() else {
+            let Some(modal) = state.schedules_panel_mut() else {
                 panic!("schedules modal open");
             };
             let form = modal.form.as_mut().expect("edit form");
@@ -2868,7 +2824,7 @@ mod tests {
         let actions = state.submit_schedule_form();
         assert!(matches!(
             actions.as_slice(),
-            [Action::Request { method, params }]
+            [Action::Rpc(RpcRequest { method, params, .. })]
                 if method == schedules::SCHEDULE_UPDATE_METHOD
                     && params["scheduleId"] == "s-new"
                     && params["prompt"] == "新的提示词"
@@ -2890,7 +2846,7 @@ mod tests {
             schedules::SCHEDULE_UPDATE_METHOD,
             json!({"schedule": updated, "error": null}),
         );
-        let Some(modal) = state.schedules_panel.as_ref() else {
+        let Some(modal) = state.schedules_panel() else {
             panic!("schedules modal open");
         };
         assert!(modal.form.is_none());
@@ -2904,7 +2860,7 @@ mod tests {
         // Validation flags fields instead of sending a request.
         state.open_schedule_create_form();
         {
-            let Some(modal) = state.schedules_panel.as_mut() else {
+            let Some(modal) = state.schedules_panel_mut() else {
                 panic!("schedules modal open");
             };
             let form = modal.form.as_mut().expect("create form");
@@ -2914,7 +2870,7 @@ mod tests {
         }
         let actions = state.submit_schedule_form();
         assert!(actions.is_empty());
-        let Some(modal) = state.schedules_panel.as_ref() else {
+        let Some(modal) = state.schedules_panel() else {
             panic!("schedules modal open");
         };
         let form = modal.form.as_ref().expect("create form");
@@ -2944,7 +2900,7 @@ mod tests {
         );
         let _ = state.open_schedule_edit_form();
         {
-            let modal = state.schedules_panel.as_ref().unwrap();
+            let modal = state.schedules_panel().unwrap();
             let form = modal.form.as_ref().expect("edit form");
             assert!(form.cwd.is_empty(), "unset cwd must stay empty");
             assert_eq!(
@@ -2952,7 +2908,7 @@ mod tests {
                 "unset model must not backfill item 0"
             );
         }
-        if let Some(modal) = state.schedules_panel.as_mut()
+        if let Some(modal) = state.schedules_panel_mut()
             && let Some(form) = &mut modal.form
         {
             form.prompt.set_text("改提示词");
@@ -2961,7 +2917,7 @@ mod tests {
         assert!(
             matches!(
                 actions.as_slice(),
-                [Action::Request { method, params }]
+                [Action::Rpc(RpcRequest { method, params, .. })]
                     if method == schedules::SCHEDULE_UPDATE_METHOD
                         && params["prompt"] == "改提示词"
                         && params.get("newAgentConfig").is_none()
@@ -2984,8 +2940,7 @@ mod tests {
         let actions = missing.submit_schedule_form();
         assert!(actions.is_empty());
         let form = missing
-            .schedules_panel
-            .as_ref()
+            .schedules_panel()
             .and_then(|modal| modal.form.as_ref())
             .expect("edit form");
         assert!(form.errors.contains_key(&ScheduleField::Agent));
@@ -3000,7 +2955,7 @@ mod tests {
             json!({"schedules": [], "error": null}),
         );
         let _ = state.open_schedule_create_form();
-        if let Some(modal) = state.schedules_panel.as_mut()
+        if let Some(modal) = state.schedules_panel_mut()
             && let Some(form) = &mut modal.form
         {
             form.name.set_text("保留状态");
@@ -3012,7 +2967,7 @@ mod tests {
         }
         let actions = state.submit_schedule_form();
         assert!(actions.is_empty());
-        let modal = state.schedules_panel.as_ref().unwrap();
+        let modal = state.schedules_panel().unwrap();
         assert_eq!(modal.view, SchedulesView::Form);
         let form = modal.form.as_ref().expect("form stays open");
         assert!(!form.pending);

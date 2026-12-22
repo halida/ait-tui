@@ -1,0 +1,628 @@
+pub(super) struct HelpSection {
+    pub(super) title: &'static str,
+    pub(super) entries: &'static [(&'static str, &'static str)],
+}
+
+pub(super) const HELP_KEY_WIDTH: usize = 15;
+
+pub(super) fn help_left_sections() -> &'static [HelpSection] {
+    static SECTIONS: &[HelpSection] = &[
+        HelpSection {
+            title: "全局（任意位置）",
+            entries: &[
+                ("Ctrl+Q / Ctrl+C", "退出 / 取消当前运行（无运行时退出）"),
+                (
+                    "Ctrl+K / /",
+                    "全局搜索 / 命令面板（Normal·Modal；Insert Composer 中 Ctrl+K 删至行尾）",
+                ),
+                ("Ctrl+H", "历史面板（Normal；Insert Composer 中 Backspace）"),
+                ("Ctrl+B", "折叠 / 展开侧边栏（Insert Composer 中光标左移）"),
+                (
+                    "Ctrl+W",
+                    "关闭当前 Tab（Bot·子Agent 仅关视图；根 Agent 归档）",
+                ),
+                ("Tab / Shift+Tab", "焦点 侧栏 / 主区"),
+                ("?", "打开 / 关闭帮助"),
+            ],
+        },
+        HelpSection {
+            title: "Normal 功能键",
+            entries: &[
+                ("q", "退出（Normal 模式）"),
+                ("o/u/D/f", "在线服务 / 用量 / Git Diff / 分享文件"),
+                ("S/B/b/K", "计划面板 / 全局 Bot 目录 / 当前 Bot Tab / 任务看板"),
+                ("N / A", "新建 Workspace / 归档当前 Workspace"),
+                (
+                    "n / R",
+                    "新建 Agent / 重命名当前 Tab（侧栏焦点时重命名 Workspace）",
+                ),
+                ("i / a", "进入 Composer 输入模式"),
+                ("x / r", "取消运行 / 刷新列表与 Timeline"),
+                ("s / v", "侧栏分组 Status·Project·Host / Timeline 全部·对话"),
+                ("m / t / M", "Model / Thinking / Mode 选择器"),
+                ("c / C", "子 Agent 列表 / 上下文与费用详情"),
+                ("Ctrl+Y / 右上角 ID", "复制当前 Agent 完整 ID 到剪贴板"),
+                (
+                    "y / d / p / P",
+                    "同意·答题 / 拒绝 / 下一个审批 / 权限详情",
+                ),
+                ("z", "回退选中用户消息（Rewind）"),
+                ("[ / ]", "选择上一条 / 下一条 Timeline 条目"),
+                ("h / l · 1-9", "切换 Tab / 直达第 N 个 Tab"),
+                ("Alt+h / l", "左 / 右移动当前 Agent Tab"),
+            ],
+        },
+        HelpSection {
+            title: "顶部 Tab 栏",
+            entries: &[
+                (
+                    "h / l（H/L）",
+                    "切换当前 Workspace 的可见 Tab（含 Bot / 文件 Tab）",
+                ),
+                ("Alt+h / l · Alt+←/→", "左 / 右移动当前 Agent Tab"),
+                ("1-9", "直达第 N 个可见 Tab"),
+                ("n / Ctrl+W", "新建 Agent / 关闭 Tab（Bot 仅关视图）"),
+                ("↳ / c", "子 Agent Tab / 打开子 Agent 列表"),
+                ("R", "重命名当前 Tab（Bot Tab 为重置确认）"),
+                ("Space（Bot）", "暂停 / 恢复 Bot"),
+                (
+                    "中键 / ×",
+                    "关闭 Tab（根 Agent 归档；Bot·子Agent 仅关视图）",
+                ),
+                ("滚轮 / 点击", "切换 Tab / 选中；点击 + 新建 Agent"),
+            ],
+        },
+        HelpSection {
+            title: "左侧 Sidebar",
+            entries: &[
+                (
+                    "j/k · ↑/↓ · PgUp/PgDn",
+                    "移动选中（10 项/页，首尾 clamp）",
+                ),
+                ("Enter", "聚焦 Timeline（各左栏面板有各自行为）"),
+                ("R", "重命名当前 Workspace（选中工作区）"),
+                ("s", "切换分组 Status / Project / Host"),
+                (
+                    "顶部菜单 任务/搜索/历史/计划/Bot",
+                    "点击打开任务看板·Command Center / 左栏切换面板",
+                ),
+                (
+                    "B",
+                    "全局 Bot 目录（j/k · PgUp/PgDn · g/G · Enter · r · B/Esc）",
+                ),
+            ],
+        },
+        HelpSection {
+            title: "左侧栏面板：History（历史）",
+            entries: &[
+                ("j/k · ↑/↓ · PgUp/PgDn", "移动选择 / 翻页"),
+                ("g/G · Home/End", "跳到首 / 尾"),
+                ("Enter", "在右侧打开会话并聚焦 Timeline"),
+                ("/ · Enter · x", "聚焦搜索 / 应用搜索 / 清除搜索"),
+                (
+                    "a / u / r",
+                    "归档（运行中确认）/ 取消归档并打开 / 刷新",
+                ),
+                ("Tab / Shift+Tab", "循环主机过滤"),
+                ("+ / =", "按主机 cursor 加载更多"),
+                ("Esc / q", "关闭面板恢复 Workspace 列表"),
+                (
+                    "点击 / 滚轮",
+                    "点击搜索框·行打开 / 左栏滚轮移动选择",
+                ),
+            ],
+        },
+        HelpSection {
+            title: "左侧栏面板：Schedules（计划）",
+            entries: &[
+                (
+                    "j/k · ↑/↓ · PgUp/PgDn",
+                    "列表/详情选择或滚动（g/G · Home/End 首尾）",
+                ),
+                ("Enter", "进入详情；运行记录上跳到关联 Agent"),
+                ("n / e / d", "新建 / 编辑 / 删除（左栏内确认）"),
+                ("Space / R / r", "暂停·恢复 / 立即运行 / 刷新"),
+                (
+                    "Tab / Shift+Tab · + / =",
+                    "主机过滤 / 已结束再加载 10 条",
+                ),
+                (
+                    "Esc / q / S",
+                    "关闭面板 / 返回列表 / 取消表单·删除确认",
+                ),
+                (
+                    "表单 Tab / Shift+Tab",
+                    "切换字段；←/→·↑/↓·Space·Enter 切选项；文本走编辑键",
+                ),
+                (
+                    "表单 Ctrl+S / Ctrl+Enter / Alt+Enter",
+                    "校验并提交",
+                ),
+                (
+                    "表单 PgUp / PgDn",
+                    "滚动表单内容（10 行，首尾 clamp）",
+                ),
+                (
+                    "点击 / 滚轮",
+                    "打开详情·运行记录 / 左栏滚轮滚动计划·详情·表单",
+                ),
+            ],
+        },
+        HelpSection {
+            title: "左侧栏面板：任务看板（Task Board）",
+            entries: &[
+                ("K", "打开 / 切换任务看板（左栏；K/Esc 返回）"),
+                ("j/k · ↑/↓ · PgUp/PgDn", "选择任务 / 翻页（g/G 首尾）"),
+                ("Enter / o / 点击行", "直接跳转对应 Agent Tab（无详情页）"),
+                ("x / Space / a", "停止 / 清除 attention / 归档确认"),
+                ("Enter/y · Esc/n", "归档确认 / 取消"),
+                ("/ · Tab · p · c · s · r", "搜索·主机·项目·子任务·排序·刷新"),
+                ("点击 / 滚轮", "点击任务行跳 Tab / 左栏滚轮移动选中"),
+            ],
+        },
+        HelpSection {
+            title: "权限审批条（Timeline 下方）",
+            entries: &[
+                ("y / d / p", "同意·答题 / 拒绝 / 下一个待审批"),
+                (
+                    "y / d（等待确认）",
+                    "快速回复 yes, continue / no, deny（不改草稿）",
+                ),
+                (
+                    "P / Enter / 点击",
+                    "打开权限详情 · Plan 卡片 · 多动作选择",
+                ),
+                (
+                    "Question（! QUESTION）",
+                    "y 打开答题表单；d 不直接拒绝，请在弹窗内作答/忽略",
+                ),
+            ],
+        },
+        HelpSection {
+            title: "文件预览 Tab（只读 + 本地编辑）",
+            entries: &[
+                ("j/k · ↑/↓ · 滚轮", "垂直滚动"),
+                ("PgUp/PgDn · Ctrl+U/D", "整页 / 半页滚动"),
+                ("g/G · Home/End", "跳到文件顶部 / 底部"),
+                ("← / → · w", "横向滚动（非折行）/ 切换软换行"),
+                ("/ · : · n / N", "页内搜索 / 跳转指定行 / 上·下匹配"),
+                (
+                    "v / r / e",
+                    "Markdown 渲染·源码 / 刷新 / 本地外部编辑器",
+                ),
+                ("Ctrl+W / ×", "关闭文件 Tab 并取消订阅"),
+            ],
+        },
+        HelpSection {
+            title: "弹窗：Picker（m/t/M/c，打字过滤）",
+            entries: &[
+                ("↑/↓ · j/k · PgUp/PgDn", "选择 / 翻页（10 项）"),
+                ("输入文字 · Backspace", "过滤候选 / 删除过滤字符"),
+                ("Enter / 点击行", "确认当前项"),
+                ("Esc", "关闭"),
+            ],
+        },
+        HelpSection {
+            title: "弹窗：新建 Agent（n）",
+            entries: &[
+                (
+                    "Tab / Shift+Tab",
+                    "焦点 Provider → Model → Search → Prompt",
+                ),
+                (
+                    "↑/↓ · j/k · PgUp/PgDn",
+                    "选择 Provider / Model / 搜索结果",
+                ),
+                (
+                    "Search 打字 / 点击结果",
+                    "按模型名跨 Provider 全局搜索 / 选中并进 Prompt",
+                ),
+                (
+                    "Ctrl+S / Ctrl+Enter / Alt+Enter",
+                    "提交创建（立即关闭）",
+                ),
+                ("Enter / Esc", "进下一焦点 / Prompt 换行 / 关闭"),
+            ],
+        },
+        HelpSection {
+            title: "弹窗：重命名 Tab（R）",
+            entries: &[
+                ("Enter / Esc", "提交新标题 / 取消"),
+                ("Esc / Ctrl+A/E/U", "行首行尾 / 清空（编辑键走 Composer）"),
+            ],
+        },
+        HelpSection {
+            title: "弹窗：重命名 Workspace（侧栏焦点 R）",
+            entries: &[
+                ("Enter / Esc", "提交新标题 / 取消（预填当前 Workspace 标题）"),
+                ("Esc / Ctrl+A/E/U", "行首行尾 / 清空（编辑键走 Composer）"),
+            ],
+        },
+        HelpSection {
+            title: "弹窗：新建 Workspace（N）",
+            entries: &[
+                (
+                    "Tab / Shift+Tab · ↑/↓",
+                    "切换字段 Host/Kind/Path/Action/Branch/Base/Title",
+                ),
+                (
+                    "←/→ · Space · Enter",
+                    "切换主机·类型·Action；文本字段 Enter 下一字段",
+                ),
+                (
+                    "Ctrl+S / Ctrl+Enter / Alt+Enter",
+                    "提交创建（Directory / Worktree）",
+                ),
+                ("Esc / Enter(末字段)", "取消 / 创建"),
+            ],
+        },
+        HelpSection {
+            title: "弹窗：归档 Workspace（A）",
+            entries: &[
+                ("Enter / y", "确认归档（显示影响与 Agent 数）"),
+                ("Esc", "取消并关闭"),
+            ],
+        },
+        HelpSection {
+            title: "弹窗：分享文件（f）",
+            entries: &[
+                (
+                    "Enter / 点击窗口",
+                    "文件到达后确认附加到当前草稿",
+                ),
+                ("Esc / 点击窗外", "关闭并清理投递目录"),
+                (
+                    "粘贴本地命令",
+                    "自动复制传输命令；发送时图片内联其余上传",
+                ),
+            ],
+        },
+    ];
+    SECTIONS
+}
+
+pub(super) fn help_right_sections() -> &'static [HelpSection] {
+    static SECTIONS: &[HelpSection] = &[
+        HelpSection {
+            title: "主区 Timeline",
+            entries: &[
+                ("j/k · ↑/↓", "上下滚动（Bot Chat 同）"),
+                ("PgUp/PgDn", "翻页（按可见高度）"),
+                ("g/G · Home/End", "跳到顶部 / 底部"),
+                ("[ / ]", "选择上一条 / 下一条条目"),
+                (
+                    "Enter / Space",
+                    "展开·收起工具或过程段；无选中且有审批时 Enter 打开详情",
+                ),
+                ("v / r / x", "全部·对话视图 / 刷新 / 取消运行"),
+                ("z / [z 回退]", "回退选中 user_message（Rewind，两步确认）"),
+                ("F / [F 分叉]", "分叉选中 assistant 消息到新 Tab（Fork 确认）"),
+                (
+                    "右上角 [Agent ID]",
+                    "点击复制完整 Agent ID（窄终端截断显示，悬停 [Ctrl+Y]）",
+                ),
+                ("标题行右侧", "回合耗时 · 结束时间 HH:MM（窄屏降级隐藏）"),
+            ],
+        },
+        HelpSection {
+            title: "底部 Composer（输入区）",
+            entries: &[
+                ("i / a", "进入 Insert 输入模式"),
+                (
+                    "Enter / Shift+Enter · Alt+Enter",
+                    "发送（补全时应用）/ 换行",
+                ),
+                (
+                    "Tab",
+                    "应用 /@ 补全或提示建议；草稿为空填入建议",
+                ),
+                (
+                    "/ · @",
+                    "斜杠命令补全（行首/空白后）/ 文件与目录引用补全",
+                ),
+                (
+                    "↑/↓ · 滚轮 · Esc",
+                    "补全候选移动 / 关闭补全；无补全 Esc 回 Normal",
+                ),
+                (
+                    "m / t / M / c / C",
+                    "Model / Thinking / Mode / 子Agent / 上下文费用（可点击底栏）",
+                ),
+                ("Ctrl+J", "运行中暂存消息到下一轮（空闲时发送）"),
+                (
+                    "Esc / Ctrl+A/E/U",
+                    "返回 Normal / 行首·行尾·清空（连同附件）",
+                ),
+                (
+                    "Ctrl+B/F · Ctrl+D/H",
+                    "光标左/右移一字符 · 删光标处/前一个字符",
+                ),
+                (
+                    "Ctrl+K",
+                    "删除光标到行尾（行尾处删换行；文末无操作）",
+                ),
+                ("Alt+Backspace", "移除最后一个附件"),
+                ("←→↑↓", "光标移动（宽字符按列；Home/End 行首尾）"),
+                (
+                    "Ctrl+←/→ · Alt+B/F",
+                    "光标按词移动（Ctrl+Home/End 全文首尾）",
+                ),
+                ("粘贴", "Insert 多行粘贴保留换行；Normal 提示按 i"),
+            ],
+        },
+        HelpSection {
+            title: "Bot Tab（Chat / 设置 / 任务 / Setup）",
+            entries: &[
+                ("b / B", "打开当前 Workspace Bot Tab / 左栏全局 Bot 目录"),
+                (
+                    "Chat i/a · Enter · Shift+Enter · Esc",
+                    "输入 / 发送（Ctrl+Enter 发送）/ 换行 / 退出",
+                ),
+                (
+                    "Chat y/d · x · Space · c",
+                    "快速回复 yes/no · 取消回合 · 暂停·恢复 · 子 Agent 列表",
+                ),
+                (
+                    "Chat t/T · s · R · r",
+                    "Bot 任务 / 设置 · 重置确认 · 刷新",
+                ),
+                (
+                    "Chat Composer m/t/M/c/C",
+                    "Model 编辑 / Thinking·Mode 设置 / 子Agent / 上下文（同底栏）",
+                ),
+                (
+                    "Bot Tab Ctrl+W / ×",
+                    "仅关闭 Bot Tab 视图并回到 Agent Tab",
+                ),
+                ("设置 Esc / q", "返回 Bot Chat"),
+                (
+                    "设置 j/k · PgUp/PgDn · g/G",
+                    "滚动设置内容 / 翻页 / 首尾",
+                ),
+                (
+                    "设置 e / m / a",
+                    "编辑模型 / 编辑记忆 / 添加可启动 Agent",
+                ),
+                (
+                    "设置 [ ] · Enter/E · x/Delete · X",
+                    "切换 Agent 配置 / 编辑 / 移除 / 清空旧授权",
+                ),
+                (
+                    "设置 Space · R · d · r · c · s · t",
+                    "暂停·恢复 / 重置 / 移除 / 刷新 / 回对话 / 重载 / 任务",
+                ),
+                (
+                    "Setup·编辑模型 Tab/Shift+Tab · ↑/↓ · PgUp/PgDn",
+                    "切 Provider/Model/Search / 选择 / 翻页",
+                ),
+                (
+                    "Setup·编辑模型 / · 打字 · 粘贴 · Ctrl+U",
+                    "聚焦跨 Provider 模型搜索 / 多词过滤 / 清空（粘贴自动进搜索）",
+                ),
+                (
+                    "Setup·编辑模型 Backspace · Enter · Ctrl+S/Enter/Alt+Enter · Esc",
+                    "删字符 / 应用搜索·进入 Model·提交 / 提交 / 返回·关闭",
+                ),
+                (
+                    "Tickets j/k·PgUp/PgDn·g/G · Enter · c · r · Esc/q",
+                    "选择任务 / 打开详情 / 显示已关闭 / 刷新 / 返回",
+                ),
+                (
+                    "TicketDetail j/k·PgUp/PgDn·g/G · w · r · Esc/q",
+                    "滚动详情 / 回答阻塞问题 / 刷新 / 返回列表",
+                ),
+                (
+                    "TicketDetail d / x / f / o",
+                    "完成 / 取消（确认）/ 失败（确认）/ 重开；点击分配 Agent 跳转",
+                ),
+                (
+                    "可启动 Agent Tab / Shift+Tab · ↑/↓·←/→·Space",
+                    "切字段（含搜索）/ 切换选项或功能开关",
+                ),
+                (
+                    "可启动 Agent / · 打字 · Ctrl+U",
+                    "聚焦跨 Provider 模型搜索 / 多词过滤 / 清空（粘贴自动进搜索）",
+                ),
+                (
+                    "可启动 Agent Enter · Ctrl+S/Enter/Alt+Enter · r · Esc",
+                    "搜索确认·推进·保存 / 提交 / 重试功能加载 / 取消",
+                ),
+                (
+                    "记忆编辑 Ctrl+S/Ctrl+Enter · Enter · Esc · 粘贴",
+                    "保存 / 换行 / 返回 / 多行粘贴（最长 32 KiB）",
+                ),
+                ("确认弹窗 Enter/y · Esc/n", "确认移除或重置 / 返回设置"),
+            ],
+        },
+        HelpSection {
+            title: "弹窗：搜索 / 命令面板（Ctrl+K 或 /）",
+            entries: &[
+                (
+                    "↑/↓ · Ctrl+P/N · Alt+j/k",
+                    "选择结果（循环）",
+                ),
+                ("PgUp / PgDn", "结果翻页（10 项，首尾 clamp）"),
+                ("Tab / Shift+Tab", "切换 [全部] / [文件] 范围"),
+                (
+                    "Enter / 点击行",
+                    "执行 / 切换 Workspace·Agent·动作 / 打开文件 Tab",
+                ),
+                ("Ctrl+I", "选中文件向 Composer 插入 @路径 并进入 Insert"),
+                (
+                    "Backspace / Ctrl+U",
+                    "删除过滤字符（空文件范围返回全部）/ 清空",
+                ),
+                ("Esc / Ctrl+K", "关闭弹窗回到原模式"),
+                ("字符 / 粘贴", "输入搜索（多词匹配，最近使用本地持久化）"),
+            ],
+        },
+        HelpSection {
+            title: "弹窗：Usage（u，账号额度）",
+            entries: &[
+                (
+                    "↑/↓ · j/k · Space",
+                    "选择额度窗口 / 切换 pin 到底栏角标",
+                ),
+                (
+                    "PgUp/PgDn · g/G · Home/End · 滚轮",
+                    "翻页 / 首尾 / 滚动 3 行",
+                ),
+                ("r / t", "强制刷新 / 切换已用·剩余"),
+                (
+                    "1/2/3 · Tab ] · Shift+Tab [",
+                    "历史周期 24h / 7d / 30d",
+                ),
+                ("Esc / q", "关闭弹窗"),
+                ("点击底栏用度角标", "打开 Usage 详情（hover 高亮）"),
+            ],
+        },
+        HelpSection {
+            title: "弹窗：Context Usage（C，上下文与费用）",
+            entries: &[
+                ("C / 点击底栏右侧指示", "打开当前 Agent 上下文窗口与费用详情"),
+                ("Esc / C / q / Enter", "关闭弹窗"),
+                ("u", "关闭并切换到账号级 Usage 额度弹窗"),
+            ],
+        },
+        HelpSection {
+            title: "弹窗：Git Changes / Diff（D）",
+            entries: &[
+                ("Tab / Shift+Tab", "文件列表 ↔ Unified Diff"),
+                (
+                    "j/k · ↑/↓ · PgUp/PgDn · Ctrl+U/D",
+                    "选文件 / 滚动 / 整页·半页",
+                ),
+                ("g/G · Home/End", "首尾文件 / Diff 顶底"),
+                (
+                    "Enter / l / → · h / ←",
+                    "进入 Diff·右滚 / 左滚·最左回文件",
+                ),
+                ("[ / ]", "任意焦点切换上 / 下一个文件"),
+                (
+                    "m / w / W / r",
+                    "比较模式 / 忽略空白 / 软换行 / 刷新",
+                ),
+                (
+                    "Esc / q / 点击窗外",
+                    "关闭；点击文件行·按钮·Diff 区，滚轮按区域滚动",
+                ),
+            ],
+        },
+        HelpSection {
+            title: "弹窗：帮助（?）",
+            entries: &[
+                (
+                    "j/k · ↑/↓ · PgUp/PgDn",
+                    "滚动帮助内容 / 翻页（两栏同步）",
+                ),
+                ("g/G · Home/End", "跳到帮助顶部 / 底部"),
+                ("滚轮 / 点击", "滚轮滚动 3 行 / 任意点击关闭"),
+                ("Esc / ? / q / Enter", "关闭帮助"),
+            ],
+        },
+        HelpSection {
+            title: "弹窗：Question（Agent 提问表单，y）",
+            entries: &[
+                (
+                    "↑/↓ · j/k · Space · 1-9 · Enter",
+                    "选项移动 / 切换 / 快速选择 / 进 Other·跳题·提交",
+                ),
+                ("Tab / Shift+Tab", "多题切换；单题有 Other 时切入文本"),
+                (
+                    "文本：字符·粘贴·编辑键 · Enter · Ctrl+Enter/Ctrl+S",
+                    "编辑 / multiline 换行或提交 / 提交",
+                ),
+                ("d / Ctrl+D", "Dismiss / Skip"),
+                ("PgUp/PgDn · 滚轮", "滚动问题内容"),
+                (
+                    "Esc / 点击窗外",
+                    "保存草稿并关闭（有选项时 Esc 退回选项）",
+                ),
+                (
+                    "超时不确定态 r / Enter / d / Esc",
+                    "刷新状态 / 重试 / Dismiss / 保存关闭",
+                ),
+            ],
+        },
+        HelpSection {
+            title: "弹窗：Permission Details（P，Plan 与多动作）",
+            entries: &[
+                (
+                    "↑/↓ · ←/→ · Tab / Shift+Tab",
+                    "在全部动作按钮间循环选中",
+                ),
+                ("Enter / 1-9", "提交高亮动作 / 直接提交第 N 个动作"),
+                ("y / d", "主 allow / 次主 deny"),
+                (
+                    "j/k · PgUp/PgDn · g/G · 滚轮",
+                    "滚动详情正文（Plan / diff / 命令 / JSON）",
+                ),
+                ("Space", "折叠 / 展开 Plan 卡片"),
+                ("p/] · P/[", "下一个 / 上一个待审批队列（跨 Agent）"),
+                ("r", "检查状态（uncertain 时刷新）"),
+                (
+                    "Esc / q / 点击窗外",
+                    "关闭；点击动作·Plan 标题·[r] 检查状态",
+                ),
+            ],
+        },
+        HelpSection {
+            title: "弹窗：Rewind（z，消息级回退）",
+            entries: &[
+                (
+                    "↑/↓ · j/k · PgUp/PgDn · g/G · 滚轮",
+                    "选择回退模式（conversation / files / both）",
+                ),
+                ("1-3 / Enter / 点击选项", "选择模式并进入二次确认"),
+                (
+                    "确认：Enter / y / 点击确认",
+                    "提交 agent.rewind.request（pending 锁定）",
+                ),
+                ("确认：Backspace / n / 点击返回", "返回模式选择"),
+                ("Esc / 点击取消或窗外", "关闭弹窗（非 pending）"),
+            ],
+        },
+        HelpSection {
+            title: "弹窗：Fork（F，分叉消息到新 Tab）",
+            entries: &[
+                (
+                    "Enter / y / 点击确认",
+                    "先取上下文再创建分叉 Agent（幂等，pending 锁定）",
+                ),
+                ("Esc / 点击取消或窗外", "取消并关闭弹窗（非 pending）"),
+                (
+                    "F / 点击 [F 分叉]",
+                    "打开 Fork 确认弹窗（需 agent.fork_context.request）",
+                ),
+            ],
+        },
+        HelpSection {
+            title: "弹窗：Online Service（o）",
+            entries: &[
+                (
+                    "↑/↓ · j/k",
+                    "切换入口（自动 / 中国大陆 / 海外 / 自定义）",
+                ),
+                (
+                    "Tab / Shift+Tab",
+                    "切换本地浏览器回调 / 远程粘贴回调模式",
+                ),
+                (
+                    "e / Enter / 点击",
+                    "编辑自定义地址 / 登录当前入口 / 选择入口",
+                ),
+                ("自定义地址 Enter / Esc", "提交地址 / 返回入口选择"),
+                ("Ctrl+Y", "复制登录 URL 到剪贴板（生成时自动复制）"),
+                (
+                    "远程回调 粘贴 URL + Enter",
+                    "提交重定向 URL（带 code/state）",
+                ),
+                ("x / Ctrl+X", "取消登录 / 退出登录（已登录）"),
+                ("PgUp / PgDn", "滚动在线主机列表 / 长 URL"),
+                ("Esc", "关闭弹窗 / 返回"),
+            ],
+        },
+    ];
+    SECTIONS
+}
+

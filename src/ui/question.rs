@@ -582,6 +582,7 @@ fn render_question_inner(
 
 #[cfg(test)]
 mod tests {
+    use crate::state::RpcRequest;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -746,14 +747,11 @@ mod tests {
         // Ctrl+Enter submits answers.
         let actions = handle_key(&mut state, ctrl_key(KeyCode::Enter));
         match actions.as_slice() {
-            [Action::ResolvePermission {
-                behavior,
-                updated_input,
-                ..
-            }] => {
-                assert_eq!(behavior, "allow");
+            [Action::Rpc(RpcRequest { method, params, .. })] => {
+                assert_eq!(method, "agent.permission.resolve.request");
+                assert_eq!(params["response"]["behavior"], "allow");
                 assert_eq!(
-                    updated_input.as_ref().and_then(|v| v.get("answers")),
+                    params["response"].get("updatedInput").and_then(|v| v.get("answers")),
                     Some(&json!({"DB": "Postgres", "Notes": "Use WALignored newline"}))
                 );
             }
@@ -783,9 +781,10 @@ mod tests {
 
         let actions = handle_key(&mut state, ctrl_key(KeyCode::Enter));
         match actions.as_slice() {
-            [Action::ResolvePermission { updated_input, .. }] => {
+            [Action::Rpc(RpcRequest { method, params, .. })] => {
+                assert_eq!(method, "agent.permission.resolve.request");
                 assert_eq!(
-                    updated_input.as_ref().and_then(|v| v.get("answers")),
+                    params["response"].get("updatedInput").and_then(|v| v.get("answers")),
                     Some(&json!({"Plan": "Line 1\nLine 2"}))
                 );
             }
