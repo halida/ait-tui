@@ -3710,7 +3710,7 @@ mod tests {
         );
         assert!(actions.iter().any(|a| matches!(
             a,
-            crate::state::Action::ArchiveAgent { agent_id } if agent_id == "agent-1"
+            crate::state::Action::ArchiveAgent { agent_id, .. } if agent_id == "agent-1"
         )));
         let (close2_rect, _) = state
             .layout
@@ -3722,7 +3722,7 @@ mod tests {
         let actions = input::handle_mouse(&mut state, left_click(close2_rect.x, close2_rect.y));
         assert!(actions.iter().any(|a| matches!(
             a,
-            crate::state::Action::ArchiveAgent { agent_id } if agent_id == "agent-2"
+            crate::state::Action::ArchiveAgent { agent_id, .. } if agent_id == "agent-2"
         )));
 
         // 7. Re-render on agent-1, click Allow button -> emits ResolvePermission(allow).
@@ -7836,7 +7836,7 @@ mod tests {
         );
         assert!(matches!(
             actions.as_slice(),
-            [crate::state::Action::RewindAgent { agent_id, message_id, mode }]
+            [crate::state::Action::RewindAgent { agent_id, message_id, mode, .. }]
                 if agent_id == "agent-1" && message_id == "msg-user-1" && *mode == RewindMode::Both
         ));
         let pending_text = render_text(&mut state, 100, 26);

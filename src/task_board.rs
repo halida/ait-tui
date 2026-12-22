@@ -1,7 +1,5 @@
 use std::collections::{HashMap, HashSet};
 
-use serde_json::Value;
-
 use crate::client::LOCAL_HOST_ID;
 use crate::client::protocol::{AgentSnapshot, Workspace};
 use crate::state::StatusBucket;
@@ -142,12 +140,7 @@ pub fn lane_priority(bucket: StatusBucket) -> usize {
 }
 
 fn turn_phase_open(agent: &AgentSnapshot) -> bool {
-    agent
-        .active_turn
-        .as_ref()
-        .and_then(|turn| turn.get("phase"))
-        .and_then(Value::as_str)
-        == Some("open")
+    agent.active_turn.is_some()
 }
 
 /// Own bucket semantics matching ait `boardTask` derivation, adapted to the
@@ -156,7 +149,9 @@ pub fn task_own_bucket(agent: &AgentSnapshot) -> StatusBucket {
     if agent.has_pending_permission() || agent.status == "needs_input" {
         return StatusBucket::NeedsInput;
     }
-    if matches!(agent.status.as_str(), "error" | "failed") {
+    if matches!(agent.status.as_str(), "error" | "failed")
+        || agent.attention_reason.as_deref() == Some("error")
+    {
         return StatusBucket::Failed;
     }
     let running_by_turn = turn_phase_open(agent) && agent.status != "error";
@@ -902,5 +897,30 @@ mod tests {
         parent.bucket = StatusBucket::Attention;
         parent.children = vec![running];
         assert!(!task_actions(&parent).archive);
+    }
+
+    #[test]
+    fn active_turn_error_attention_and_bucket_order_match_ait() {
+        let mut running = agent("a-turn", "Turn", "local", "w1", "t");
+        running.active_turn = Some(serde_json::json!({"turnId": "turn-1", "startedAt": null}));
+        assert_eq!(task_own_bucket(&running), StatusBucket::Running);
+        assert!(task_agent_active(&running));
+
+        let mut failed = agent("a-err", "Err", "local", "w1", "t");
+        failed.requires_attention = true;
+        failed.attention_reason = Some("error".to_owned());
+        assert_eq!(task_own_bucket(&failed), StatusBucket::Failed);
+
+        let priorities: Vec<usize> = [
+            StatusBucket::NeedsInput,
+            StatusBucket::Failed,
+            StatusBucket::Running,
+            StatusBucket::Attention,
+            StatusBucket::Done,
+        ]
+        .into_iter()
+        .map(lane_priority)
+        .collect();
+        assert_eq!(priorities, vec![0, 1, 2, 3, 4]);
     }
 }

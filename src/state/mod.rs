@@ -25,6 +25,7 @@ pub use task_board::*;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::time::Instant;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 
@@ -51,12 +52,12 @@ use crate::online::{
     Entry as OnlineEntry, Phase as OnlinePhase, Snapshot as OnlineSnapshot,
     normalize as normalize_center,
 };
-use crate::ui::composer::Composer;
 use crate::schedules::{
-    SCHEDULE_CREATE_METHOD, SCHEDULE_DELETE_METHOD, SCHEDULE_INSPECT_METHOD,
-    SCHEDULE_LIST_METHOD, SCHEDULE_LOGS_METHOD, SCHEDULE_METHODS, SCHEDULE_PAUSE_METHOD,
-    SCHEDULE_RESUME_METHOD, SCHEDULE_RUN_ONCE_METHOD, SCHEDULE_UPDATE_METHOD,
+    SCHEDULE_CREATE_METHOD, SCHEDULE_DELETE_METHOD, SCHEDULE_INSPECT_METHOD, SCHEDULE_LIST_METHOD,
+    SCHEDULE_LOGS_METHOD, SCHEDULE_METHODS, SCHEDULE_PAUSE_METHOD, SCHEDULE_RESUME_METHOD,
+    SCHEDULE_RUN_ONCE_METHOD, SCHEDULE_UPDATE_METHOD,
 };
+use crate::ui::composer::Composer;
 use crate::usage::{
     self, UsageDisplayAs, UsageLedgerSummary, UsageListResult, UsagePin, UsageRange,
 };
@@ -81,6 +82,52 @@ pub(crate) fn page_selection(current: usize, delta: isize, len: usize) -> usize 
         return 0;
     }
     (current.min(len - 1) as isize + delta).clamp(0, len as isize - 1) as usize
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestOrigin {
+    Generic,
+    ForkCreate,
+    BotDirectoryGet { workspace_id: String },
+    BotTab { workspace_id: String },
+    FileExplorer { tab_id: String },
+    FileSubscribe { tab_id: String },
+    ComposerFileSearch { cwd: String, query: String },
+    CommandCenterFileSearch { cwd: String, query: String },
+    GitDiff { seq: u64 },
+}
+
+#[derive(Debug, Clone)]
+pub struct RequestContext {
+    pub host_id: String,
+    pub workspace_id: Option<String>,
+    pub agent_id: Option<String>,
+    pub origin: RequestOrigin,
+}
+
+#[derive(Debug, Clone)]
+pub struct PreservedPermissionDetail {
+    pub submitting: bool,
+    pub submitting_action_id: Option<String>,
+    pub submitted_at: Option<Instant>,
+    pub slow: bool,
+    pub uncertain: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct RequestHint {
+    host_id: String,
+    method: String,
+    params_key: String,
+    origin: RequestOrigin,
+}
+
+fn request_params_key(method: &str, params: &Value) -> String {
+    format!(
+        "{method}:{}",
+        serde_json::to_string(params).unwrap_or_else(|_| params.to_string())
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -114,15 +161,18 @@ pub enum Action {
     },
     CancelAgent {
         agent_id: String,
+        host_id: String,
     },
     ArchiveAgent {
         agent_id: String,
+        host_id: String,
     },
     ArchiveWorkspace {
         workspace_id: String,
     },
     RewindAgent {
         agent_id: String,
+        host_id: String,
         message_id: String,
         mode: crate::rewind::RewindMode,
     },
@@ -140,6 +190,7 @@ pub enum Action {
     },
     ResolvePermission {
         agent_id: String,
+        host_id: String,
         request_id: String,
         behavior: String,
         selected_action_id: Option<String>,
@@ -238,11 +289,7 @@ pub fn is_bot_tab_id(tab_id: &str) -> bool {
 
 /// Untagged records belong to the local daemon.
 pub fn effective_host_id(raw: &str) -> &str {
-    if raw.is_empty() {
-        LOCAL_HOST_ID
-    } else {
-        raw
-    }
+    if raw.is_empty() { LOCAL_HOST_ID } else { raw }
 }
 
 /// One daemon host whose workspaces can appear in the sidebar: the direct
@@ -295,8 +342,8 @@ impl StatusBucket {
     pub const ORDER: [Self; 5] = [
         Self::NeedsInput,
         Self::Failed,
-        Self::Attention,
         Self::Running,
+        Self::Attention,
         Self::Done,
     ];
 
@@ -879,10 +926,7 @@ impl NewAgentModal {
         else {
             return;
         };
-        let model_idx = models
-            .iter()
-            .position(|m| m.id == model_id)
-            .unwrap_or(0);
+        let model_idx = models.iter().position(|m| m.id == model_id).unwrap_or(0);
         self.provider_idx = provider_idx;
         self.desired_provider = Some(provider.to_owned());
         self.models = models;
@@ -1065,7 +1109,6 @@ pub struct UsageState {
     /// Selected usage window for pin toggling in the Usage modal.
     pub selected_window: Option<UsagePin>,
 }
-
 
 #[derive(Debug, Clone, Default)]
 pub struct RenameAgentModal {
@@ -1684,6 +1727,15 @@ pub struct AppState {
     pub pending_send: Option<PendingSend>,
     /// Tracks whether each in-flight `agent.message.send.request` was queued (`activeTurnBehavior: "queue"`).
     in_flight_send_queued: std::collections::VecDeque<bool>,
+    /// Outgoing RPCs keyed by request id, used to route responses precisely.
+    pending_requests: HashMap<String, RequestContext>,
+    /// Exact contexts recorded while producing actions whose params alone cannot
+    /// identify the owning UI target (file tabs, bot directory vs bot tab).
+    request_hints: Vec<RequestHint>,
+    /// Monotonic sequence for Git Diff compare-mode requests.
+    git_diff_request_seq: u64,
+    /// Preserved in-flight PermissionDetail state keyed by `(agent_id, request_id)`.
+    permission_detail_preserved: HashMap<(String, String), PreservedPermissionDetail>,
     pub status_message: String,
     pub workspace_subscription_id: Option<String>,
     pub agent_subscription_id: Option<String>,
@@ -1757,6 +1809,10 @@ impl AppState {
             pending_fork_contexts: HashMap::new(),
             pending_send: None,
             in_flight_send_queued: std::collections::VecDeque::new(),
+            pending_requests: HashMap::new(),
+            request_hints: Vec::new(),
+            git_diff_request_seq: 0,
+            permission_detail_preserved: HashMap::new(),
             status_message: "Connecting…".to_owned(),
             workspace_subscription_id: None,
             agent_subscription_id: None,
@@ -1768,6 +1824,187 @@ impl AppState {
             animation_tick: 0,
             should_quit: false,
         }
+    }
+
+    pub fn queue_request_hint(
+        &mut self,
+        host_id: &str,
+        method: &str,
+        params: &Value,
+        origin: RequestOrigin,
+    ) {
+        self.request_hints.push(RequestHint {
+            host_id: effective_host_id(host_id).to_owned(),
+            method: method.to_owned(),
+            params_key: request_params_key(method, params),
+            origin,
+        });
+    }
+
+    fn take_request_hint(
+        &mut self,
+        host_id: &str,
+        method: &str,
+        params: &Value,
+    ) -> Option<RequestOrigin> {
+        let host = effective_host_id(host_id);
+        let key = request_params_key(method, params);
+        let index = self.request_hints.iter().position(|hint| {
+            hint.host_id == host && hint.method == method && hint.params_key == key
+        })?;
+        Some(self.request_hints.remove(index).origin)
+    }
+
+    /// Record a newly-created outgoing request id and derive its routing context.
+    /// Called by the main loop before the request is handed to the client task.
+    pub fn register_request(
+        &mut self,
+        host_id: &str,
+        request_id: &str,
+        method: &str,
+        params: &Value,
+    ) -> RequestContext {
+        let host_id = effective_host_id(host_id).to_owned();
+        let workspace_id = params
+            .get("workspaceId")
+            .or_else(|| params.get("workspace_id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let agent_id = params
+            .get("agentId")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let hinted = self.take_request_hint(&host_id, method, params);
+        let origin = if let Some(origin) = hinted {
+            origin
+        } else if method == crate::fork::AGENT_CREATE_METHOD
+            && matches!(
+                &self.modal,
+                Some(Modal::Fork(modal))
+                    if modal.pending
+                        && modal.stage == crate::fork::ForkStage::CreatingAgent
+                        && effective_host_id(&modal.host_id) == host_id
+            )
+        {
+            RequestOrigin::ForkCreate
+        } else if method == crate::command_center::DIRECTORY_SUGGESTIONS_METHOD {
+            let cwd = params
+                .get("cwd")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let query = params
+                .get("query")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            if matches!(self.modal, Some(Modal::CommandCenter(_))) {
+                RequestOrigin::CommandCenterFileSearch { cwd, query }
+            } else {
+                RequestOrigin::ComposerFileSearch { cwd, query }
+            }
+        } else if method == crate::git_diff::CHECKOUT_DIFF_GET_METHOD {
+            self.git_diff_request_seq = self.git_diff_request_seq.wrapping_add(1);
+            let seq = self.git_diff_request_seq;
+            if let Some(Modal::GitDiff(modal)) = &mut self.modal
+                && effective_host_id(&modal.host_id) == host_id
+            {
+                modal.diff_request_seq = seq;
+            }
+            RequestOrigin::GitDiff { seq }
+        } else if method == BOT_GET_METHOD {
+            if let Some(workspace_id) = workspace_id.clone() {
+                let is_directory = self
+                    .bot_directory
+                    .as_ref()
+                    .is_some_and(|dir| dir.inflight.get(&host_id) == Some(&workspace_id));
+                if is_directory {
+                    RequestOrigin::BotDirectoryGet { workspace_id }
+                } else if self
+                    .bot_tabs
+                    .get(&workspace_id)
+                    .is_some_and(|modal| effective_host_id(&modal.host_id) == host_id)
+                {
+                    RequestOrigin::BotTab { workspace_id }
+                } else {
+                    RequestOrigin::Generic
+                }
+            } else {
+                RequestOrigin::Generic
+            }
+        } else {
+            RequestOrigin::Generic
+        };
+        let context = RequestContext {
+            host_id,
+            workspace_id,
+            agent_id,
+            origin,
+        };
+        self.pending_requests
+            .insert(request_id.to_owned(), context.clone());
+        context
+    }
+
+    pub fn take_pending_request(&mut self, request_id: &str) -> Option<RequestContext> {
+        self.pending_requests.remove(request_id)
+    }
+
+    pub fn clear_pending_requests_for_host(&mut self, host_id: &str) {
+        let host = effective_host_id(host_id);
+        self.pending_requests
+            .retain(|_, context| effective_host_id(&context.host_id) != host);
+        self.request_hints
+            .retain(|hint| effective_host_id(&hint.host_id) != host);
+    }
+
+    pub fn on_request_send_failed(&mut self, host_id: &str, method: &str, _params: &Value) {
+        let host = effective_host_id(host_id).to_owned();
+        let text = format!("Host {host} is not connected");
+        if method == "agent.message.send.request" {
+            self.in_flight_send_queued.pop_front();
+        }
+        match method {
+            crate::fork::AGENT_FORK_CONTEXT_METHOD | crate::fork::AGENT_CREATE_METHOD => {
+                if let Some(Modal::Fork(modal)) = &mut self.modal
+                    && modal.pending
+                    && effective_host_id(&modal.host_id) == host
+                {
+                    modal.pending = false;
+                    modal.stage = crate::fork::ForkStage::Confirm;
+                    modal.error = Some(text.clone());
+                    modal.idempotency_key = uuid::Uuid::new_v4().to_string();
+                }
+            }
+            crate::rewind::AGENT_REWIND_METHOD => {
+                if let Some(Modal::Rewind(modal)) = &mut self.modal
+                    && modal.pending
+                    && effective_host_id(&modal.host_id) == host
+                {
+                    modal.pending = false;
+                    modal.error = Some(text.clone());
+                }
+            }
+            "agent.permission.resolve.request" => {
+                self.handle_question_rpc_error(text.clone());
+                self.handle_permission_detail_rpc_error(text.clone());
+            }
+            "workspace.create.request" => {
+                if let Some(Modal::NewWorkspace(modal)) = &mut self.modal {
+                    modal.pending = false;
+                    modal.error = Some(text.clone());
+                    modal.idempotency_key = uuid::Uuid::new_v4().to_string();
+                }
+            }
+            "workspace.archive.request" => {
+                if let Some(Modal::ArchiveWorkspace(modal)) = &mut self.modal {
+                    modal.pending = false;
+                    modal.error = Some(text.clone());
+                }
+            }
+            _ => {}
+        }
+        self.status_message = text;
     }
 
     pub fn is_hovered(&self, kind: &ClickKind) -> bool {
@@ -1843,7 +2080,6 @@ impl AppState {
     pub fn supports_file_upload(&self) -> bool {
         self.supports_method(FILE_UPLOAD_METHOD)
     }
-
 
     pub fn open_context_usage_modal(&mut self) {
         if self.current_agent().is_none() {
@@ -2050,11 +2286,8 @@ impl AppState {
         let Some(list) = self.usage.list.as_ref() else {
             return;
         };
-        let mut pins = usage::effective_usage_pins(
-            list,
-            self.usage.pins.as_deref(),
-            self.usage.display_as,
-        );
+        let mut pins =
+            usage::effective_usage_pins(list, self.usage.pins.as_deref(), self.usage.display_as);
         if let Some(index) = pins.iter().position(|pin| pin == &selected) {
             pins.remove(index);
         } else {
@@ -2070,7 +2303,9 @@ impl AppState {
         if let Some(Modal::Usage(modal)) = &mut self.modal {
             modal.follow_selection = false;
             modal.scroll = if delta < 0 {
-                modal.scroll.saturating_sub(delta.unsigned_abs().min(u16::MAX as usize) as u16)
+                modal
+                    .scroll
+                    .saturating_sub(delta.unsigned_abs().min(u16::MAX as usize) as u16)
             } else {
                 modal
                     .scroll
@@ -2895,10 +3130,11 @@ impl AppState {
         {
             return StatusBucket::NeedsInput;
         }
-        if agents
-            .iter()
-            .any(|a| a.status == "error" || a.status == "failed")
-            || workspace.is_some_and(|w| w.status == "failed" || w.status == "error")
+        if agents.iter().any(|a| {
+            a.status == "error"
+                || a.status == "failed"
+                || a.attention_reason.as_deref() == Some("error")
+        }) || workspace.is_some_and(|w| w.status == "failed" || w.status == "error")
         {
             return StatusBucket::Failed;
         }
@@ -3450,9 +3686,7 @@ impl AppState {
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_owned();
-                    if !remote_server_id.is_empty()
-                        && remote_server_id == self.local_server_id
-                    {
+                    if !remote_server_id.is_empty() && remote_server_id == self.local_server_id {
                         // The local daemon reached through the Hub: its
                         // direct connection already lists these records.
                         return Vec::new();
@@ -3556,8 +3790,7 @@ impl AppState {
                     .unwrap_or("-");
                 if server_id != "-" {
                     self.local_server_id = server_id.to_owned();
-                    if let Some(local) =
-                        self.hosts.iter_mut().find(|host| host.id == LOCAL_HOST_ID)
+                    if let Some(local) = self.hosts.iter_mut().find(|host| host.id == LOCAL_HOST_ID)
                     {
                         local.server_id = server_id.to_owned();
                     }
@@ -3592,23 +3825,41 @@ impl AppState {
                 if let Some(action) = self.request_usage_list(false) {
                     actions.push(action);
                 }
-                if let Some(agent_id) = self.selected_agent.clone() {
-                    if is_file_tab_id(&agent_id) {
-                        actions.extend(self.refresh_file_tab(&agent_id));
-                    } else if !is_bot_tab_id(&agent_id) {
-                        actions.push(self.fetch_timeline_action(agent_id.clone()));
-                        actions.push(Action::SubscribeTimeline { agent_id });
-                    }
+                let local_file_tabs: Vec<String> = self
+                    .file_tabs
+                    .values()
+                    .filter(|tab| effective_host_id(&tab.host_id) == LOCAL_HOST_ID)
+                    .map(|tab| tab.id.clone())
+                    .collect();
+                for tab_id in local_file_tabs {
+                    actions.extend(self.refresh_file_tab(&tab_id));
+                }
+                if let Some(agent_id) = self.selected_agent.clone()
+                    && !is_file_tab_id(&agent_id)
+                    && !is_bot_tab_id(&agent_id)
+                {
+                    actions.push(self.fetch_timeline_action(agent_id.clone()));
+                    actions.push(Action::SubscribeTimeline { agent_id });
                 }
                 actions
             }
             ClientEvent::Disconnected { host_id, reason } => {
+                let disconnected_host = effective_host_id(&host_id).to_owned();
+                self.clear_pending_requests_for_host(&host_id);
                 if let Some(Modal::Fork(modal)) = &mut self.modal
                     && modal.pending
-                    && effective_host_id(&modal.host_id) == effective_host_id(&host_id)
+                    && effective_host_id(&modal.host_id) == disconnected_host
                 {
                     modal.pending = false;
                     modal.stage = crate::fork::ForkStage::Confirm;
+                    modal.error = Some(format!("Host disconnected: {reason}"));
+                    modal.idempotency_key = uuid::Uuid::new_v4().to_string();
+                }
+                if let Some(Modal::Rewind(modal)) = &mut self.modal
+                    && modal.pending
+                    && effective_host_id(&modal.host_id) == disconnected_host
+                {
+                    modal.pending = false;
                     modal.error = Some(format!("Host disconnected: {reason}"));
                 }
                 self.handle_question_host_disconnected(&host_id, &reason);
@@ -3617,6 +3868,9 @@ impl AppState {
                 if host_id != LOCAL_HOST_ID {
                     // Drop the remote host's records; reselect if needed.
                     self.remove_host_records(&host_id);
+                    self.reconcile_question_modal();
+                    self.reconcile_permission_detail_modal();
+                    self.reconcile_rewind_modal();
                     if let Some(first) = self.ordered_workspace_ids().first().cloned() {
                         return self.select_workspace(first);
                     }
@@ -3625,6 +3879,21 @@ impl AppState {
                 self.connection = ConnectionStatus::Disconnected {
                     reason: reason.clone(),
                 };
+                for modal in self.bot_tabs.values_mut() {
+                    if effective_host_id(&modal.host_id) == LOCAL_HOST_ID {
+                        modal.loading = false;
+                        modal.pending = false;
+                        modal.tickets.loading = false;
+                        modal.tickets.action_pending = false;
+                        modal.tickets.detail_loading = false;
+                    }
+                }
+                if let Some(dir) = self.bot_directory.as_mut() {
+                    dir.pending.clear();
+                    dir.inflight.clear();
+                    dir.loading = false;
+                    dir.loaded = true;
+                }
                 self.workspace_subscription_id = None;
                 self.agent_subscription_id = None;
                 self.timeline_subscription_id = None;
@@ -3650,18 +3919,30 @@ impl AppState {
             ClientEvent::RpcResult {
                 host_id,
                 method,
-                request_id: _,
+                request_id,
                 result,
-            } => self.on_rpc_result_for_host(&method, result, &host_id),
+            } => {
+                let context = self.take_pending_request(&request_id);
+                self.on_rpc_result_for_host_with_context(
+                    &method,
+                    result,
+                    &host_id,
+                    context.as_ref(),
+                )
+            }
             ClientEvent::RpcError {
                 host_id,
                 method,
-                request_id: _,
+                request_id,
                 code,
                 message,
             } => {
+                let context = request_id
+                    .as_deref()
+                    .and_then(|id| self.take_pending_request(id));
                 let text = format!("{method} failed: {code}: {message}");
                 if method.starts_with("provider.")
+                    && effective_host_id(&host_id) == LOCAL_HOST_ID
                     && let Some(Modal::NewAgent(modal)) = &mut self.modal
                 {
                     modal.providers_loading = false;
@@ -3673,8 +3954,8 @@ impl AppState {
                     }
                 }
                 if method.starts_with("provider.") {
-                    self.handle_schedule_provider_error(&text);
-                    self.handle_bot_provider_error(&method, &text);
+                    self.handle_schedule_provider_error(&host_id, &text);
+                    self.handle_bot_provider_error(&host_id, &method, &text);
                     self.handle_bot_agent_config_provider_error(&host_id, &method, &text);
                 }
                 if SCHEDULE_METHODS.contains(&method.as_str()) {
@@ -3682,20 +3963,52 @@ impl AppState {
                 }
                 self.handle_history_rpc_error(&host_id, &method, &text);
                 if method == crate::command_center::DIRECTORY_SUGGESTIONS_METHOD {
-                    if matches!(self.modal, Some(Modal::CommandCenter(_))) {
-                        self.on_directory_suggestions_error(&host_id, text.clone());
-                    } else {
-                        self.on_composer_directory_suggestions_error(&host_id, text.clone());
+                    match context.as_ref().map(|ctx| &ctx.origin) {
+                        Some(RequestOrigin::CommandCenterFileSearch { .. }) => {
+                            self.on_directory_suggestions_error(
+                                &host_id,
+                                text.clone(),
+                                context.as_ref(),
+                            );
+                        }
+                        Some(RequestOrigin::ComposerFileSearch { .. }) => {
+                            self.on_composer_directory_suggestions_error(
+                                &host_id,
+                                text.clone(),
+                                context.as_ref(),
+                            );
+                        }
+                        _ if matches!(self.modal, Some(Modal::CommandCenter(_))) => {
+                            self.on_directory_suggestions_error(
+                                &host_id,
+                                text.clone(),
+                                context.as_ref(),
+                            );
+                        }
+                        _ => {
+                            self.on_composer_directory_suggestions_error(
+                                &host_id,
+                                text.clone(),
+                                context.as_ref(),
+                            );
+                        }
                     }
                 }
                 if method == crate::autocomplete::AGENT_COMMANDS_LIST_METHOD {
                     self.on_agent_commands_list_error(&host_id, text.clone());
                 }
-                self.handle_file_rpc_error(&host_id, &method, &text);
-                self.handle_git_diff_rpc_error(&host_id, &method, &text);
+                self.handle_file_rpc_error(&host_id, &method, &text, context.as_ref());
+                self.handle_git_diff_rpc_error(&host_id, &method, &text, context.as_ref());
                 let mut bot_actions = Vec::new();
                 if method.starts_with("bot.") {
-                    bot_actions = self.handle_bot_rpc_error(&host_id, &method, &code, &message, &text);
+                    bot_actions = self.handle_bot_rpc_error(
+                        &host_id,
+                        &method,
+                        &code,
+                        &message,
+                        &text,
+                        context.as_ref(),
+                    );
                 }
                 if method == "agent.update.request"
                     && let Some(Modal::RenameAgent(modal)) = &mut self.modal
@@ -3730,14 +4043,22 @@ impl AppState {
                 ) {
                     self.handle_task_board_rpc_error(&method, &text.clone());
                 }
-                if (method == crate::fork::AGENT_FORK_CONTEXT_METHOD
-                    || method == crate::fork::AGENT_CREATE_METHOD)
+                let fork_error = match method.as_str() {
+                    crate::fork::AGENT_FORK_CONTEXT_METHOD => true,
+                    crate::fork::AGENT_CREATE_METHOD => match context.as_ref() {
+                        Some(ctx) => ctx.origin == RequestOrigin::ForkCreate,
+                        None => true,
+                    },
+                    _ => false,
+                };
+                if fork_error
                     && let Some(Modal::Fork(modal)) = &mut self.modal
                     && modal.pending
                 {
                     modal.pending = false;
                     modal.stage = crate::fork::ForkStage::Confirm;
                     modal.error = Some(text.clone());
+                    modal.idempotency_key = uuid::Uuid::new_v4().to_string();
                 }
                 if method == "agent.permission.resolve.request" {
                     self.handle_question_rpc_error(text.clone());
@@ -3794,11 +4115,22 @@ impl AppState {
         self.on_rpc_result_for_host(method, result, LOCAL_HOST_ID)
     }
 
+    #[cfg(test)]
     pub fn on_rpc_result_for_host(
         &mut self,
         method: &str,
         result: Value,
         host_id: &str,
+    ) -> Vec<Action> {
+        self.on_rpc_result_for_host_with_context(method, result, host_id, None)
+    }
+
+    fn on_rpc_result_for_host_with_context(
+        &mut self,
+        method: &str,
+        result: Value,
+        host_id: &str,
+        context: Option<&RequestContext>,
     ) -> Vec<Action> {
         if self.is_local_duplicate_host(host_id) {
             return Vec::new();
@@ -3947,11 +4279,12 @@ impl AppState {
             }
             "provider.available.list.request" => {
                 let parsed = ProvidersResult::from_value(&result);
-                if !parsed.providers.is_empty() {
+                let local = effective_host_id(host_id) == LOCAL_HOST_ID;
+                if local && !parsed.providers.is_empty() {
                     self.provider_list_cache = Some(parsed.providers.clone());
                 }
                 let mut actions = Vec::new();
-                if let Some(Modal::NewAgent(modal)) = &mut self.modal {
+                if local && let Some(Modal::NewAgent(modal)) = &mut self.modal {
                     modal.set_providers(parsed.providers.clone(), &self.provider_models_cache);
                     // Background-refresh models for every available provider
                     // so global search and the model list stay fresh; cached
@@ -3969,14 +4302,15 @@ impl AppState {
                         });
                     }
                 }
-                actions.extend(self.apply_bot_provider_list(&parsed.providers));
+                actions.extend(self.apply_bot_provider_list(host_id, &parsed.providers));
                 actions.extend(self.apply_bot_agent_config_providers(host_id, &parsed.providers));
-                actions.extend(self.apply_schedule_provider_list(parsed.providers));
+                actions.extend(self.apply_schedule_provider_list(host_id, parsed.providers.clone()));
                 actions
             }
             "provider.models.list.request" => {
                 let parsed = ModelsResult::from_value(&result);
-                if parsed.error.is_none() && !parsed.provider.is_empty() {
+                let local = effective_host_id(host_id) == LOCAL_HOST_ID;
+                if local && parsed.error.is_none() && !parsed.provider.is_empty() {
                     self.provider_models_cache
                         .insert(parsed.provider.clone(), parsed.models.clone());
                 }
@@ -3986,11 +4320,11 @@ impl AppState {
                         .and_then(|a| a.model.clone()),
                     _ => None,
                 };
-                self.apply_schedule_models_result(&parsed);
-                self.apply_bot_models_result(&parsed);
+                self.apply_schedule_models_result(host_id, &parsed);
+                self.apply_bot_models_result(host_id, &parsed);
                 let bot_agent_actions = self.apply_bot_agent_config_models(host_id, &parsed);
                 match &mut self.modal {
-                    Some(Modal::NewAgent(modal)) => {
+                    Some(Modal::NewAgent(modal)) if local => {
                         let is_current = match modal.selected_provider() {
                             Some(provider) => provider.provider == parsed.provider,
                             None => {
@@ -4022,11 +4356,9 @@ impl AppState {
                         }
                     }
                     Some(Modal::Picker(picker))
-                        if picker.provider == parsed.provider
-                            && matches!(
-                                &picker.kind,
-                                PickerKind::Model | PickerKind::Thinking
-                            ) =>
+                        if local
+                            && picker.provider == parsed.provider
+                            && matches!(&picker.kind, PickerKind::Model | PickerKind::Thinking) =>
                     {
                         picker.loading = false;
                         if let Some(error) = parsed.error {
@@ -4125,8 +4457,7 @@ impl AppState {
                     self.status_message = format!("Create workspace failed: {error}");
                     return actions;
                 }
-                let Some(mut workspace) =
-                    result.get("workspace").and_then(Workspace::from_value)
+                let Some(mut workspace) = result.get("workspace").and_then(Workspace::from_value)
                 else {
                     if let Some(Modal::NewWorkspace(modal)) = &mut self.modal {
                         modal.pending = false;
@@ -4237,9 +4568,7 @@ impl AppState {
                     .as_ref()
                     .map(|(_, mode, _)| *mode)
                     .unwrap_or(crate::rewind::RewindMode::Conversation);
-                let rewound_text = modal_info
-                    .map(|(_, _, text)| text)
-                    .unwrap_or_default();
+                let rewound_text = modal_info.map(|(_, _, text)| text).unwrap_or_default();
 
                 if let Some(agent_id) = agent_id {
                     if mode.restores_composer() {
@@ -4274,11 +4603,16 @@ impl AppState {
                 actions
             }
             "agent.create.request" => {
-                if matches!(
-                    &self.modal,
-                    Some(Modal::Fork(modal))
-                        if modal.pending && modal.stage == crate::fork::ForkStage::CreatingAgent
-                ) {
+                let fork_create = match context {
+                    Some(ctx) => ctx.origin == RequestOrigin::ForkCreate,
+                    None => matches!(
+                        &self.modal,
+                        Some(Modal::Fork(modal))
+                            if modal.pending
+                                && modal.stage == crate::fork::ForkStage::CreatingAgent
+                    ),
+                };
+                if fork_create {
                     return self.handle_fork_create_result(host_id, &result);
                 }
                 let mut actions = Vec::new();
@@ -4309,6 +4643,15 @@ impl AppState {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 if accepted {
+                    let agent_id = context.and_then(|ctx| ctx.agent_id.clone()).or_else(|| {
+                        result
+                            .get("agentId")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    });
+                    if let Some(agent_id) = agent_id {
+                        self.pending_fork_contexts.remove(&agent_id);
+                    }
                     self.status_message = if queued {
                         "Message queued".to_owned()
                     } else {
@@ -4364,6 +4707,8 @@ impl AppState {
                     .map(str::to_owned);
                 if let (Some(agent_id), Some(request_id)) = (agent_id, request_id) {
                     self.remove_permission(&agent_id, &request_id);
+                    self.permission_detail_preserved
+                        .remove(&(agent_id, request_id));
                 }
                 self.reconcile_question_modal();
                 self.reconcile_permission_detail_modal();
@@ -4445,10 +4790,19 @@ impl AppState {
                 Vec::new()
             }
             crate::command_center::DIRECTORY_SUGGESTIONS_METHOD => {
-                if matches!(self.modal, Some(Modal::CommandCenter(_))) {
-                    self.on_directory_suggestions_result(host_id, result);
-                } else {
-                    self.on_composer_directory_suggestions_result(host_id, result);
+                match context.map(|ctx| &ctx.origin) {
+                    Some(RequestOrigin::CommandCenterFileSearch { .. }) => {
+                        self.on_directory_suggestions_result(host_id, result, context);
+                    }
+                    Some(RequestOrigin::ComposerFileSearch { .. }) => {
+                        self.on_composer_directory_suggestions_result(host_id, result, context);
+                    }
+                    _ if matches!(self.modal, Some(Modal::CommandCenter(_))) => {
+                        self.on_directory_suggestions_result(host_id, result, context);
+                    }
+                    _ => {
+                        self.on_composer_directory_suggestions_result(host_id, result, context);
+                    }
                 }
                 Vec::new()
             }
@@ -4457,12 +4811,11 @@ impl AppState {
                 Vec::new()
             }
             crate::file_tab::FS_EXPLORER_METHOD => {
-                self.handle_file_explorer_result(host_id, &result);
+                self.handle_file_explorer_result(host_id, &result, context);
                 Vec::new()
             }
             crate::file_tab::FS_FILE_SUBSCRIBE_METHOD => {
-                self.handle_file_subscribe_result(host_id, &result);
-                Vec::new()
+                self.handle_file_subscribe_result(host_id, &result, context)
             }
             crate::file_tab::FS_FILE_UNSUBSCRIBE_METHOD => Vec::new(),
             crate::git_diff::CHECKOUT_STATUS_GET_METHOD => {
@@ -4470,7 +4823,7 @@ impl AppState {
                 Vec::new()
             }
             crate::git_diff::CHECKOUT_DIFF_GET_METHOD => {
-                self.handle_checkout_diff_result(host_id, &result);
+                self.handle_checkout_diff_result(host_id, &result, context);
                 Vec::new()
             }
             crate::history::AGENT_REFRESH_METHOD => {
@@ -4521,7 +4874,9 @@ impl AppState {
             | BOT_TICKET_LIST_METHOD
             | BOT_TICKET_GET_METHOD
             | BOT_TICKET_UPDATE_METHOD
-            | BOT_TICKET_ANSWER_METHOD => self.handle_bot_rpc_result(host_id, method, &result),
+            | BOT_TICKET_ANSWER_METHOD => {
+                self.handle_bot_rpc_result(host_id, method, &result, context)
+            }
             _ => Vec::new(),
         }
     }
@@ -4544,9 +4899,7 @@ impl AppState {
             return actions;
         }
         match method {
-            crate::file_tab::FS_FILE_UPDATE_EVENT => {
-                self.handle_file_update_event(host_id, params)
-            }
+            crate::file_tab::FS_FILE_UPDATE_EVENT => self.handle_file_update_event(host_id, params),
             "workspace.update" => {
                 let kind = params
                     .get("kind")
@@ -4932,10 +5285,7 @@ impl AppState {
     ) {
         if self.selected_agent.as_deref() == Some(agent_id) {
             self.composer.set_text(text);
-            remove_attachment_files(&std::mem::replace(
-                &mut self.draft_attachments,
-                attachments,
-            ));
+            remove_attachment_files(&std::mem::replace(&mut self.draft_attachments, attachments));
         } else {
             let mut composer = Composer::default();
             composer.set_text(text);
@@ -5165,8 +5515,9 @@ impl AppState {
             return Vec::new();
         }
         let agent_id = agent.id.clone();
+        let host_id = effective_host_id(&agent.host_id).to_owned();
         self.status_message = "Cancelling agent…".to_owned();
-        vec![Action::CancelAgent { agent_id }]
+        vec![Action::CancelAgent { agent_id, host_id }]
     }
 
     pub fn archive_current(&mut self) -> Vec<Action> {
@@ -5225,8 +5576,9 @@ impl AppState {
     }
 
     pub fn archive_agent(&mut self, agent_id: String) -> Vec<Action> {
+        let host_id = self.host_for_agent(&agent_id);
         self.status_message = format!("Closing tab {}…", short_id(&agent_id));
-        vec![Action::ArchiveAgent { agent_id }]
+        vec![Action::ArchiveAgent { agent_id, host_id }]
     }
 
     /// Open the share-file window: prepare a one-shot drop directory on this
@@ -5237,9 +5589,7 @@ impl AppState {
             return Vec::new();
         }
         let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];
-        let drop_dir = std::env::temp_dir()
-            .join("ait-tui-share")
-            .join(short_id);
+        let drop_dir = std::env::temp_dir().join("ait-tui-share").join(short_id);
         if let Err(error) = std::fs::create_dir_all(&drop_dir) {
             self.status_message = format!("Failed to prepare share folder: {error}");
             return Vec::new();
@@ -5266,7 +5616,8 @@ impl AppState {
             candidate: None,
             error: None,
         }));
-        self.status_message = "Share command copied to clipboard; run it in your local terminal".to_owned();
+        self.status_message =
+            "Share command copied to clipboard; run it in your local terminal".to_owned();
         vec![Action::CopyText { text: command }]
     }
 
@@ -5325,8 +5676,10 @@ impl AppState {
         };
         let Some(received) = modal.received.clone() else {
             if let Some(Modal::ShareFile(modal)) = &mut self.modal {
-                modal.error =
-                    Some("No file received yet — run the command in your local terminal first".to_owned());
+                modal.error = Some(
+                    "No file received yet — run the command in your local terminal first"
+                        .to_owned(),
+                );
             }
             return Vec::new();
         };
@@ -5341,9 +5694,14 @@ impl AppState {
                 format_file_size(received.size)
             ))
         } else if !received.is_image() && !self.supports_file_upload() {
-            Some("This host does not support file upload — update the host to share files".to_owned())
+            Some(
+                "This host does not support file upload — update the host to share files"
+                    .to_owned(),
+            )
         } else if self.draft_attachments.len() >= MAX_DRAFT_ATTACHMENTS {
-            Some(format!("At most {MAX_DRAFT_ATTACHMENTS} attachments per message"))
+            Some(format!(
+                "At most {MAX_DRAFT_ATTACHMENTS} attachments per message"
+            ))
         } else {
             None
         };
@@ -5493,8 +5851,10 @@ impl AppState {
             return Vec::new();
         }
         let rewound_text = timeline::item_text(&entry.item);
+        let host_id = self.host_for_agent(&agent.id);
         self.modal = Some(Modal::Rewind(crate::rewind::RewindModal::new(
             agent.id,
+            host_id,
             message_id,
             rewound_text,
             options,
@@ -5521,6 +5881,14 @@ impl AppState {
         }
     }
 
+    pub fn reconcile_rewind_modal(&mut self) {
+        if let Some(Modal::Rewind(modal)) = &self.modal
+            && self.agent_by_id(&modal.agent_id).is_none()
+        {
+            self.modal = None;
+        }
+    }
+
     pub fn submit_rewind_modal(&mut self) -> Vec<Action> {
         let Some(Modal::Rewind(modal)) = &self.modal else {
             return Vec::new();
@@ -5532,6 +5900,7 @@ impl AppState {
             return Vec::new();
         };
         let agent_id = modal.agent_id.clone();
+        let host_id = modal.host_id.clone();
         let message_id = modal.message_id.clone();
         if let Some(Modal::Rewind(modal)) = &mut self.modal {
             modal.pending = true;
@@ -5540,6 +5909,7 @@ impl AppState {
         self.status_message = format!("正在{}…", mode.label());
         vec![Action::RewindAgent {
             agent_id,
+            host_id,
             message_id,
             mode,
         }]
@@ -5642,10 +6012,7 @@ impl AppState {
         let host_id = self.host_for_agent(&agent.id);
         let preview = crate::fork::compact_preview(&timeline::item_text(&entry.item), 120);
         self.modal = Some(Modal::Fork(crate::fork::ForkModal::new(
-            &agent,
-            host_id,
-            message_id,
-            preview,
+            &agent, host_id, message_id, preview,
         )));
         Vec::new()
     }
@@ -5700,6 +6067,7 @@ impl AppState {
                     modal.pending = false;
                     modal.stage = crate::fork::ForkStage::Confirm;
                     modal.error = Some(error.clone());
+                    modal.idempotency_key = uuid::Uuid::new_v4().to_string();
                 }
                 self.status_message = error;
                 Vec::new()
@@ -5711,7 +6079,10 @@ impl AppState {
                         modal.item_count = payload.item_count;
                         modal.stage = crate::fork::ForkStage::CreatingAgent;
                         modal.error = None;
-                        (modal.host_id.clone(), crate::fork::build_fork_create_params(modal))
+                        (
+                            modal.host_id.clone(),
+                            crate::fork::build_fork_create_params(modal),
+                        )
                     }
                     _ => return Vec::new(),
                 };
@@ -5736,6 +6107,7 @@ impl AppState {
                     modal.pending = false;
                     modal.stage = crate::fork::ForkStage::Confirm;
                     modal.error = Some(error.clone());
+                    modal.idempotency_key = uuid::Uuid::new_v4().to_string();
                 }
                 self.status_message = error;
                 Vec::new()
@@ -5775,6 +6147,7 @@ impl AppState {
                         modal.pending = false;
                         modal.stage = crate::fork::ForkStage::Confirm;
                         modal.error = Some(error.clone());
+                        modal.idempotency_key = uuid::Uuid::new_v4().to_string();
                     }
                     self.status_message = error;
                     return Vec::new();
@@ -6149,13 +6522,11 @@ impl AppState {
             .agent_by_id(agent_id)
             .map(|a| self.agent_workspace_id(a))
             .or_else(|| self.selected_workspace.clone());
-        let closed_idx = ws_id
-            .as_deref()
-            .and_then(|id| {
-                self.tab_agents_in_workspace(id)
-                    .into_iter()
-                    .position(|agent| agent.id == agent_id)
-            });
+        let closed_idx = ws_id.as_deref().and_then(|id| {
+            self.tab_agents_in_workspace(id)
+                .into_iter()
+                .position(|agent| agent.id == agent_id)
+        });
 
         self.agents.retain(|a| a.id != agent_id);
         self.open_subagent_tabs.remove(agent_id);
@@ -6250,6 +6621,11 @@ impl AppState {
             self.status_message = "Waiting for the previous upload to finish…".to_owned();
             return Vec::new();
         }
+        let attachments = self
+            .pending_fork_contexts
+            .get(&agent_id)
+            .map(|context| vec![context.attachment.clone()])
+            .unwrap_or_default();
         self.in_flight_send_queued.push_back(false);
         self.status_message = "Sending message…".to_owned();
         vec![Action::SendMessage {
@@ -6257,7 +6633,7 @@ impl AppState {
             text: text.to_owned(),
             active_turn_behavior: None,
             images: Vec::new(),
-            attachments: Vec::new(),
+            attachments,
         }]
     }
 
@@ -6276,6 +6652,7 @@ impl AppState {
             return Vec::new();
         }
         let agent_id = permission.action_agent_id(&agent.id).to_owned();
+        let host_id = effective_host_id(&agent.host_id).to_owned();
         let request_id = permission.id.clone();
         let requesting_agent_id = permission.requesting_agent_id.clone();
         let behavior = if allow { "allow" } else { "deny" };
@@ -6287,6 +6664,7 @@ impl AppState {
         );
         vec![Action::ResolvePermission {
             agent_id,
+            host_id,
             request_id,
             behavior: behavior.to_owned(),
             selected_action_id,
@@ -6338,8 +6716,10 @@ impl AppState {
                         "mimeType": attachment.mime_type,
                     })),
                     Err(error) => {
-                        self.status_message =
-                            format!("Cannot read attached file {}: {error}", attachment.file_name);
+                        self.status_message = format!(
+                            "Cannot read attached file {}: {error}",
+                            attachment.file_name
+                        );
                         return Vec::new();
                     }
                 }
@@ -6359,17 +6739,20 @@ impl AppState {
         let text = self.composer.take();
         self.reset_composer_autocomplete_ui();
         let queued = active_turn_behavior.as_deref() == Some("queue");
-        let verb = if queued { "Message queued" } else { "Sending message…" };
+        let verb = if queued {
+            "Message queued"
+        } else {
+            "Sending message…"
+        };
         if files.is_empty() {
             self.clear_draft_attachments();
             self.in_flight_send_queued.push_back(queued);
             self.status_message = verb.to_owned();
             let attachments = self
                 .pending_fork_contexts
-                .remove(&agent_id)
-                .map(|context| context.attachment)
-                .into_iter()
-                .collect();
+                .get(&agent_id)
+                .map(|context| vec![context.attachment.clone()])
+                .unwrap_or_default();
             return vec![Action::SendMessage {
                 agent_id,
                 text,
@@ -6427,8 +6810,8 @@ impl AppState {
             "Sending message…".to_owned()
         };
         let mut attachments = pending.uploaded;
-        if let Some(context) = self.pending_fork_contexts.remove(&pending.agent_id) {
-            attachments.push(context.attachment);
+        if let Some(context) = self.pending_fork_contexts.get(&pending.agent_id) {
+            attachments.push(context.attachment.clone());
         }
         vec![Action::SendMessage {
             agent_id: pending.agent_id,
@@ -6764,6 +7147,32 @@ impl AppState {
         }
     }
 
+    fn bot_fetch_providers_action(&self, host_id: &str) -> Action {
+        let host = effective_host_id(host_id);
+        if host == LOCAL_HOST_ID {
+            Action::FetchProviders
+        } else {
+            Action::RequestTo {
+                host_id: host.to_owned(),
+                method: "provider.available.list.request".to_owned(),
+                params: json!({}),
+            }
+        }
+    }
+
+    fn bot_fetch_models_action(&self, host_id: &str, provider: String) -> Action {
+        let host = effective_host_id(host_id);
+        if host == LOCAL_HOST_ID {
+            Action::FetchModels { provider }
+        } else {
+            Action::RequestTo {
+                host_id: host.to_owned(),
+                method: "provider.models.list.request".to_owned(),
+                params: json!({ "provider": provider }),
+            }
+        }
+    }
+
     fn bot_host_supports(&self, host_id: &str, method: &str) -> bool {
         let capabilities = if host_id == LOCAL_HOST_ID {
             &self.server_capabilities
@@ -6804,11 +7213,16 @@ impl AppState {
             modal.loading = modal.bot.is_none();
             let host_id = modal.host_id.clone();
             let workspace_id = modal.workspace_id.clone();
-            actions.push(self.bot_request_action(
+            let params = json!({ "workspaceId": workspace_id.clone() });
+            self.queue_request_hint(
                 &host_id,
                 BOT_GET_METHOD,
-                json!({ "workspaceId": workspace_id }),
-            ));
+                &params,
+                RequestOrigin::BotTab {
+                    workspace_id: workspace_id.clone(),
+                },
+            );
+            actions.push(self.bot_request_action(&host_id, BOT_GET_METHOD, params));
             self.sync_synthetic_agents();
             return actions;
         }
@@ -6831,11 +7245,16 @@ impl AppState {
         if !supported {
             return actions;
         }
-        actions.push(self.bot_request_action(
+        let params = json!({ "workspaceId": workspace.id.clone() });
+        self.queue_request_hint(
             &host_id,
             BOT_GET_METHOD,
-            json!({ "workspaceId": workspace.id }),
-        ));
+            &params,
+            RequestOrigin::BotTab {
+                workspace_id: workspace.id.clone(),
+            },
+        );
+        actions.push(self.bot_request_action(&host_id, BOT_GET_METHOD, params));
         actions
     }
 
@@ -7049,6 +7468,7 @@ impl AppState {
 
     fn bot_directory_next_actions(&mut self) -> Vec<Action> {
         let mut actions = Vec::new();
+        let mut hints = Vec::new();
         if let Some(dir) = &mut self.bot_directory {
             let mut index = 0;
             while index < dir.pending.len() {
@@ -7059,7 +7479,14 @@ impl AppState {
                 }
                 dir.pending.remove(index);
                 dir.inflight.insert(host_id.clone(), workspace_id.clone());
-                let params = json!({ "workspaceId": workspace_id });
+                let params = json!({ "workspaceId": workspace_id.clone() });
+                hints.push((
+                    host_id.clone(),
+                    params.clone(),
+                    RequestOrigin::BotDirectoryGet {
+                        workspace_id: workspace_id.clone(),
+                    },
+                ));
                 if host_id == LOCAL_HOST_ID {
                     actions.push(Action::Request {
                         method: BOT_GET_METHOD.to_owned(),
@@ -7075,6 +7502,9 @@ impl AppState {
             }
             dir.loading = !(dir.pending.is_empty() && dir.inflight.is_empty());
             dir.loaded = !dir.loading;
+        }
+        for (host_id, params, origin) in hints {
+            self.queue_request_hint(&host_id, BOT_GET_METHOD, &params, origin);
         }
         actions
     }
@@ -7128,11 +7558,24 @@ impl AppState {
         actions
     }
 
-    fn handle_bot_directory_get_result(&mut self, host_id: &str, result: &Value) -> Vec<Action> {
-        let workspace_id = self
-            .bot_directory
-            .as_mut()
-            .and_then(|dir| dir.inflight.remove(host_id));
+    fn handle_bot_directory_get_result(
+        &mut self,
+        host_id: &str,
+        result: &Value,
+        context: Option<&RequestContext>,
+    ) -> Vec<Action> {
+        let context_workspace = context.and_then(|ctx| ctx.workspace_id.clone());
+        let workspace_id = self.bot_directory.as_mut().and_then(|dir| {
+            if let Some(workspace_id) = context_workspace {
+                if dir.inflight.get(host_id) == Some(&workspace_id) {
+                    dir.inflight.remove(host_id)
+                } else {
+                    None
+                }
+            } else {
+                dir.inflight.remove(host_id)
+            }
+        });
         let bot = result
             .get("bot")
             .filter(|bot| bot.is_object())
@@ -7188,11 +7631,14 @@ impl AppState {
         modal.loading = modal.bot.is_none();
         let host_id = modal.host_id.clone();
         let workspace_id = modal.workspace_id.clone();
-        vec![self.bot_request_action(
+        let params = json!({ "workspaceId": workspace_id.clone() });
+        self.queue_request_hint(
             &host_id,
             BOT_GET_METHOD,
-            json!({ "workspaceId": workspace_id }),
-        )]
+            &params,
+            RequestOrigin::BotTab { workspace_id },
+        );
+        vec![self.bot_request_action(&host_id, BOT_GET_METHOD, params)]
     }
 
     pub fn open_bot_settings(&mut self) -> Vec<Action> {
@@ -7253,6 +7699,11 @@ impl AppState {
     }
 
     fn open_bot_editor_for(&mut self, workspace_id: &str, editing: bool) -> Vec<Action> {
+        let host_id = self
+            .bot_tabs
+            .get(workspace_id)
+            .map(|modal| effective_host_id(&modal.host_id).to_owned())
+            .unwrap_or_else(|| LOCAL_HOST_ID.to_owned());
         let bot_execution = self
             .bot_tabs
             .get(workspace_id)
@@ -7271,14 +7722,15 @@ impl AppState {
             .as_ref()
             .map(|(provider, _)| provider.clone())
             .unwrap_or_default();
-        let requested_model = selection
-            .and_then(|(_, model)| model)
-            .unwrap_or_default();
-        let cached_models = self
-            .provider_models_cache
-            .get(&desired_provider)
-            .cloned()
-            .unwrap_or_default();
+        let requested_model = selection.and_then(|(_, model)| model).unwrap_or_default();
+        let cached_models = if effective_host_id(&host_id) == LOCAL_HOST_ID {
+            self.provider_models_cache
+                .get(&desired_provider)
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let model_idx = cached_models
             .iter()
             .position(|model| model.id == requested_model)
@@ -7304,11 +7756,9 @@ impl AppState {
             modal.error = None;
             modal.editor = Some(editor);
         }
-        let mut actions = vec![Action::FetchProviders];
+        let mut actions = vec![self.bot_fetch_providers_action(&host_id)];
         if models_loading {
-            actions.push(Action::FetchModels {
-                provider: desired_provider,
-            });
+            actions.push(self.bot_fetch_models_action(&host_id, desired_provider));
         }
         actions
     }
@@ -7480,11 +7930,7 @@ impl AppState {
         let workspace_id = modal.workspace_id.clone();
         modal.pending = true;
         modal.error = None;
-        vec![self.bot_request_action(
-            &host_id,
-            method,
-            json!({ "workspaceId": workspace_id }),
-        )]
+        vec![self.bot_request_action(&host_id, method, json!({ "workspaceId": workspace_id }))]
     }
 
     pub fn cancel_bot_turn(&mut self) -> Vec<Action> {
@@ -7531,9 +7977,7 @@ impl AppState {
             modal.error = Some("Bot 对话尚未就绪，请稍候".to_owned());
             return Vec::new();
         };
-        if modal.message_id.is_none()
-            || modal.pending_send_text.as_deref() != Some(text.as_str())
-        {
+        if modal.message_id.is_none() || modal.pending_send_text.as_deref() != Some(text.as_str()) {
             modal.message_id = Some(uuid::Uuid::new_v4().to_string());
             modal.pending_send_text = Some(text.clone());
         }
@@ -7609,6 +8053,12 @@ impl AppState {
 
     fn bot_editor_move_provider_by(&mut self, delta: isize, wrap: bool) -> Vec<Action> {
         let cache = self.provider_models_cache.clone();
+        let Some(host_id) = self
+            .active_bot()
+            .map(|modal| effective_host_id(&modal.host_id).to_owned())
+        else {
+            return Vec::new();
+        };
         let Some(modal) = self.active_bot_mut() else {
             return Vec::new();
         };
@@ -7642,10 +8092,14 @@ impl AppState {
             editor.models_loading = false;
             return Vec::new();
         }
-        let cached = cache.get(&provider).cloned().unwrap_or_default();
-        if cached.is_empty() {
+        let cached = if effective_host_id(&host_id) == LOCAL_HOST_ID {
+            cache.get(&provider).cloned().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let fetch_models = if cached.is_empty() {
             editor.models_loading = true;
-            vec![Action::FetchModels { provider }]
+            true
         } else {
             editor.models = cached;
             editor.models_loading = false;
@@ -7655,6 +8109,11 @@ impl AppState {
                 .first()
                 .map(|model| model.id.clone())
                 .unwrap_or_default();
+            false
+        };
+        if fetch_models {
+            vec![self.bot_fetch_models_action(&host_id, provider)]
+        } else {
             Vec::new()
         }
     }
@@ -7768,13 +8227,19 @@ impl AppState {
         if let Some(modal) = self.active_bot_mut() {
             match modal.view {
                 BotPane::Tickets => {
-                    let step = if delta > 0 { 1 } else if delta < 0 { -1 } else { 0 };
+                    let step = if delta > 0 {
+                        1
+                    } else if delta < 0 {
+                        -1
+                    } else {
+                        0
+                    };
                     let len = modal.tickets.summaries.len();
                     if len == 0 {
                         modal.tickets.selected = 0;
                     } else {
-                        let next = (modal.tickets.selected as isize + step)
-                            .clamp(0, (len - 1) as isize);
+                        let next =
+                            (modal.tickets.selected as isize + step).clamp(0, (len - 1) as isize);
                         modal.tickets.selected = next as usize;
                     }
                 }
@@ -7785,10 +8250,8 @@ impl AppState {
                             .detail_scroll
                             .saturating_sub((-delta) as usize);
                     } else if delta > 0 {
-                        modal.tickets.detail_scroll = modal
-                            .tickets
-                            .detail_scroll
-                            .saturating_add(delta as usize);
+                        modal.tickets.detail_scroll =
+                            modal.tickets.detail_scroll.saturating_add(delta as usize);
                     }
                 }
                 _ => {
@@ -8078,14 +8541,6 @@ impl AppState {
         host_keys.into_iter().next()
     }
 
-    fn bot_editor_tab_key(&self) -> Option<String> {
-        self.ordered_bot_tab_keys().into_iter().find(|key| {
-            self.bot_tabs
-                .get(key)
-                .is_some_and(|modal| modal.editor.is_some())
-        })
-    }
-
     fn bot_after_loaded(&mut self, workspace_id: &str) -> Vec<Action> {
         let (host_id, workspace_id, active, has_bot) = match self.bot_tabs.get(workspace_id) {
             Some(modal) => (
@@ -8142,16 +8597,27 @@ impl AppState {
             }
             actions.push(self.bot_ticket_list_action(&host_id, &workspace_id, include_closed));
         }
-        if history_loading
-            && let Some(modal) = self.bot_tabs.get_mut(&workspace_id)
-        {
+        if history_loading && let Some(modal) = self.bot_tabs.get_mut(&workspace_id) {
             modal.history_loading = true;
         }
         actions
     }
 
-    fn apply_bot_provider_list(&mut self, providers: &[ProviderInfo]) -> Vec<Action> {
-        let Some(key) = self.bot_editor_tab_key() else {
+    fn bot_editor_tab_key_for_host(&self, host_id: &str) -> Option<String> {
+        let host = effective_host_id(host_id);
+        self.ordered_bot_tab_keys().into_iter().find(|key| {
+            self.bot_tabs.get(key).is_some_and(|modal| {
+                modal.editor.is_some() && effective_host_id(&modal.host_id) == host
+            })
+        })
+    }
+
+    fn apply_bot_provider_list(
+        &mut self,
+        host_id: &str,
+        providers: &[ProviderInfo],
+    ) -> Vec<Action> {
+        let Some(key) = self.bot_editor_tab_key_for_host(host_id) else {
             return Vec::new();
         };
         let cache = self.provider_models_cache.clone();
@@ -8171,12 +8637,16 @@ impl AppState {
             editor.models_loading = false;
             return Vec::new();
         };
-        let cached = cache.get(&provider).cloned().unwrap_or_default();
-        if cached.is_empty() {
+        let cached = if effective_host_id(host_id) == LOCAL_HOST_ID {
+            cache.get(&provider).cloned().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let fetch_provider = if cached.is_empty() {
             editor.models.clear();
             editor.model_idx = 0;
             editor.models_loading = true;
-            vec![Action::FetchModels { provider }]
+            Some(provider)
         } else {
             editor.models = cached;
             editor.models_loading = false;
@@ -8190,26 +8660,33 @@ impl AppState {
                 .get(editor.model_idx)
                 .map(|model| model.id.clone())
                 .unwrap_or_default();
-            Vec::new()
-        }
+            None
+        };
+        fetch_provider
+            .map(|provider| vec![self.bot_fetch_models_action(host_id, provider)])
+            .unwrap_or_default()
     }
 
-    fn apply_bot_models_result(&mut self, parsed: &ModelsResult) {
+    fn apply_bot_models_result(&mut self, host_id: &str, parsed: &ModelsResult) {
+        let host = effective_host_id(host_id);
         let keys = self.ordered_bot_tab_keys();
         let Some(key) = keys.into_iter().find(|key| {
-            self.bot_tabs
-                .get(key)
-                .and_then(|modal| modal.editor.as_ref())
-                .is_some_and(|editor| {
-                    let current = editor
-                        .selected_provider()
-                        .map(|provider| provider.provider.clone())
-                        .or_else(|| {
-                            (!editor.desired_provider.is_empty())
-                                .then(|| editor.desired_provider.clone())
-                        });
-                    current.as_deref() == Some(parsed.provider.as_str())
-                })
+            let Some(modal) = self.bot_tabs.get(key) else {
+                return false;
+            };
+            if effective_host_id(&modal.host_id) != host {
+                return false;
+            }
+            modal.editor.as_ref().is_some_and(|editor| {
+                let current = editor
+                    .selected_provider()
+                    .map(|provider| provider.provider.clone())
+                    .or_else(|| {
+                        (!editor.desired_provider.is_empty())
+                            .then(|| editor.desired_provider.clone())
+                    });
+                current.as_deref() == Some(parsed.provider.as_str())
+            })
         }) else {
             return;
         };
@@ -8237,8 +8714,8 @@ impl AppState {
             .unwrap_or_default();
     }
 
-    fn handle_bot_provider_error(&mut self, method: &str, text: &str) {
-        let Some(key) = self.bot_editor_tab_key() else {
+    fn handle_bot_provider_error(&mut self, host_id: &str, method: &str, text: &str) {
+        let Some(key) = self.bot_editor_tab_key_for_host(host_id) else {
             return;
         };
         let Some(modal) = self.bot_tabs.get_mut(&key) else {
@@ -8263,17 +8740,29 @@ impl AppState {
         code: &str,
         message: &str,
         text: &str,
+        context: Option<&RequestContext>,
     ) -> Vec<Action> {
-        if method == BOT_GET_METHOD
-            && self
-                .bot_directory
-                .as_ref()
-                .is_some_and(|dir| dir.inflight.contains_key(host_id))
-        {
-            let workspace_id = self
-                .bot_directory
-                .as_mut()
-                .and_then(|dir| dir.inflight.remove(host_id));
+        let directory_get = method == BOT_GET_METHOD
+            && (context
+                .is_some_and(|ctx| matches!(ctx.origin, RequestOrigin::BotDirectoryGet { .. }))
+                || (context.is_none()
+                    && self
+                        .bot_directory
+                        .as_ref()
+                        .is_some_and(|dir| dir.inflight.contains_key(host_id))));
+        if directory_get {
+            let context_workspace = context.and_then(|ctx| ctx.workspace_id.clone());
+            let workspace_id = self.bot_directory.as_mut().and_then(|dir| {
+                if let Some(workspace_id) = context_workspace {
+                    if dir.inflight.get(host_id) == Some(&workspace_id) {
+                        dir.inflight.remove(host_id)
+                    } else {
+                        None
+                    }
+                } else {
+                    dir.inflight.remove(host_id)
+                }
+            });
             if let Some(workspace_id) = workspace_id
                 && let Some(dir) = &mut self.bot_directory
             {
@@ -8284,7 +8773,17 @@ impl AppState {
             }
             return self.bot_directory_next_actions();
         }
-        let Some(key) = self.bot_tab_key_for_response(host_id, method, None) else {
+        let context_key = context
+            .and_then(|ctx| ctx.workspace_id.as_deref())
+            .filter(|workspace_id| {
+                self.bot_tabs
+                    .get(*workspace_id)
+                    .is_some_and(|modal| modal.host_id == host_id)
+            })
+            .map(str::to_owned);
+        let Some(key) =
+            context_key.or_else(|| self.bot_tab_key_for_response(host_id, method, None))
+        else {
             return Vec::new();
         };
         if matches!(
@@ -8326,8 +8825,9 @@ impl AppState {
         host_id: &str,
         method: &str,
         result: &Value,
+        context: Option<&RequestContext>,
     ) -> Vec<Action> {
-        let actions = self.handle_bot_rpc_result_inner(host_id, method, result);
+        let actions = self.handle_bot_rpc_result_inner(host_id, method, result, context);
         self.sync_synthetic_agents();
         actions
     }
@@ -8337,16 +8837,30 @@ impl AppState {
         host_id: &str,
         method: &str,
         result: &Value,
+        context: Option<&RequestContext>,
     ) -> Vec<Action> {
-        if method == BOT_GET_METHOD
-            && self
-                .bot_directory
-                .as_ref()
-                .is_some_and(|dir| dir.inflight.contains_key(host_id))
-        {
-            return self.handle_bot_directory_get_result(host_id, result);
+        let directory_get = method == BOT_GET_METHOD
+            && (context
+                .is_some_and(|ctx| matches!(ctx.origin, RequestOrigin::BotDirectoryGet { .. }))
+                || (context.is_none()
+                    && self
+                        .bot_directory
+                        .as_ref()
+                        .is_some_and(|dir| dir.inflight.contains_key(host_id))));
+        if directory_get {
+            return self.handle_bot_directory_get_result(host_id, result, context);
         }
-        let Some(key) = self.bot_tab_key_for_response(host_id, method, Some(result)) else {
+        let context_key = context
+            .and_then(|ctx| ctx.workspace_id.as_deref())
+            .filter(|workspace_id| {
+                self.bot_tabs
+                    .get(*workspace_id)
+                    .is_some_and(|modal| modal.host_id == host_id)
+            })
+            .map(str::to_owned);
+        let Some(key) =
+            context_key.or_else(|| self.bot_tab_key_for_response(host_id, method, Some(result)))
+        else {
             return Vec::new();
         };
         let (workspace_id, modal_host) = match self.bot_tabs.get(&key) {
@@ -8387,7 +8901,11 @@ impl AppState {
                     if let Some(bot) = bot {
                         modal.bot = Some(bot);
                     }
-                    modal.view = if setup { BotPane::Chat } else { BotPane::Settings };
+                    modal.view = if setup {
+                        BotPane::Chat
+                    } else {
+                        BotPane::Settings
+                    };
                     if setup {
                         modal.conversation = None;
                         modal.turns.clear();
@@ -8739,7 +9257,6 @@ impl AppState {
             cwd,
         }]
     }
-
 }
 
 fn thinking_options_for_model(
@@ -8885,11 +9402,14 @@ mod tests {
         assert_eq!(state.composer.text(), "unsent draft");
 
         // Pending permission review still takes precedence in quick_reply_current.
-        agent.pending_permissions.push(PendingPermission::from_value(&json!({
-            "id": "perm-1", "provider": "codex", "name": "bash", "kind": "tool",
-            "actions": [{"id": "allow", "label": "Allow", "behavior": "allow",
-                         "variant": "primary"}]
-        })).expect("permission"));
+        agent.pending_permissions.push(
+            PendingPermission::from_value(&json!({
+                "id": "perm-1", "provider": "codex", "name": "bash", "kind": "tool",
+                "actions": [{"id": "allow", "label": "Allow", "behavior": "allow",
+                             "variant": "primary"}]
+            }))
+            .expect("permission"),
+        );
         state.agents[0] = agent;
         assert!(!state.current_agent_awaiting_confirmation());
         let review = state.quick_reply_current(true);
@@ -9182,7 +9702,10 @@ mod tests {
             [Action::CreateAgent { provider, model, .. }]
                 if provider == "codex" && model.as_deref() == Some("gpt-5")
         ));
-        assert!(state.modal.is_none(), "submit must close the modal immediately");
+        assert!(
+            state.modal.is_none(),
+            "submit must close the modal immediately"
+        );
     }
 
     #[test]
@@ -9268,7 +9791,10 @@ mod tests {
             state.last_agent_selection,
             Some(("codex".to_owned(), Some("gpt-5".to_owned())))
         );
-        assert!(state.modal.is_none(), "submit must close the modal immediately");
+        assert!(
+            state.modal.is_none(),
+            "submit must close the modal immediately"
+        );
     }
 
     fn subagent_test_state() -> AppState {
@@ -9377,9 +9903,7 @@ mod tests {
             ..Default::default()
         });
         assert!(
-            state
-                .tab_agents_in_workspace(OTHER_WORKSPACE_ID)
-                .is_empty(),
+            state.tab_agents_in_workspace(OTHER_WORKSPACE_ID).is_empty(),
             "unresolved child workspace must not create an orphan tab"
         );
         state.select_workspace("w1".to_owned());
@@ -9557,7 +10081,7 @@ mod tests {
         let actions = state.close_agent_tab("parent".to_owned());
         assert!(matches!(
             actions.as_slice(),
-            [Action::ArchiveAgent { agent_id }] if agent_id == "parent"
+            [Action::ArchiveAgent { agent_id, .. }] if agent_id == "parent"
         ));
     }
 
@@ -9878,7 +10402,7 @@ mod tests {
         let actions = state.cancel_current();
         assert!(matches!(
             actions.as_slice(),
-            [Action::CancelAgent { agent_id }] if agent_id == "a1"
+            [Action::CancelAgent { agent_id, .. }] if agent_id == "a1"
         ));
         assert_eq!(state.status_message, "Cancelling agent…");
 
@@ -10109,7 +10633,10 @@ mod tests {
             [Action::Request { method, params }]
                 if method == "provider.usage.list.request" && params == &json!({})
         ));
-        assert!(state.poll_usage().is_empty(), "no duplicate while in flight");
+        assert!(
+            state.poll_usage().is_empty(),
+            "no duplicate while in flight"
+        );
 
         // A failed refresh keeps the last good snapshot for the indicator.
         state.on_client_event(ClientEvent::RpcError {
@@ -10185,19 +10712,24 @@ mod tests {
         // First toggle snapshots the default pin and removes the selected one.
         crate::ui::input::handle_key(&mut state, key(KeyCode::Char(' ')));
         assert_eq!(state.usage.pins, Some(vec![]));
-        assert!(usage::resolve_usage_badges(
-            state.usage.list.as_ref().unwrap(),
-            state.usage.display_as,
-            state.usage.pins.as_deref(),
-        )
-        .is_empty());
+        assert!(
+            usage::resolve_usage_badges(
+                state.usage.list.as_ref().unwrap(),
+                state.usage.display_as,
+                state.usage.pins.as_deref(),
+            )
+            .is_empty()
+        );
 
         // Toggling again pins it explicitly; pinning 5h keeps selection order.
         crate::ui::input::handle_key(&mut state, key(KeyCode::Char(' ')));
         assert_eq!(state.usage.pins, Some(vec![weekly.clone()]));
         crate::ui::input::handle_key(&mut state, key(KeyCode::Up));
         crate::ui::input::handle_key(&mut state, key(KeyCode::Char(' ')));
-        assert_eq!(state.usage.pins, Some(vec![weekly.clone(), five_hour.clone()]));
+        assert_eq!(
+            state.usage.pins,
+            Some(vec![weekly.clone(), five_hour.clone()])
+        );
         let badges = usage::resolve_usage_badges(
             state.usage.list.as_ref().unwrap(),
             state.usage.display_as,
@@ -10252,7 +10784,11 @@ mod tests {
             }]}),
             "node-1",
         );
-        assert_eq!(state.workspaces.len(), 2, "local entries survive remote list");
+        assert_eq!(
+            state.workspaces.len(),
+            2,
+            "local entries survive remote list"
+        );
         let remote = state
             .workspaces
             .iter()
@@ -10354,16 +10890,20 @@ mod tests {
     fn send_with_image_attachment_inlines_base64() {
         use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 
-        let dir = std::env::temp_dir().join(format!("ait-tui-attach-test-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("ait-tui-attach-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("shot.png");
         std::fs::write(&path, b"\x89PNGdata").unwrap();
 
         let mut state = AppState::new("ws://test/v1/ws".to_owned());
         state.selected_agent = Some("agent-1".to_owned());
-        state.agents.push(AgentSnapshot::from_value(&json!({
-            "id": "agent-1", "provider": "codex", "status": "idle", "title": "t"
-        })).unwrap());
+        state.agents.push(
+            AgentSnapshot::from_value(&json!({
+                "id": "agent-1", "provider": "codex", "status": "idle", "title": "t"
+            }))
+            .unwrap(),
+        );
         state.draft_attachments.push(DraftAttachment {
             path: path.clone(),
             file_name: "shot.png".to_owned(),
@@ -10375,7 +10915,12 @@ mod tests {
         let actions = state.send_current_composer();
         assert_eq!(actions.len(), 1);
         match &actions[0] {
-            Action::SendMessage { text, images, attachments, .. } => {
+            Action::SendMessage {
+                text,
+                images,
+                attachments,
+                ..
+            } => {
                 assert_eq!(text, "看图");
                 assert_eq!(images.len(), 1);
                 assert_eq!(images[0]["mimeType"], "image/png");
@@ -10392,16 +10937,20 @@ mod tests {
 
     #[test]
     fn send_with_file_attachment_uploads_then_sends_and_restores_on_failure() {
-        let dir = std::env::temp_dir().join(format!("ait-tui-attach-test-{}", uuid::Uuid::new_v4()));
+        let dir =
+            std::env::temp_dir().join(format!("ait-tui-attach-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("log.txt");
         std::fs::write(&path, b"hello log").unwrap();
 
         let mut state = AppState::new("ws://test/v1/ws".to_owned());
         state.selected_agent = Some("agent-1".to_owned());
-        state.agents.push(AgentSnapshot::from_value(&json!({
-            "id": "agent-1", "provider": "codex", "status": "idle", "title": "t"
-        })).unwrap());
+        state.agents.push(
+            AgentSnapshot::from_value(&json!({
+                "id": "agent-1", "provider": "codex", "status": "idle", "title": "t"
+            }))
+            .unwrap(),
+        );
         state.draft_attachments.push(DraftAttachment {
             path: path.clone(),
             file_name: "log.txt".to_owned(),
@@ -10481,7 +11030,7 @@ mod tests {
                     crate::bot::BOT_MEMORY_GET_METHOD,
                     crate::bot::BOT_MEMORY_UPDATE_METHOD,
                     crate::bot::BOT_CHANNEL_LIST_METHOD,
-                 ]
+                ]
                 .into_iter()
                 .map(str::to_owned),
             )
@@ -10645,7 +11194,10 @@ mod tests {
             }
             other => panic!("unexpected send action: {other:?}"),
         };
-        assert!(state.send_bot_message().is_empty(), "pending send blocks retry click");
+        assert!(
+            state.send_bot_message().is_empty(),
+            "pending send blocks retry click"
+        );
         state.on_rpc_result(
             BOT_MESSAGE_SEND_METHOD,
             json!({"accepted": true, "duplicate": false, "turn": {
@@ -10688,10 +11240,7 @@ mod tests {
             panic!("bot modal");
         };
         assert!(!modal.turns[1].is_pending());
-        assert_eq!(
-            modal.turns[1].visible_messages()[0].text,
-            "done"
-        );
+        assert_eq!(modal.turns[1].visible_messages()[0].text, "done");
 
         // Settings loads channels and memory; memory edits use revision conflict protection.
         let actions = state.open_bot_settings();
@@ -10733,7 +11282,10 @@ mod tests {
         };
         assert_eq!(modal.view, BotPane::Settings);
         assert_eq!(
-            modal.memory.as_ref().map(|(text, rev)| (text.as_str(), rev.as_str())),
+            modal
+                .memory
+                .as_ref()
+                .map(|(text, rev)| (text.as_str(), rev.as_str())),
             Some(("new memory", "rev-2"))
         );
 
@@ -10743,10 +11295,7 @@ mod tests {
             actions.as_slice(),
             [Action::Request { method, .. }] if method == BOT_PAUSE_METHOD
         ));
-        state.on_rpc_result(
-            BOT_PAUSE_METHOD,
-            json!({"bot": bot_view_json("paused")}),
-        );
+        state.on_rpc_result(BOT_PAUSE_METHOD, json!({"bot": bot_view_json("paused")}));
         assert!(matches!(
             state.active_bot(),
             Some(modal) if modal.bot.as_ref().is_some_and(|b| b.state.is_paused())
@@ -10756,10 +11305,8 @@ mod tests {
             actions.as_slice(),
             [Action::Request { method, .. }] if method == BOT_RESUME_METHOD
         ));
-        let actions = state.on_rpc_result(
-            BOT_RESUME_METHOD,
-            json!({"bot": bot_view_json("active")}),
-        );
+        let actions =
+            state.on_rpc_result(BOT_RESUME_METHOD, json!({"bot": bot_view_json("active")}));
         assert!(actions.iter().any(|action| matches!(
             action,
             Action::Request { method, .. } if method == BOT_CONVERSATION_OPEN_METHOD
@@ -10817,10 +11364,11 @@ mod tests {
         state.open_bot_tab();
         state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
         let actions = state.open_bot_model_editor();
-        assert!(actions.iter().any(|action| matches!(
-            action,
-            Action::FetchProviders
-        )));
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::FetchProviders))
+        );
         // Cached models are used immediately while the provider list loads.
         state.on_rpc_result(
             "provider.available.list.request",
@@ -10884,7 +11432,11 @@ mod tests {
         );
 
         let actions = state.open_bot_directory();
-        assert_eq!(actions.len(), 2, "one in-flight request per host: {actions:?}");
+        assert_eq!(
+            actions.len(),
+            2,
+            "one in-flight request per host: {actions:?}"
+        );
         assert!(actions.iter().any(|action| matches!(
             action,
             Action::Request { method, params }
@@ -10895,7 +11447,10 @@ mod tests {
             Action::RequestTo { host_id, method, params }
                 if host_id == "node-1" && method == BOT_GET_METHOD && params["workspaceId"] == "w2"
         )));
-        assert!(state.modal.is_none(), "bot directory lives in sidebar, not modal");
+        assert!(
+            state.modal.is_none(),
+            "bot directory lives in sidebar, not modal"
+        );
         assert!(matches!(&state.bot_directory, Some(dir) if dir.loading));
         assert!(state.sidebar_visible);
         assert_eq!(state.focus, Focus::Sidebar);
@@ -10937,7 +11492,10 @@ mod tests {
 
         state.move_bot_directory_selection(1);
         let actions = state.open_selected_bot_directory_entry();
-        assert!(state.is_bot_directory_open(), "opening a bot keeps the left directory open");
+        assert!(
+            state.is_bot_directory_open(),
+            "opening a bot keeps the left directory open"
+        );
         assert!(matches!(state.active_bot(), Some(modal) if modal.workspace_id == "w2"));
         assert!(actions.iter().any(|action| matches!(
             action,
@@ -11040,7 +11598,10 @@ mod tests {
         state.select_workspace("w1".to_owned());
         assert!(!state.is_bot_tab_active());
         let actions = state.open_bot_tab();
-        assert!(actions.is_empty(), "already loaded Bot tab should just activate");
+        assert!(
+            actions.is_empty(),
+            "already loaded Bot tab should just activate"
+        );
         assert!(state.is_bot_tab_active());
         let modal = state.active_bot().expect("active bot");
         assert_eq!(state.composer.text(), "draft message");
@@ -11489,9 +12050,7 @@ mod tests {
         };
         assert_eq!(tab_ids(&state), ["root", bot_tab.as_str()]);
         assert!(
-            state
-                .tab_agents_in_workspace(OTHER_WORKSPACE_ID)
-                .is_empty(),
+            state.tab_agents_in_workspace(OTHER_WORKSPACE_ID).is_empty(),
             "Bot-created subagent in an unresolved workspace must not create a tab"
         );
 
@@ -11941,8 +12500,7 @@ mod tests {
 
     #[test]
     fn draft_attachments_follow_agent_and_are_removed_with_agent() {
-        let dir =
-            std::env::temp_dir().join(format!("ait-tui-draft-test-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("ait-tui-draft-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("note.txt");
         std::fs::write(&path, b"note").unwrap();
@@ -11966,10 +12524,7 @@ mod tests {
 
         // 归档当前 Agent：草稿附件文件也随之清理，不会恢复到别人身上。
         state.select_agent("a2".to_owned());
-        state.on_event(
-            "agent.update",
-            &json!({"kind": "remove", "agentId": "a1"}),
-        );
+        state.on_event("agent.update", &json!({"kind": "remove", "agentId": "a1"}));
         assert!(!path.exists(), "attachment removed with its agent draft");
         assert!(!state.agent_drafts.contains_key("a1"));
         assert!(!state.agents.iter().any(|agent| agent.id == "a1"));
@@ -11978,8 +12533,7 @@ mod tests {
 
     #[test]
     fn failed_upload_restores_draft_to_original_agent_after_tab_switch() {
-        let dir =
-            std::env::temp_dir().join(format!("ait-tui-draft-test-{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("ait-tui-draft-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("log.txt");
         std::fs::write(&path, b"hello log").unwrap();
@@ -12102,10 +12656,7 @@ mod tests {
         assert_eq!(modal.desired_model.as_deref(), Some("gpt-5"));
 
         // 后台 provider 刷新返回前，缓存保持旧数据。
-        assert_eq!(
-            state.provider_list_cache.as_ref().map(|p| p.len()),
-            Some(2)
-        );
+        assert_eq!(state.provider_list_cache.as_ref().map(|p| p.len()), Some(2));
         let actions = state.on_rpc_result(
             "provider.available.list.request",
             json!({"providers": [
@@ -12128,7 +12679,11 @@ mod tests {
         };
         assert_eq!(modal.providers.len(), 3);
         assert_eq!(modal.desired_provider.as_deref(), Some("codex"));
-        assert_eq!(modal.models.len(), 2, "old model list still shown before refresh");
+        assert_eq!(
+            modal.models.len(),
+            2,
+            "old model list still shown before refresh"
+        );
         assert_eq!(
             state
                 .provider_models_cache
@@ -12157,7 +12712,11 @@ mod tests {
             panic!("new agent modal");
         };
         assert_eq!(
-            modal.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            modal
+                .models
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["gpt-6", "gpt-5"]
         );
         assert_eq!(modal.model_idx, 1);
@@ -12244,7 +12803,11 @@ mod tests {
         };
         assert_eq!(modal.desired_provider.as_deref(), Some("opencode"));
         assert_eq!(
-            modal.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            modal
+                .models
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["m1", "m2"]
         );
         assert!(!modal.models_loading);
@@ -12265,7 +12828,11 @@ mod tests {
             panic!("new agent modal");
         };
         assert_eq!(
-            modal.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            modal
+                .models
+                .iter()
+                .map(|m| m.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["m0", "m2", "m3"]
         );
         assert_eq!(modal.desired_model.as_deref(), Some("m2"));
@@ -12371,7 +12938,11 @@ mod tests {
         assert_eq!(modal.step, RewindStep::SelectMode);
         assert_eq!(
             modal.options,
-            vec![RewindMode::Conversation, RewindMode::Files, RewindMode::Both]
+            vec![
+                RewindMode::Conversation,
+                RewindMode::Files,
+                RewindMode::Both
+            ]
         );
         // 选择 Both (index 2)
         modal.select_index(2);
@@ -12384,7 +12955,7 @@ mod tests {
         let actions = state.submit_rewind_modal();
         assert!(matches!(
             actions.as_slice(),
-            [Action::RewindAgent { agent_id, message_id, mode }]
+            [Action::RewindAgent { agent_id, message_id, mode, .. }]
                 if agent_id == "a1" && message_id == "m-1" && *mode == RewindMode::Both
         ));
         assert!(matches!(&state.modal, Some(Modal::Rewind(m)) if m.pending));
@@ -12417,15 +12988,18 @@ mod tests {
 
         // 6) 若当前草稿非空，conversation 回退不覆盖现有草稿；files 回退也不修改草稿。
         state.composer.set_text("in-progress draft".to_owned());
-        state.timelines.get_mut("a1").unwrap().entries.push(
-            TimelineEntry::from_item(
+        state
+            .timelines
+            .get_mut("a1")
+            .unwrap()
+            .entries
+            .push(TimelineEntry::from_item(
                 "claude".to_owned(),
                 json!({"type": "user_message", "text": "earlier", "messageId": "m-0"}),
                 String::new(),
                 None,
                 1,
-            ),
-        );
+            ));
         state.timeline_views.get_mut("a1").unwrap().selected_entry = Some(0);
         let _ = state.open_rewind_modal();
         state.rewind_enter_confirm();
@@ -12438,15 +13012,18 @@ mod tests {
 
         // 7) 切到别的 Tab 后，rewind 成功仍按 Tab 隔离恢复到原 Agent 草稿。
         state.composer.set_text(String::new());
-        state.timelines.get_mut("a1").unwrap().entries.push(
-            TimelineEntry::from_item(
+        state
+            .timelines
+            .get_mut("a1")
+            .unwrap()
+            .entries
+            .push(TimelineEntry::from_item(
                 "claude".to_owned(),
                 json!({"type": "user_message", "text": "isolated prompt", "messageId": "m-9"}),
                 String::new(),
                 None,
                 1,
-            ),
-        );
+            ));
         state.timeline_views.get_mut("a1").unwrap().selected_entry = Some(0);
         let _ = state.open_rewind_modal();
         state.rewind_enter_confirm();
@@ -12458,10 +13035,7 @@ mod tests {
         );
         assert_eq!(state.composer.text(), "");
         assert_eq!(
-            state
-                .agent_drafts
-                .get("a1")
-                .map(|d| d.composer.text()),
+            state.agent_drafts.get("a1").map(|d| d.composer.text()),
             Some("isolated prompt")
         );
 
@@ -12573,11 +13147,15 @@ mod tests {
                 assert_eq!(modal.new_title, "Fork · Fix login");
                 assert!(!modal.pending);
                 assert_eq!(modal.stage, ForkStage::Confirm);
-                (modal.idempotency_key.clone(), modal.boundary_preview.clone())
+                (
+                    modal.idempotency_key.clone(),
+                    modal.boundary_preview.clone(),
+                )
             }
             other => panic!("expected fork modal, got {other:?}"),
         };
         assert_eq!(boundary_preview, "done analyzing login");
+        let mut expected_key = idempotency_key.clone();
 
         // 4) Submit requests fork context, locks duplicate submits, and surfaces errors.
         let actions = state.submit_fork_modal();
@@ -12605,6 +13183,14 @@ mod tests {
                 && m.stage == ForkStage::Confirm
                 && m.error.as_deref().is_some_and(|e| e.contains("boundary not found"))
         ));
+        let retry_key = match &state.modal {
+            Some(Modal::Fork(modal)) => {
+                assert_ne!(modal.idempotency_key, expected_key);
+                modal.idempotency_key.clone()
+            }
+            other => panic!("expected fork modal, got {other:?}"),
+        };
+        expected_key = retry_key;
         let retry = state.submit_fork_modal();
         assert!(matches!(
             retry.as_slice(),
@@ -12642,7 +13228,7 @@ mod tests {
                     && params["config"]["thinkingOptionId"] == "high"
                     && params["config"]["title"] == "Fork · Fix login"
                     && params["workspaceId"] == "ws-1"
-                    && params["idempotencyKey"] == idempotency_key
+                    && params["idempotencyKey"] == expected_key
                     && params.get("initialPrompt").is_none()
                     && params.get("attachments").is_none()
         ));
@@ -12663,11 +13249,19 @@ mod tests {
                 && m.attachment.is_some()
                 && m.error.as_deref().is_some_and(|e| e.contains("provider busy"))
         ));
+        let retry_key = match &state.modal {
+            Some(Modal::Fork(modal)) => {
+                assert_ne!(modal.idempotency_key, expected_key);
+                modal.idempotency_key.clone()
+            }
+            other => panic!("expected fork modal, got {other:?}"),
+        };
+        expected_key = retry_key;
         let retry = state.submit_fork_modal();
         assert!(matches!(
             retry.as_slice(),
             [Action::RequestTo { method, params, .. }]
-                if method == AGENT_CREATE_METHOD && params["idempotencyKey"] == idempotency_key
+                if method == AGENT_CREATE_METHOD && params["idempotencyKey"] == expected_key
         ));
 
         // 6) Create success upserts/selects the new Agent Tab and holds the context attachment.
@@ -12700,7 +13294,9 @@ mod tests {
                 if stored == &attachment && source_agent_id == "a1"
         ));
         assert_eq!(
-            state.current_fork_context().map(|context| context.item_count),
+            state
+                .current_fork_context()
+                .map(|context| context.item_count),
             Some(2)
         );
 
@@ -12715,6 +13311,12 @@ mod tests {
                     && attachments.len() == 1
                     && attachments[0]["contextKind"] == "chat_history"
         ));
+        // Attachment stays pending until the host accepts the send.
+        assert!(state.pending_fork_contexts.contains_key("a2"));
+        let _ = state.on_rpc_result(
+            "agent.message.send.request",
+            json!({"agentId": "a2", "accepted": true, "error": null}),
+        );
         assert!(!state.pending_fork_contexts.contains_key("a2"));
         let actions = state.send_current_composer();
         assert!(actions.is_empty());
@@ -12727,10 +13329,9 @@ mod tests {
         use crate::fork::{AGENT_CREATE_METHOD, AGENT_FORK_CONTEXT_METHOD};
         let mut state = AppState::new("ws://127.0.0.1:7316/v1/ws".to_owned());
         let host = "node-remote";
-        state.host_capabilities.insert(
-            host.to_owned(),
-            vec![AGENT_FORK_CONTEXT_METHOD.to_owned()],
-        );
+        state
+            .host_capabilities
+            .insert(host.to_owned(), vec![AGENT_FORK_CONTEXT_METHOD.to_owned()]);
         state.agents = vec![AgentSnapshot {
             id: "remote-a1".to_owned(),
             provider: "claude".to_owned(),
@@ -12790,11 +13391,244 @@ mod tests {
             }),
             host,
         );
-        assert_eq!(state.agent_by_id("remote-a2").map(|a| a.host_id.as_str()), Some(host));
+        assert_eq!(
+            state.agent_by_id("remote-a2").map(|a| a.host_id.as_str()),
+            Some(host)
+        );
         assert!(state.pending_fork_contexts.contains_key("remote-a2"));
         // Removing the Agent drops its pending context attachment.
         let _ = state.remove_agent_and_reselect("remote-a2");
         assert!(!state.pending_fork_contexts.contains_key("remote-a2"));
     }
 
+    #[test]
+    fn rpc_context_routes_bot_get_and_tickets_by_workspace() {
+        let mut state = bot_test_state();
+        state.workspaces.push(Workspace {
+            id: "w2".to_owned(),
+            name: "two".to_owned(),
+            workspace_directory: "/tmp/two".to_owned(),
+            ..Default::default()
+        });
+        for ws in ["w1", "w2"] {
+            state.bot_tabs.insert(
+                ws.to_owned(),
+                BotModal {
+                    host_id: LOCAL_HOST_ID.to_owned(),
+                    workspace_id: ws.to_owned(),
+                    supported: true,
+                    loading: true,
+                    ..Default::default()
+                },
+            );
+        }
+        let params = json!({ "workspaceId": "w2" });
+        state.queue_request_hint(
+            LOCAL_HOST_ID,
+            BOT_GET_METHOD,
+            &params,
+            RequestOrigin::BotTab {
+                workspace_id: "w2".to_owned(),
+            },
+        );
+        state.register_request(LOCAL_HOST_ID, "bot-get-w2", BOT_GET_METHOD, &params);
+        let _ = state.on_client_event(ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: BOT_GET_METHOD.to_owned(),
+            request_id: "bot-get-w2".to_owned(),
+            result: json!({"workspaceId": "w2", "bot": bot_view_json("active")}),
+        });
+        assert!(!state.bot_tabs["w2"].loading);
+        assert!(state.bot_tabs["w2"].loaded);
+        assert!(
+            state.bot_tabs["w1"].loading,
+            "other workspace tab must not be touched"
+        );
+
+        // Ticket responses route to the exact workspace tab as well.
+        for ws in ["w1", "w2"] {
+            if let Some(modal) = state.bot_tabs.get_mut(ws) {
+                modal.loaded = true;
+                modal.loading = false;
+                modal.view = BotPane::TicketDetail;
+                modal.tickets.detail_loading = true;
+                modal.tickets.detail_ticket_id = Some("t1".to_owned());
+            }
+        }
+        let ticket_params = json!({ "workspaceId": "w2", "ticketId": "t1" });
+        state.register_request(
+            LOCAL_HOST_ID,
+            "ticket-w2",
+            BOT_TICKET_GET_METHOD,
+            &ticket_params,
+        );
+        let _ = state.on_client_event(ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: BOT_TICKET_GET_METHOD.to_owned(),
+            request_id: "ticket-w2".to_owned(),
+            result: json!({"ticket": {"id": "t1", "title": "T", "status": "open", "request": "x"}}),
+        });
+        assert!(!state.bot_tabs["w2"].tickets.detail_loading);
+        assert!(state.bot_tabs["w2"].tickets.detail.is_some());
+        assert!(state.bot_tabs["w1"].tickets.detail_loading);
+        assert!(state.bot_tabs["w1"].tickets.detail.is_none());
+    }
+
+    #[test]
+    fn local_disconnect_clears_bot_loading_and_directory_queues() {
+        let mut state = bot_test_state();
+        state.open_bot_tab();
+        if let Some(modal) = state.active_bot_mut() {
+            modal.loading = true;
+            modal.pending = true;
+            modal.tickets.action_pending = true;
+            modal.tickets.detail_loading = true;
+        }
+        let mut dir = BotDirectoryState {
+            loading: true,
+            ..Default::default()
+        };
+        dir.pending
+            .push_back((LOCAL_HOST_ID.to_owned(), "w1".to_owned()));
+        dir.inflight
+            .insert(LOCAL_HOST_ID.to_owned(), "w1".to_owned());
+        state.bot_directory = Some(dir);
+        let _ = state.on_client_event(ClientEvent::Disconnected {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            reason: "closed".to_owned(),
+        });
+        let modal = state.bot_tabs.get("w1").expect("bot tab");
+        assert!(!modal.loading);
+        assert!(!modal.pending);
+        assert!(!modal.tickets.action_pending);
+        assert!(!modal.tickets.detail_loading);
+        let dir = state.bot_directory.as_ref().expect("directory");
+        assert!(dir.pending.is_empty());
+        assert!(dir.inflight.is_empty());
+        assert!(!dir.loading);
+    }
+
+    #[test]
+    fn remote_bot_editor_fetches_providers_and_models_from_remote_host() {
+        let mut state = bot_test_state();
+        let host = "node-remote";
+        state.hosts.push(HostInfo {
+            id: host.to_owned(),
+            label: "Remote".to_owned(),
+            server_id: "srv-remote".to_owned(),
+        });
+        state.host_capabilities.insert(
+            host.to_owned(),
+            vec![
+                BOT_UPDATE_METHOD.to_owned(),
+                "provider.available.list.request".to_owned(),
+                "provider.models.list.request".to_owned(),
+            ],
+        );
+        state.workspaces.push(Workspace {
+            id: "wr".to_owned(),
+            name: "remote-ws".to_owned(),
+            workspace_directory: "/tmp/remote".to_owned(),
+            host_id: host.to_owned(),
+            ..Default::default()
+        });
+        // A local cached model must not suppress the remote model fetch.
+        state.provider_models_cache.insert(
+            "codex".to_owned(),
+            vec![ModelInfo {
+                id: "local-model".to_owned(),
+                label: "Local".to_owned(),
+                thinking_options: vec![],
+            }],
+        );
+        let mut bot = BotView::from_value(&bot_view_json("active")).expect("bot");
+        bot.workspace_id = "wr".to_owned();
+        bot.execution.provider = "codex".to_owned();
+        bot.execution.model = Some("remote-model".to_owned());
+        state.bot_tabs.insert(
+            "wr".to_owned(),
+            BotModal {
+                host_id: host.to_owned(),
+                workspace_id: "wr".to_owned(),
+                workspace_title: "remote-ws".to_owned(),
+                supported: true,
+                loaded: true,
+                view: BotPane::Settings,
+                bot: Some(bot),
+                ..Default::default()
+            },
+        );
+        state.selected_workspace = Some("wr".to_owned());
+        state.selected_agent = Some(bot_tab_id("wr"));
+        let actions = state.open_bot_model_editor();
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                Action::RequestTo { host_id, method, .. }
+                    if host_id == host && method == "provider.available.list.request"
+            )),
+            "expected remote provider fetch, got {actions:?}"
+        );
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                Action::RequestTo { host_id, method, params }
+                    if host_id == host
+                        && method == "provider.models.list.request"
+                        && params["provider"] == "codex"
+            )),
+            "expected remote model fetch, got {actions:?}"
+        );
+        let actions = state.on_rpc_result_for_host(
+            "provider.available.list.request",
+            json!({"providers": [{"provider": "codex", "available": true}]}),
+            host,
+        );
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::RequestTo { host_id, method, .. }
+                if host_id == host && method == "provider.models.list.request"
+        )));
+        state.on_rpc_result_for_host(
+            "provider.models.list.request",
+            json!({"provider": "codex", "models": [{"id": "remote-model", "label": "Remote"}]}),
+            host,
+        );
+        let editor = state.bot_tabs["wr"].editor.as_ref().expect("editor");
+        assert!(!editor.models_loading);
+        assert_eq!(editor.models.len(), 1);
+        assert_eq!(editor.models[0].id, "remote-model");
+    }
+
+    #[test]
+    fn quick_reply_attaches_pending_fork_context_once_accepted() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.agents.push(AgentSnapshot {
+            id: "a1".to_owned(),
+            provider: "codex".to_owned(),
+            status: "idle".to_owned(),
+            ..Default::default()
+        });
+        state.selected_agent = Some("a1".to_owned());
+        state.pending_fork_contexts.insert(
+            "a1".to_owned(),
+            crate::fork::PendingForkContext {
+                attachment: json!({"type": "text", "contextKind": "chat_history", "text": "ctx"}),
+                item_count: 1,
+                source_agent_id: "src".to_owned(),
+            },
+        );
+        let actions = state.quick_reply_current(true);
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::SendMessage { attachments, .. }]
+                if attachments.len() == 1 && attachments[0]["contextKind"] == "chat_history"
+        ));
+        assert!(state.pending_fork_contexts.contains_key("a1"));
+        let _ = state.on_rpc_result(
+            "agent.message.send.request",
+            json!({"agentId": "a1", "accepted": true, "error": null}),
+        );
+        assert!(!state.pending_fork_contexts.contains_key("a1"));
+    }
 }

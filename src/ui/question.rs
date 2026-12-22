@@ -554,7 +554,7 @@ fn render_question_inner(
             .active_question()
             .is_some_and(|q| !q.options.is_empty());
         let hint = if modal.uncertain {
-            "r 刷新状态  Enter 重试  d 忽略  Esc 保存关闭"
+            "r 刷新状态  Enter 重试  Esc 保存关闭"
         } else if modal.focus == QuestionFocus::TextInput {
             if is_multiline {
                 "Enter 换行  Ctrl+Enter 提交  Ctrl+D 忽略  Esc 保存关闭"

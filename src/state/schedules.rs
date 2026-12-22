@@ -197,6 +197,7 @@ pub struct ScheduleFormState {
     pub cron_expression: Composer,
     pub cron_timezone: Composer,
     pub target_kind: TargetFormKind,
+    pub desired_agent: Option<String>,
     pub agent_idx: usize,
     pub provider_idx: usize,
     pub model_idx: usize,
@@ -239,6 +240,7 @@ impl Default for ScheduleFormState {
             cron_expression: Composer::default(),
             cron_timezone: Composer::default(),
             target_kind: TargetFormKind::NewAgent,
+            desired_agent: None,
             agent_idx: 0,
             provider_idx: 0,
             model_idx: 0,
@@ -1470,6 +1472,20 @@ impl AppState {
             .schedule_form_selected_workspace(form)
             .map(|workspace| workspace.id.clone());
         let agents = self.form_agent_options(form, workspace_id.as_deref());
+        if let Some(desired) = form
+            .desired_agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            return agents
+                .iter()
+                .any(|agent| agent.id == desired)
+                .then(|| desired.to_owned());
+        }
+        if form.editing.is_some() {
+            return None;
+        }
         if agents.is_empty() {
             return None;
         }
@@ -1498,6 +1514,9 @@ impl AppState {
             .filter(|model| !model.trim().is_empty())
         {
             return Some(model);
+        }
+        if form.editing.is_some() {
+            return None;
         }
         form.models
             .get(form.model_idx)
@@ -1541,7 +1560,9 @@ impl AppState {
                 .as_deref()
                 .and_then(|id| form.models.iter().position(|model| model.id == id))
                 .unwrap_or(0);
-            if let Some(model) = form.models.get(form.model_idx) {
+            if form.editing.is_none()
+                && let Some(model) = form.models.get(form.model_idx)
+            {
                 form.desired_model = Some(model.id.clone());
             }
         }
@@ -1711,6 +1732,7 @@ impl AppState {
                     ScheduleTarget::Agent { agent_id } => Some(agent_id.as_str()),
                     _ => None,
                 };
+                form.desired_agent = agent_id.map(str::to_owned);
                 form.agent_idx = agent_id
                     .and_then(|id| agents.iter().position(|agent| agent.id == id))
                     .unwrap_or(0);
@@ -1720,12 +1742,8 @@ impl AppState {
                 form.desired_provider = Some(config.provider.clone());
                 form.desired_model = config.model.clone();
                 form.base_config = Some(config.clone());
-                form.cwd.set_text(config.cwd.clone().unwrap_or_else(|| {
-                    workspaces
-                        .get(workspace_idx.min(workspaces.len().saturating_sub(1)))
-                        .map(|workspace| workspace.workspace_directory.clone())
-                        .unwrap_or_default()
-                }));
+                // Preserve an unset cwd instead of silently rewriting it to the workspace directory.
+                form.cwd.set_text(config.cwd.clone().unwrap_or_default());
             }
         }
         if let Some(max_runs) = original.max_runs {
@@ -1801,6 +1819,7 @@ impl AppState {
                 ((form.host_idx as isize + delta).rem_euclid(form.hosts.len() as isize)) as usize;
             form.host_idx = index;
             form.workspace_idx = 0;
+            form.desired_agent = None;
             form.agent_idx = 0;
             form.errors.clear();
             form.error = None;
@@ -1865,6 +1884,7 @@ impl AppState {
             && let Some(form) = &mut modal.form
         {
             form.workspace_idx = index;
+            form.desired_agent = None;
             form.agent_idx = 0;
             form.errors.clear();
             form.error = None;
@@ -1960,9 +1980,7 @@ impl AppState {
 
     pub fn schedule_form_move_provider(&mut self, delta: isize) -> Vec<Action> {
         let host_id = match self.schedules_panel.as_ref() {
-            Some(modal) => {
-                modal.form.as_ref().map(|form| form.selected_host_id())
-            }
+            Some(modal) => modal.form.as_ref().map(|form| form.selected_host_id()),
             _ => None,
         };
         let Some(host_id) = host_id else {
@@ -2046,14 +2064,20 @@ impl AppState {
             }),
             _ => None,
         };
-        let len = match self.schedules_panel.as_ref() {
+        let agent_ids: Vec<String> = match self.schedules_panel.as_ref() {
             Some(modal) => modal
                 .form
                 .as_ref()
-                .map(|form| self.form_agent_options(form, workspace_id.as_deref()).len())
-                .unwrap_or(0),
-            _ => 0,
+                .map(|form| {
+                    self.form_agent_options(form, workspace_id.as_deref())
+                        .into_iter()
+                        .map(|agent| agent.id.clone())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
         };
+        let len = agent_ids.len();
         if len == 0 {
             return;
         }
@@ -2061,6 +2085,7 @@ impl AppState {
             && let Some(form) = &mut modal.form
         {
             form.agent_idx = (form.agent_idx as isize + delta).rem_euclid(len as isize) as usize;
+            form.desired_agent = agent_ids.get(form.agent_idx).cloned();
             form.errors.clear();
             form.error = None;
         }
@@ -2327,11 +2352,14 @@ impl AppState {
 impl AppState {
     pub(super) fn apply_schedule_provider_list(
         &mut self,
+        host_id: &str,
         providers: Vec<ProviderInfo>,
     ) -> Vec<Action> {
+        let host = effective_host_id(host_id);
         let mut schedule_model_request: Option<(String, String)> = None;
         if let Some(modal) = self.schedules_panel.as_mut()
             && let Some(form) = &mut modal.form
+            && effective_host_id(&form.selected_host_id()) == host
         {
             form.providers = providers;
             form.providers_loading = false;
@@ -2382,9 +2410,15 @@ impl AppState {
         actions
     }
 
-    pub(super) fn apply_schedule_models_result(&mut self, parsed: &ModelsResult) {
+    pub(super) fn apply_schedule_models_result(
+        &mut self,
+        host_id: &str,
+        parsed: &ModelsResult,
+    ) {
+        let host = effective_host_id(host_id);
         if let Some(modal) = self.schedules_panel.as_mut()
             && let Some(form) = &mut modal.form
+            && effective_host_id(&form.selected_host_id()) == host
             && (form.models_provider == parsed.provider
                 || form.desired_provider.as_deref() == Some(parsed.provider.as_str()))
         {
@@ -2407,9 +2441,11 @@ impl AppState {
         }
     }
 
-    pub(super) fn handle_schedule_provider_error(&mut self, text: &str) {
+    pub(super) fn handle_schedule_provider_error(&mut self, host_id: &str, text: &str) {
+        let host = effective_host_id(host_id);
         if let Some(modal) = self.schedules_panel.as_mut()
             && let Some(form) = &mut modal.form
+            && effective_host_id(&form.selected_host_id()) == host
         {
             form.providers_loading = false;
             form.models_loading = false;
@@ -2877,5 +2913,74 @@ mod tests {
         let form = modal.form.as_ref().expect("create form");
         assert!(form.errors.contains_key(&ScheduleField::Prompt));
         assert!(form.errors.contains_key(&ScheduleField::EveryValue));
+    }
+
+    #[test]
+    fn editing_schedule_preserves_unset_model_cwd_and_missing_agent() {
+        let mut state = schedule_test_state();
+        state.provider_models_cache.insert(
+            "claude".to_owned(),
+            vec![ModelInfo {
+                id: "sonnet".to_owned(),
+                label: "Sonnet".to_owned(),
+                thinking_options: vec![],
+            }],
+        );
+        state.open_schedules_modal();
+        state.on_rpc_result(
+            schedules::SCHEDULE_LIST_METHOD,
+            json!({"schedules": [
+                schedule_json("s-unset", "未设置", json!({
+                    "target": {"type": "new-agent", "config": {"provider": "claude"}}
+                }))
+            ], "error": null}),
+        );
+        let _ = state.open_schedule_edit_form();
+        {
+            let modal = state.schedules_panel.as_ref().unwrap();
+            let form = modal.form.as_ref().expect("edit form");
+            assert!(form.cwd.is_empty(), "unset cwd must stay empty");
+            assert_eq!(
+                form.desired_model, None,
+                "unset model must not backfill item 0"
+            );
+        }
+        if let Some(modal) = state.schedules_panel.as_mut()
+            && let Some(form) = &mut modal.form
+        {
+            form.prompt.set_text("改提示词");
+        }
+        let actions = state.submit_schedule_form();
+        assert!(
+            matches!(
+                actions.as_slice(),
+                [Action::Request { method, params }]
+                    if method == schedules::SCHEDULE_UPDATE_METHOD
+                        && params["prompt"] == "改提示词"
+                        && params.get("newAgentConfig").is_none()
+            ),
+            "unexpected update params: {actions:?}"
+        );
+
+        // Missing original Agent target must error instead of backfilling option 0.
+        let mut missing = schedule_test_state();
+        missing.open_schedules_modal();
+        missing.on_rpc_result(
+            schedules::SCHEDULE_LIST_METHOD,
+            json!({"schedules": [
+                schedule_json("s-missing", "缺失 Agent", json!({
+                    "target": {"type": "agent", "agentId": "gone-agent"}
+                }))
+            ], "error": null}),
+        );
+        let _ = missing.open_schedule_edit_form();
+        let actions = missing.submit_schedule_form();
+        assert!(actions.is_empty());
+        let form = missing
+            .schedules_panel
+            .as_ref()
+            .and_then(|modal| modal.form.as_ref())
+            .expect("edit form");
+        assert!(form.errors.contains_key(&ScheduleField::Agent));
     }
 }

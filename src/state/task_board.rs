@@ -20,6 +20,7 @@ pub enum TaskBoardFocus {
 #[derive(Debug, Clone)]
 pub struct TaskBoardConfirmArchive {
     pub agent_id: String,
+    pub host_id: String,
     pub title: String,
     pub host_label: String,
 }
@@ -398,8 +399,9 @@ impl AppState {
             panel.error = None;
         }
         let agent_id = task.agent.id.clone();
+        let host_id = effective_host_id(&task.agent.host_id).to_owned();
         self.status_message = format!("正在停止 {}…", task.title());
-        vec![Action::CancelAgent { agent_id }]
+        vec![Action::CancelAgent { agent_id, host_id }]
     }
 
     pub fn task_board_clear_selected_attention(&mut self) -> Vec<Action> {
@@ -448,6 +450,7 @@ impl AppState {
         }
         let confirm = TaskBoardConfirmArchive {
             agent_id: task.agent.id.clone(),
+            host_id: effective_host_id(&task.agent.host_id).to_owned(),
             title: task.title(),
             host_label: task.host_label.clone(),
         };
@@ -479,6 +482,7 @@ impl AppState {
         self.status_message = format!("正在归档任务 {}…", confirm.title);
         vec![Action::ArchiveAgent {
             agent_id: confirm.agent_id,
+            host_id: confirm.host_id,
         }]
     }
 
@@ -834,7 +838,7 @@ mod tests {
         let actions = state.task_board_cancel_selected();
         assert!(matches!(
             actions.as_slice(),
-            [Action::CancelAgent { agent_id }] if agent_id == "a-run"
+            [Action::CancelAgent { agent_id, .. }] if agent_id == "a-run"
         ));
         assert!(state.task_board_request_archive().is_empty());
         assert!(state.task_board_panel.as_ref().unwrap().confirm_archive.is_none());
@@ -866,7 +870,7 @@ mod tests {
         let actions = state.task_board_confirm_archive();
         assert!(matches!(
             actions.as_slice(),
-            [Action::ArchiveAgent { agent_id }] if agent_id == "a-review"
+            [Action::ArchiveAgent { agent_id, .. }] if agent_id == "a-review"
         ));
 
         // Remote host attention clear routes via RequestTo.
@@ -905,7 +909,7 @@ mod tests {
         let actions = state.task_board_confirm_archive();
         assert!(matches!(
             actions.as_slice(),
-            [Action::ArchiveAgent { agent_id }] if agent_id == "a-review"
+            [Action::ArchiveAgent { agent_id, .. }] if agent_id == "a-review"
         ));
         state.on_rpc_result(
             "agent.archive.request",
@@ -1034,5 +1038,31 @@ mod tests {
         assert!(!crate::task_board::task_awaiting_confirmation(
             &agent("run", "Run", LOCAL_HOST_ID, "w1", "running", "t")
         ));
+    }
+
+    #[test]
+    fn task_board_k_does_not_close_during_search_or_confirm() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let mut state = state_with_tasks();
+        state.open_task_board();
+        state.task_board_focus_search();
+        let actions = crate::ui::input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('K'), KeyModifiers::NONE),
+        );
+        assert!(actions.is_empty());
+        assert!(state.task_board_panel.is_some(), "K in search must not close panel");
+        assert_eq!(state.task_board_panel.as_ref().unwrap().search.text(), "K");
+
+        state.task_board_panel.as_mut().unwrap().focus = TaskBoardFocus::List;
+        select_task(&mut state, "a-review");
+        let _ = state.task_board_request_archive();
+        assert!(state.task_board_panel.as_ref().unwrap().confirm_archive.is_some());
+        let actions = crate::ui::input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('K'), KeyModifiers::NONE),
+        );
+        assert!(actions.is_empty());
+        assert!(state.task_board_panel.as_ref().unwrap().confirm_archive.is_some());
     }
 }

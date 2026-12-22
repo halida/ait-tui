@@ -963,12 +963,27 @@ fn build_form_lines(
                 );
             }
             ScheduleField::Agent => {
-                let value = if agents.is_empty() {
-                    "(无可选 Agent)".to_owned()
-                } else {
-                    let index = form.agent_idx.min(agents.len() - 1);
-                    agents[index].1.clone()
-                };
+                let value = state
+                    .schedule_form_selected_agent(form)
+                    .and_then(|id| {
+                        agents
+                            .iter()
+                            .find(|(agent_id, _)| agent_id == &id)
+                            .map(|(_, title)| title.clone())
+                    })
+                    .unwrap_or_else(|| {
+                        if form
+                            .desired_agent
+                            .as_deref()
+                            .is_some_and(|id| !id.trim().is_empty())
+                        {
+                            "(原目标 Agent 已不存在)".to_owned()
+                        } else if agents.is_empty() {
+                            "(无可选 Agent)".to_owned()
+                        } else {
+                            agents[form.agent_idx.min(agents.len() - 1)].1.clone()
+                        }
+                    });
                 push_selector_field(&mut lines, form, field, value, width);
             }
             ScheduleField::Provider => {
@@ -981,17 +996,15 @@ fn build_form_lines(
                 push_selector_field(&mut lines, form, field, value, width);
             }
             ScheduleField::Model => {
-                let mut value = form
-                    .desired_model
-                    .as_deref()
+                let mut value = state
+                    .schedule_form_selected_model(form)
                     .map(|id| {
                         form.models
                             .iter()
                             .find(|model| model.id == id)
                             .map(|model| model.display())
-                            .unwrap_or_else(|| id.to_owned())
+                            .unwrap_or(id)
                     })
-                    .or_else(|| form.models.get(form.model_idx).map(|model| model.display()))
                     .unwrap_or_else(|| "(默认模型)".to_owned());
                 if form.models_loading {
                     value.push_str(" · 加载中…");

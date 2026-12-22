@@ -11,7 +11,10 @@ use crate::autocomplete::{
 use crate::client::LOCAL_HOST_ID;
 use crate::command_center::DIRECTORY_SUGGESTIONS_METHOD;
 
-use super::{Action, AppState, BotPane, InputMode, bot_tab_id, effective_host_id};
+use super::{
+    Action, AppState, BotPane, InputMode, RequestContext, RequestOrigin, bot_tab_id,
+    effective_host_id,
+};
 
 const COMPOSER_FILE_DEBOUNCE_TICKS: u8 = 1;
 /// Cache slash commands per agent for ~60s (500 * 120ms tick).
@@ -100,49 +103,48 @@ impl AppState {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned);
-            let (cache_key, command_agent_id, draft_config) =
-                if let Some(session_id) = session_agent_id {
-                    (session_id.clone(), session_id, None)
-                } else {
-                    let draft_config = modal.bot.as_ref().and_then(|bot| {
-                        let provider = bot.execution.provider.trim();
-                        if provider.is_empty() || cwd.trim().is_empty() {
-                            return None;
-                        }
-                        let mut obj = serde_json::Map::new();
-                        obj.insert("provider".to_owned(), json!(provider));
-                        obj.insert("cwd".to_owned(), json!(cwd));
-                        if let Some(model) = bot
-                            .execution
-                            .model
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                        {
-                            obj.insert("model".to_owned(), json!(model));
-                        }
-                        if let Some(thinking) = bot
-                            .execution
-                            .thinking
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                        {
-                            obj.insert("thinkingOptionId".to_owned(), json!(thinking));
-                        }
-                        if let Some(mode_id) = bot
-                            .execution
-                            .mode_id
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                        {
-                            obj.insert("modeId".to_owned(), json!(mode_id));
-                        }
-                        Some(Value::Object(obj))
-                    });
-                    (bot_tab_id(&modal.workspace_id), String::new(), draft_config)
-                };
+            let draft_config = modal.bot.as_ref().and_then(|bot| {
+                let provider = bot.execution.provider.trim();
+                if provider.is_empty() || cwd.trim().is_empty() {
+                    return None;
+                }
+                let mut obj = serde_json::Map::new();
+                obj.insert("provider".to_owned(), json!(provider));
+                obj.insert("cwd".to_owned(), json!(cwd));
+                if let Some(model) = bot
+                    .execution
+                    .model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    obj.insert("model".to_owned(), json!(model));
+                }
+                if let Some(thinking) = bot
+                    .execution
+                    .thinking
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    obj.insert("thinkingOptionId".to_owned(), json!(thinking));
+                }
+                if let Some(mode_id) = bot
+                    .execution
+                    .mode_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    obj.insert("modeId".to_owned(), json!(mode_id));
+                }
+                Some(Value::Object(obj))
+            });
+            let (cache_key, command_agent_id) = if let Some(session_id) = session_agent_id {
+                (session_id.clone(), session_id)
+            } else {
+                (bot_tab_id(&modal.workspace_id), String::new())
+            };
             return Some(ComposerAutocompleteContext {
                 cache_key,
                 command_agent_id,
@@ -213,7 +215,10 @@ impl AppState {
         let ctx = self.composer_autocomplete_context()?;
         let (items, loading, error) = match &trigger {
             ActiveTrigger::Command(range) => {
-                if let Some(cached) = self.composer_autocomplete.commands_cache.get(&ctx.cache_key)
+                if let Some(cached) = self
+                    .composer_autocomplete
+                    .commands_cache
+                    .get(&ctx.cache_key)
                 {
                     let ranked =
                         filter_and_rank_commands(&cached.commands, &range.query, range.position);
@@ -243,9 +248,7 @@ impl AppState {
         let selected_idx = if items.is_empty() {
             0
         } else {
-            self.composer_autocomplete
-                .selected_idx
-                .min(items.len() - 1)
+            self.composer_autocomplete.selected_idx.min(items.len() - 1)
         };
         Some(ComposerAutocompleteView {
             mode: trigger.mode(),
@@ -539,21 +542,34 @@ impl AppState {
         &mut self,
         host_id: &str,
         result: Value,
+        context: Option<&RequestContext>,
     ) {
-        let Some(inflight) = self.composer_autocomplete.file_inflight.take() else {
-            return;
-        };
-        if effective_host_id(&inflight.0) != effective_host_id(host_id) {
-            self.composer_autocomplete.file_inflight = Some(inflight);
-            return;
-        }
         let expected_query = match self.active_composer_trigger() {
             Some(ActiveTrigger::File(range)) => range.query,
             _ => return,
         };
-        if inflight.2 != expected_query {
+        let ctx_query = context.and_then(|ctx| match &ctx.origin {
+            RequestOrigin::ComposerFileSearch { cwd, query } => Some((cwd.clone(), query.clone())),
+            _ => None,
+        });
+        let Some(inflight) = self.composer_autocomplete.file_inflight.as_ref() else {
+            return;
+        };
+        if effective_host_id(&inflight.0) != effective_host_id(host_id) {
             return;
         }
+        if let Some((cwd, query)) = ctx_query {
+            if inflight.2 != query
+                || query != expected_query
+                || inflight.1 != cwd
+                || inflight.0 != effective_host_id(host_id)
+            {
+                return;
+            }
+        } else if inflight.2 != expected_query {
+            return;
+        }
+        self.composer_autocomplete.file_inflight = None;
         let parsed = parse_workspace_suggestions(&result);
         self.composer_autocomplete.file_loading = false;
         self.composer_autocomplete.file_error = parsed.error;
@@ -566,11 +582,30 @@ impl AppState {
         &mut self,
         host_id: &str,
         message: String,
+        context: Option<&RequestContext>,
     ) {
+        let expected_query = match self.active_composer_trigger() {
+            Some(ActiveTrigger::File(range)) => Some(range.query),
+            _ => None,
+        };
+        let ctx = context.and_then(|ctx| match &ctx.origin {
+            RequestOrigin::ComposerFileSearch { cwd, query } => Some((cwd.clone(), query.clone())),
+            _ => None,
+        });
         let Some(inflight) = self.composer_autocomplete.file_inflight.as_ref() else {
             return;
         };
         if effective_host_id(&inflight.0) != effective_host_id(host_id) {
+            return;
+        }
+        if let Some((cwd, query)) = ctx {
+            if inflight.2 != query
+                || expected_query.as_deref() != Some(query.as_str())
+                || inflight.1 != cwd
+            {
+                return;
+            }
+        } else if expected_query.as_deref() != Some(inflight.2.as_str()) {
             return;
         }
         self.composer_autocomplete.file_inflight = None;
@@ -794,6 +829,7 @@ mod tests {
                 ],
                 "error": null
             }),
+            None,
         );
         let view = state.composer_autocomplete_view().expect("file view");
         assert_eq!(view.items.len(), 2);
@@ -837,10 +873,8 @@ mod tests {
         use crate::bot::{BotConversation, BotExecution, BotView};
         use crate::state::BotModal;
 
-        let mut state = test_state_with_agent(&[
-            AGENT_COMMANDS_LIST_METHOD,
-            DIRECTORY_SUGGESTIONS_METHOD,
-        ]);
+        let mut state =
+            test_state_with_agent(&[AGENT_COMMANDS_LIST_METHOD, DIRECTORY_SUGGESTIONS_METHOD]);
         let mut bot_modal = BotModal {
             host_id: LOCAL_HOST_ID.into(),
             workspace_id: "ws-1".into(),
@@ -888,6 +922,8 @@ mod tests {
             Action::Request { method, params } => {
                 assert_eq!(method, AGENT_COMMANDS_LIST_METHOD);
                 assert_eq!(params["agentId"], "bot-session-1");
+                assert_eq!(params["draftConfig"]["provider"], "claude");
+                assert_eq!(params["draftConfig"]["cwd"], "/repo");
             }
             other => panic!("unexpected action: {other:?}"),
         }
@@ -924,5 +960,64 @@ mod tests {
         state.composer.set_text("@src");
         assert!(state.sync_composer_autocomplete().is_empty());
         assert!(!state.composer_autocomplete_visible());
+    }
+
+    #[test]
+    fn stale_composer_file_response_keeps_new_query_loading() {
+        let mut state = test_state_with_agent(&[]);
+        state
+            .server_capabilities
+            .push(DIRECTORY_SUGGESTIONS_METHOD.to_owned());
+        state.composer.set_text("@src");
+        assert!(state.sync_composer_autocomplete().is_empty());
+        assert!(state.poll_composer_autocomplete().is_empty());
+        let old_actions = state.poll_composer_autocomplete();
+        let old_params = match &old_actions[0] {
+            Action::Request { method, params } if method == DIRECTORY_SUGGESTIONS_METHOD => {
+                params.clone()
+            }
+            other => panic!("unexpected action {other:?}"),
+        };
+        state.register_request(
+            LOCAL_HOST_ID,
+            "old-file",
+            DIRECTORY_SUGGESTIONS_METHOD,
+            &old_params,
+        );
+        state.composer.set_text("@tests");
+        let _ = state.sync_composer_autocomplete();
+        assert!(state.poll_composer_autocomplete().is_empty());
+        let new_actions = state.poll_composer_autocomplete();
+        let new_params = match &new_actions[0] {
+            Action::Request { method, params } if method == DIRECTORY_SUGGESTIONS_METHOD => {
+                params.clone()
+            }
+            other => panic!("unexpected action {other:?}"),
+        };
+        state.register_request(
+            LOCAL_HOST_ID,
+            "new-file",
+            DIRECTORY_SUGGESTIONS_METHOD,
+            &new_params,
+        );
+        let _ = state.on_client_event(crate::client::ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: DIRECTORY_SUGGESTIONS_METHOD.to_owned(),
+            request_id: "old-file".to_owned(),
+            result: json!({"entries": [{"path": "src/old.rs", "kind": "file"}], "error": null}),
+        });
+        assert!(state.composer_autocomplete.file_loading);
+        assert!(state.composer_autocomplete.file_entries.is_empty());
+        let _ = state.on_client_event(crate::client::ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: DIRECTORY_SUGGESTIONS_METHOD.to_owned(),
+            request_id: "new-file".to_owned(),
+            result: json!({"entries": [{"path": "tests/new.rs", "kind": "file"}], "error": null}),
+        });
+        assert!(!state.composer_autocomplete.file_loading);
+        assert_eq!(
+            state.composer_autocomplete.file_entries[0].path,
+            "tests/new.rs"
+        );
     }
 }

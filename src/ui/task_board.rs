@@ -944,7 +944,7 @@ mod tests {
         );
         assert!(actions.iter().any(|action| matches!(
             action,
-            Action::ArchiveAgent { agent_id } if agent_id == "a-review"
+            Action::ArchiveAgent { agent_id, .. } if agent_id == "a-review"
         )));
 
         // Space clears attention on the selected task.
@@ -967,7 +967,7 @@ mod tests {
         );
         assert!(actions.iter().any(|action| matches!(
             action,
-            Action::CancelAgent { agent_id } if agent_id == "a-run"
+            Action::CancelAgent { agent_id, .. } if agent_id == "a-run"
         )));
 
         // o opens the selected task's Agent tab and focuses Timeline.

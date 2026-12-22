@@ -166,7 +166,9 @@ fn spawn_external_editor(
         |key| std::env::var(key).ok(),
         file_tab::binary_exists_on_path,
     ) else {
-        return Err("未找到可用的外部编辑器（请设置 $VISUAL/$EDITOR 或安装 nvim/vim/vi）".to_owned());
+        return Err(
+            "未找到可用的外部编辑器（请设置 $VISUAL/$EDITOR 或安装 nvim/vim/vi）".to_owned(),
+        );
     };
     let args = file_tab::build_editor_args(&program, &base_args, path, line);
     let status = std::process::Command::new(&program)
@@ -473,7 +475,8 @@ async fn tui_loop(
                     &mut online_account,
                     &mut online_changed,
                     &mut pending_editor,
-                ).await;
+                )
+                .await;
                 if online_changed {
                     sync_online_state(
                         &online_account,
@@ -521,7 +524,8 @@ async fn tui_loop(
                     &mut online_account,
                     &mut online_changed,
                     &mut pending_editor,
-                ).await;
+                )
+                .await;
                 if online_changed {
                     sync_online_state(
                         &online_account,
@@ -550,7 +554,8 @@ async fn tui_loop(
                     &mut online_account,
                     &mut online_changed,
                     &mut pending_editor,
-                ).await;
+                )
+                .await;
                 if online_changed {
                     sync_online_state(
                         &online_account,
@@ -631,8 +636,8 @@ fn handle_for_host(
     }
 }
 
-/// Send one request to the client owning `host_id`; when that remote host
-/// has no live client, surface it in the status line instead of dropping.
+/// Send one request to the client owning `host_id`; when that host is not
+/// connected, notify state so pending UI callbacks are unlocked.
 async fn send_request_to(
     state: &mut AppState,
     client: &client::ClientHandle,
@@ -641,15 +646,31 @@ async fn send_request_to(
     method: String,
     params: serde_json::Value,
 ) {
-    match handle_for_host(client, remotes, host_id) {
-        Some(handle) => {
-            let _ = handle
-                .send(ClientCommand::Request { method, params })
-                .await;
-        }
-        None => {
-            state.status_message = format!("Host {host_id} is not connected");
-        }
+    let connected = if host_id == LOCAL_HOST_ID {
+        state.connection.is_connected()
+    } else {
+        remotes.contains_key(host_id)
+    };
+    let Some(handle) = connected
+        .then(|| handle_for_host(client, remotes, host_id))
+        .flatten()
+    else {
+        state.on_request_send_failed(host_id, &method, &params);
+        return;
+    };
+    let request_id = uuid::Uuid::new_v4().to_string();
+    state.register_request(host_id, &request_id, &method, &params);
+    if let Err(error) = handle
+        .send(ClientCommand::Request {
+            request_id: request_id.clone(),
+            method: method.clone(),
+            params,
+        })
+        .await
+    {
+        state.take_pending_request(&request_id);
+        state.on_request_send_failed(host_id, &method, &serde_json::Value::Null);
+        state.status_message = format!("Send request failed: {error}");
     }
 }
 
@@ -742,7 +763,7 @@ async fn dispatch_action(
             false
         }
         Action::Request { method, params } => {
-            let _ = client.send(ClientCommand::Request { method, params }).await;
+            send_request_to(state, client, remotes, LOCAL_HOST_ID, method, params).await;
             false
         }
         Action::RequestTo {
@@ -754,12 +775,15 @@ async fn dispatch_action(
             false
         }
         Action::ReleaseSubscription(id) => {
-            let _ = client
-                .send(ClientCommand::Request {
-                    method: "subscription.release.request".to_owned(),
-                    params: serde_json::json!({ "subscriptionId": id }),
-                })
-                .await;
+            send_request_to(
+                state,
+                client,
+                remotes,
+                LOCAL_HOST_ID,
+                "subscription.release.request".to_owned(),
+                serde_json::json!({ "subscriptionId": id }),
+            )
+            .await;
             false
         }
         Action::SendMessage {
@@ -801,6 +825,7 @@ async fn dispatch_action(
             params,
             path,
         } => {
+            state.register_request(LOCAL_HOST_ID, &request_id, "file.upload.request", &params);
             let _ = client
                 .send(ClientCommand::Upload {
                     request_id,
@@ -810,8 +835,7 @@ async fn dispatch_action(
                 .await;
             false
         }
-        Action::CancelAgent { agent_id } => {
-            let host_id = state.host_for_agent(&agent_id);
+        Action::CancelAgent { agent_id, host_id } => {
             send_request_to(
                 state,
                 client,
@@ -823,8 +847,7 @@ async fn dispatch_action(
             .await;
             false
         }
-        Action::ArchiveAgent { agent_id } => {
-            let host_id = state.host_for_agent(&agent_id);
+        Action::ArchiveAgent { agent_id, host_id } => {
             send_request_to(
                 state,
                 client,
@@ -851,10 +874,10 @@ async fn dispatch_action(
         }
         Action::RewindAgent {
             agent_id,
+            host_id,
             message_id,
             mode,
         } => {
-            let host_id = state.host_for_agent(&agent_id);
             send_request_to(
                 state,
                 client,
@@ -919,6 +942,7 @@ async fn dispatch_action(
         }
         Action::ResolvePermission {
             agent_id,
+            host_id,
             request_id,
             behavior,
             selected_action_id,
@@ -926,7 +950,6 @@ async fn dispatch_action(
             updated_input,
             message,
         } => {
-            let host_id = state.host_for_agent(&agent_id);
             let params = permission_resolve_params(
                 &agent_id,
                 &request_id,
@@ -985,21 +1008,27 @@ async fn dispatch_action(
             false
         }
         Action::FetchProviders => {
-            let _ = client
-                .send(ClientCommand::Request {
-                    method: "provider.available.list.request".to_owned(),
-                    params: serde_json::json!({}),
-                })
-                .await;
+            send_request_to(
+                state,
+                client,
+                remotes,
+                LOCAL_HOST_ID,
+                "provider.available.list.request".to_owned(),
+                serde_json::json!({}),
+            )
+            .await;
             false
         }
         Action::FetchModels { provider } => {
-            let _ = client
-                .send(ClientCommand::Request {
-                    method: "provider.models.list.request".to_owned(),
-                    params: serde_json::json!({ "provider": provider }),
-                })
-                .await;
+            send_request_to(
+                state,
+                client,
+                remotes,
+                LOCAL_HOST_ID,
+                "provider.models.list.request".to_owned(),
+                serde_json::json!({ "provider": provider }),
+            )
+            .await;
             false
         }
         Action::CreateAgent {
@@ -1025,12 +1054,15 @@ async fn dispatch_action(
                 params["clientMessageId"] =
                     serde_json::Value::String(uuid::Uuid::new_v4().to_string());
             }
-            let _ = client
-                .send(ClientCommand::Request {
-                    method: "agent.create.request".to_owned(),
-                    params,
-                })
-                .await;
+            send_request_to(
+                state,
+                client,
+                remotes,
+                LOCAL_HOST_ID,
+                "agent.create.request".to_owned(),
+                params,
+            )
+            .await;
             false
         }
     }
@@ -1112,7 +1144,10 @@ mod tests {
         assert!(with_action["response"].get("message").is_none());
 
         let fallback = permission_resolve_params("a1", "perm-2", "deny", None, None, None, None);
-        assert_eq!(fallback["response"], serde_json::json!({"behavior": "deny"}));
+        assert_eq!(
+            fallback["response"],
+            serde_json::json!({"behavior": "deny"})
+        );
         assert!(fallback.get("requestingAgentId").is_none());
 
         let question_submit = permission_resolve_params(

@@ -19,7 +19,6 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
-use uuid::Uuid;
 
 use protocol::{
     AgentListResult, ClientMessage, ServerMessage, TimelinePage, WorkspaceListResult, hello_json,
@@ -170,7 +169,11 @@ fn summarize_server_message(message: &ServerMessage, bytes: usize) -> String {
 
 #[derive(Debug, Clone)]
 pub enum ClientCommand {
-    Request { method: String, params: Value },
+    Request {
+        request_id: String,
+        method: String,
+        params: Value,
+    },
     /// Upload one local file: the `file.upload.request` text request is sent
     /// with `request_id`, then the file streams as binary transfer frames.
     Upload {
@@ -438,8 +441,11 @@ async fn run_session(
             }
             maybe = cmd_rx.recv() => {
                 match maybe {
-                    Some(ClientCommand::Request { method, params }) => {
-                        let request_id = Uuid::new_v4().to_string();
+                    Some(ClientCommand::Request {
+                        request_id,
+                        method,
+                        params,
+                    }) => {
                         let message = ClientMessage::request(&request_id, &method, params);
                         let text = match serde_json::to_string(&message) {
                             Ok(text) => text,
@@ -822,8 +828,11 @@ async fn run_hub_session(
             }
             maybe = cmd_rx.recv() => {
                 match maybe {
-                    Some(ClientCommand::Request { method, params }) => {
-                        let request_id = Uuid::new_v4().to_string();
+                    Some(ClientCommand::Request {
+                        request_id,
+                        method,
+                        params,
+                    }) => {
                         let message = ClientMessage::request(&request_id, &method, params);
                         let text = match serde_json::to_string(&message) {
                             Ok(text) => text,
@@ -1031,6 +1040,7 @@ fn preview_item(item: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uuid::Uuid;
 
     #[test]
     fn file_frames_match_daemon_layout() {

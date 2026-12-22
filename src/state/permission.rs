@@ -93,7 +93,10 @@ pub fn resolve_permission_actions(permission: &PendingPermission) -> Vec<Permiss
     ]
 }
 
-fn default_action_cursor(permission: &PendingPermission, actions: &[PermissionActionChoice]) -> usize {
+fn default_action_cursor(
+    permission: &PendingPermission,
+    actions: &[PermissionActionChoice],
+) -> usize {
     if let Some(preferred) = permission.preferred_action(true)
         && let Some(idx) = actions.iter().position(|a| a.id == preferred.id)
     {
@@ -197,7 +200,8 @@ impl PermissionDetailModal {
         if len == 0 {
             return;
         }
-        self.action_cursor = (self.action_cursor as isize + delta).rem_euclid(len as isize) as usize;
+        self.action_cursor =
+            (self.action_cursor as isize + delta).rem_euclid(len as isize) as usize;
     }
 
     pub fn toggle_plan_expanded(&mut self) {
@@ -228,15 +232,46 @@ impl AppState {
         let agent_id = agent.id.clone();
         let agent_title = agent.display_title();
         let permission = permission.clone();
-        self.modal = Some(Modal::PermissionDetail(Box::new(
-            PermissionDetailModal::from_permission(host_id, agent_id, agent_title, permission),
-        )));
+        let mut modal =
+            PermissionDetailModal::from_permission(host_id, agent_id, agent_title, permission);
+        if let Some(preserved) = self
+            .permission_detail_preserved
+            .remove(&(modal.agent_id.clone(), modal.permission.id.clone()))
+        {
+            modal.submitting = preserved.submitting;
+            modal.submitting_action_id = preserved.submitting_action_id;
+            modal.submitted_at = preserved.submitted_at;
+            modal.slow = preserved.slow;
+            modal.uncertain = preserved.uncertain;
+            modal.error = preserved.error;
+        }
+        self.modal = Some(Modal::PermissionDetail(Box::new(modal)));
     }
 
     pub fn close_permission_detail_modal(&mut self) {
-        if matches!(self.modal, Some(Modal::PermissionDetail(_))) {
-            self.modal = None;
+        let Some(Modal::PermissionDetail(modal)) = &self.modal else {
+            return;
+        };
+        if modal.submitting && !modal.uncertain {
+            return;
         }
+        let key = (modal.agent_id.clone(), modal.permission.id.clone());
+        if modal.submitting {
+            self.permission_detail_preserved.insert(
+                key,
+                super::PreservedPermissionDetail {
+                    submitting: modal.submitting,
+                    submitting_action_id: modal.submitting_action_id.clone(),
+                    submitted_at: modal.submitted_at.or(Some(Instant::now())),
+                    slow: modal.slow,
+                    uncertain: modal.uncertain,
+                    error: modal.error.clone(),
+                },
+            );
+        } else {
+            self.permission_detail_preserved.remove(&key);
+        }
+        self.modal = None;
     }
 
     pub fn scroll_permission_detail(&mut self, delta: isize) {
@@ -297,6 +332,7 @@ impl AppState {
         modal.error = None;
 
         let agent_id = modal.target_agent_id.clone();
+        let host_id = modal.host_id.clone();
         let request_id = modal.permission.id.clone();
         let requesting_agent_id = modal.requesting_agent_id.clone();
         let selected_action_id = choice.send_action_id.then_some(choice.id.clone());
@@ -306,6 +342,7 @@ impl AppState {
 
         vec![Action::ResolvePermission {
             agent_id,
+            host_id,
             request_id,
             behavior: choice.behavior,
             selected_action_id,
@@ -430,21 +467,23 @@ impl AppState {
             });
         match found {
             None => {
+                self.permission_detail_preserved
+                    .remove(&(agent_id, request_id));
                 self.modal = None;
             }
             Some((agent_title, updated_perm)) => {
                 if let Some(Modal::PermissionDetail(modal)) = &mut self.modal {
                     modal.agent_title = agent_title;
                     if modal.permission != updated_perm {
-                        let prev_selected_id = modal
-                            .actions
-                            .get(modal.action_cursor)
-                            .map(|a| a.id.clone());
+                        let prev_selected_id =
+                            modal.actions.get(modal.action_cursor).map(|a| a.id.clone());
                         modal.actions = resolve_permission_actions(&updated_perm);
                         modal.action_cursor = prev_selected_id
                             .as_deref()
                             .and_then(|id| modal.actions.iter().position(|a| a.id == id))
-                            .unwrap_or_else(|| default_action_cursor(&updated_perm, &modal.actions));
+                            .unwrap_or_else(|| {
+                                default_action_cursor(&updated_perm, &modal.actions)
+                            });
                         modal.permission = updated_perm;
                     }
                 }
@@ -480,7 +519,11 @@ impl AppState {
         }
     }
 
-    pub(super) fn handle_permission_detail_host_disconnected(&mut self, host_id: &str, reason: &str) {
+    pub(super) fn handle_permission_detail_host_disconnected(
+        &mut self,
+        host_id: &str,
+        reason: &str,
+    ) {
         if let Some(Modal::PermissionDetail(modal)) = &mut self.modal
             && modal.submitting
             && effective_host_id(&modal.host_id) == host_id

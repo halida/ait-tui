@@ -88,6 +88,7 @@ pub enum RewindStep {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RewindModal {
     pub agent_id: String,
+    pub host_id: String,
     pub message_id: String,
     pub message_preview: String,
     pub rewound_text: String,
@@ -101,6 +102,7 @@ pub struct RewindModal {
 impl RewindModal {
     pub fn new(
         agent_id: String,
+        host_id: String,
         message_id: String,
         rewound_text: String,
         options: Vec<RewindMode>,
@@ -108,6 +110,7 @@ impl RewindModal {
         let preview = compact_preview(&rewound_text, 120);
         Self {
             agent_id,
+            host_id,
             message_id,
             message_preview: preview,
             rewound_text,

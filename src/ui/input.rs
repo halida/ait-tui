@@ -18,6 +18,30 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
     let alt = key.modifiers.contains(KeyModifiers::ALT);
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
 
+    if state.modal.is_none() {
+        if state
+            .history_panel
+            .as_deref()
+            .is_some_and(|modal| modal.confirm_archive.is_some())
+        {
+            return handle_history_key(state, key);
+        }
+        if state
+            .schedules_panel
+            .as_deref()
+            .is_some_and(|modal| modal.view == SchedulesView::ConfirmDelete)
+        {
+            return handle_schedules_key(state, key, ctrl, alt);
+        }
+        if state
+            .task_board_panel
+            .as_deref()
+            .is_some_and(|panel| panel.confirm_archive.is_some())
+        {
+            return handle_task_board_key(state, key, ctrl, alt);
+        }
+    }
+
     if ctrl && key.code == KeyCode::Char('q') {
         state.should_quit = true;
         return vec![Action::Quit];
@@ -32,7 +56,12 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
     {
         return state.toggle_command_center();
     }
-    if ctrl && key.code == KeyCode::Char('w') && state.modal.is_none() {
+    let bot_text_input = state.modal.is_none()
+        && state.active_bot().is_some_and(|modal| {
+            modal.view == BotPane::MemoryEdit
+                || (modal.view == BotPane::TicketDetail && modal.tickets.is_text_input_active())
+        });
+    if ctrl && key.code == KeyCode::Char('w') && state.modal.is_none() && !bot_text_input {
         return state.archive_current();
     }
     if ctrl && key.code == KeyCode::Char('c') {
@@ -63,20 +92,8 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
     {
         return handle_file_goto_line_key(state, key);
     }
-    if state
-        .active_file_tab()
-        .is_some_and(|tab| tab.search_active)
-    {
+    if state.active_file_tab().is_some_and(|tab| tab.search_active) {
         return handle_file_search_key(state, key);
-    }
-
-    if state.mode == InputMode::Normal
-        && state
-            .task_board_panel
-            .as_deref()
-            .is_some_and(|panel| panel.confirm_archive.is_some())
-    {
-        return handle_task_board_key(state, key, ctrl, alt);
     }
 
     if ctrl && key.code == KeyCode::Char('h') && state.mode == InputMode::Normal {
@@ -683,10 +700,6 @@ fn handle_task_board_key(
     let Some(panel) = state.task_board_panel.as_deref() else {
         return Vec::new();
     };
-    if key.code == KeyCode::Char('K') {
-        state.close_task_board_panel();
-        return Vec::new();
-    }
     if panel.confirm_archive.is_some() {
         return match key.code {
             KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
@@ -722,7 +735,7 @@ fn handle_task_board_key(
         };
     }
     match key.code {
-        KeyCode::Esc | KeyCode::Char('q') => {
+        KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('K') => {
             state.close_task_board_panel();
             Vec::new()
         }
@@ -1123,9 +1136,7 @@ fn handle_bot_pane_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: boo
                     Vec::new()
                 }
                 _ => {
-                    if !pending
-                        && let Some(modal) = state.active_bot_mut()
-                    {
+                    if !pending && let Some(modal) = state.active_bot_mut() {
                         modal.memory_draft.apply_edit_key(&key);
                     }
                     Vec::new()
@@ -1151,12 +1162,7 @@ fn handle_bot_pane_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: boo
     }
 }
 
-fn handle_schedules_key(
-    state: &mut AppState,
-    key: KeyEvent,
-    ctrl: bool,
-    alt: bool,
-) -> Vec<Action> {
+fn handle_schedules_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) -> Vec<Action> {
     let view = match state.schedules_panel.as_deref() {
         Some(modal) => modal.view,
         None => return Vec::new(),
@@ -1386,7 +1392,10 @@ fn handle_schedules_form_key(
             KeyCode::Left | KeyCode::Up | KeyCode::Char('k') => {
                 state.schedule_form_move_provider(-1)
             }
-            KeyCode::Right | KeyCode::Down | KeyCode::Char('j') | KeyCode::Char(' ')
+            KeyCode::Right
+            | KeyCode::Down
+            | KeyCode::Char('j')
+            | KeyCode::Char(' ')
             | KeyCode::Enter => state.schedule_form_move_provider(1),
             _ => Vec::new(),
         },
@@ -1395,7 +1404,10 @@ fn handle_schedules_form_key(
                 state.schedule_form_move_model(-1);
                 Vec::new()
             }
-            KeyCode::Right | KeyCode::Down | KeyCode::Char('j') | KeyCode::Char(' ')
+            KeyCode::Right
+            | KeyCode::Down
+            | KeyCode::Char('j')
+            | KeyCode::Char(' ')
             | KeyCode::Enter => {
                 state.schedule_form_move_model(1);
                 Vec::new()
@@ -1407,7 +1419,10 @@ fn handle_schedules_form_key(
                 state.schedule_form_move_agent(-1);
                 Vec::new()
             }
-            KeyCode::Right | KeyCode::Down | KeyCode::Char('j') | KeyCode::Char(' ')
+            KeyCode::Right
+            | KeyCode::Down
+            | KeyCode::Char('j')
+            | KeyCode::Char(' ')
             | KeyCode::Enter => {
                 state.schedule_form_move_agent(1);
                 Vec::new()
@@ -1786,9 +1801,6 @@ fn handle_question_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: boo
     };
 
     if submitting && !uncertain {
-        if key.code == KeyCode::Esc {
-            state.close_question_modal_saving_draft();
-        }
         return Vec::new();
     }
 
@@ -1800,7 +1812,8 @@ fn handle_question_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: boo
             }
             KeyCode::Char('r') if !ctrl && !alt => state.refresh_question_modal(),
             KeyCode::Enter => state.submit_question_modal(),
-            KeyCode::Char('d') if !alt => state.dismiss_question_modal(),
+            // Never emit a second deny/empty answer while the first is unconfirmed.
+            KeyCode::Char('d') if !alt => Vec::new(),
             _ => Vec::new(),
         };
     }
@@ -1901,9 +1914,7 @@ fn handle_question_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: boo
                     } else {
                         let active_idx = modal.active_idx;
                         let cursor = modal.option_cursor;
-                        let is_multi = modal
-                            .active_question()
-                            .is_some_and(|q| q.multi_select);
+                        let is_multi = modal.active_question().is_some_and(|q| q.multi_select);
                         if !is_multi {
                             let already_selected = modal
                                 .selections
@@ -2142,9 +2153,7 @@ fn insert_paste_multiline(composer: &mut Composer, text: &str) {
 /// main composer and the New Agent prompt, pasting there was silently dropped.
 pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
     if state.modal.is_none() {
-        if state.mode == InputMode::Normal
-            && state.sidebar_visible
-            && state.focus == Focus::Sidebar
+        if state.mode == InputMode::Normal && state.sidebar_visible && state.focus == Focus::Sidebar
         {
             if state.is_task_board_open() {
                 state.task_board_search_paste(text);
@@ -2492,12 +2501,9 @@ fn handle_normal_key(
             Vec::new()
         }
         KeyCode::Esc
-            if state
-                .task_board_panel
-                .as_deref()
-                .is_some_and(|panel| {
-                    panel.confirm_archive.is_none() && panel.focus == TaskBoardFocus::List
-                }) =>
+            if state.task_board_panel.as_deref().is_some_and(|panel| {
+                panel.confirm_archive.is_none() && panel.focus == TaskBoardFocus::List
+            }) =>
         {
             state.close_task_board_panel();
             Vec::new()
@@ -3199,8 +3205,19 @@ fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
             return state.confirm_share_file_modal();
         }
         if matches!(state.modal, Some(Modal::Question(_))) {
-            if !modal_layout.rect.contains(pos) {
+            if !modal_layout.rect.contains(pos)
+                && !matches!(
+                    &state.modal,
+                    Some(Modal::Question(modal)) if modal.submitting && !modal.uncertain
+                )
+            {
                 state.close_question_modal_saving_draft();
+            }
+            return Vec::new();
+        }
+        if matches!(state.modal, Some(Modal::PermissionDetail(_))) {
+            if !modal_layout.rect.contains(pos) {
+                state.close_permission_detail_modal();
             }
             return Vec::new();
         }
@@ -3640,11 +3657,7 @@ mod tests {
 
     #[test]
     fn passive_mouse_redraws_only_on_hover_change() {
-        assert!(!mouse_event_needs_redraw(
-            MouseEventKind::Moved,
-            &[],
-            false
-        ));
+        assert!(!mouse_event_needs_redraw(MouseEventKind::Moved, &[], false));
         assert!(mouse_event_needs_redraw(MouseEventKind::Moved, &[], true));
         assert!(!mouse_event_needs_redraw(
             MouseEventKind::Drag(MouseButton::Left),
@@ -3753,7 +3766,10 @@ mod tests {
         assert_eq!(modal.focus, ModalFocus::Prompt);
         assert_eq!(modal.desired_provider.as_deref(), Some("opencode"));
         assert_eq!(modal.desired_model.as_deref(), Some("claude-x"));
-        assert_eq!(modal.models.first().map(|m| m.id.as_str()), Some("claude-x"));
+        assert_eq!(
+            modal.models.first().map(|m| m.id.as_str()),
+            Some("claude-x")
+        );
     }
 
     fn input_handle_key(state: &mut AppState, code: KeyCode) -> Vec<Action> {
@@ -3932,7 +3948,10 @@ mod tests {
         bot_key(&mut state, KeyCode::Esc);
         assert_eq!(state.mode, InputMode::Normal);
         bot_key(&mut state, KeyCode::Esc);
-        assert!(state.is_bot_tab_active(), "Esc in Chat must not close the Bot tab");
+        assert!(
+            state.is_bot_tab_active(),
+            "Esc in Chat must not close the Bot tab"
+        );
     }
 
     #[test]
@@ -3941,7 +3960,11 @@ mod tests {
         // Open settings and enter model editor.
         bot_key(&mut state, KeyCode::Char('s'));
         let actions = bot_key(&mut state, KeyCode::Char('e'));
-        assert!(actions.iter().any(|action| matches!(action, Action::FetchProviders)));
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::FetchProviders))
+        );
         assert!(matches!(
             state.active_bot(),
             Some(modal)
@@ -4336,8 +4359,8 @@ mod tests {
         }];
         state.selected_workspace = Some("w1".to_owned());
         let mut agent = input_agent("a1", "w1");
-        agent.pending_permissions = vec![crate::client::protocol::PendingPermission::from_value(
-            &serde_json::json!({
+        agent.pending_permissions = vec![
+            crate::client::protocol::PendingPermission::from_value(&serde_json::json!({
                 "id": "perm-1", "provider": "codex", "name": "bash", "kind": "tool",
                 "actions": [
                     {"id": "deny", "label": "Deny", "behavior": "deny",
@@ -4345,9 +4368,9 @@ mod tests {
                     {"id": "allow", "label": "Allow once", "behavior": "allow",
                      "variant": "primary"}
                 ]
-            }),
-        )
-        .expect("permission")];
+            }))
+            .expect("permission"),
+        ];
         state.agents = vec![agent];
         state.selected_agent = Some("a1".to_owned());
         state.focus = Focus::Timeline;
@@ -4536,15 +4559,13 @@ mod tests {
     fn page_keys_move_sidebar_workspace_selection_without_wrapping() {
         let mut state = AppState::new("ws://example.invalid".to_owned());
         for index in 0..25 {
-            state
-                .workspaces
-                .push(crate::client::protocol::Workspace {
-                    id: format!("w{index:02}"),
-                    name: format!("ws-{index:02}"),
-                    workspace_directory: format!("/tmp/ws-{index:02}"),
-                    status: "done".to_owned(),
-                    ..Default::default()
-                });
+            state.workspaces.push(crate::client::protocol::Workspace {
+                id: format!("w{index:02}"),
+                name: format!("ws-{index:02}"),
+                workspace_directory: format!("/tmp/ws-{index:02}"),
+                status: "done".to_owned(),
+                ..Default::default()
+            });
         }
         state.focus = Focus::Sidebar;
         state.mode = InputMode::Normal;
@@ -4711,11 +4732,11 @@ mod tests {
     fn page_keys_move_history_bot_directory_schedules_and_command_center_and_picker() {
         use crate::client::protocol::{AgentSnapshot, SelectOption};
         use crate::history::HistoryEntry;
+        use crate::schedules::ScheduleSummary;
         use crate::state::{
             BotDirectoryEntry, BotDirectoryState, HistoryModal, ScheduleDetailState,
             ScheduleFormState, SchedulesModal, SchedulesView, UsageModal,
         };
-        use crate::schedules::ScheduleSummary;
         use serde_json::json;
 
         // History list (left sidebar).
@@ -4818,12 +4839,26 @@ mod tests {
         }));
         input_handle_key(&mut state, KeyCode::PageDown);
         assert_eq!(
-            state.schedules_panel.as_ref().unwrap().detail.as_ref().unwrap().scroll,
+            state
+                .schedules_panel
+                .as_ref()
+                .unwrap()
+                .detail
+                .as_ref()
+                .unwrap()
+                .scroll,
             10
         );
         input_handle_key(&mut state, KeyCode::PageUp);
         assert_eq!(
-            state.schedules_panel.as_ref().unwrap().detail.as_ref().unwrap().scroll,
+            state
+                .schedules_panel
+                .as_ref()
+                .unwrap()
+                .detail
+                .as_ref()
+                .unwrap()
+                .scroll,
             0
         );
 
@@ -4834,50 +4869,75 @@ mod tests {
         }));
         input_handle_key(&mut state, KeyCode::PageDown);
         {
-            let form = state.schedules_panel.as_ref().unwrap().form.as_ref().unwrap();
+            let form = state
+                .schedules_panel
+                .as_ref()
+                .unwrap()
+                .form
+                .as_ref()
+                .unwrap();
             assert_eq!(form.scroll, 10);
             assert!(form.manual_scroll);
         }
         input_handle_key(&mut state, KeyCode::PageUp);
         assert_eq!(
-            state.schedules_panel.as_ref().unwrap().form.as_ref().unwrap().scroll,
+            state
+                .schedules_panel
+                .as_ref()
+                .unwrap()
+                .form
+                .as_ref()
+                .unwrap()
+                .scroll,
             0
         );
         input_handle_key(&mut state, KeyCode::Tab);
         assert!(
-            !state.schedules_panel.as_ref().unwrap().form.as_ref().unwrap().manual_scroll,
+            !state
+                .schedules_panel
+                .as_ref()
+                .unwrap()
+                .form
+                .as_ref()
+                .unwrap()
+                .manual_scroll,
             "cycling fields resumes focus-following scroll"
         );
         state.schedules_panel = None;
 
         // Command Center result list: PageUp/PageDown clamps without wrapping.
         for index in 0..6 {
-            state
-                .workspaces
-                .push(crate::client::protocol::Workspace {
-                    id: format!("cmd-w{index}"),
-                    name: format!("cmd-ws-{index}"),
-                    workspace_directory: format!("/tmp/cmd-ws-{index}"),
-                    status: "done".to_owned(),
-                    ..Default::default()
-                });
-            state
-                .agents
-                .push(input_agent(&format!("cmd-a{index}"), &format!("cmd-w{index}")));
+            state.workspaces.push(crate::client::protocol::Workspace {
+                id: format!("cmd-w{index}"),
+                name: format!("cmd-ws-{index}"),
+                workspace_directory: format!("/tmp/cmd-ws-{index}"),
+                status: "done".to_owned(),
+                ..Default::default()
+            });
+            state.agents.push(input_agent(
+                &format!("cmd-a{index}"),
+                &format!("cmd-w{index}"),
+            ));
         }
         state.modal = Some(Modal::CommandCenter(Box::default()));
         let items_len = state.command_center_flat_items().len();
         assert!(items_len > 10, "items: {items_len}");
         input_handle_key(&mut state, KeyCode::PageDown);
-        let selected = state.command_center_selected_index(&state.command_center_flat_items()).unwrap();
+        let selected = state
+            .command_center_selected_index(&state.command_center_flat_items())
+            .unwrap();
         assert_eq!(selected, 10);
         for _ in 0..10 {
             input_handle_key(&mut state, KeyCode::PageDown);
         }
-        let selected = state.command_center_selected_index(&state.command_center_flat_items()).unwrap();
+        let selected = state
+            .command_center_selected_index(&state.command_center_flat_items())
+            .unwrap();
         assert_eq!(selected, items_len - 1);
         input_handle_key(&mut state, KeyCode::PageUp);
-        let selected = state.command_center_selected_index(&state.command_center_flat_items()).unwrap();
+        let selected = state
+            .command_center_selected_index(&state.command_center_flat_items())
+            .unwrap();
         assert_eq!(selected, items_len.saturating_sub(11));
 
         // Picker list: PageUp/PageDown clamps; Up/Down still wrap as before.
@@ -5085,24 +5145,48 @@ mod tests {
         }
         bot_key(&mut state, KeyCode::PageDown);
         assert_eq!(
-            state.active_bot().unwrap().editor.as_ref().unwrap().provider_idx,
+            state
+                .active_bot()
+                .unwrap()
+                .editor
+                .as_ref()
+                .unwrap()
+                .provider_idx,
             10
         );
         for _ in 0..3 {
             bot_key(&mut state, KeyCode::PageDown);
         }
         assert_eq!(
-            state.active_bot().unwrap().editor.as_ref().unwrap().provider_idx,
+            state
+                .active_bot()
+                .unwrap()
+                .editor
+                .as_ref()
+                .unwrap()
+                .provider_idx,
             24
         );
         bot_key(&mut state, KeyCode::PageUp);
         assert_eq!(
-            state.active_bot().unwrap().editor.as_ref().unwrap().provider_idx,
+            state
+                .active_bot()
+                .unwrap()
+                .editor
+                .as_ref()
+                .unwrap()
+                .provider_idx,
             14
         );
         bot_key(&mut state, KeyCode::Char('j'));
         assert_eq!(
-            state.active_bot().unwrap().editor.as_ref().unwrap().provider_idx,
+            state
+                .active_bot()
+                .unwrap()
+                .editor
+                .as_ref()
+                .unwrap()
+                .provider_idx,
             15
         );
         if let Some(modal) = state.active_bot_mut()
@@ -5114,12 +5198,24 @@ mod tests {
         }
         bot_key(&mut state, KeyCode::PageDown);
         assert_eq!(
-            state.active_bot().unwrap().editor.as_ref().unwrap().model_idx,
+            state
+                .active_bot()
+                .unwrap()
+                .editor
+                .as_ref()
+                .unwrap()
+                .model_idx,
             10
         );
         bot_key(&mut state, KeyCode::PageUp);
         assert_eq!(
-            state.active_bot().unwrap().editor.as_ref().unwrap().model_idx,
+            state
+                .active_bot()
+                .unwrap()
+                .editor
+                .as_ref()
+                .unwrap()
+                .model_idx,
             0
         );
 
@@ -5139,7 +5235,10 @@ mod tests {
     fn context_usage_modal_shortcut_close_and_switch_to_account_usage() {
         let mut state = AppState::new("ws://127.0.0.1:7316/v1/ws".to_owned());
         // No agent selected -> status hint, modal stays closed.
-        handle_key(&mut state, KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT),
+        );
         assert!(state.modal.is_none());
         assert_eq!(state.status_message, "No agent selected");
 
@@ -5176,22 +5275,37 @@ mod tests {
             Some(100_000)
         );
 
-        handle_key(&mut state, KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT),
+        );
         assert!(matches!(state.modal, Some(Modal::ContextUsage)));
 
         // Esc / C closes modal.
         handle_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(state.modal.is_none());
 
-        handle_key(&mut state, KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT),
+        );
         assert!(matches!(state.modal, Some(Modal::ContextUsage)));
-        handle_key(&mut state, KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT),
+        );
         assert!(state.modal.is_none());
 
         // Pressing u inside ContextUsage switches directly to account-level Usage modal.
-        handle_key(&mut state, KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT));
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT),
+        );
         assert!(matches!(state.modal, Some(Modal::ContextUsage)));
-        handle_key(&mut state, KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE));
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE),
+        );
         assert!(matches!(state.modal, Some(Modal::Usage(_))));
     }
 
@@ -5258,9 +5372,14 @@ mod tests {
 
         // Down selects 2nd item, Enter applies without sending.
         let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
-        let send_actions =
-            handle_key(&mut state, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-        assert!(send_actions.is_empty(), "Enter should apply autocomplete, not send");
+        let send_actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        assert!(
+            send_actions.is_empty(),
+            "Enter should apply autocomplete, not send"
+        );
         assert_eq!(state.composer.text(), "/clear ");
         assert!(!state.composer_autocomplete_visible());
 
@@ -5332,52 +5451,79 @@ mod tests {
 
         // When a timeline entry is explicitly selected, Enter toggles tool instead of opening modal.
         state.view_mut("a1").selected_entry = Some(0);
-        let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let _ = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
         assert!(state.modal.is_none());
         assert!(state.view_mut("a1").expanded.contains(&tool_key));
 
         // Uppercase P always opens PermissionDetail regardless of timeline selection.
-        let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Char('P'), KeyModifiers::NONE));
+        let _ = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('P'), KeyModifiers::NONE),
+        );
         assert!(matches!(state.modal, Some(Modal::PermissionDetail(_))));
         let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
         assert!(state.modal.is_none());
 
         // Without explicit timeline selection, Enter opens PermissionDetail.
         state.view_mut("a1").selected_entry = None;
-        let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let _ = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
         assert!(matches!(state.modal, Some(Modal::PermissionDetail(_))));
 
         // Cycle to p2 (plan), toggle plan collapse with Space, then cycle back with P.
-        let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
+        let _ = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE),
+        );
         assert!(matches!(
             &state.modal,
             Some(Modal::PermissionDetail(m)) if m.permission.id == "p2" && m.plan_expanded
         ));
-        let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+        let _ = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE),
+        );
         assert!(matches!(
             &state.modal,
             Some(Modal::PermissionDetail(m)) if !m.plan_expanded
         ));
-        let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Char('P'), KeyModifiers::NONE));
+        let _ = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('P'), KeyModifiers::NONE),
+        );
         assert!(matches!(
             &state.modal,
             Some(Modal::PermissionDetail(m)) if m.permission.id == "p1"
         ));
 
         // Scroll with j/k/PgDn/PgUp.
-        let _ = handle_key(&mut state, KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+        let _ = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE),
+        );
         assert!(matches!(
             &state.modal,
             Some(Modal::PermissionDetail(m)) if m.scroll == PAGE_STEP as usize
         ));
-        let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE));
+        let _ = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE),
+        );
         assert!(matches!(
             &state.modal,
             Some(Modal::PermissionDetail(m)) if m.scroll == 0
         ));
 
         // Number key 3 submits non-primary action ("session").
-        let actions = handle_key(&mut state, KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE));
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('3'), KeyModifiers::NONE),
+        );
         assert!(matches!(
             actions.as_slice(),
             [Action::ResolvePermission {
@@ -5422,7 +5568,9 @@ mod tests {
 
         let backend = ratatui::backend::TestBackend::new(100, 30);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
-        terminal.draw(|frame| crate::ui::draw(frame, &mut state)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut state))
+            .unwrap();
 
         // Click permission bar top row (details) to open modal.
         let details_rect = state.layout.permission_details.expect("permission_details");
@@ -5436,7 +5584,9 @@ mod tests {
         assert!(matches!(state.modal, Some(Modal::PermissionDetail(_))));
 
         // Render modal to populate click targets.
-        terminal.draw(|frame| crate::ui::draw(frame, &mut state)).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, &mut state))
+            .unwrap();
         let modal_layout = state.layout.modal.clone().expect("modal layout");
         let plan_toggle = modal_layout.permission_plan_toggle.expect("plan toggle");
         let _ = handle_mouse(
@@ -5473,7 +5623,25 @@ mod tests {
             }] if selected_action_id.as_deref() == Some("implement_clean")
         ));
 
-        // Click outside modal closes it.
+        // While the decision is submitting, clicking outside must not close it.
+        let _ = handle_mouse(
+            &mut state,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert!(matches!(state.modal, Some(Modal::PermissionDetail(_))));
+        // After the RPC fails (unlocked), clicking outside closes it.
+        let _ = state.on_client_event(crate::client::ClientEvent::RpcError {
+            host_id: crate::client::LOCAL_HOST_ID.to_owned(),
+            method: "agent.permission.resolve.request".to_owned(),
+            request_id: None,
+            code: "internal".to_owned(),
+            message: "boom".to_owned(),
+        });
         let _ = handle_mouse(
             &mut state,
             MouseEvent {
@@ -5534,8 +5702,14 @@ mod tests {
         }
 
         // Files pane navigation with j/k and PageDown/PageUp.
-        handle_key(&mut state, KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE));
-        handle_key(&mut state, KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+        );
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE),
+        );
         if let Some(Modal::GitDiff(modal)) = &state.modal {
             assert_eq!(modal.selected_file, 11);
             assert_eq!(modal.focus, GitDiffFocus::Files);
@@ -5543,8 +5717,14 @@ mod tests {
 
         // Tab switches to Diff pane; j/PageDown/W/[/] work in Diff focus.
         handle_key(&mut state, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
-        handle_key(&mut state, KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
-        handle_key(&mut state, KeyEvent::new(KeyCode::Char('W'), KeyModifiers::SHIFT));
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE),
+        );
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('W'), KeyModifiers::SHIFT),
+        );
         if let Some(Modal::GitDiff(modal)) = &state.modal {
             assert_eq!(modal.focus, GitDiffFocus::Diff);
             assert!(modal.diff_scroll_y > 0);
@@ -5552,15 +5732,20 @@ mod tests {
         }
 
         // `]` advances file even when Diff pane is focused and resets diff scroll.
-        handle_key(&mut state, KeyEvent::new(KeyCode::Char(']'), KeyModifiers::NONE));
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char(']'), KeyModifiers::NONE),
+        );
         if let Some(Modal::GitDiff(modal)) = &state.modal {
             assert_eq!(modal.selected_file, 12);
             assert_eq!(modal.diff_scroll_y, 0);
         }
 
         // `m` cycles compare mode and emits a diff request.
-        let mode_actions =
-            handle_key(&mut state, KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+        let mode_actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE),
+        );
         assert_eq!(mode_actions.len(), 1);
         assert!(matches!(
             &mode_actions[0],
@@ -5569,8 +5754,10 @@ mod tests {
         ));
 
         // `r` refreshes both status and diff.
-        let refresh_actions =
-            handle_key(&mut state, KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+        let refresh_actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE),
+        );
         assert_eq!(refresh_actions.len(), 2);
 
         // Esc closes modal.
@@ -5597,7 +5784,9 @@ mod tests {
         let render = |state: &mut AppState| {
             let backend = ratatui::backend::TestBackend::new(80, 24);
             let mut terminal = ratatui::Terminal::new(backend).unwrap();
-            terminal.draw(|frame| crate::ui::draw(frame, state)).unwrap();
+            terminal
+                .draw(|frame| crate::ui::draw(frame, state))
+                .unwrap();
         };
         let assert_editing = |state: &AppState| {
             assert_eq!(
@@ -5647,17 +5836,11 @@ mod tests {
         bot_key(&mut state, KeyCode::Home);
         assert_editing(&state);
         render(&mut state);
-        assert_eq!(
-            state.active_bot().unwrap().memory_draft.cursor(),
-            line2
-        );
+        assert_eq!(state.active_bot().unwrap().memory_draft.cursor(), line2);
         bot_key(&mut state, KeyCode::Left);
         assert_editing(&state);
         render(&mut state);
-        assert_eq!(
-            state.active_bot().unwrap().memory_draft.cursor(),
-            line2 - 1
-        );
+        assert_eq!(state.active_bot().unwrap().memory_draft.cursor(), line2 - 1);
         bot_key(&mut state, KeyCode::Home);
         assert_editing(&state);
         render(&mut state);
@@ -5678,12 +5861,14 @@ mod tests {
         );
         let cursor = state.active_bot().unwrap().memory_draft.cursor();
         assert_eq!(cursor, "新".len());
-        assert!(state
-            .active_bot()
-            .unwrap()
-            .memory_draft
-            .text()
-            .is_char_boundary(cursor));
+        assert!(
+            state
+                .active_bot()
+                .unwrap()
+                .memory_draft
+                .text()
+                .is_char_boundary(cursor)
+        );
         assert_editing(&state);
         render(&mut state);
 
@@ -5727,11 +5912,100 @@ mod tests {
                     .draw(|frame| crate::ui::draw(frame, &mut state))
                     .unwrap();
                 assert_eq!(state.active_bot().unwrap().view, BotPane::MemoryEdit);
-                assert_eq!(
-                    state.active_bot().unwrap().memory_draft.cursor(),
-                    cursor
-                );
+                assert_eq!(state.active_bot().unwrap().memory_draft.cursor(), cursor);
             }
         }
+    }
+
+    #[test]
+    fn history_and_schedules_confirmations_take_over_global_keys() {
+        use crate::state::{
+            HistoryConfirmArchive, HistoryModal, ScheduleConfirmDelete, SchedulesModal,
+        };
+        let mut state = AppState::new("ws://example.invalid".to_owned());
+        state.connection = crate::state::ConnectionStatus::Connected {
+            version: "1".to_owned(),
+        };
+        state.server_capabilities = vec![crate::schedules::SCHEDULE_DELETE_METHOD.to_owned()];
+        state.mode = InputMode::Insert;
+        state.focus = Focus::Timeline;
+        state.history_panel = Some(Box::new(HistoryModal {
+            confirm_archive: Some(HistoryConfirmArchive {
+                host_id: crate::client::LOCAL_HOST_ID.to_owned(),
+                agent_id: "a1".to_owned(),
+                title: "T".to_owned(),
+                host_label: "Local".to_owned(),
+            }),
+            ..Default::default()
+        }));
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, params }]
+                if method == "agent.archive.request" && params["agentId"] == "a1"
+        ));
+        assert!(
+            state
+                .history_panel
+                .as_ref()
+                .is_some_and(|modal| modal.confirm_archive.is_none())
+        );
+
+        state.schedules_panel = Some(Box::new(SchedulesModal {
+            view: SchedulesView::ConfirmDelete,
+            confirm: Some(ScheduleConfirmDelete {
+                host_id: crate::client::LOCAL_HOST_ID.to_owned(),
+                schedule_id: "s1".to_owned(),
+                title: "S".to_owned(),
+                from_detail: false,
+            }),
+            ..Default::default()
+        }));
+        let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(
+            state.schedules_panel.as_ref().unwrap().view,
+            SchedulesView::List
+        );
+        state.schedules_panel.as_mut().unwrap().view = SchedulesView::ConfirmDelete;
+        state.schedules_panel.as_mut().unwrap().confirm = Some(ScheduleConfirmDelete {
+            host_id: crate::client::LOCAL_HOST_ID.to_owned(),
+            schedule_id: "s1".to_owned(),
+            title: "S".to_owned(),
+            from_detail: false,
+        });
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Request { method, params }]
+                if method == crate::schedules::SCHEDULE_DELETE_METHOD
+                    && params["scheduleId"] == "s1"
+        ));
+    }
+
+    #[test]
+    fn ctrl_w_in_bot_ticket_reply_keeps_draft_and_tab() {
+        let mut state = bot_input_state();
+        {
+            let modal = state.active_bot_mut().unwrap();
+            modal.view = BotPane::TicketDetail;
+            modal.tickets.input_mode = Some(crate::state::BotTicketInputMode::Answer);
+            modal.tickets.input.set_text("reply draft".to_owned());
+        }
+        state.focus = Focus::Timeline;
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL),
+        );
+        assert!(actions.is_empty());
+        assert!(state.is_bot_tab_active());
+        let modal = state.active_bot().unwrap();
+        assert_eq!(modal.view, BotPane::TicketDetail);
+        assert_eq!(modal.tickets.input.text(), "reply draft");
     }
 }

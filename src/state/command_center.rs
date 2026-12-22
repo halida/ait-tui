@@ -12,7 +12,10 @@ use crate::command_center::{
 };
 use crate::ui::composer::Composer;
 
-use super::{Action, AppState, Focus, InputMode, Modal, effective_host_id, page_selection};
+use super::{
+    Action, AppState, Focus, InputMode, Modal, RequestContext, RequestOrigin, effective_host_id,
+    page_selection,
+};
 
 const FILE_SEARCH_DEBOUNCE_TICKS: u8 = 1;
 
@@ -240,7 +243,12 @@ impl AppState {
         }
     }
 
-    pub(super) fn on_directory_suggestions_result(&mut self, host_id: &str, result: Value) {
+    pub(super) fn on_directory_suggestions_result(
+        &mut self,
+        host_id: &str,
+        result: Value,
+        context: Option<&RequestContext>,
+    ) {
         let Some(Modal::CommandCenter(modal)) = &mut self.modal else {
             return;
         };
@@ -248,22 +256,56 @@ impl AppState {
             return;
         }
         let expected = modal.effective_file_query();
-        let inflight = modal.inflight_query.take();
-        // Drop stale responses if user already changed the query.
-        if inflight.as_deref() != Some(expected.as_str()) {
+        let context_query = context.and_then(|ctx| match &ctx.origin {
+            RequestOrigin::CommandCenterFileSearch { cwd, query } => {
+                Some((cwd.clone(), query.clone()))
+            }
+            _ => None,
+        });
+        if let Some((cwd, query)) = context_query {
+            if modal.file_cwd.as_deref() != Some(cwd.as_str())
+                || query != expected
+                || modal.inflight_query.as_deref() != Some(query.as_str())
+            {
+                return;
+            }
+        } else if modal.inflight_query.as_deref() != Some(expected.as_str()) {
             return;
         }
+        modal.inflight_query = None;
         let parsed = parse_directory_suggestions(&result);
         modal.file_loading = false;
         modal.file_error = parsed.error;
         modal.file_entries = parsed.entries;
     }
 
-    pub(super) fn on_directory_suggestions_error(&mut self, host_id: &str, message: String) {
+    pub(super) fn on_directory_suggestions_error(
+        &mut self,
+        host_id: &str,
+        message: String,
+        context: Option<&RequestContext>,
+    ) {
         let Some(Modal::CommandCenter(modal)) = &mut self.modal else {
             return;
         };
         if effective_host_id(&modal.file_host_id) != effective_host_id(host_id) {
+            return;
+        }
+        let expected = modal.effective_file_query();
+        let context_query = context.and_then(|ctx| match &ctx.origin {
+            RequestOrigin::CommandCenterFileSearch { cwd, query } => {
+                Some((cwd.clone(), query.clone()))
+            }
+            _ => None,
+        });
+        if let Some((cwd, query)) = context_query {
+            if modal.file_cwd.as_deref() != Some(cwd.as_str())
+                || query != expected
+                || modal.inflight_query.as_deref() != Some(query.as_str())
+            {
+                return;
+            }
+        } else if modal.inflight_query.as_deref() != Some(expected.as_str()) {
             return;
         }
         modal.inflight_query = None;
@@ -349,10 +391,8 @@ impl AppState {
                 _ => a.1.cmp(&b.1),
             });
         }
-        let action_items: Vec<CommandCenterItem> = action_scored
-            .into_iter()
-            .map(|(_, _, item)| item)
-            .collect();
+        let action_items: Vec<CommandCenterItem> =
+            action_scored.into_iter().map(|(_, _, item)| item).collect();
 
         // 2. Build workspaces
         let mut workspace_title_by_id: HashMap<&str, String> = HashMap::new();
@@ -425,10 +465,8 @@ impl AppState {
         if query.is_empty() {
             workspace_rows.truncate(DEFAULT_CATEGORY_RESULT_LIMIT);
         }
-        let workspace_items: Vec<CommandCenterItem> = workspace_rows
-            .into_iter()
-            .map(|(_, item)| item)
-            .collect();
+        let workspace_items: Vec<CommandCenterItem> =
+            workspace_rows.into_iter().map(|(_, item)| item).collect();
 
         // 3. Build agents (including subagents)
         let mut agent_rows: Vec<(Option<CommandCenterScore>, CommandCenterItem)> = Vec::new();
@@ -517,7 +555,9 @@ impl AppState {
                 if recent_items.len() >= DEFAULT_CATEGORY_RESULT_LIMIT {
                     break;
                 }
-                if let Some(found) = self.resolve_recent_item(recent_id, &workspace_title_by_id, show_host) {
+                if let Some(found) =
+                    self.resolve_recent_item(recent_id, &workspace_title_by_id, show_host)
+                {
                     recent_items.push(found);
                 }
             }
@@ -945,13 +985,46 @@ mod tests {
         let mut state = AppState::new("ws://127.0.0.1:7316/v1/ws".to_owned());
         state.server_capabilities = vec![DIRECTORY_SUGGESTIONS_METHOD.to_owned()];
         state.workspaces = vec![
-            make_workspace("ws_1", "Alpha Repo", "/repo/alpha", LOCAL_HOST_ID, "2026-12-21T10:00:00Z"),
-            make_workspace("ws_2", "Beta Service", "/repo/beta", LOCAL_HOST_ID, "2026-12-21T11:00:00Z"),
+            make_workspace(
+                "ws_1",
+                "Alpha Repo",
+                "/repo/alpha",
+                LOCAL_HOST_ID,
+                "2026-12-21T10:00:00Z",
+            ),
+            make_workspace(
+                "ws_2",
+                "Beta Service",
+                "/repo/beta",
+                LOCAL_HOST_ID,
+                "2026-12-21T11:00:00Z",
+            ),
         ];
         state.agents = vec![
-            make_agent("ag_1", "ws_1", "Fix login bug", None, LOCAL_HOST_ID, "2026-12-21T10:30:00Z"),
-            make_agent("ag_sub", "ws_1", "Research helper", Some("ag_1"), LOCAL_HOST_ID, "2026-12-21T10:40:00Z"),
-            make_agent("ag_2", "ws_2", "Deploy worker", None, LOCAL_HOST_ID, "2026-12-21T11:30:00Z"),
+            make_agent(
+                "ag_1",
+                "ws_1",
+                "Fix login bug",
+                None,
+                LOCAL_HOST_ID,
+                "2026-12-21T10:30:00Z",
+            ),
+            make_agent(
+                "ag_sub",
+                "ws_1",
+                "Research helper",
+                Some("ag_1"),
+                LOCAL_HOST_ID,
+                "2026-12-21T10:40:00Z",
+            ),
+            make_agent(
+                "ag_2",
+                "ws_2",
+                "Deploy worker",
+                None,
+                LOCAL_HOST_ID,
+                "2026-12-21T11:30:00Z",
+            ),
         ];
         state.selected_workspace = Some("ws_1".to_owned());
         state.selected_agent = Some("ag_1".to_owned());
@@ -1036,7 +1109,9 @@ mod tests {
         let sub_item = state
             .command_center_flat_items()
             .into_iter()
-            .find(|i| matches!(i, CommandCenterItem::Agent { agent_id, .. } if agent_id == "ag_sub"))
+            .find(
+                |i| matches!(i, CommandCenterItem::Agent { agent_id, .. } if agent_id == "ag_sub"),
+            )
             .expect("subagent item");
         let _ = state.execute_command_center_item(sub_item);
         assert!(state.modal.is_none());
@@ -1092,6 +1167,7 @@ mod tests {
                 "error": null,
                 "requestId": "r1"
             }),
+            None,
         );
         let file_item = state
             .command_center_flat_items()
@@ -1190,9 +1266,72 @@ mod tests {
                 "entries": [{ "path": "src/old.rs", "kind": "file" }],
                 "error": null
             }),
+            None,
         );
         if let Some(Modal::CommandCenter(modal)) = &state.modal {
             assert!(modal.file_entries.is_empty());
+        }
+    }
+
+    #[test]
+    fn command_center_stale_response_does_not_clear_new_request_loading() {
+        let mut state = test_state();
+        state.open_command_center();
+        if let Some(Modal::CommandCenter(modal)) = &mut state.modal {
+            modal.query.set_text("old");
+            modal.on_query_changed();
+        }
+        let _ = state.poll_command_center();
+        let old_actions = state.poll_command_center();
+        let old_params = match &old_actions[0] {
+            Action::Request { method, params } if method == DIRECTORY_SUGGESTIONS_METHOD => {
+                params.clone()
+            }
+            other => panic!("unexpected action {other:?}"),
+        };
+        state.register_request(
+            LOCAL_HOST_ID,
+            "old",
+            DIRECTORY_SUGGESTIONS_METHOD,
+            &old_params,
+        );
+        if let Some(Modal::CommandCenter(modal)) = &mut state.modal {
+            modal.query.set_text("new");
+            modal.on_query_changed();
+        }
+        let _ = state.poll_command_center();
+        let new_actions = state.poll_command_center();
+        let new_params = match &new_actions[0] {
+            Action::Request { method, params } if method == DIRECTORY_SUGGESTIONS_METHOD => {
+                params.clone()
+            }
+            other => panic!("unexpected action {other:?}"),
+        };
+        state.register_request(
+            LOCAL_HOST_ID,
+            "new",
+            DIRECTORY_SUGGESTIONS_METHOD,
+            &new_params,
+        );
+        let _ = state.on_client_event(crate::client::ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: DIRECTORY_SUGGESTIONS_METHOD.to_owned(),
+            request_id: "old".to_owned(),
+            result: json!({"entries": [{"path": "src/old.rs", "kind": "file"}], "error": null}),
+        });
+        if let Some(Modal::CommandCenter(modal)) = &state.modal {
+            assert!(modal.file_entries.is_empty());
+            assert!(modal.file_loading);
+        }
+        let _ = state.on_client_event(crate::client::ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: DIRECTORY_SUGGESTIONS_METHOD.to_owned(),
+            request_id: "new".to_owned(),
+            result: json!({"entries": [{"path": "src/new.rs", "kind": "file"}], "error": null}),
+        });
+        if let Some(Modal::CommandCenter(modal)) = &state.modal {
+            assert!(!modal.file_loading);
+            assert_eq!(modal.file_entries[0].path, "src/new.rs");
         }
     }
 }

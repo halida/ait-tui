@@ -21,6 +21,10 @@ pub struct QuestionDraft {
     pub selections: Vec<BTreeSet<usize>>,
     pub other_texts: Vec<String>,
     pub active_idx: usize,
+    /// Preserve an unconfirmed submission across close/reopen so it cannot be
+    /// accidentally judged twice as a fresh form.
+    pub submitting: bool,
+    pub uncertain: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -61,11 +65,7 @@ impl QuestionModal {
         let Some(q) = self.form.questions.get(idx) else {
             return false;
         };
-        let other = self
-            .other_inputs
-            .get(idx)
-            .map(Composer::text)
-            .unwrap_or("");
+        let other = self.other_inputs.get(idx).map(Composer::text).unwrap_or("");
         q.is_answered(self.selections.get(idx), other)
     }
 
@@ -105,10 +105,7 @@ impl QuestionModal {
         self.active_idx = idx.min(self.form.questions.len() - 1);
         self.option_cursor = 0;
         self.scroll = 0;
-        self.focus = if self
-            .active_question()
-            .is_some_and(|q| q.options.is_empty())
-        {
+        self.focus = if self.active_question().is_some_and(|q| q.options.is_empty()) {
             QuestionFocus::TextInput
         } else {
             QuestionFocus::Options
@@ -202,7 +199,7 @@ impl QuestionModal {
     }
 
     pub fn can_dismiss(&self) -> bool {
-        !self.submitting || self.uncertain
+        !self.submitting
     }
 }
 
@@ -228,6 +225,8 @@ impl AppState {
         let mut other_inputs = vec![Composer::default(); q_len];
         let mut active_idx = 0usize;
 
+        let mut preserved_submitting = false;
+        let mut preserved_uncertain = false;
         if let Some(draft) = self
             .question_drafts
             .get(&(agent_id.clone(), request_id.clone()))
@@ -242,6 +241,8 @@ impl AppState {
                 }
             }
             active_idx = draft.active_idx.min(q_len.saturating_sub(1));
+            preserved_submitting = draft.submitting;
+            preserved_uncertain = draft.uncertain;
         }
 
         let focus = if form.questions[active_idx].options.is_empty() {
@@ -264,9 +265,9 @@ impl AppState {
             other_inputs,
             focus,
             scroll: 0,
-            submitting: false,
-            submitted_at: None,
-            uncertain: false,
+            submitting: preserved_submitting,
+            submitted_at: preserved_submitting.then(Instant::now),
+            uncertain: preserved_uncertain,
             error: None,
         })));
     }
@@ -281,6 +282,8 @@ impl AppState {
                     .map(|composer| composer.text().to_owned())
                     .collect(),
                 active_idx: modal.active_idx,
+                submitting: modal.submitting,
+                uncertain: modal.uncertain,
             };
             self.question_drafts
                 .insert((modal.agent_id, modal.request_id), draft);
@@ -304,12 +307,14 @@ impl AppState {
         modal.error = None;
 
         let agent_id = modal.target_agent_id.clone();
+        let host_id = modal.host_id.clone();
         let request_id = modal.request_id.clone();
         let requesting_agent_id = modal.requesting_agent_id.clone();
         self.status_message = "Submitting answer…".to_owned();
 
         vec![Action::ResolvePermission {
             agent_id,
+            host_id,
             request_id,
             behavior: "allow".to_owned(),
             selected_action_id: None,
@@ -323,7 +328,7 @@ impl AppState {
         let Some(Modal::Question(modal)) = &mut self.modal else {
             return Vec::new();
         };
-        if !modal.can_dismiss() {
+        if !modal.can_dismiss() || modal.uncertain {
             return Vec::new();
         }
         modal.submitting = true;
@@ -332,6 +337,7 @@ impl AppState {
         modal.error = None;
 
         let agent_id = modal.target_agent_id.clone();
+        let host_id = modal.host_id.clone();
         let request_id = modal.request_id.clone();
         let requesting_agent_id = modal.requesting_agent_id.clone();
 
@@ -342,6 +348,7 @@ impl AppState {
             self.status_message = "Skipping question…".to_owned();
             vec![Action::ResolvePermission {
                 agent_id,
+                host_id,
                 request_id,
                 behavior: "allow".to_owned(),
                 selected_action_id: None,
@@ -353,6 +360,7 @@ impl AppState {
             self.status_message = "Dismissing question…".to_owned();
             vec![Action::ResolvePermission {
                 agent_id,
+                host_id,
                 request_id,
                 behavior: "deny".to_owned(),
                 selected_action_id: None,
@@ -444,8 +452,8 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::{ClientEvent, LOCAL_HOST_ID};
     use crate::client::protocol::{AgentSnapshot, PendingPermission};
+    use crate::client::{ClientEvent, LOCAL_HOST_ID};
 
     fn make_question_permission(id: &str, input: Value) -> PendingPermission {
         PendingPermission::from_value(&json!({
@@ -610,13 +618,15 @@ mod tests {
         }
         let actions = state.dismiss_question_modal();
         match actions.as_slice() {
-            [Action::ResolvePermission {
-                behavior,
-                updated_input,
-                message,
-                selected_action_id,
-                ..
-            }] => {
+            [
+                Action::ResolvePermission {
+                    behavior,
+                    updated_input,
+                    message,
+                    selected_action_id,
+                    ..
+                },
+            ] => {
                 assert_eq!(behavior, "allow");
                 assert_eq!(selected_action_id, &None);
                 assert_eq!(message, &None);
@@ -643,12 +653,14 @@ mod tests {
         state2.open_question_modal();
         let actions2 = state2.dismiss_question_modal();
         match actions2.as_slice() {
-            [Action::ResolvePermission {
-                behavior,
-                updated_input,
-                message,
-                ..
-            }] => {
+            [
+                Action::ResolvePermission {
+                    behavior,
+                    updated_input,
+                    message,
+                    ..
+                },
+            ] => {
                 assert_eq!(behavior, "deny");
                 assert_eq!(updated_input, &None);
                 assert_eq!(message.as_deref(), Some("Dismissed by user"));
@@ -770,6 +782,8 @@ mod tests {
                 selections: vec![],
                 other_texts: vec![],
                 active_idx: 0,
+                submitting: false,
+                uncertain: false,
             },
         );
         state.on_client_event(ClientEvent::RpcResult {
@@ -779,7 +793,11 @@ mod tests {
             result: json!({"agentId": "a1", "requestId": "q-err"}),
         });
         assert!(state.modal.is_none());
-        assert!(!state.question_drafts.contains_key(&("a1".to_owned(), "q-err".to_owned())));
+        assert!(
+            !state
+                .question_drafts
+                .contains_key(&("a1".to_owned(), "q-err".to_owned()))
+        );
     }
 
     #[test]
@@ -824,13 +842,15 @@ mod tests {
         }
         let actions = state.submit_question_modal();
         match actions.as_slice() {
-            [Action::ResolvePermission {
-                agent_id,
-                request_id,
-                requesting_agent_id,
-                behavior,
-                ..
-            }] => {
+            [
+                Action::ResolvePermission {
+                    agent_id,
+                    request_id,
+                    requesting_agent_id,
+                    behavior,
+                    ..
+                },
+            ] => {
                 assert_eq!(agent_id, "owner-9");
                 assert_eq!(request_id, "q-sub-1");
                 assert_eq!(requesting_agent_id.as_deref(), Some("child-3"));
@@ -838,5 +858,62 @@ mod tests {
             }
             other => panic!("unexpected actions: {other:?}"),
         }
+    }
+
+    #[test]
+    fn uncertain_question_cannot_emit_new_dismiss_and_preserves_lock_on_reopen() {
+        let perm = make_question_permission(
+            "q-uncertain",
+            json!({
+                "questions": [{
+                    "header": "Q",
+                    "question": "Pick",
+                    "options": [{"label": "Yes"}]
+                }]
+            }),
+        );
+        let mut state = state_with_permissions(vec![perm]);
+        state.open_question_modal();
+        if let Some(Modal::Question(modal)) = &mut state.modal {
+            modal.toggle_option(0, 0);
+        }
+        let _ = state.submit_question_modal();
+        if let Some(Modal::Question(modal)) = &mut state.modal {
+            modal.submitted_at = Some(Instant::now() - Duration::from_secs(6));
+        }
+        state.poll_question_timeout();
+        assert!(matches!(&state.modal, Some(Modal::Question(modal)) if modal.uncertain));
+        assert!(state.dismiss_question_modal().is_empty());
+        assert!(matches!(&state.modal, Some(Modal::Question(modal)) if !modal.can_dismiss()));
+
+        state.close_question_modal_saving_draft();
+        state.open_question_modal();
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Question(modal)) if modal.submitting && modal.uncertain && !modal.can_dismiss()
+        ));
+    }
+
+    #[test]
+    fn remote_disconnect_closes_open_question_modal() {
+        let perm = make_question_permission(
+            "q-remote",
+            json!({
+                "questions": [{
+                    "header": "Q",
+                    "question": "Pick",
+                    "options": [{"label": "Yes"}]
+                }]
+            }),
+        );
+        let mut state = state_with_permissions(vec![perm]);
+        state.agents[0].host_id = "node-remote".to_owned();
+        state.open_question_modal();
+        assert!(matches!(state.modal, Some(Modal::Question(_))));
+        let _ = state.on_client_event(ClientEvent::Disconnected {
+            host_id: "node-remote".to_owned(),
+            reason: "gone".to_owned(),
+        });
+        assert!(state.modal.is_none());
     }
 }
