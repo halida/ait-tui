@@ -491,6 +491,8 @@ pub enum ClickKind {
     TimelineEntry { index: usize, is_tool: bool },
     TimelineRewind(usize),
     TimelineFork(usize),
+    /// Clickable file link in conversation text; indexes `UiLayout::file_links`.
+    FileLink(usize),
     OnlineChoice(usize),
     PickerChoice(usize),
     CommandCenterSearch,
@@ -587,6 +589,7 @@ impl ClickKind {
             }
             ClickKind::TimelineRewind(_) => "z",
             ClickKind::TimelineFork(_) => "F",
+            ClickKind::FileLink(_) => return None,
             ClickKind::OnlineChoice(_) | ClickKind::PickerChoice(_) => "Enter",
             ClickKind::CommandCenterScope => "Tab",
             ClickKind::CommandCenterRow(_) => "Enter",
@@ -678,6 +681,8 @@ pub struct UiLayout {
     pub timeline_rewind_button: Option<(Rect, usize)>,
     /// Inline `[F 分叉]` button on the currently selected forkable assistant message.
     pub timeline_fork_button: Option<(Rect, usize)>,
+    /// Clickable file links detected in the rendered conversation area.
+    pub file_links: Vec<(Rect, crate::file_links::FileLinkTarget)>,
     pub permission_bar: Option<Rect>,
     pub permission_allow: Option<Rect>,
     pub permission_deny: Option<Rect>,

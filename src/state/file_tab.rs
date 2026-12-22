@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::client::LOCAL_HOST_ID;
 use crate::client::protocol::AgentSnapshot;
+use crate::file_links::{FileLinkTarget, resolve_file_link};
 use crate::file_tab::{
     FS_EXPLORER_METHOD, FS_FILE_SUBSCRIBE_METHOD, FS_FILE_UNSUBSCRIBE_METHOD, FileEncoding,
     FileExplorerFile, FileKind, FileVersion, disambiguate_file_titles,
@@ -76,6 +77,9 @@ pub struct FileTabState {
     pub goto_line_active: bool,
     pub goto_line_input: Composer,
     pub jump_highlight_line: Option<usize>,
+    /// 1-based source line requested by a conversation file link; applied once
+    /// the file layout is available.
+    pub pending_jump_line: Option<usize>,
     /// Unique per reopened tab instance; combined with `content_version` so a
     /// closed-and-reopened file never reuses a stale global render cache entry.
     pub cache_epoch: u64,
@@ -129,6 +133,7 @@ impl FileTabState {
             goto_line_active: false,
             goto_line_input: Composer::default(),
             jump_highlight_line: None,
+            pending_jump_line: None,
             cache_epoch: NEXT_CACHE_EPOCH.fetch_add(1, Ordering::Relaxed),
             content_version: 1,
             revision: 1,
@@ -491,6 +496,56 @@ impl AppState {
             }
         }
         self.status_message = format!("打开文件: {rel_path}");
+        actions
+    }
+
+    /// Open (or focus) the File Tab for a file link clicked in the conversation.
+    pub fn open_file_link(&mut self, target: &FileLinkTarget) -> Vec<Action> {
+        let Some(agent) = self.current_agent() else {
+            self.status_message = "无法打开文件链接：没有选中的会话".to_owned();
+            return Vec::new();
+        };
+        let host_id = effective_host_id(&agent.host_id).to_owned();
+        let workspace_id = agent
+            .workspace_id
+            .clone()
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| self.agent_workspace_id(agent));
+        let mut cwd = agent.cwd.clone();
+        if cwd.trim().is_empty() {
+            cwd = self
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.id == workspace_id)
+                .map(|workspace| workspace.workspace_directory.clone())
+                .unwrap_or_default();
+        }
+        let resolved = match resolve_file_link(target, &cwd) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                self.status_message = format!("无法打开文件 {}：{error}", target.path);
+                return Vec::new();
+            }
+        };
+        let actions = self.open_file_tab(
+            workspace_id.clone(),
+            host_id,
+            cwd,
+            resolved.rel_path.clone(),
+        );
+        if let Some(line) = resolved.line {
+            let tab_id = file_tab_id(&workspace_id, &resolved.rel_path);
+            let mut immediate = None;
+            if let Some(tab) = self.file_tabs.get_mut(&tab_id) {
+                if tab.loaded_text().is_some() && !tab.stale && !tab.request_inflight {
+                    immediate = Some(tab.jump_to_line_number(line));
+                } else {
+                    tab.pending_jump_line = Some(line);
+                }
+            }
+            let shown = immediate.unwrap_or(line);
+            self.status_message = format!("打开文件: {}:{}", resolved.rel_path, shown);
+        }
         actions
     }
 
@@ -994,6 +1049,63 @@ mod tests {
         state.selected_workspace = Some("ws_1".to_owned());
         state.selected_agent = Some("ag_1".to_owned());
         state
+    }
+
+    #[test]
+    fn open_file_link_opens_or_focuses_file_tab_and_jumps_to_line() {
+        let mut state = setup_state();
+        let target = FileLinkTarget {
+            path: "src/auth.rs".to_owned(),
+            line: Some(3),
+        };
+        let actions = state.open_file_link(&target);
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Request { method, params }
+                if method == FS_EXPLORER_METHOD && params["path"] == "src/auth.rs"
+        )));
+        let tab_id = file_tab_id("ws_1", "src/auth.rs");
+        assert_eq!(state.selected_agent.as_deref(), Some(tab_id.as_str()));
+        let tab = state.file_tabs.get(&tab_id).unwrap();
+        assert_eq!(tab.pending_jump_line, Some(3));
+        assert!(tab.loaded_text().is_none());
+
+        {
+            let tab = state.file_tabs.get_mut(&tab_id).unwrap();
+            tab.load_state = FileLoadState::Loaded(FileExplorerFile {
+                path: "src/auth.rs".to_owned(),
+                kind: FileKind::Text,
+                encoding: FileEncoding::Utf8,
+                content: Some("a\nb\nc\nd\ne".to_owned()),
+                mime_type: None,
+                size: 9,
+                modified_at: String::new(),
+                revision: None,
+            });
+            tab.source_line_to_visual = vec![0, 1, 2, 3, 4];
+            tab.request_inflight = false;
+            tab.stale = false;
+            tab.pending_jump_line = None;
+        }
+
+        let absolute = FileLinkTarget {
+            path: "/repo/src/auth.rs".to_owned(),
+            line: Some(4),
+        };
+        let _ = state.open_file_link(&absolute);
+        let tab = state.file_tabs.get(&tab_id).unwrap();
+        assert_eq!(tab.jump_highlight_line, Some(3));
+        assert!(tab.pending_jump_line.is_none());
+
+        let selected = state.selected_agent.clone();
+        let outside = FileLinkTarget {
+            path: "/outside/x.rs".to_owned(),
+            line: None,
+        };
+        let actions = state.open_file_link(&outside);
+        assert!(actions.is_empty());
+        assert!(state.status_message.contains("不在当前工作区"));
+        assert_eq!(state.selected_agent, selected);
     }
 
     #[test]

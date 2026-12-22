@@ -3567,6 +3567,19 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.focus = Focus::Timeline;
             state.open_fork_modal_for_entry(index)
         }
+        ClickKind::FileLink(index) => {
+            state.mode = InputMode::Normal;
+            state.focus = Focus::Timeline;
+            let target = state
+                .layout
+                .file_links
+                .get(index)
+                .map(|(_, target)| target.clone());
+            match target {
+                Some(target) => state.open_file_link(&target),
+                None => Vec::new(),
+            }
+        }
         ClickKind::ForkConfirm => state.submit_fork_modal(),
         ClickKind::ForkCancel => {
             if !matches!(&state.modal, Some(Modal::Fork(modal)) if modal.pending) {

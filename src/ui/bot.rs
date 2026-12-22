@@ -1902,8 +1902,33 @@ pub fn render_bot_chat(
         modal.scroll.min(max_scroll)
     };
     modal.scroll = scroll;
-    let visible: Vec<Line<'static>> = lines.into_iter().skip(scroll).take(height).collect();
+    let hover_target = state.hover_target.clone();
+    let mut visible: Vec<Line<'static>> = lines.into_iter().skip(scroll).take(height).collect();
+    let mut file_links: Vec<(Rect, crate::file_links::FileLinkTarget)> = Vec::new();
+    for (offset, line) in visible.iter_mut().enumerate() {
+        let links =
+            crate::file_links::scan_file_links(&crate::ui::markdown::line_text(line));
+        if links.is_empty() {
+            continue;
+        }
+        let base = file_links.len();
+        let hovered_local = match hover_target.as_ref() {
+            Some(ClickKind::FileLink(index))
+                if *index >= base && *index < base + links.len() =>
+            {
+                Some(*index - base)
+            }
+            _ => None,
+        };
+        crate::ui::markdown::style_file_links(line, &links, hovered_local);
+        for link in links {
+            let x = inner.x.saturating_add(link.start_col as u16);
+            let y = inner.y.saturating_add(offset as u16);
+            file_links.push((Rect::new(x, y, link.width as u16, 1), link.target));
+        }
+    }
     frame.render_widget(Paragraph::new(visible), inner);
+    state.layout.file_links = file_links;
     (tickets_rect, settings_rect)
 }
 

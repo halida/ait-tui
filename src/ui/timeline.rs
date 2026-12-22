@@ -16,7 +16,7 @@ use std::collections::HashMap;
 
 use crate::state::{ClickKind, TimelineView};
 use crate::ui::{HOVER_BG, apply_line_hover_bg};
-use crate::ui::markdown::{MarkdownCache, render_with_prefix};
+use crate::ui::markdown::{self, MarkdownCache, render_with_prefix};
 use crate::ui::sidebar::fit_text;
 
 fn char_width(ch: char) -> usize {
@@ -324,6 +324,7 @@ pub struct TimelineRenderRows {
     pub collapsed: Vec<(u16, usize, usize)>,
     pub rewind_button: Option<(Rect, usize)>,
     pub fork_button: Option<(Rect, usize)>,
+    pub file_links: Vec<(Rect, crate::file_links::FileLinkTarget)>,
 }
 
 fn line_is_hovered(meta: &Option<LineTarget>, hover_target: &ClickKind) -> bool {
@@ -957,11 +958,35 @@ pub fn render_timeline(
             }
         }
     }
+
+    let mut file_links: Vec<(Rect, crate::file_links::FileLinkTarget)> = Vec::new();
+    for (offset, line) in visible.iter_mut().enumerate() {
+        let links = crate::file_links::scan_file_links(&markdown::line_text(line));
+        if links.is_empty() {
+            continue;
+        }
+        let base = file_links.len();
+        let hovered_local = match hover_target {
+            Some(ClickKind::FileLink(index))
+                if *index >= base && *index < base + links.len() =>
+            {
+                Some(*index - base)
+            }
+            _ => None,
+        };
+        markdown::style_file_links(line, &links, hovered_local);
+        for link in links {
+            let x = inner.x.saturating_add(link.start_col as u16);
+            let y = inner.y.saturating_add(offset as u16);
+            file_links.push((Rect::new(x, y, link.width as u16, 1), link.target));
+        }
+    }
     frame.render_widget(Paragraph::new(visible), inner);
 
     let mut rendered = TimelineRenderRows {
         rewind_button,
         fork_button,
+        file_links,
         ..Default::default()
     };
     for (offset, meta) in meta_slice.iter().enumerate() {

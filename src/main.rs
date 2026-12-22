@@ -4,6 +4,7 @@ mod client;
 mod command_center;
 mod config;
 mod file_tab;
+mod file_links;
 mod fork;
 mod git_diff;
 mod history;

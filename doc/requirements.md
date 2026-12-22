@@ -168,3 +168,5 @@
 - 新增或变更需求时，先在表末追加一行（或更新原行状态），保留用户原话/核心意图与对应提交/文件。
 - 状态写清：已实现（含 commit）、已实现未提交、未实现/待办、仅问答/现状记录。
 - 设计细节放对应专题文档（如 `keybindings.md`），本文只保留需求与落点索引。
+
+| 2026-12-22 | 功能/交互 | 「ait-tui的对话中的文件链接点击可以打开到新的tab里面」允许点击对话（Timeline 与 Bot Chat）里的文件链接，打开或聚焦对应文件预览 Tab 并跳到指定行 | 已实现未提交（master）；新增 `src/file_links.rs`：扫描渲染后行文本中的本地文件路径（相对/绝对路径、`file://`、Markdown 链接渲染出的 `label (destination)`、行内代码与纯文本路径），解析 `:行号`/`:行号:列`/`:行起-止`/`#L行号` 后缀并按当前工作区 cwd 解析为工作区相对路径（绝对路径仅允许 cwd 内，越界或 `../` 逃逸拒绝）；`ui/markdown.rs` 新增 `style_file_links` 将链接列为蓝色下划线并支持 hover 高亮；`ui/timeline.rs` 与 `ui/bot.rs` 在渲染可见行时收集 `UiLayout.file_links`、新增 `ClickKind::FileLink`（无快捷键、hover 高亮）；`ui/input.rs` 点击调用 `AppState::open_file_link` 经既有 `open_file_tab` 打开/复用文件 Tab，带行号时已加载 Tab 立即 `jump_to_line_number`，新 Tab 写入 `pending_jump_line` 并在 `ui/file_tab.rs` 布局就绪后跳转；Markdown 链接 label 与目标同路径时继承目标行号；同步 `doc/keybindings.md`、`readme.md` 与扫描/解析/状态/Timeline/Bot Chat 点击测试（`cargo test` 407 通过、`cargo clippy --all-targets -- -D warnings` 通过） |

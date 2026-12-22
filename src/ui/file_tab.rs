@@ -635,6 +635,11 @@ pub fn render_file_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
         tab.max_scroll_x = updated_max_scroll_x;
         tab.scroll_y = tab.scroll_y.min(updated_max_scroll_y);
         tab.scroll_x = tab.scroll_x.min(updated_max_scroll_x);
+        if tab.loaded_text().is_some()
+            && let Some(line) = tab.pending_jump_line.take()
+        {
+            tab.jump_to_line_number(line);
+        }
 
         if let Some(ref matches_arc) = search_matches_arc {
             if tab.search_matches.as_slice() != matches_arc.as_slice() {

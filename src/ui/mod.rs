@@ -542,6 +542,9 @@ fn build_click_targets(state: &AppState) -> Vec<ClickTarget> {
         }
     }
     if let Some(timeline) = layout.timeline {
+        for (index, (rect, _)) in layout.file_links.iter().enumerate() {
+            push(ClickKind::FileLink(index), Some(*rect));
+        }
         if let Some((rect, index)) = layout.timeline_rewind_button {
             push(ClickKind::TimelineRewind(index), Some(rect));
         }
@@ -964,6 +967,7 @@ fn render_conversation_area(frame: &mut Frame, area: Rect, state: &mut AppState)
         state.layout.timeline_collapsed_rows = timeline_rows.collapsed;
         state.layout.timeline_rewind_button = timeline_rows.rewind_button;
         state.layout.timeline_fork_button = timeline_rows.fork_button;
+        state.layout.file_links = timeline_rows.file_links;
     }
 }
 
@@ -5841,6 +5845,69 @@ mod tests {
     }
 
     #[test]
+    fn timeline_file_link_click_opens_file_tab_with_line_jump() {
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }
+        }
+
+        let mut state = sample_state();
+        state.server_capabilities = vec![crate::file_tab::FS_EXPLORER_METHOD.to_owned()];
+        state
+            .timelines
+            .get_mut("agent-1")
+            .unwrap()
+            .entries
+            .push(TimelineEntry {
+                provider: "codex".to_owned(),
+                item: json!({"type":"assistant_message","text":"见 [auth.rs](src/auth.rs:12)"}),
+                timestamp: "t6".to_owned(),
+                turn_id: None,
+                seq_start: 6,
+                seq_end: 6,
+            });
+        render(&mut state, 120, 36);
+        let (rect, _) = state
+            .layout
+            .file_links
+            .iter()
+            .find(|(_, target)| target.path == "src/auth.rs" && target.line == Some(12))
+            .cloned()
+            .expect("file link rect");
+
+        input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Moved, rect.x + 1, rect.y),
+        );
+        assert!(matches!(state.hover_target, Some(ClickKind::FileLink(_))));
+
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                rect.x + 1,
+                rect.y,
+            ),
+        );
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            crate::state::Action::Request { method, params }
+                if method == crate::file_tab::FS_EXPLORER_METHOD
+                    && params["path"] == "src/auth.rs"
+        )));
+        let tab_id = crate::state::file_tab_id("wks_1", "src/auth.rs");
+        assert_eq!(state.selected_agent.as_deref(), Some(tab_id.as_str()));
+        let tab = state.file_tabs.get(&tab_id).expect("file tab");
+        assert_eq!(tab.pending_jump_line, Some(12));
+    }
+
+    #[test]
     fn timeline_line_cache_hits_across_hover_scroll_tick_and_invalidates_on_layout_changes() {
         let generation = |state: &AppState| {
             state
@@ -6056,6 +6123,83 @@ mod tests {
         let (next_hits, next_misses) = stats(&state);
         assert!(next_hits > hits, "Bot Chat should reuse markdown cache");
         assert_eq!(next_misses, misses);
+    }
+
+    #[test]
+    fn bot_chat_file_link_click_opens_file_tab() {
+        use crate::bot::{BotExecution, BotStateKind, BotTurn, BotTurnMessage, BotView};
+        use crate::state::{BotModal, BotPane};
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        let mut state = sample_state();
+        state.server_capabilities = vec![crate::file_tab::FS_EXPLORER_METHOD.to_owned()];
+        let modal = BotModal {
+            host_id: "local".to_owned(),
+            workspace_id: "wks_1".to_owned(),
+            workspace_title: "bot-workspace".to_owned(),
+            supported: true,
+            loaded: true,
+            view: BotPane::Chat,
+            follow: true,
+            bot: Some(BotView {
+                workspace_id: "wks_1".to_owned(),
+                execution: BotExecution {
+                    provider: "codex".to_owned(),
+                    ..Default::default()
+                },
+                builtin_channel_id: "chan-1".to_owned(),
+                state: BotStateKind::Active,
+                permissions: None,
+                wake_scope: None,
+                created_at: "t".to_owned(),
+            }),
+            turns: vec![BotTurn {
+                id: "t1".to_owned(),
+                conversation_id: "conv-1".to_owned(),
+                text: "问题".to_owned(),
+                messages: vec![BotTurnMessage {
+                    id: "m1".to_owned(),
+                    text: "修改 [auth.rs](src/auth.rs:7)".to_owned(),
+                    status: "completed".to_owned(),
+                }],
+                status: "completed".to_owned(),
+                ..Default::default()
+            }],
+            history_loaded: true,
+            ..Default::default()
+        };
+        state.bot_tabs.insert("wks_1".to_owned(), modal);
+        state.select_bot_tab();
+        render(&mut state, 120, 36);
+        let (rect, _) = state
+            .layout
+            .file_links
+            .iter()
+            .find(|(_, target)| target.path == "src/auth.rs" && target.line == Some(7))
+            .cloned()
+            .expect("bot chat file link rect");
+
+        let actions = input::handle_mouse(
+            &mut state,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: rect.x + 1,
+                row: rect.y,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            crate::state::Action::Request { method, params }
+                if method == crate::file_tab::FS_EXPLORER_METHOD
+                    && params["path"] == "src/auth.rs"
+        )));
+        let tab_id = crate::state::file_tab_id("wks_1", "src/auth.rs");
+        assert_eq!(state.selected_agent.as_deref(), Some(tab_id.as_str()));
+        assert_eq!(
+            state.file_tabs.get(&tab_id).unwrap().pending_jump_line,
+            Some(7)
+        );
     }
 
     fn cursor_cell(state: &mut AppState, width: u16, height: u16, area: Rect) -> (u16, u16) {

@@ -29,11 +29,58 @@ fn text_width(text: &str) -> usize {
     text.chars().map(char_width).sum()
 }
 
-fn line_text(line: &Line<'_>) -> String {
+pub(crate) fn line_text(line: &Line<'_>) -> String {
     line.spans
         .iter()
         .map(|span| span.content.as_ref())
         .collect()
+}
+
+/// Restyle the columns covered by `links` as underlined links and record
+/// hover feedback for the hovered link on the line.
+pub(crate) fn style_file_links(
+    line: &mut Line<'static>,
+    links: &[crate::file_links::ScannedFileLink],
+    hovered_local: Option<usize>,
+) {
+    if links.is_empty() {
+        return;
+    }
+    let mut new_spans: Vec<Span<'static>> = Vec::new();
+    let mut col = 0usize;
+    for span in std::mem::take(&mut line.spans) {
+        let original = span.style;
+        let mut current = String::new();
+        let mut current_style: Option<Style> = None;
+        for ch in span.content.chars() {
+            let width = char_width(ch);
+            let link_idx = links
+                .iter()
+                .position(|link| col >= link.start_col && col < link.start_col + link.width);
+            let mut style = original;
+            if link_idx.is_some() {
+                style.fg = Some(Color::LightBlue);
+                style.add_modifier |= Modifier::UNDERLINED;
+                if link_idx == hovered_local {
+                    style.bg = Some(crate::ui::HOVER_BG);
+                }
+            }
+            if current_style == Some(style) {
+                current.push(ch);
+            } else {
+                if let Some(previous) = current_style {
+                    new_spans.push(Span::styled(std::mem::take(&mut current), previous));
+                }
+                current.push(ch);
+                current_style = Some(style);
+            }
+            col += width;
+        }
+        if let Some(style) = current_style {
+            new_spans.push(Span::styled(current, style));
+        }
+    }
+    line.spans = new_spans;
 }
 
 fn line_width(line: &Line<'_>) -> usize {
