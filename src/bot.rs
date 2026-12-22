@@ -31,6 +31,9 @@ pub const BOT_TICKET_GET_METHOD: &str = "bot.ticket.get.request";
 pub const BOT_TICKET_UPDATE_METHOD: &str = "bot.ticket.update.request";
 pub const BOT_TICKET_ANSWER_METHOD: &str = "bot.ticket.answer.request";
 
+/// Maximum number of turns returned by one `bot.history.get.request`.
+pub const BOT_HISTORY_PAGE: u64 = 50;
+
 pub const BOT_TICKET_OPEN_LIMIT: usize = 50;
 pub const BOT_TICKET_WITH_CLOSED_LIMIT: usize = 64;
 pub const BOT_TICKET_MAX_TEXT_CHARS: usize = 2048;
@@ -522,6 +525,15 @@ impl BotConversation {
             channel_kind: non_empty(str_at(value, "channelKind")),
             last_activity_at: non_empty(str_at(value, "lastActivityAt")),
         })
+    }
+
+    /// Exclusive cursor that fetches the newest history page.
+    ///
+    /// `next_sequence` is the next sequence to assign, so the newest turn is
+    /// `next_sequence - 1`. The server starts at `afterSequence + 1`, hence a
+    /// page of `BOT_HISTORY_PAGE` turns starts after `next_sequence - PAGE - 1`.
+    pub fn latest_history_after(&self) -> u64 {
+        self.next_sequence.saturating_sub(BOT_HISTORY_PAGE + 1)
     }
 }
 
@@ -1333,5 +1345,23 @@ mod tests {
         assert_eq!(detail.to_summary().latest_report.as_ref().unwrap().sequence, 1);
         assert_eq!(ticket_waiting_label(detail.waiting.as_ref()), "等待回答问题");
         assert_eq!(ticket_pull_state_label("merged"), "已合并");
+    }
+
+    #[test]
+    fn conversation_latest_history_after_handles_page_boundaries() {
+        let after = |next_sequence| {
+            BotConversation {
+                next_sequence,
+                ..Default::default()
+            }
+            .latest_history_after()
+        };
+        assert_eq!(after(0), 0);
+        assert_eq!(after(1), 0);
+        assert_eq!(after(50), 0);
+        assert_eq!(after(51), 0);
+        assert_eq!(after(52), 1);
+        assert_eq!(after(101), 50);
+        assert_eq!(after(151), 100);
     }
 }

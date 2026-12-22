@@ -35,7 +35,8 @@ use serde_json::{Value, json};
 use crate::bot::{
     BOT_CHANNEL_LIST_METHOD, BOT_CONTEXT_RESET_METHOD, BOT_CONVERSATION_LIST_METHOD,
     BOT_CONVERSATION_OPEN_METHOD, BOT_CONVERSATION_RESET_METHOD, BOT_CORE_CAPABILITIES,
-    BOT_GET_METHOD, BOT_HISTORY_GET_METHOD, BOT_MEMORY_GET_METHOD, BOT_MEMORY_UPDATE_METHOD,
+    BOT_GET_METHOD, BOT_HISTORY_GET_METHOD, BOT_HISTORY_PAGE, BOT_MEMORY_GET_METHOD,
+    BOT_MEMORY_UPDATE_METHOD,
     BOT_MESSAGE_SEND_METHOD, BOT_PAUSE_METHOD, BOT_PERMISSIONS_UPDATE_METHOD, BOT_REMOVE_METHOD,
     BOT_RESUME_METHOD, BOT_SETUP_METHOD, BOT_TICKET_ANSWER_METHOD, BOT_TICKET_GET_METHOD,
     BOT_TICKET_LIST_METHOD, BOT_TICKET_UPDATE_METHOD, BOT_TURN_CANCEL_METHOD, BOT_TURN_GET_METHOD,
@@ -1686,6 +1687,21 @@ impl BotModal {
 
     fn active_turn(&self) -> Option<&BotTurn> {
         self.turns.iter().find(|turn| turn.is_pending())
+    }
+
+    /// Incremental polling cursor: after the loaded turns, or after the
+    /// conversation's latest-page cursor when nothing is loaded yet (so an
+    /// empty view never starts by paging in the oldest history).
+    fn history_poll_after(&self) -> u64 {
+        self.turns
+            .iter()
+            .map(|turn| turn.sequence)
+            .max()
+            .unwrap_or_else(|| {
+                self.conversation
+                    .as_ref()
+                    .map_or(0, BotConversation::latest_history_after)
+            })
     }
 }
 
@@ -8789,12 +8805,7 @@ impl AppState {
             if tick.saturating_sub(modal.last_poll_tick) < interval {
                 continue;
             }
-            let after_sequence = modal
-                .turns
-                .iter()
-                .map(|turn| turn.sequence)
-                .max()
-                .unwrap_or(0);
+            let after_sequence = modal.history_poll_after();
             let host_id = modal.host_id.clone();
             let workspace_id = modal.workspace_id.clone();
             modal.last_poll_tick = tick;
@@ -8824,7 +8835,7 @@ impl AppState {
                     "workspaceId": workspace_id,
                     "conversationId": conversation_id,
                     "afterSequence": after_sequence,
-                    "limit": 50,
+                    "limit": BOT_HISTORY_PAGE,
                 }),
             ));
         }
@@ -9484,6 +9495,9 @@ impl AppState {
                     .get("conversation")
                     .and_then(BotConversation::from_value);
                 let conversation_id = conversation.as_ref().map(|c| c.id.clone());
+                let history_after = conversation
+                    .as_ref()
+                    .map_or(0, BotConversation::latest_history_after);
                 let session_agent_id = conversation
                     .as_ref()
                     .and_then(|c| c.session_agent_id.clone());
@@ -9523,8 +9537,8 @@ impl AppState {
                         json!({
                             "workspaceId": workspace_id,
                             "conversationId": conversation_id,
-                            "afterSequence": 0,
-                            "limit": 50,
+                            "afterSequence": history_after,
+                            "limit": BOT_HISTORY_PAGE,
                         }),
                     ));
                 }
@@ -9551,6 +9565,9 @@ impl AppState {
                     .into_iter()
                     .find(|conversation| conversation.channel_id == builtin);
                 let conversation_id = conversation.as_ref().map(|c| c.id.clone());
+                let history_after = conversation
+                    .as_ref()
+                    .map_or(0, BotConversation::latest_history_after);
                 if let Some(modal) = self.bot_tabs.get_mut(&key) {
                     modal.history_loading = conversation_id.is_some();
                     modal.history_loaded = conversation_id.is_none();
@@ -9564,8 +9581,8 @@ impl AppState {
                             json!({
                                 "workspaceId": workspace_id,
                                 "conversationId": conversation_id,
-                                "afterSequence": 0,
-                                "limit": 50,
+                                "afterSequence": history_after,
+                                "limit": BOT_HISTORY_PAGE,
                             }),
                         )]
                     })
@@ -11640,6 +11657,44 @@ mod tests {
             },
             "wakeScope": "own",
             "createdAt": "t"
+        })
+    }
+
+    fn bot_conversation_json(next_sequence: u64) -> Value {
+        json!({
+            "conversation": {
+                "id": "conv-1", "channelId": "chan-1", "peer": "owner",
+                "sender": "owner", "generation": 0, "nextSequence": next_sequence
+            }
+        })
+    }
+
+    fn bot_turns_json(conversation_id: &str, first: u64, last: u64) -> Value {
+        let turns: Vec<Value> = (first..=last)
+            .map(|sequence| {
+                json!({
+                    "id": format!("turn-{sequence}"),
+                    "conversationId": conversation_id,
+                    "messageId": format!("m-{sequence}"),
+                    "sequence": sequence,
+                    "generation": 0,
+                    "text": format!("message {sequence}"),
+                    "reply": format!("reply {sequence}"),
+                    "status": "completed",
+                    "delivery": "delivered",
+                    "createdAt": "t"
+                })
+            })
+            .collect();
+        json!({"turns": turns, "nextSequence": last})
+    }
+
+    fn history_request_after(actions: &[Action]) -> Option<u64> {
+        actions.iter().find_map(|action| match action {
+            Action::Request { method, params } if method == BOT_HISTORY_GET_METHOD => {
+                params["afterSequence"].as_u64()
+            }
+            _ => None,
         })
     }
 
@@ -14496,6 +14551,168 @@ mod tests {
         assert_eq!(modal.tickets.selected, 0);
         assert!(modal.tickets.detail_ticket_id.is_none());
         assert!(modal.message_id.is_none());
+    }
+
+
+    #[test]
+    fn bot_history_first_load_fetches_latest_page_and_poll_is_incremental() {
+        let mut state = bot_test_state();
+        state.open_bot_tab();
+        state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
+        let actions =
+            state.on_rpc_result(BOT_CONVERSATION_OPEN_METHOD, bot_conversation_json(151));
+        assert_eq!(
+            history_request_after(&actions),
+            Some(100),
+            "nextSequence 151 must fetch newest page 101..150, not oldest: {actions:?}"
+        );
+        state.on_rpc_result(
+            BOT_HISTORY_GET_METHOD,
+            bot_turns_json("conv-1", 101, 150),
+        );
+        let modal = state.active_bot().unwrap();
+        assert_eq!(modal.turns.len(), 50);
+        assert_eq!(modal.turns.first().unwrap().sequence, 101);
+        assert_eq!(modal.turns.last().unwrap().sequence, 150);
+        assert!(modal.follow);
+        assert!(modal.history_loaded);
+
+        // Polling after the newest page only asks for new turns; repeated empty
+        // responses leave the loaded page and follow state untouched.
+        state.animation_tick = 25;
+        let actions = state.poll_bot();
+        assert_eq!(history_request_after(&actions), Some(150));
+        state.on_rpc_result(BOT_HISTORY_GET_METHOD, json!({"turns": []}));
+        state.animation_tick = 50;
+        let actions = state.poll_bot();
+        assert_eq!(history_request_after(&actions), Some(150));
+        let modal = state.active_bot().unwrap();
+        assert_eq!(modal.turns.len(), 50);
+        assert_eq!(modal.turns.first().unwrap().sequence, 101);
+        assert!(modal.follow);
+
+        // A genuinely new turn still arrives live and stays followed.
+        state.on_rpc_result(
+            BOT_HISTORY_GET_METHOD,
+            bot_turns_json("conv-1", 151, 151),
+        );
+        let modal = state.active_bot().unwrap();
+        assert_eq!(modal.turns.len(), 51);
+        assert_eq!(modal.turns.last().unwrap().sequence, 151);
+        assert!(modal.follow);
+    }
+
+    #[test]
+    fn bot_history_paused_bot_first_load_fetches_latest_page_without_polling() {
+        let mut state = bot_test_state();
+        state.open_bot_tab();
+        let actions =
+            state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("paused")}));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Request { method, .. } if method == BOT_CONVERSATION_LIST_METHOD
+        )));
+        let actions = state.on_rpc_result(
+            BOT_CONVERSATION_LIST_METHOD,
+            json!({"conversations": [{
+                "id": "conv-1", "channelId": "chan-1", "peer": "owner",
+                "generation": 0, "nextSequence": 101
+            }]}),
+        );
+        assert_eq!(history_request_after(&actions), Some(50));
+        state.on_rpc_result(BOT_HISTORY_GET_METHOD, bot_turns_json("conv-1", 51, 100));
+        let modal = state.active_bot().unwrap();
+        assert_eq!(modal.turns.len(), 50);
+        assert_eq!(modal.turns.first().unwrap().sequence, 51);
+        assert_eq!(modal.turns.last().unwrap().sequence, 100);
+        assert!(
+            modal
+                .bot
+                .as_ref()
+                .is_some_and(|bot| bot.state.is_paused())
+        );
+
+        state.animation_tick = 100;
+        let actions = state.poll_bot();
+        assert!(history_request_after(&actions).is_none());
+    }
+
+    #[test]
+    fn bot_history_empty_turns_poll_uses_latest_cursor_not_oldest() {
+        let mut state = bot_test_state();
+        state.open_bot_tab();
+        state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
+        let actions =
+            state.on_rpc_result(BOT_CONVERSATION_OPEN_METHOD, bot_conversation_json(101));
+        assert_eq!(history_request_after(&actions), Some(50));
+        // Before the initial history response lands there are no turns yet; poll
+        // must use the latest-page cursor instead of 0 (the oldest page).
+        state.animation_tick = 25;
+        let actions = state.poll_bot();
+        assert_eq!(history_request_after(&actions), Some(50));
+
+        // An actually empty conversation starts at nextSequence 1 and polls from 0.
+        let mut state = bot_test_state();
+        state.open_bot_tab();
+        state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
+        let actions =
+            state.on_rpc_result(BOT_CONVERSATION_OPEN_METHOD, bot_conversation_json(1));
+        assert_eq!(history_request_after(&actions), Some(0));
+        state.on_rpc_result(BOT_HISTORY_GET_METHOD, json!({"turns": []}));
+        state.animation_tick = 25;
+        let actions = state.poll_bot();
+        assert_eq!(history_request_after(&actions), Some(0));
+        assert!(state.active_bot().unwrap().turns.is_empty());
+    }
+
+    #[test]
+    fn bot_history_switch_and_reopen_do_not_backfill_old_pages() {
+        let mut state = bot_test_state();
+        state.workspaces.push(Workspace {
+            id: "w2".to_owned(),
+            workspace_directory: "/tmp/w2".to_owned(),
+            ..Default::default()
+        });
+        state.open_bot_tab();
+        state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
+        state.on_rpc_result(BOT_CONVERSATION_OPEN_METHOD, bot_conversation_json(151));
+        state.on_rpc_result(
+            BOT_HISTORY_GET_METHOD,
+            bot_turns_json("conv-1", 101, 150),
+        );
+        {
+            let modal = state.bot_tabs.get_mut("w1").unwrap();
+            modal.scroll = 0;
+            modal.follow = false;
+        }
+
+        // Switching away and back reuses the tab without refetching history or
+        // resetting the user's scroll position.
+        state.select_workspace("w2".to_owned());
+        state.select_workspace("w1".to_owned());
+        let actions = state.select_bot_tab();
+        assert!(!actions.iter().any(|action| matches!(
+            action,
+            Action::Request { method, .. } if method == BOT_HISTORY_GET_METHOD
+        )));
+        let modal = state.active_bot().unwrap();
+        assert_eq!(modal.turns.len(), 50);
+        assert_eq!(modal.turns.first().unwrap().sequence, 101);
+        assert_eq!(modal.scroll, 0);
+        assert!(!modal.follow);
+
+        // Closing and reopening the Bot tab starts a fresh view at the latest
+        // page, never at the oldest page.
+        state.close_bot_tab();
+        let actions = state.open_bot_tab();
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Request { method, .. } if method == BOT_GET_METHOD
+        )));
+        state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
+        let actions =
+            state.on_rpc_result(BOT_CONVERSATION_OPEN_METHOD, bot_conversation_json(151));
+        assert_eq!(history_request_after(&actions), Some(100));
     }
 
 }
