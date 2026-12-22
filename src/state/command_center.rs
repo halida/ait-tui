@@ -95,6 +95,12 @@ impl CommandCenterModal {
             return false;
         }
         self.scope = scope;
+        if scope == CommandCenterScope::Files {
+            let text = self.query.text().to_owned();
+            if let Some(rest) = text.strip_prefix('@') {
+                self.query.set_text(rest.trim_start().to_owned());
+            }
+        }
         self.selected_id = None;
         self.scroll = 0;
         self.schedule_file_search();
@@ -785,11 +791,13 @@ impl AppState {
             if needs_space {
                 self.composer.insert_char(' ');
             }
-            self.composer.insert_str(&format!("@{path} "));
+            let mention = crate::autocomplete::format_file_mention(&path);
+            self.composer.insert_str(&format!("{mention} "));
             self.mode = InputMode::Insert;
-            self.status_message = format!("Inserted file reference: @{path}");
+            self.status_message = format!("Inserted file reference: {mention}");
         } else {
-            self.status_message = format!("请先切回 Agent Tab 再插入 @{path}");
+            let mention = crate::autocomplete::format_file_mention(&path);
+            self.status_message = format!("请先切回 Agent Tab 再插入 {mention}");
         }
         Vec::new()
     }
@@ -1334,4 +1342,21 @@ mod tests {
             assert_eq!(modal.file_entries[0].path, "src/new.rs");
         }
     }
+
+    #[test]
+    fn command_center_scope_strips_at_and_insert_escapes_whitespace_paths() {
+        let mut state = test_state();
+        state.open_command_center();
+        if let Some(Modal::CommandCenter(modal)) = &mut state.modal {
+            modal.query.set_text("@my docs");
+            assert!(modal.set_scope(CommandCenterScope::Files));
+            assert_eq!(modal.query.text(), "my docs");
+            modal.file_entries =
+                vec![crate::command_center::describe_file_path("my docs/a b.md")];
+        }
+        let _ = state.insert_command_center_file_selection();
+        assert_eq!(state.composer.text(), "@\"my docs/a b.md\" ");
+        assert_eq!(state.mode, InputMode::Insert);
+    }
+
 }

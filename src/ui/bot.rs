@@ -2119,7 +2119,11 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
             let max_scroll = total.saturating_sub(height);
             let scroll = match state.active_bot_mut() {
                 Some(modal) => {
-                    let scroll = modal.scroll.min(max_scroll);
+                    let scroll = if modal.follow {
+                        max_scroll
+                    } else {
+                        modal.scroll.min(max_scroll)
+                    };
                     modal.scroll = scroll;
                     scroll
                 }

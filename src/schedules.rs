@@ -613,6 +613,19 @@ fn validate_cron_field(source: &str, min: u32, max: u32, name: &str) -> Result<(
 }
 
 /// Validate a 5-field cron expression (minute hour day-of-month month day-of-week).
+/// Validate an optional IANA timezone name (`UTC`, `Asia/Shanghai`, ...).
+/// An empty timezone is valid and means the daemon default (UTC).
+pub fn validate_timezone(timezone: &str) -> Result<(), String> {
+    let trimmed = timezone.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    trimmed
+        .parse::<chrono_tz::Tz>()
+        .map(|_| ())
+        .map_err(|_| format!("无效的 IANA 时区: {trimmed}（例如 Asia/Shanghai）"))
+}
+
 pub fn validate_cron(expression: &str) -> Result<(), String> {
     let trimmed = expression.trim();
     if trimmed.is_empty() {
@@ -1195,18 +1208,27 @@ pub fn update_params(original: &ScheduleSummary, draft: &ScheduleDraft) -> Resul
             }
             let old_cwd = old.cwd.as_deref().filter(|s| !s.trim().is_empty());
             let new_cwd = new.cwd.as_deref().filter(|s| !s.trim().is_empty());
-            if old_cwd != new_cwd && new_cwd.is_some() {
-                config.insert("cwd".to_owned(), json!(new_cwd));
-            }
-            let old_archive = old.archive_on_finish;
-            if old_archive != new.archive_on_finish
-                && let Some(value) = new.archive_on_finish
-            {
-                config.insert("archiveOnFinish".to_owned(), json!(value));
-            }
-            if !config.is_empty() {
-                params["newAgentConfig"] = Value::Object(config);
+            if old_cwd != new_cwd && new_cwd.is_none() {
+                // The update wire schema cannot null `cwd`; replace the whole
+                // target so an explicitly cleared cwd is really removed.
+                params["target"] = draft.target.to_value();
                 changed = true;
+            } else {
+                if old_cwd != new_cwd
+                    && let Some(new_cwd) = new_cwd
+                {
+                    config.insert("cwd".to_owned(), json!(new_cwd));
+                }
+                let old_archive = old.archive_on_finish;
+                if old_archive != new.archive_on_finish
+                    && let Some(value) = new.archive_on_finish
+                {
+                    config.insert("archiveOnFinish".to_owned(), json!(value));
+                }
+                if !config.is_empty() {
+                    params["newAgentConfig"] = Value::Object(config);
+                    changed = true;
+                }
             }
         }
         _ => {
@@ -1583,6 +1605,41 @@ mod tests {
             run_on_create: false,
         };
         assert!(update_params(&original, &unchanged).is_err());
+    }
+
+    #[test]
+    fn validates_iana_timezone_and_clears_new_agent_cwd_with_target_replacement() {
+        assert!(validate_timezone("").is_ok());
+        assert!(validate_timezone("UTC").is_ok());
+        assert!(validate_timezone("Asia/Shanghai").is_ok());
+        assert!(validate_timezone("Mars/Olympus").is_err());
+
+        let original = sample_schedule(json!({
+            "target": {"type": "new-agent", "config": {
+                "provider": "claude", "cwd": "/tmp/work", "model": "sonnet"
+            }}
+        }));
+        let draft = ScheduleDraft {
+            workspace_id: "wks-1".to_owned(),
+            name: original.name.clone(),
+            prompt: original.prompt.clone(),
+            cadence: original.cadence.clone(),
+            target: ScheduleTarget::NewAgent {
+                config: NewAgentConfig {
+                    provider: "claude".to_owned(),
+                    cwd: None,
+                    model: Some("sonnet".to_owned()),
+                    ..Default::default()
+                },
+            },
+            max_runs: original.max_runs,
+            expires_at: original.expires_at.clone(),
+            run_on_create: false,
+        };
+        let update = update_params(&original, &draft).unwrap();
+        assert!(update.get("newAgentConfig").is_none());
+        assert_eq!(update["target"]["type"], "new-agent");
+        assert!(update["target"]["config"].get("cwd").is_none());
     }
 
     #[test]

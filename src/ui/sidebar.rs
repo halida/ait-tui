@@ -162,7 +162,7 @@ pub(crate) fn render_top_menu(
         active_panel == SidebarPanelKind::BotDirectory,
         &ClickKind::SidebarBot,
     );
-    let compact_menu = (inner.width as usize) < 26;
+    let compact_menu = (inner.width as usize) < 33;
     let (tasks_label, search_label, history_label, schedules_label, bot_label) = if compact_menu {
         ("任务", "搜索", "历史", "计划", "Bot")
     } else {

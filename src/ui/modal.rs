@@ -1977,7 +1977,11 @@ fn render_help(
         let col_width = inner_width.saturating_sub(3) / 2;
         let right_width = inner_width.saturating_sub(col_width + 3).max(1);
         rendered_left = render_help_sections(left_sections, col_width.max(1));
-        rendered_right = render_help_sections(right_sections, right_width);
+        let mut right = render_help_sections(right_sections, right_width);
+        if !pin_legend {
+            right.extend(legend_rows.iter().cloned());
+        }
+        rendered_right = right;
         let max_rows = rendered_left.len().max(rendered_right.len());
         (
             Some(rendered_left.as_slice()),
@@ -2848,7 +2852,15 @@ fn render_fork(
         }
         if btn_y < inner.y + inner.height {
             let mut x = inner.x;
-            layout.fork_confirm = Some(Rect::new(x, btn_y, confirm_w as u16, 1));
+            let remaining = (inner.x + inner.width).saturating_sub(x);
+            if remaining > 0 {
+                layout.fork_confirm = Some(Rect::new(
+                    x,
+                    btn_y,
+                    (confirm_w as u16).min(remaining),
+                    1,
+                ));
+            }
             x = x.saturating_add(confirm_w as u16 + 2);
             if x < inner.x + inner.width {
                 layout.fork_cancel = Some(Rect::new(
@@ -3046,7 +3058,15 @@ fn render_rewind(
                 }
                 if btn_y < inner.y + inner.height {
                     let mut x = inner.x;
-                    layout.rewind_confirm = Some(Rect::new(x, btn_y, confirm_w as u16, 1));
+                    let remaining = (inner.x + inner.width).saturating_sub(x);
+                    if remaining > 0 {
+                        layout.rewind_confirm = Some(Rect::new(
+                            x,
+                            btn_y,
+                            (confirm_w as u16).min(remaining),
+                            1,
+                        ));
+                    }
                     x = x.saturating_add(confirm_w as u16 + 2);
                     if x < inner.x + inner.width {
                         layout.rewind_back = Some(Rect::new(

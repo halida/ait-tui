@@ -223,14 +223,29 @@ pub fn is_markdown_path(path: &str) -> bool {
     matches!(ext.as_deref(), Some("md" | "markdown" | "mdx"))
 }
 
-/// Normalize a relative file path (trim whitespace, strip leading `./`).
+/// Normalize a relative file path: trim whitespace, unify separators, drop
+/// leading `/` and `.` segments, and resolve `.`/`..` without escaping the root.
 pub fn normalize_rel_path(path: &str) -> String {
     let trimmed = path.trim();
-    let mut normalized = trimmed.replace('\\', "/");
-    while let Some(stripped) = normalized.strip_prefix("./") {
-        normalized = stripped.to_owned();
+    if trimmed.is_empty() {
+        return String::new();
     }
-    normalized
+    let replaced = trimmed.replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for part in replaced.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.last().is_some_and(|last| *last != "..") {
+                    parts.pop();
+                } else {
+                    parts.push("..");
+                }
+            }
+            component => parts.push(component),
+        }
+    }
+    parts.join("/")
 }
 
 /// Human-readable file size string.
@@ -519,5 +534,16 @@ mod tests {
 
         let args = build_editor_args("code", &["--wait".to_owned()], Path::new("/repo/a.rs"), Some(42));
         assert_eq!(args, vec!["--wait", "/repo/a.rs"]);
+    }
+
+    #[test]
+    fn normalize_rel_path_handles_boundaries_and_traversal() {
+        assert_eq!(normalize_rel_path(""), "");
+        assert_eq!(normalize_rel_path("."), "");
+        assert_eq!(normalize_rel_path("././"), "");
+        assert_eq!(normalize_rel_path(" /src//ui/./mod.rs/ "), "src/ui/mod.rs");
+        assert_eq!(normalize_rel_path("src\\state\\mod.rs"), "src/state/mod.rs");
+        assert_eq!(normalize_rel_path("a/../b.rs"), "b.rs");
+        assert_eq!(normalize_rel_path("a/../../b.rs"), "../b.rs");
     }
 }

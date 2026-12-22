@@ -2211,7 +2211,14 @@ impl AppState {
                         false
                     }
                 };
-                if expression_ok {
+                let timezone_ok = match schedules::validate_timezone(&timezone) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        errors.insert(ScheduleField::CronTimezone, error);
+                        false
+                    }
+                };
+                if expression_ok && timezone_ok {
                     Some(ScheduleCadence::Cron {
                         expression,
                         timezone: Some(timezone).filter(|zone| !zone.is_empty()),
@@ -2983,4 +2990,37 @@ mod tests {
             .expect("edit form");
         assert!(form.errors.contains_key(&ScheduleField::Agent));
     }
+
+    #[test]
+    fn schedule_form_invalid_timezone_preserves_entered_state() {
+        let mut state = schedule_test_state();
+        state.open_schedules_modal();
+        state.on_rpc_result(
+            schedules::SCHEDULE_LIST_METHOD,
+            json!({"schedules": [], "error": null}),
+        );
+        let _ = state.open_schedule_create_form();
+        if let Some(modal) = state.schedules_panel.as_mut()
+            && let Some(form) = &mut modal.form
+        {
+            form.name.set_text("保留状态");
+            form.prompt.set_text("do work");
+            form.cadence_kind = CadenceFormKind::Cron;
+            form.cron_expression.set_text("0 9 * * *");
+            form.cron_timezone.set_text("Mars/Olympus");
+            form.desired_provider = Some("codex".to_owned());
+        }
+        let actions = state.submit_schedule_form();
+        assert!(actions.is_empty());
+        let modal = state.schedules_panel.as_ref().unwrap();
+        assert_eq!(modal.view, SchedulesView::Form);
+        let form = modal.form.as_ref().expect("form stays open");
+        assert!(!form.pending);
+        assert!(form.errors.contains_key(&ScheduleField::CronTimezone));
+        assert_eq!(form.name.text(), "保留状态");
+        assert_eq!(form.prompt.text(), "do work");
+        assert_eq!(form.cron_expression.text(), "0 9 * * *");
+        assert_eq!(form.cron_timezone.text(), "Mars/Olympus");
+    }
+
 }

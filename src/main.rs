@@ -128,7 +128,8 @@ fn reenter_terminal(terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>) 
         stdout,
         EnterAlternateScreen,
         EnableMouseCapture,
-        EnableBracketedPaste
+        EnableBracketedPaste,
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
     );
     let _ = terminal.clear();
 }
@@ -464,7 +465,7 @@ async fn tui_loop(
         };
 
         match event {
-            Event::Key(key) if key.kind == KeyEventKind::Press => {
+            Event::Key(key) if key.kind != KeyEventKind::Release => {
                 let actions = ui::input::handle_key(state, key);
                 let mut online_changed = false;
                 let quit = run_actions(

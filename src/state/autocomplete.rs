@@ -207,6 +207,10 @@ impl AppState {
         }
     }
 
+    pub fn composer_autocomplete_overlay_active(&self) -> bool {
+        self.composer_autocomplete_overlay_visible && self.composer_autocomplete_visible()
+    }
+
     pub fn composer_autocomplete_view(&self) -> Option<ComposerAutocompleteView> {
         if !self.composer_autocomplete_visible() {
             return None;

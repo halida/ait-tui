@@ -15,6 +15,7 @@ pub const CAPABILITIES: &[&str] = &[
     "workspace.archive.request",
     "agent.list.request",
     "agent.history.get.request",
+    "agent.subagents.list.request",
     "agent.get.request",
     "agent.create.request",
     "agent.update.request",
@@ -1462,6 +1463,30 @@ pub fn hello_json(client_id: &str) -> Value {
     serde_json::to_value(ClientMessage::hello(client_id)).unwrap_or_else(|_| json!({}))
 }
 
+/// Capability list for daemons that predate the single-connection transport
+/// (their hello budget is 64 capabilities and they reject required
+/// `connection.single.v1`). Keep the modern client compatible by retrying with
+/// this bounded, optional hello when the first handshake is rejected.
+pub const LEGACY_CAPABILITY_LIMIT: usize = 64;
+
+pub fn legacy_hello_json(client_id: &str) -> Value {
+    let hello = ClientMessage::Hello {
+        protocol: VersionOffer {
+            major: 1,
+            min_minor: 0,
+            max_minor: 0,
+        },
+        client_id: client_id.to_owned(),
+        capabilities: CAPABILITIES
+            .iter()
+            .take(LEGACY_CAPABILITY_LIMIT)
+            .map(|s| (*s).to_owned())
+            .collect(),
+        required_capabilities: Vec::new(),
+    };
+    serde_json::to_value(hello).unwrap_or_else(|_| json!({}))
+}
+
 fn collapse_ws(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -1486,6 +1511,7 @@ mod tests {
         assert!(caps.iter().any(|c| c == "file.upload.request"));
         assert!(caps.iter().any(|c| c == "schedule.list.request"));
         assert!(caps.iter().any(|c| c == "schedule.create.request"));
+        assert!(caps.iter().any(|c| c == "agent.subagents.list.request"));
         assert!(caps.len() <= 512);
         assert_eq!(
             value["required_capabilities"],
@@ -1493,6 +1519,15 @@ mod tests {
         );
         let roundtrip: ClientMessage = serde_json::from_value(value).unwrap();
         assert_eq!(roundtrip, msg);
+    }
+
+    #[test]
+    fn legacy_hello_respects_old_daemon_capability_budget() {
+        let value = legacy_hello_json("ait-tui");
+        let caps = value["capabilities"].as_array().unwrap();
+        assert!(caps.len() <= LEGACY_CAPABILITY_LIMIT);
+        assert_eq!(value["required_capabilities"], json!([]));
+        assert_eq!(value["protocol"]["major"], 1);
     }
 
     #[test]

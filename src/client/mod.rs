@@ -335,6 +335,41 @@ pub async fn connect_and_handshake(
     token: Option<&str>,
     logger: &Logger,
 ) -> Result<(WsStream, Handshake)> {
+    let modern = hello_json("ait-tui");
+    match handshake_with_hello(url, token, logger, modern).await {
+        Ok(pair) => Ok(pair),
+        Err(error) if should_retry_legacy_handshake(&error) => {
+            logger.log(&format!(
+                "single-connection handshake rejected ({error:#}); retrying legacy hello"
+            ));
+            handshake_with_hello(
+                url,
+                token,
+                logger,
+                protocol::legacy_hello_json("ait-tui"),
+            )
+            .await
+            .with_context(|| format!("legacy handshake failed after {error:#}"))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn should_retry_legacy_handshake(error: &anyhow::Error) -> bool {
+    let text = format!("{error:#}");
+    text.contains("handshake rejected")
+        || text.contains("connection closed during handshake")
+        || text.contains("read handshake frame")
+        || text.contains("send hello")
+        || text.contains("timed out waiting for server_info")
+}
+
+async fn handshake_with_hello(
+    url: &str,
+    token: Option<&str>,
+    logger: &Logger,
+    hello: Value,
+) -> Result<(WsStream, Handshake)> {
     let mut request = url
         .into_client_request()
         .with_context(|| format!("invalid WebSocket URL: {url}"))?;
@@ -347,7 +382,6 @@ pub async fn connect_and_handshake(
         .await
         .with_context(|| format!("connect WebSocket {url}"))?;
 
-    let hello = hello_json("ait-tui");
     let hello_text = serde_json::to_string(&hello)?;
     logger.log(&format!("send hello ({} bytes)", hello_text.len()));
     ws.send(Message::Text(hello_text.into()))

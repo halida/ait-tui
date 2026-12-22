@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 
@@ -19,6 +20,8 @@ use crate::ui::composer::Composer;
 use super::{Action, AppState, Focus, InputMode, RequestContext, RequestOrigin, effective_host_id};
 
 pub const FILE_TAB_ID_PREFIX: &str = "file-tab:";
+
+static NEXT_CACHE_EPOCH: AtomicU64 = AtomicU64::new(1);
 
 pub fn file_tab_id(workspace_id: &str, rel_path: &str) -> String {
     let normalized = normalize_rel_path(rel_path);
@@ -73,6 +76,9 @@ pub struct FileTabState {
     pub goto_line_active: bool,
     pub goto_line_input: Composer,
     pub jump_highlight_line: Option<usize>,
+    /// Unique per reopened tab instance; combined with `content_version` so a
+    /// closed-and-reopened file never reuses a stale global render cache entry.
+    pub cache_epoch: u64,
     /// Incremented only when the loaded file content actually changes (O(1) cache key).
     pub content_version: u64,
     pub revision: u64,
@@ -123,6 +129,7 @@ impl FileTabState {
             goto_line_active: false,
             goto_line_input: Composer::default(),
             jump_highlight_line: None,
+            cache_epoch: NEXT_CACHE_EPOCH.fetch_add(1, Ordering::Relaxed),
             content_version: 1,
             revision: 1,
             request_inflight: false,
@@ -255,6 +262,17 @@ impl FileTabState {
         );
         self.scroll_y = target_scroll.min(max_y);
         clamped
+    }
+
+    /// Map a 0-based visual line (e.g. `scroll_y`) back to a 1-based source line.
+    pub fn source_line_at_visual(&self, visual_idx: usize) -> usize {
+        if self.source_line_to_visual.is_empty() {
+            return visual_idx.saturating_add(1);
+        }
+        let count = self
+            .source_line_to_visual
+            .partition_point(|&first_visual| first_visual <= visual_idx);
+        count.max(1)
     }
 
     pub fn update_search_matches(&mut self, matches: Vec<usize>) {
@@ -847,7 +865,7 @@ impl AppState {
             return Vec::new();
         }
         let path = tab.full_local_path();
-        let line = Some(usize::from(tab.scroll_y) + 1);
+        let line = Some(tab.source_line_at_visual(usize::from(tab.scroll_y)));
         let tab_id = tab.id.clone();
         vec![Action::OpenExternalEditor { tab_id, path, line }]
     }
@@ -1199,6 +1217,8 @@ mod tests {
         tab.total_lines = 10;
         tab.max_scroll_y = 8;
         tab.viewport_height = 6;
+        tab.scroll_y = 5;
+        assert_eq!(tab.source_line_at_visual(5), 3);
         assert_eq!(tab.jump_to_line_number(0), 1);
         assert_eq!(tab.jump_highlight_line, Some(0));
         assert_eq!(tab.jump_to_line_number(3), 3);
@@ -1349,5 +1369,26 @@ mod tests {
             Action::Request { method, .. } if method == FS_EXPLORER_METHOD
         )));
         assert!(state.file_tabs.values().all(|tab| tab.request_inflight));
+    }
+
+    #[test]
+    fn external_editor_uses_source_line_for_wrapped_visual_scroll() {
+        let mut state = setup_state();
+        let _ = state.open_file_tab(
+            "ws_1".to_owned(),
+            LOCAL_HOST_ID.to_owned(),
+            "/repo".to_owned(),
+            "src/lib.rs".to_owned(),
+        );
+        {
+            let tab = state.active_file_tab_mut().unwrap();
+            tab.source_line_to_visual = vec![0, 4, 9, 12];
+            tab.scroll_y = 9;
+        }
+        let actions = state.open_active_file_in_external_editor();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::OpenExternalEditor { line: Some(3), .. }]
+        ));
     }
 }

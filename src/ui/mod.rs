@@ -181,6 +181,7 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         state.layout.composer_mode = controls_layout.mode;
         state.layout.composer_subagents = controls_layout.subagents;
         state.layout.composer_context_usage = controls_layout.context_usage;
+        state.composer_autocomplete_overlay_visible = false;
         if let Some(view) = state.composer_autocomplete_view()
             && let Some(ac_layout) = composer::render_composer_autocomplete(
                 frame,
@@ -192,6 +193,7 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         {
             state.layout.composer_autocomplete_rect = Some(ac_layout.rect);
             state.layout.composer_autocomplete_rows = ac_layout.rows;
+            state.composer_autocomplete_overlay_visible = true;
         }
     }
     render_status(frame, status_area, state);
@@ -8120,4 +8122,15 @@ mod tests {
             } if request_id == "p-bash" && behavior == "allow"
         )));
     }
+
+    #[test]
+    fn wide_short_help_still_scrolls_to_color_legend() {
+        let flat = flatten_help(&collect_help_text(120, 10));
+        assert!(
+            flat.contains(&flatten_help("颜色图例")),
+            "wide but short two-column help dropped color legend"
+        );
+        assert!(flat.contains(&flatten_help("选中 Tab：青底黑字")));
+    }
+
 }

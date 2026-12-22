@@ -128,21 +128,23 @@ fn handle_insert_key(
 ) -> Vec<Action> {
     match key.code {
         KeyCode::Esc => {
-            if state.dismiss_composer_autocomplete() {
+            if state.composer_autocomplete_overlay_active()
+                && state.dismiss_composer_autocomplete()
+            {
                 return Vec::new();
             }
             state.reset_composer_autocomplete_ui();
             state.mode = InputMode::Normal;
             Vec::new()
         }
-        KeyCode::Up if !ctrl && !alt && state.composer_autocomplete_visible() => {
+        KeyCode::Up if !ctrl && !alt && state.composer_autocomplete_overlay_active() => {
             if !state.move_composer_autocomplete_selection(-1) {
                 state.composer.move_up();
                 return state.sync_composer_autocomplete();
             }
             Vec::new()
         }
-        KeyCode::Down if !ctrl && !alt && state.composer_autocomplete_visible() => {
+        KeyCode::Down if !ctrl && !alt && state.composer_autocomplete_overlay_active() => {
             if !state.move_composer_autocomplete_selection(1) {
                 state.composer.move_down();
                 return state.sync_composer_autocomplete();
@@ -150,7 +152,9 @@ fn handle_insert_key(
             Vec::new()
         }
         KeyCode::Tab if !ctrl && !alt => {
-            if state.apply_composer_autocomplete_selection() {
+            if state.composer_autocomplete_overlay_active()
+                && state.apply_composer_autocomplete_selection()
+            {
                 return Vec::new();
             }
             state.accept_prompt_suggestion();
@@ -162,7 +166,9 @@ fn handle_insert_key(
             state.sync_composer_autocomplete()
         }
         KeyCode::Enter => {
-            if state.apply_composer_autocomplete_selection() {
+            if state.composer_autocomplete_overlay_active()
+                && state.apply_composer_autocomplete_selection()
+            {
                 return Vec::new();
             }
             state.send_current_composer()
@@ -2474,7 +2480,7 @@ fn handle_normal_key(
         }
         KeyCode::Char('u') => state.open_usage_modal(),
         KeyCode::Char('D') if !alt => state.open_git_diff_modal(),
-        KeyCode::Char('S') if !alt => state.open_schedules_modal(),
+        KeyCode::Char('S') if !alt => state.toggle_schedules_panel(),
         KeyCode::Char('b') => state.open_bot_tab(),
         KeyCode::Char('B') => state.toggle_bot_directory(),
         KeyCode::Char('K') if !alt && !ctrl => state.toggle_task_board_panel(),
@@ -6008,4 +6014,85 @@ mod tests {
         assert_eq!(modal.view, BotPane::TicketDetail);
         assert_eq!(modal.tickets.input.text(), "reply draft");
     }
+
+    #[test]
+    fn hidden_composer_autocomplete_does_not_intercept_enter_tab_esc() {
+        use crate::client::protocol::{AgentSnapshot, Workspace};
+        let make_state = || {
+            let mut state = AppState::new("ws://example.invalid".to_owned());
+            state.server_capabilities = vec![crate::autocomplete::AGENT_COMMANDS_LIST_METHOD.to_owned()];
+            state.workspaces.push(Workspace {
+                id: "w1".to_owned(),
+                workspace_directory: "/repo".to_owned(),
+                host_id: crate::client::LOCAL_HOST_ID.to_owned(),
+                ..Default::default()
+            });
+            state.agents.push(AgentSnapshot {
+                id: "a1".to_owned(),
+                provider: "claude".to_owned(),
+                cwd: "/repo".to_owned(),
+                workspace_id: Some("w1".to_owned()),
+                status: "idle".to_owned(),
+                host_id: crate::client::LOCAL_HOST_ID.to_owned(),
+                prompt_suggestion: Some("hint".to_owned()),
+                ..Default::default()
+            });
+            state.selected_workspace = Some("w1".to_owned());
+            state.selected_agent = Some("a1".to_owned());
+            state.mode = InputMode::Insert;
+            state.composer.set_text("/".to_owned());
+            let _ = state.sync_composer_autocomplete();
+            let _ = state.on_client_event(crate::client::ClientEvent::RpcResult {
+                host_id: crate::client::LOCAL_HOST_ID.to_owned(),
+                method: crate::autocomplete::AGENT_COMMANDS_LIST_METHOD.to_owned(),
+                request_id: "cmd-1".to_owned(),
+                result: serde_json::json!({
+                    "agentId": "a1",
+                    "commands": [{"name": "clear", "description": "Clear", "argumentHint": ""}],
+                    "error": null
+                }),
+            });
+            state
+        };
+
+        // Hidden overlay: Esc exits Insert instead of only dismissing a hidden popup.
+        let mut state = make_state();
+        assert!(state.composer_autocomplete_visible());
+        state.composer_autocomplete_overlay_visible = false;
+        let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(state.mode, InputMode::Normal);
+
+        // Hidden overlay: Tab does not apply the hidden selection.
+        let mut state = make_state();
+        state.composer_autocomplete_overlay_visible = false;
+        let _ = handle_key(&mut state, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(state.composer.text(), "/");
+
+        // Hidden overlay: Enter sends the literal draft.
+        let mut state = make_state();
+        state.composer_autocomplete_overlay_visible = false;
+        let actions = handle_key(&mut state, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::SendMessage { text, .. }] if text == "/"
+        ));
+    }
+
+    #[test]
+    fn schedules_s_on_right_focus_closes_panel() {
+        let mut state = AppState::new("ws://example.invalid".to_owned());
+        state.sidebar_visible = true;
+        state.focus = Focus::Timeline;
+        state.mode = InputMode::Normal;
+        state.schedules_panel = Some(Box::new(crate::state::SchedulesModal {
+            view: SchedulesView::List,
+            ..Default::default()
+        }));
+        let _ = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('S'), KeyModifiers::NONE),
+        );
+        assert!(state.schedules_panel.is_none());
+    }
+
 }

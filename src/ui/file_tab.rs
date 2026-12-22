@@ -8,7 +8,7 @@
 //!
 //! Performance design:
 //! - Base highlighted / Markdown lines are cached behind `Arc` keyed by
-//!   `(tab_id, content_version, view_mode, wrap, width_key)` — O(1) lookup with
+//!   `(tab_id, cache_epoch, content_version, view_mode, wrap, width_key)` — O(1) lookup with
 //!   zero per-frame content cloning or hashing.
 //! - Search match line indices are cached separately behind `Arc`.
 //! - Only the visible viewport slice (`scroll_y..scroll_y + viewport_h`) is
@@ -96,6 +96,7 @@ fn find_syntax<'a>(ps: &'a SyntaxSet, path: &str) -> &'a SyntaxReference {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct BaseCacheKey {
     tab_id: String,
+    cache_epoch: u64,
     content_version: u64,
     view_mode: u8,
     wrap: bool,
@@ -359,6 +360,7 @@ fn apply_jump_line_highlight(mut line: Line<'static>, fill_width: usize) -> Line
 
 fn make_base_cache_key(
     tab_id: &str,
+    cache_epoch: u64,
     content_version: u64,
     view_mode: FileViewMode,
     wrap: bool,
@@ -372,6 +374,7 @@ fn make_base_cache_key(
     };
     BaseCacheKey {
         tab_id: tab_id.to_owned(),
+        cache_epoch,
         content_version,
         view_mode: match view_mode {
             FileViewMode::RenderedMarkdown => 0,
@@ -525,6 +528,7 @@ pub fn render_file_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
     )) = state.active_file_tab().map(|tab| {
         let base_key = make_base_cache_key(
             &tab.id,
+            tab.cache_epoch,
             tab.content_version,
             tab.view_mode,
             tab.wrap,
@@ -602,8 +606,14 @@ pub fn render_file_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
         updated_max_scroll_x = if wrap {
             0
         } else {
-            base.max_width
-                .saturating_sub(preview_width)
+            let needs_vbar = base.lines.len() > preview_height && inner_width > 1;
+            let content_viewport_width = if needs_vbar { preview_width } else { inner_width };
+            let content_width = base
+                .max_width
+                .max(content_viewport_width)
+                .min(MAX_SCROLLVIEW_WIDTH.max(content_viewport_width));
+            content_width
+                .saturating_sub(content_viewport_width)
                 .min(u16::MAX as usize) as u16
         };
     }
@@ -864,7 +874,7 @@ fn render_virtualized_viewport(
     } else {
         base.max_width
             .max(content_area.width as usize)
-            .min(MAX_SCROLLVIEW_WIDTH) as u16
+            .min(MAX_SCROLLVIEW_WIDTH.max(content_area.width as usize)) as u16
     };
 
     // Materialize ONLY the visible lines (~20-60 lines), applying search & jump highlights on the fly.
@@ -1440,4 +1450,84 @@ mod tests {
         let end_screen = render_to_string(&mut state, 90, 22);
         assert!(end_screen.contains("80 │"), "{end_screen}");
     }
+
+    #[test]
+    fn reopening_same_file_rebuilds_cache_after_close() {
+        let mut state = sample_file_state();
+        let path = "src/reopen_cache.rs";
+        let _ = state.open_file_tab(
+            "ws_1".to_owned(),
+            LOCAL_HOST_ID.to_owned(),
+            "/repo".to_owned(),
+            path.to_owned(),
+        );
+        state.on_rpc_result(
+            FS_EXPLORER_METHOD,
+            json!({
+                "cwd": "/repo", "path": path, "mode": "file",
+                "file": {
+                    "path": path, "kind": "text", "encoding": "utf-8",
+                    "content": "pub fn old_symbol() {}\n", "size": 20,
+                    "modifiedAt": "2026-12-21T00:00:00Z"
+                },
+                "error": null
+            }),
+        );
+        let first = render_to_string(&mut state, 100, 26);
+        assert!(first.contains("old_symbol"));
+        let (builds_before, _) = render_build_counts();
+        let _ = state.close_agent_tab(crate::state::file_tab_id("ws_1", path));
+        let _ = state.open_file_tab(
+            "ws_1".to_owned(),
+            LOCAL_HOST_ID.to_owned(),
+            "/repo".to_owned(),
+            path.to_owned(),
+        );
+        state.on_rpc_result(
+            FS_EXPLORER_METHOD,
+            json!({
+                "cwd": "/repo", "path": path, "mode": "file",
+                "file": {
+                    "path": path, "kind": "text", "encoding": "utf-8",
+                    "content": "pub fn new_symbol() {}\n", "size": 20,
+                    "modifiedAt": "2026-12-21T00:01:00Z"
+                },
+                "error": null
+            }),
+        );
+        let second = render_to_string(&mut state, 100, 26);
+        assert!(second.contains("new_symbol"), "{second}");
+        assert!(!second.contains("old_symbol"), "{second}");
+        let (builds_after, _) = render_build_counts();
+        assert!(builds_after > builds_before, "reopened file must not reuse stale cache");
+    }
+
+    #[test]
+    fn horizontal_scroll_cap_respects_scrollview_limit() {
+        let mut state = sample_file_state();
+        let long_line = "x".repeat(2000);
+        let _ = state.open_file_tab(
+            "ws_1".to_owned(),
+            LOCAL_HOST_ID.to_owned(),
+            "/repo".to_owned(),
+            "src/wide.rs".to_owned(),
+        );
+        state.on_rpc_result(
+            FS_EXPLORER_METHOD,
+            json!({
+                "cwd": "/repo", "path": "src/wide.rs", "mode": "file",
+                "file": {
+                    "path": "src/wide.rs", "kind": "text", "encoding": "utf-8",
+                    "content": long_line, "size": 2000,
+                    "modifiedAt": "2026-12-21T00:00:00Z"
+                },
+                "error": null
+            }),
+        );
+        let _ = render_to_string(&mut state, 60, 20);
+        let tab = state.active_file_tab().unwrap();
+        assert!(tab.max_scroll_x > 0);
+        assert!(usize::from(tab.max_scroll_x) <= MAX_SCROLLVIEW_WIDTH);
+    }
+
 }

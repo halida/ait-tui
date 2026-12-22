@@ -575,8 +575,10 @@ fn render_permission_detail_inner(
         let show_nav = total_pending > 1 && width >= 26;
         let prev_label = "[‹ Prev]";
         let next_label = "[Next ›]";
+        let prev_width = display_width(prev_label);
+        let next_width = display_width(next_label);
         let nav_width = if show_nav {
-            prev_label.len() + 1 + next_label.len() + 1
+            prev_width + 1 + next_width + 1
         } else {
             0
         };
@@ -586,7 +588,7 @@ fn render_permission_detail_inner(
 
         let mut spans = vec![Span::styled(left_text, Style::default().fg(Color::Gray))];
         if show_nav {
-            let pad = width.saturating_sub(left_used + prev_label.len() + 1 + next_label.len());
+            let pad = width.saturating_sub(left_used + prev_width + 1 + next_width);
             if pad > 0 {
                 spans.push(Span::raw(" ".repeat(pad)));
             }
@@ -596,16 +598,18 @@ fn render_permission_detail_inner(
                 prev_style.bg = Some(HOVER_BG);
             }
             spans.push(Span::styled(prev_label, prev_style));
-            layout.permission_prev = Some(Rect::new(prev_x, y_cursor, prev_label.len() as u16, 1));
+            layout.permission_prev =
+                Some(Rect::new(prev_x, y_cursor, prev_width as u16, 1));
 
             spans.push(Span::raw(" "));
-            let next_x = prev_x + prev_label.len() as u16 + 1;
+            let next_x = prev_x + prev_width as u16 + 1;
             let mut next_style = Style::default().fg(Color::Cyan);
             if hover == Some(&ClickKind::PermissionModalNext) {
                 next_style.bg = Some(HOVER_BG);
             }
             spans.push(Span::styled(next_label, next_style));
-            layout.permission_next = Some(Rect::new(next_x, y_cursor, next_label.len() as u16, 1));
+            layout.permission_next =
+                Some(Rect::new(next_x, y_cursor, next_width as u16, 1));
         }
         frame.render_widget(
             Paragraph::new(Line::from(spans)),

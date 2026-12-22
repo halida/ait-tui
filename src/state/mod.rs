@@ -1657,6 +1657,9 @@ pub struct AppState {
     pub timeline_mode: TimelineMode,
     pub composer: Composer,
     pub composer_autocomplete: ComposerAutocompleteState,
+    /// Whether the last draw actually rendered the composer autocomplete overlay
+    /// (false when there was not enough room above the composer).
+    pub composer_autocomplete_overlay_visible: bool,
     /// Unsent drafts saved for non-active agents, keyed by agent id.
     pub agent_drafts: HashMap<String, AgentDraft>,
     /// Saved question form drafts keyed by `(agent_id, request_id)`.
@@ -1768,6 +1771,7 @@ impl AppState {
             timeline_mode: TimelineMode::All,
             composer: Composer::default(),
             composer_autocomplete: ComposerAutocompleteState::default(),
+            composer_autocomplete_overlay_visible: true,
             agent_drafts: HashMap::new(),
             question_drafts: HashMap::new(),
             pending_permission_offsets: HashMap::new(),
@@ -7645,6 +7649,10 @@ impl AppState {
         let Some(modal) = self.active_bot_mut() else {
             return Vec::new();
         };
+        if modal.view != BotPane::Settings {
+            modal.scroll = 0;
+            modal.follow = false;
+        }
         modal.view = BotPane::Settings;
         modal.error = None;
         modal.previous_view = BotPane::Settings;
@@ -7773,7 +7781,6 @@ impl AppState {
         };
         modal.view = BotPane::MemoryEdit;
         modal.error = None;
-        modal.pending = false;
         modal.scroll = 0;
         modal.follow = true;
         if let Some((text, _)) = &modal.memory {
@@ -8793,29 +8800,44 @@ impl AppState {
                 | BOT_TICKET_UPDATE_METHOD
                 | BOT_TICKET_ANSWER_METHOD
         ) {
+            if self.bot_tabs.get(&key).is_some_and(|modal| modal.bot.is_none()) {
+                return Vec::new();
+            }
             return self.handle_bot_ticket_rpc_error(&key, method, code, message, text);
         }
-        let Some(modal) = self.bot_tabs.get_mut(&key) else {
-            return Vec::new();
+        let rejected_text = if method == BOT_MESSAGE_SEND_METHOD {
+            self.bot_tabs
+                .get(&key)
+                .and_then(|modal| modal.pending_send_text.clone())
+        } else {
+            None
         };
-        modal.loading = false;
-        modal.pending = false;
-        modal.history_loading = false;
-        modal.error = Some(text.to_owned());
-        if method == BOT_PERMISSIONS_UPDATE_METHOD
-            && let Some(editor) = modal.agent_config_editor.as_mut()
         {
-            editor.error = Some(text.to_owned());
+            let Some(modal) = self.bot_tabs.get_mut(&key) else {
+                return Vec::new();
+            };
+            modal.loading = false;
+            modal.pending = false;
+            modal.history_loading = false;
+            modal.error = Some(text.to_owned());
+            if method == BOT_PERMISSIONS_UPDATE_METHOD
+                && let Some(editor) = modal.agent_config_editor.as_mut()
+            {
+                editor.error = Some(text.to_owned());
+            }
+            if method == BOT_GET_METHOD {
+                modal.loaded = true;
+            }
+            if method.starts_with("provider.")
+                && let Some(editor) = &mut modal.editor
+            {
+                editor.providers_loading = false;
+                editor.models_loading = false;
+                editor.error = Some(text.to_owned());
+            }
         }
-        if method == BOT_GET_METHOD {
-            modal.loaded = true;
-        }
-        if method.starts_with("provider.")
-            && let Some(editor) = &mut modal.editor
-        {
-            editor.providers_loading = false;
-            editor.models_loading = false;
-            editor.error = Some(text.to_owned());
+        if let Some(text) = rejected_text {
+            self.restore_tab_text(&bot_tab_id(&key), text);
         }
         Vec::new()
     }
@@ -8874,6 +8896,7 @@ impl AppState {
                     .filter(|bot| bot.is_object())
                     .and_then(BotView::from_value);
                 let has_bot = bot.is_some();
+                let was_loaded = self.bot_tabs.get(&key).is_some_and(|modal| modal.loaded);
                 if let Some(modal) = self.bot_tabs.get_mut(&key) {
                     modal.loading = false;
                     modal.loaded = true;
@@ -8881,9 +8904,11 @@ impl AppState {
                     if has_bot {
                         modal.bot = bot;
                         clamp_bot_agent_selection(modal);
-                        modal.view = BotPane::Chat;
-                        modal.scroll = 0;
-                        modal.follow = true;
+                        if !was_loaded {
+                            modal.view = BotPane::Chat;
+                            modal.scroll = 0;
+                            modal.follow = true;
+                        }
                     }
                 }
                 if !has_bot {
@@ -8964,6 +8989,9 @@ impl AppState {
                     modal.channels.clear();
                     modal.memory = None;
                     modal.editor = None;
+                    modal.tickets = BotTicketsState::default();
+                    modal.message_id = None;
+                    modal.pending_send_text = None;
                     modal.loaded = true;
                     modal.loading = false;
                     modal.view = BotPane::Settings;
@@ -9189,7 +9217,12 @@ impl AppState {
             BOT_TICKET_LIST_METHOD
             | BOT_TICKET_GET_METHOD
             | BOT_TICKET_UPDATE_METHOD
-            | BOT_TICKET_ANSWER_METHOD => self.handle_bot_ticket_rpc_result(&key, method, result),
+            | BOT_TICKET_ANSWER_METHOD => {
+                if self.bot_tabs.get(&key).is_some_and(|modal| modal.bot.is_none()) {
+                    return Vec::new();
+                }
+                self.handle_bot_ticket_rpc_result(&key, method, result)
+            }
             _ => Vec::new(),
         }
     }
@@ -13631,4 +13664,74 @@ mod tests {
         );
         assert!(!state.pending_fork_contexts.contains_key("a1"));
     }
+
+    #[test]
+    fn bot_settings_refresh_remove_memory_pending_and_send_failure_state() {
+        let mut state = bot_test_state();
+        state.open_bot_tab();
+        state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
+        state.open_bot_settings();
+        assert_eq!(state.active_bot().unwrap().view, BotPane::Settings);
+
+        // Refreshing bot.get from Settings must update data without jumping to Chat.
+        let _ = state.refresh_bot_modal();
+        let _ = state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
+        let modal = state.active_bot().unwrap();
+        assert_eq!(modal.view, BotPane::Settings);
+        assert!(modal.bot.as_ref().is_some_and(|bot| bot.state.is_active()));
+
+        // Opening the memory editor must not clear an in-flight pending flag.
+        state.active_bot_mut().unwrap().pending = true;
+        let _ = state.open_bot_memory_edit();
+        assert!(state.active_bot().unwrap().pending);
+
+        // Failed Bot message send restores the draft instead of losing it.
+        state.active_bot_mut().unwrap().pending = false;
+        state.open_bot_chat();
+        {
+            let modal = state.active_bot_mut().unwrap();
+            modal.conversation = Some(crate::bot::BotConversation {
+                id: "conv-1".to_owned(),
+                channel_id: "chan-1".to_owned(),
+                ..Default::default()
+            });
+        }
+        state.composer.set_text("unsent bot text".to_owned());
+        let actions = state.send_bot_message();
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Request { method, .. } if method == BOT_MESSAGE_SEND_METHOD
+        )));
+        assert!(state.composer.is_empty());
+        let _ = state.on_client_event(ClientEvent::RpcError {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: BOT_MESSAGE_SEND_METHOD.to_owned(),
+            request_id: None,
+            code: "internal".to_owned(),
+            message: "boom".to_owned(),
+        });
+        assert!(!state.active_bot().unwrap().pending);
+        assert_eq!(state.composer.text(), "unsent bot text");
+
+        // Removing the Bot clears ticket state and message retry bookkeeping.
+        state.open_bot_settings();
+        {
+            let modal = state.active_bot_mut().unwrap();
+            modal.tickets.include_closed = true;
+            modal.tickets.selected = 3;
+            modal.tickets.detail_ticket_id = Some("t1".to_owned());
+        }
+        let actions = state.confirm_bot_remove();
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Request { method, .. } if method == BOT_REMOVE_METHOD
+        )));
+        let _ = state.on_rpc_result(BOT_REMOVE_METHOD, json!({"removed": true}));
+        let modal = state.active_bot().unwrap();
+        assert!(!modal.tickets.include_closed);
+        assert_eq!(modal.tickets.selected, 0);
+        assert!(modal.tickets.detail_ticket_id.is_none());
+        assert!(modal.message_id.is_none());
+    }
+
 }
