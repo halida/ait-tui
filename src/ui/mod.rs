@@ -6438,11 +6438,20 @@ mod tests {
         let mut state = sample_state();
         state.server_capabilities = vec![crate::command_center::DIRECTORY_SUGGESTIONS_METHOD.to_owned()];
 
-        // Ctrl+K toggles Command Center even from Insert mode and preserves mode.
+        // Ctrl+K in Insert mode edits the Composer (kill to line end) instead of opening Command Center.
         state.mode = InputMode::Insert;
+        state.composer.set_text_and_cursor("draft text", 5);
+        input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        assert!(state.modal.is_none());
+        assert_eq!(state.mode, InputMode::Insert);
+        assert_eq!(state.composer.text(), "draft");
+        state.composer.set_text("");
+        // Normal Ctrl+K opens Command Center.
+        state.mode = InputMode::Normal;
         input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
         assert!(matches!(state.modal, Some(Modal::CommandCenter(_))));
-        assert_eq!(state.mode, InputMode::Insert);
+        // Ctrl+K again closes it and preserves Insert mode.
+        state.mode = InputMode::Insert;
 
         let text = render_text(&mut state, 110, 32);
         let squashed: String = text.chars().filter(|c| !c.is_whitespace()).collect();
@@ -6455,7 +6464,6 @@ mod tests {
         let narrow_squashed: String = narrow.chars().filter(|c| !c.is_whitespace()).collect();
         assert!(narrow_squashed.contains("搜索"), "{narrow}");
 
-        // Ctrl+K again closes it, preserving Insert mode.
         input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL));
         assert!(state.modal.is_none());
         assert_eq!(state.mode, InputMode::Insert);

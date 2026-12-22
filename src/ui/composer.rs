@@ -85,6 +85,27 @@ impl Composer {
         self.text.replace_range(self.cursor..next, "");
     }
 
+    /// Readline-style kill-line: delete from the cursor to the end of the
+    /// current line. At end of line, delete the newline (if any) to join the
+    /// next line; at end of the buffer this is a no-op.
+    pub fn kill_line(&mut self) {
+        if self.cursor >= self.text.len() {
+            return;
+        }
+        let line_end = self.text[self.cursor..]
+            .find('\n')
+            .map(|offset| self.cursor + offset)
+            .unwrap_or(self.text.len());
+        let end = if line_end == self.cursor && line_end < self.text.len() {
+            line_end + 1
+        } else {
+            line_end
+        };
+        if end > self.cursor {
+            self.text.replace_range(self.cursor..end, "");
+        }
+    }
+
     pub fn move_left(&mut self) {
         if self.cursor == 0 {
             return;
@@ -234,6 +255,11 @@ impl Composer {
                 self.text.clear();
                 self.cursor = 0;
             }
+            KeyCode::Char('b') if ctrl && !alt => self.move_left(),
+            KeyCode::Char('f') if ctrl && !alt => self.move_right(),
+            KeyCode::Char('d') if ctrl && !alt => self.delete(),
+            KeyCode::Char('h') if ctrl && !alt => self.backspace(),
+            KeyCode::Char('k') if ctrl && !alt => self.kill_line(),
             KeyCode::Char('b') if alt => self.move_left_word(),
             KeyCode::Char('f') if alt => self.move_right_word(),
             KeyCode::Char(c) if !ctrl && !alt => self.insert_char(c),
@@ -1142,7 +1168,7 @@ mod tests {
         let ctrl = KeyModifiers::CONTROL;
         let alt = KeyModifiers::ALT;
 
-        // ←/→ 单字符；Ctrl+A / Ctrl+E 当前行首尾（Ctrl+B/F、Ctrl+P/N 留给 tmux，不绑定）。
+        // ←/→ 单字符；Ctrl+A / Ctrl+E 当前行首尾；Ctrl+B / Ctrl+F 单字符左/右（emacs/readline）。
         composer.apply_edit_key(&key(KeyCode::Left, KeyModifiers::NONE));
         assert_eq!(composer.cursor(), "hello world\n第二行 ab".len());
         composer.apply_edit_key(&key(KeyCode::Right, KeyModifiers::NONE));
@@ -1151,11 +1177,23 @@ mod tests {
         assert_eq!(composer.cursor(), "hello world\n".len());
         composer.apply_edit_key(&key(KeyCode::Char('e'), ctrl));
         assert_eq!(composer.cursor(), composer.text().len());
-        // Ctrl+B/F 在 Composer 内不产生字符也不移动光标（由全局/终端处理）。
-        let before = composer.cursor();
         composer.apply_edit_key(&key(KeyCode::Char('b'), ctrl));
+        assert_eq!(composer.cursor(), composer.text().len() - 1);
         composer.apply_edit_key(&key(KeyCode::Char('f'), ctrl));
-        assert_eq!(composer.cursor(), before);
+        assert_eq!(composer.cursor(), composer.text().len());
+        // 文末 Ctrl+F 无操作；文档开头 Ctrl+B 无操作；行首 Ctrl+B 可跨到上一行行尾。
+        composer.apply_edit_key(&key(KeyCode::Char('f'), ctrl));
+        assert_eq!(composer.cursor(), composer.text().len());
+        composer.apply_edit_key(&key(KeyCode::Home, ctrl));
+        composer.apply_edit_key(&key(KeyCode::Char('b'), ctrl));
+        assert_eq!(composer.cursor(), 0);
+        composer.apply_edit_key(&key(KeyCode::End, ctrl));
+        composer.apply_edit_key(&key(KeyCode::Char('a'), ctrl));
+        assert_eq!(composer.cursor(), "hello world\n".len());
+        composer.apply_edit_key(&key(KeyCode::Char('b'), ctrl));
+        assert_eq!(composer.cursor(), "hello world".len());
+        composer.apply_edit_key(&key(KeyCode::End, ctrl));
+        assert_eq!(composer.cursor(), composer.text().len());
 
         // Ctrl/Alt+左：按词后退；Ctrl/Alt+右：按词前进（Alt+B/F 同义）。
         composer.apply_edit_key(&key(KeyCode::Left, ctrl));
@@ -1187,6 +1225,71 @@ mod tests {
         assert_eq!(composer.cursor(), 0);
         composer.apply_edit_key(&key(KeyCode::End, ctrl));
         assert_eq!(composer.cursor(), composer.text().len());
+    }
+
+    #[test]
+    fn line_editing_keys_cover_kill_delete_and_backspace_boundaries() {
+        fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+            KeyEvent::new(code, modifiers)
+        }
+        let ctrl = KeyModifiers::CONTROL;
+        let mut composer = Composer::default();
+
+        // Ctrl+K：删除光标到当前行尾（保留换行与后续行）。
+        composer.set_text_and_cursor("alpha beta\ngamma delta\n", 5);
+        assert!(composer.apply_edit_key(&key(KeyCode::Char('k'), ctrl)));
+        assert_eq!(composer.text(), "alpha\ngamma delta\n");
+        assert_eq!(composer.cursor(), 5);
+        // 位于行尾时删除换行，与下一行合并。
+        assert!(composer.apply_edit_key(&key(KeyCode::Char('k'), ctrl)));
+        assert_eq!(composer.text(), "alphagamma delta\n");
+        assert_eq!(composer.cursor(), 5);
+        // 从中间删到行尾。
+        composer.apply_edit_key(&key(KeyCode::Char('k'), ctrl));
+        assert_eq!(composer.text(), "alpha\n");
+        assert_eq!(composer.cursor(), 5);
+        // 空行处删除换行；文末无操作。
+        composer.apply_edit_key(&key(KeyCode::Char('k'), ctrl));
+        assert_eq!(composer.text(), "alpha");
+        assert_eq!(composer.cursor(), 5);
+        composer.apply_edit_key(&key(KeyCode::Char('k'), ctrl));
+        assert_eq!(composer.text(), "alpha");
+        assert_eq!(composer.cursor(), 5);
+
+        composer.set_text_and_cursor("a\n\nb", 2);
+        composer.apply_edit_key(&key(KeyCode::Char('k'), ctrl));
+        assert_eq!(composer.text(), "a\nb");
+        assert_eq!(composer.cursor(), 2);
+
+        let mut empty = Composer::default();
+        assert!(empty.apply_edit_key(&key(KeyCode::Char('k'), ctrl)));
+        assert_eq!(empty.text(), "");
+        assert_eq!(empty.cursor(), 0);
+
+        // Ctrl+D：删除光标处字符（宽字符整字删除），文末/空文本无操作。
+        composer.set_text_and_cursor("你好abc", 0);
+        assert!(composer.apply_edit_key(&key(KeyCode::Char('d'), ctrl)));
+        assert_eq!(composer.text(), "好abc");
+        assert_eq!(composer.cursor(), 0);
+        composer.set_text_and_cursor("你", 3);
+        composer.apply_edit_key(&key(KeyCode::Char('d'), ctrl));
+        assert_eq!(composer.text(), "你");
+        assert_eq!(composer.cursor(), 3);
+        empty.apply_edit_key(&key(KeyCode::Char('d'), ctrl));
+        assert_eq!(empty.text(), "");
+
+        // Ctrl+H：删除光标前一个字符（Backspace）。
+        composer.set_text_and_cursor("你好abc", 9);
+        assert!(composer.apply_edit_key(&key(KeyCode::Char('h'), ctrl)));
+        assert_eq!(composer.text(), "你好ab");
+        assert_eq!(composer.cursor(), 8);
+        composer.set_text_and_cursor("你好", 3);
+        composer.apply_edit_key(&key(KeyCode::Char('h'), ctrl));
+        assert_eq!(composer.text(), "好");
+        assert_eq!(composer.cursor(), 0);
+        composer.apply_edit_key(&key(KeyCode::Char('h'), ctrl));
+        assert_eq!(composer.text(), "好");
+        assert_eq!(composer.cursor(), 0);
     }
 
     #[test]

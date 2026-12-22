@@ -46,13 +46,20 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
         state.should_quit = true;
         return vec![Action::Quit];
     }
-    if ctrl && key.code == KeyCode::Char('b') {
+    // In Insert-mode Composer editing, line-editing keys (Ctrl+B/F/K/D/H)
+    // take precedence over global Ctrl shortcuts (sidebar toggle, Command Center).
+    let composer_editing = state.modal.is_none()
+        && state.mode == InputMode::Insert
+        && state.active_bot().is_none_or(|modal| modal.view == BotPane::Chat)
+        && state.active_file_tab().is_none();
+    if ctrl && key.code == KeyCode::Char('b') && !composer_editing {
         state.sidebar_visible = !state.sidebar_visible;
         return Vec::new();
     }
     if ctrl
         && key.code == KeyCode::Char('k')
         && (state.modal.is_none() || matches!(state.modal, Some(Modal::CommandCenter(_))))
+        && !composer_editing
     {
         return state.toggle_command_center();
     }
@@ -3855,6 +3862,113 @@ mod tests {
         let actions = handle_paste(&mut state, "line1\r\nline2\rline3");
         assert!(actions.is_empty());
         assert_eq!(state.composer.text(), "line1\nline2\nline3");
+    }
+
+    #[test]
+    fn composer_insert_line_editing_shortcuts_and_ctrl_b_conflict() {
+        let mut state = state_in_insert();
+        let ctrl = |code| KeyEvent::new(code, KeyModifiers::CONTROL);
+
+        // Ctrl+B/F move the cursor in Insert Composer without toggling the sidebar.
+        state.composer.set_text_and_cursor("abc", 3);
+        assert!(state.sidebar_visible);
+        let actions = handle_key(&mut state, ctrl(KeyCode::Char('b')));
+        assert!(actions.is_empty());
+        assert!(state.sidebar_visible);
+        assert_eq!(state.composer.cursor(), 2);
+        handle_key(&mut state, ctrl(KeyCode::Char('f')));
+        assert_eq!(state.composer.cursor(), 3);
+        // Boundary keys are no-ops.
+        handle_key(&mut state, ctrl(KeyCode::Char('f')));
+        assert_eq!(state.composer.cursor(), 3);
+
+        // Ctrl+K kills to end of line in Insert Composer instead of opening Command Center.
+        state.composer.set_text_and_cursor("hello world\nnext", 5);
+        handle_key(&mut state, ctrl(KeyCode::Char('k')));
+        assert!(state.modal.is_none());
+        assert_eq!(state.mode, InputMode::Insert);
+        assert_eq!(state.composer.text(), "hello\nnext");
+        assert_eq!(state.composer.cursor(), 5);
+
+        // Ctrl+D deletes at cursor, Ctrl+H backspaces without toggling History.
+        state.composer.set_text_and_cursor("abcd", 1);
+        handle_key(&mut state, ctrl(KeyCode::Char('d')));
+        assert_eq!(state.composer.text(), "acd");
+        assert_eq!(state.composer.cursor(), 1);
+        handle_key(&mut state, ctrl(KeyCode::Char('h')));
+        assert_eq!(state.composer.text(), "cd");
+        assert_eq!(state.composer.cursor(), 0);
+        assert!(!state.is_history_open());
+
+        // Multi-line paste followed by line editing still works in Insert mode.
+        state.composer.take();
+        handle_paste(&mut state, "line1\nline2\nline3");
+        handle_key(&mut state, ctrl(KeyCode::Char('a')));
+        handle_key(&mut state, ctrl(KeyCode::Char('k')));
+        assert_eq!(state.composer.text(), "line1\nline2\n");
+
+        // Ctrl+W keeps its existing close-tab behavior in Insert mode (not word delete).
+        state.composer.set_text("do not delete");
+        let actions = handle_key(&mut state, ctrl(KeyCode::Char('w')));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::ArchiveAgent { agent_id, .. } if agent_id == "agent-1"
+        )));
+        assert_eq!(state.composer.text(), "do not delete");
+
+        // Normal mode keeps global Ctrl+B / Ctrl+K / Ctrl+H behavior.
+        state.mode = InputMode::Normal;
+        state.modal = None;
+        state.sidebar_visible = true;
+        handle_key(&mut state, ctrl(KeyCode::Char('b')));
+        assert!(!state.sidebar_visible);
+        handle_key(&mut state, ctrl(KeyCode::Char('k')));
+        assert!(matches!(state.modal, Some(Modal::CommandCenter(_))));
+        state.modal = None;
+        handle_key(&mut state, ctrl(KeyCode::Char('h')));
+        assert!(state.is_history_open());
+    }
+
+    #[test]
+    fn composer_shortcuts_in_bot_chat_and_modal_inputs() {
+        let ctrl = |code| KeyEvent::new(code, KeyModifiers::CONTROL);
+        let mut state = bot_input_state();
+        state.mode = InputMode::Insert;
+        state.composer.set_text_and_cursor("abc", 3);
+        assert!(state.sidebar_visible);
+        handle_key(&mut state, ctrl(KeyCode::Char('b')));
+        assert!(state.sidebar_visible);
+        assert_eq!(state.composer.cursor(), 2);
+        handle_key(&mut state, ctrl(KeyCode::Char('k')));
+        assert_eq!(state.composer.text(), "ab");
+
+        // Modal text inputs reuse apply_edit_key for the non-global keys;
+        // Ctrl+B keeps toggling the sidebar outside Insert Composer focus.
+        use crate::state::RenameAgentModal;
+        let mut modal_state = state_in_insert();
+        modal_state.mode = InputMode::Normal;
+        let mut name = Composer::default();
+        name.set_text_and_cursor("hello world", 5);
+        modal_state.modal = Some(Modal::RenameAgent(RenameAgentModal {
+            name,
+            ..Default::default()
+        }));
+        handle_key(&mut modal_state, ctrl(KeyCode::Char('k')));
+        let text = match &modal_state.modal {
+            Some(Modal::RenameAgent(modal)) => modal.name.text().to_owned(),
+            _ => panic!("rename modal"),
+        };
+        assert_eq!(text, "hello");
+        let before = match &modal_state.modal {
+            Some(Modal::RenameAgent(modal)) => modal.name.cursor(),
+            _ => panic!("rename modal"),
+        };
+        let sidebar_before = modal_state.sidebar_visible;
+        handle_key(&mut modal_state, ctrl(KeyCode::Char('b')));
+        assert_eq!(modal_state.sidebar_visible, !sidebar_before);
+        if let Some(Modal::RenameAgent(modal)) = &modal_state.modal {
+            assert_eq!(modal.name.cursor(), before);
+        }
     }
 
     #[test]

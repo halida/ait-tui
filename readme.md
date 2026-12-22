@@ -62,7 +62,7 @@ ait-tui --probe
 - **实时对话 Timeline**：用户/助手消息（Markdown 格式化，复用 tui-markdown：标题、粗体/斜体、列表/任务列表、引用/提示块、行内代码、代码块、链接、表格与分隔线；长代码行按宽度截断、宽表格自动换行）、Thinking 摘要、工具调用折叠与展开、中文宽字符折行、流式更新与滚动；运行中的 Agent 在 Timeline 框左下角显示旋转的 `正在工作…` 提示；支持按主机与 Agent 能力对选中的用户消息进行消息级 Rewind（`z` 或点击 `[z 回退]`，两步确认回退对话/文件/两者，回退对话后自动刷新并将原消息放回空草稿）；每条已完成的 Assistant 回合标题行右侧显示本地结束时间与耗时（如 `7s · 10:00`，窄宽度自动降级隐藏）；会话框右上角显示当前 Agent ID `[<agent id>]`，点击或 Normal 下 `Ctrl+Y` 通过 OSC 52 复制完整 ID 到剪贴板（窄终端截断显示但复制完整 ID）；选中带 `messageId` 的 Assistant 消息可按 `F` 或点击 `[F 分叉]` 打开 Fork 确认弹窗，经 `agent.fork_context.request` 获取 `chat_history` 后创建并打开新 Agent Tab，下一条消息自动附带分叉上下文（旧 daemon 无能力时隐藏入口）。
 - **权限审批与 Plan 卡片**：底部审批条展示待审批摘要、主/次动作标签、额外动作计数与多条 pending 队列位置，`y` 同意/继续（或打开 Question 表单）、`d` 拒绝、`p` 跳到下一个待审批；按 `P`、Timeline 未选中条目时按 `Enter` 或点击权限条打开详情弹窗，查看完整命令+`cwd` / diff / Markdown Plan 卡片（支持 `Space`/点击折叠展开），并用 `↑/↓`+`Enter`、`1`–`9` 或鼠标选择任意非主动作提交，支持多队列切换与慢响应/不确定状态检查。
 - **Agent 快速确认**：Agent 返回内容等待确认时，Normal 下直接按 `y` 发送 `yes, continue`、按 `d` 发送 `no, deny`，无需进入输入模式。
-- **Composer**：多行输入、粘贴与发送；Insert 模式下输入 `/` 弹出当前 Agent/Bot Chat 斜杠命令候选（`agent.commands.list.request`，支持过滤、↑/↓、Enter/Tab/点击应用、Esc 取消与能力降级），输入 `@` 触发当前工作区文件/目录引用补全（`directory.suggestions.request`，防抖、按主机路由、插入 `@相对路径`），空草稿且 Agent 空闲时以暗灰 ghost text 展示后续提示建议（`runtimeInfo.extra.promptSuggestion`，`Tab` 接受）；底边框左侧显示当前 `provider · model`、`Thinking`、`Mode`、`Subagents`，可点击或用快捷键打开选择器切换；右侧显示当前 Agent 的上下文窗口占用与会话费用（如 `⠇ 42% · $0.18`，阈值着色、窄宽自动降级隐藏），点击或按 `C` 打开详情弹窗查看 used/max tokens、剩余窗口、Session Cost 与 Input/Cached/Output 明细（与 `u` 账号级 Usage 额度区分）。
+- **Composer**：多行输入、粘贴与发送；Insert 模式支持 readline/emacs 风格行编辑（`Ctrl+A/E` 行首尾、`Ctrl+B/F` 左右移一字符、`Ctrl+K` 删至行尾、`Ctrl+D` 删光标处、`Ctrl+H` 退格、`Alt+B/F` 按词移动、`Ctrl+U` 清空；Insert 下 `Ctrl+B`/`Ctrl+K`/`Ctrl+H` 优先行编辑，Normal 仍为侧栏折叠/命令面板/历史，`Ctrl+W` 保持关闭 Tab）；Insert 模式下输入 `/` 弹出当前 Agent/Bot Chat 斜杠命令候选（`agent.commands.list.request`，支持过滤、↑/↓、Enter/Tab/点击应用、Esc 取消与能力降级），输入 `@` 触发当前工作区文件/目录引用补全（`directory.suggestions.request`，防抖、按主机路由、插入 `@相对路径`），空草稿且 Agent 空闲时以暗灰 ghost text 展示后续提示建议（`runtimeInfo.extra.promptSuggestion`，`Tab` 接受）；底边框左侧显示当前 `provider · model`、`Thinking`、`Mode`、`Subagents`，可点击或用快捷键打开选择器切换；右侧显示当前 Agent 的上下文窗口占用与会话费用（如 `⠇ 42% · $0.18`，阈值着色、窄宽自动降级隐藏），点击或按 `C` 打开详情弹窗查看 used/max tokens、剩余窗口、Session Cost 与 Input/Cached/Output 明细（与 `u` 账号级 Usage 额度区分）。
 - **新建 Agent**（`n`）：选择 provider / model 并填写初始 Prompt，默认沿用上次选择；支持在 Search 焦点按模型名跨全部 provider 全局搜索并自动切换 provider/model；`Ctrl+S` 提交后弹窗立即关闭，创建在后台进行并通过状态栏反馈结果。
 - **Workspace Bot**：复刻 ait 的工作区 Bot，与普通 Agent Tab 共用同一套 Tab、会话框（标题/焦点边框/运行中提示/最近用户输入/角色横线）、Composer、子 Agent 与快捷键实现（Bot 只保留对话/设置数据适配层）：首次打开选择 provider / model 创建 Bot，Chat 视图查看并续写对话（统一 Composer 发送 / 草稿隔离 / `y`、`d` 快速回复 / 取消回合 / 重置对话），会话框右上角提供可点击的 `[任务]` 与 `[设置]` 按钮（分别与 `t`、`s` 共用入口，支持 hover 高亮）：**Bot 任务（Tickets）**支持查看进行中/已关闭任务列表（waiting 优先高亮）、任务详情（waiting 阻塞问题、Markdown 渲染请求/结果/报告历史、分配 Agent 点击跳转、跟踪 PR 与检查状态）、直接回答阻塞 worker 问题（`bot.ticket.answer.request`）及完成/取消/失败/重开（取消与失败二次确认，`bot.ticket.update.request`）；设置视图支持模型修改、记忆编辑、可启动 Agent 配置（Provider/Model/Mode/Thinking 等，支持与新建 Agent 同款跨 Provider 模型搜索，并按 Host 与能力缓存 Provider/Model/Mode 列表，避免重复拉取）、权限摘要与外部 Channel 列表查看，支持暂停 / 恢复 / 移除，并复用普通 Agent Tab 的 Composer 底栏、Model 控件与子 Agent 控件/列表查看 Bot 会话的子 Agent；运行中自动轮询更新。按 `b` 打开当前 Workspace 的 Bot Tab；按 `B` 或点击侧栏顶部 `Bot` 菜单在左侧栏切换全局 Bot 目录（替换 Workspace 列表而不覆盖右侧对话，再按 `B`/`Esc` 返回），汇总本机与在线主机所有 Workspace 的 Bot，选中或点击后直接在右侧打开对应 Workspace 的 Bot Tab。
 - **在线服务登录**（`o`）：浏览器 PKCE 登录或 SSH/远程回调，登录后展示在线主机列表；支持退出登录与自动重连（远程会话中继尚未接入）。
@@ -114,6 +114,7 @@ ait-tui --url ws://127.0.0.1:7316/v1/ws --token "$AIT_SERVER_TOKEN"
 | `i` / `a` | 进入 Composer 输入模式 |
 | `Enter` / `Shift+Enter` | 发送消息 / 输入换行 |
 | `Ctrl+J` | Agent 运行中时暂存消息到下一轮（排队，不打断当前轮） |
+| `Ctrl+A/E`、`Ctrl+B/F`、`Ctrl+K`、`Ctrl+D/H` | Composer 行编辑：行首/行尾、左/右移一字符、删至行尾、删光标处/前一个字符（Normal 下 `Ctrl+B`/`Ctrl+K`/`Ctrl+H` 仍为侧栏折叠/命令面板/历史） |
 | `Esc` | 退出输入或关闭弹窗 |
 | `Tab` / `Shift+Tab` | 在 Sidebar 与 Timeline 之间切换焦点 |
 | `j` / `k`、`PgUp` / `PgDn`、`g` / `G` | 移动选择或滚动 Timeline；所有可滚动视图/弹窗均支持 `PgUp` / `PgDn` 翻页 |
@@ -188,7 +189,7 @@ ait-tui --probe
 - **实时对话 Timeline**：用户/助手消息（Markdown 格式化，复用 tui-markdown：标题、粗体/斜体、列表/任务列表、引用/提示块、行内代码、代码块、链接、表格与分隔线；长代码行按宽度截断、宽表格自动换行）、Thinking 摘要、工具调用折叠与展开、中文宽字符折行、流式更新与滚动；运行中的 Agent 在 Timeline 框左下角显示旋转的 `正在工作…` 提示；支持按主机与 Agent 能力对选中的用户消息进行消息级 Rewind（`z` 或点击 `[z 回退]`，两步确认回退对话/文件/两者，回退对话后自动刷新并将原消息放回空草稿）。
 - **权限审批与 Plan 卡片**：底部审批条展示待审批摘要、主/次动作标签、额外动作计数与多条 pending 队列位置，`y` 同意/继续（或打开 Question 表单）、`d` 拒绝、`p` 跳到下一个待审批；按 `P`、Timeline 未选中条目时按 `Enter` 或点击权限条打开详情弹窗，查看完整命令+`cwd` / diff / Markdown Plan 卡片（支持 `Space`/点击折叠展开），并用 `↑/↓`+`Enter`、`1`–`9` 或鼠标选择任意非主动作提交，支持多队列切换与慢响应/不确定状态检查。
 - **Agent 快速确认**：Agent 返回内容等待确认时，Normal 下直接按 `y` 发送 `yes, continue`、按 `d` 发送 `no, deny`，无需进入输入模式。
-- **Composer**：多行输入、粘贴与发送；Insert 模式下输入 `/` 弹出当前 Agent/Bot Chat 斜杠命令候选（`agent.commands.list.request`，支持过滤、↑/↓、Enter/Tab/点击应用、Esc 取消与能力降级），输入 `@` 触发当前工作区文件/目录引用补全（`directory.suggestions.request`，防抖、按主机路由、插入 `@相对路径`），空草稿且 Agent 空闲时以暗灰 ghost text 展示后续提示建议（`runtimeInfo.extra.promptSuggestion`，`Tab` 接受）；底边框左侧显示当前 `provider · model`、`Thinking`、`Mode`、`Subagents`，可点击或用快捷键打开选择器切换；右侧显示当前 Agent 的上下文窗口占用与会话费用（如 `⠇ 42% · $0.18`，阈值着色、窄宽自动降级隐藏），点击或按 `C` 打开详情弹窗查看 used/max tokens、剩余窗口、Session Cost 与 Input/Cached/Output 明细（与 `u` 账号级 Usage 额度区分）。
+- **Composer**：多行输入、粘贴与发送；Insert 模式支持 readline/emacs 风格行编辑（`Ctrl+A/E` 行首尾、`Ctrl+B/F` 左右移一字符、`Ctrl+K` 删至行尾、`Ctrl+D` 删光标处、`Ctrl+H` 退格、`Alt+B/F` 按词移动、`Ctrl+U` 清空；Insert 下 `Ctrl+B`/`Ctrl+K`/`Ctrl+H` 优先行编辑，Normal 仍为侧栏折叠/命令面板/历史，`Ctrl+W` 保持关闭 Tab）；Insert 模式下输入 `/` 弹出当前 Agent/Bot Chat 斜杠命令候选（`agent.commands.list.request`，支持过滤、↑/↓、Enter/Tab/点击应用、Esc 取消与能力降级），输入 `@` 触发当前工作区文件/目录引用补全（`directory.suggestions.request`，防抖、按主机路由、插入 `@相对路径`），空草稿且 Agent 空闲时以暗灰 ghost text 展示后续提示建议（`runtimeInfo.extra.promptSuggestion`，`Tab` 接受）；底边框左侧显示当前 `provider · model`、`Thinking`、`Mode`、`Subagents`，可点击或用快捷键打开选择器切换；右侧显示当前 Agent 的上下文窗口占用与会话费用（如 `⠇ 42% · $0.18`，阈值着色、窄宽自动降级隐藏），点击或按 `C` 打开详情弹窗查看 used/max tokens、剩余窗口、Session Cost 与 Input/Cached/Output 明细（与 `u` 账号级 Usage 额度区分）。
 - **新建 Agent**（`n`）：选择 provider / model 并填写初始 Prompt，默认沿用上次选择；支持在 Search 焦点按模型名跨全部 provider 全局搜索并自动切换 provider/model；`Ctrl+S` 提交后弹窗立即关闭，创建在后台进行并通过状态栏反馈结果。
 - **Workspace Bot**：复刻 ait 的工作区 Bot，与普通 Agent Tab 共用同一套 Tab、会话框（标题/焦点边框/运行中提示/最近用户输入/角色横线）、Composer、子 Agent 与快捷键实现（Bot 只保留对话/设置数据适配层）：首次打开选择 provider / model 创建 Bot，Chat 视图查看并续写对话（统一 Composer 发送 / 草稿隔离 / `y`、`d` 快速回复 / 取消回合 / 重置对话），会话框右上角提供可点击的 `[任务]` 与 `[设置]` 按钮（分别与 `t`、`s` 共用入口，支持 hover 高亮）：**Bot 任务（Tickets）**支持查看进行中/已关闭任务列表（waiting 优先高亮）、任务详情（waiting 阻塞问题、Markdown 渲染请求/结果/报告历史、分配 Agent 点击跳转、跟踪 PR 与检查状态）、直接回答阻塞 worker 问题（`bot.ticket.answer.request`）及完成/取消/失败/重开（取消与失败二次确认，`bot.ticket.update.request`）；设置视图支持模型修改、记忆编辑、可启动 Agent 配置（Provider/Model/Mode/Thinking 等，支持与新建 Agent 同款跨 Provider 模型搜索，并按 Host 与能力缓存 Provider/Model/Mode 列表，避免重复拉取）、权限摘要与外部 Channel 列表查看，支持暂停 / 恢复 / 移除，并复用普通 Agent Tab 的 Composer 底栏、Model 控件与子 Agent 控件/列表查看 Bot 会话的子 Agent；运行中自动轮询更新。按 `b` 打开当前 Workspace 的 Bot Tab；按 `B` 或点击侧栏顶部 `Bot` 菜单在左侧栏切换全局 Bot 目录（替换 Workspace 列表而不覆盖右侧对话，再按 `B`/`Esc` 返回），汇总本机与在线主机所有 Workspace 的 Bot，选中或点击后直接在右侧打开对应 Workspace 的 Bot Tab。
 - **在线服务登录**（`o`）：浏览器 PKCE 登录或 SSH/远程回调，登录后展示在线主机列表；支持退出登录与自动重连（远程会话中继尚未接入）。
@@ -240,6 +241,7 @@ ait-tui --url ws://127.0.0.1:7316/v1/ws --token "$AIT_SERVER_TOKEN"
 | `i` / `a` | 进入 Composer 输入模式 |
 | `Enter` / `Shift+Enter` | 发送消息 / 输入换行 |
 | `Ctrl+J` | Agent 运行中时暂存消息到下一轮（排队，不打断当前轮） |
+| `Ctrl+A/E`、`Ctrl+B/F`、`Ctrl+K`、`Ctrl+D/H` | Composer 行编辑：行首/行尾、左/右移一字符、删至行尾、删光标处/前一个字符（Normal 下 `Ctrl+B`/`Ctrl+K`/`Ctrl+H` 仍为侧栏折叠/命令面板/历史） |
 | `Esc` | 退出输入或关闭弹窗 |
 | `Tab` / `Shift+Tab` | 在 Sidebar 与 Timeline 之间切换焦点 |
 | `j` / `k`、`PgUp` / `PgDn`、`g` / `G` | 移动选择或滚动 Timeline；所有可滚动视图/弹窗均支持 `PgUp` / `PgDn` 翻页 |
@@ -264,9 +266,9 @@ ait-tui --url ws://127.0.0.1:7316/v1/ws --token "$AIT_SERVER_TOKEN"
 | `z` | 回退到当前选中的用户消息（Rewind：按能力选择回退对话/文件/两者并二次确认） |
 | `F` | 分叉选中的 Assistant 消息到新 Agent Tab（Fork 确认弹窗；新 Tab 首条消息附带对话上下文） |
 | `r` | 刷新列表与当前 Timeline |
-| `Ctrl+K` / `/` | 打开全局搜索与命令面板（Command Center；`Ctrl+K` 全局切换） |
-| `Ctrl+H` | 在左侧栏打开/关闭历史面板（History） |
-| `Ctrl+B` | 折叠/展开侧边栏 |
+| `Ctrl+K` / `/` | 打开全局搜索与命令面板（Command Center；Normal/Modal 下 `Ctrl+K` 切换，Insert Composer 中为删至行尾） |
+| `Ctrl+H` | 在左侧栏打开/关闭历史面板（History；Insert Composer 中为 Backspace） |
+| `Ctrl+B` | 折叠/展开侧边栏（Insert Composer 中为光标左移） |
 | `q` / `Ctrl+Q` | 退出 |
 
 完整按键规范与交互约定见 [doc/keybindings.md](doc/keybindings.md)。

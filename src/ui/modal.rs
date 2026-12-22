@@ -1117,9 +1117,12 @@ fn help_left_sections() -> &'static [HelpSection] {
             title: "全局（任意位置）",
             entries: &[
                 ("Ctrl+Q / Ctrl+C", "退出 / 取消当前运行（无运行时退出）"),
-                ("Ctrl+K / /", "全局搜索 / 命令面板（Ctrl+K 全局切换）"),
-                ("Ctrl+H", "历史面板（左侧栏切换）"),
-                ("Ctrl+B", "折叠 / 展开侧边栏"),
+                (
+                    "Ctrl+K / /",
+                    "全局搜索 / 命令面板（Normal·Modal；Insert Composer 中 Ctrl+K 删至行尾）",
+                ),
+                ("Ctrl+H", "历史面板（Normal；Insert Composer 中 Backspace）"),
+                ("Ctrl+B", "折叠 / 展开侧边栏（Insert Composer 中光标左移）"),
                 (
                     "Ctrl+W",
                     "关闭当前 Tab（Bot·子Agent 仅关视图；根 Agent 归档）",
@@ -1433,9 +1436,18 @@ fn help_right_sections() -> &'static [HelpSection] {
                 ),
                 ("Ctrl+J", "运行中暂存消息到下一轮（空闲时发送）"),
                 (
-                    "Esc / Ctrl+A/E/U · Alt+Backspace",
-                    "返回 Normal·行首行尾·清空 / 移除最后一个附件",
+                    "Esc / Ctrl+A/E/U",
+                    "返回 Normal / 行首·行尾·清空（连同附件）",
                 ),
+                (
+                    "Ctrl+B/F · Ctrl+D/H",
+                    "光标左/右移一字符 · 删光标处/前一个字符",
+                ),
+                (
+                    "Ctrl+K",
+                    "删除光标到行尾（行尾处删换行；文末无操作）",
+                ),
+                ("Alt+Backspace", "移除最后一个附件"),
                 ("←→↑↓", "光标移动（宽字符按列；Home/End 行首尾）"),
                 (
                     "Ctrl+←/→ · Alt+B/F",

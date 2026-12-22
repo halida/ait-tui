@@ -7,7 +7,7 @@
 1. **单一入口**：键盘（`handle_key`）与鼠标（`handle_mouse`）都只在 `src/ui/input.rs` 分派，其他地方不监听按键。
 2. **按键只产出 Action**：需要访问 daemon 的操作通过返回 `Vec<Action>` 表达，由主循环发 RPC；纯本地状态（焦点、模式、折叠、选中）直接改 `AppState`。
 3. **模式显式互斥**：Normal 导航、Insert 输入、Modal 弹窗三层不混用。Modal 是 `Option<Modal>` 叠加在 `InputMode` 之上，不修改 `mode`，关闭后回到原模式。
-4. **全局键先行**：`Ctrl+Q/B/C/W` 在任何模式最前面判断，不受焦点与弹窗遮挡（`Ctrl+W` 例外，见下）。
+4. **全局键先行**：`Ctrl+Q/B/C/W` 在任何模式最前面判断，不受焦点与弹窗遮挡（`Ctrl+W` 例外，见下；`Ctrl+B` 在 Insert Composer 编辑态让位给行编辑，`Ctrl+K` 在 Insert Composer 编辑态让位给删至行尾，Normal/Modal 仍保持全局绑定）。
 5. **Esc 永远可退**：Insert → Normal，Modal → 关闭弹窗。
 6. **帮助与实现同源**：`?` 帮助面板（`src/ui/modal.rs` 的 `render_help`）与本文第 3 节按键表必须同步更新。帮助面板按界面区域分组（全局 / Normal / 顶部 Tab 栏 / 左侧 Sidebar / History / Schedules / 权限审批条 / 文件预览 / Timeline / Composer / Bot / 各弹窗），宽屏（内宽 ≥96）双栏、窄屏单栏顺序展示左栏与右栏全部内容（不丢栏），长行按当前列宽折行不截断关键键位；底部显示滚动位置与按键提示，支持 `j/k`/`↑↓`/`PgUp/PgDn`/`g/G`/`Home/End` 及滚轮滚动，矮终端 `PgUp/PgDn` 步长按可见行数收缩不跳行。弹窗底部单独分区展示「颜色图例」（空间不足时随内容滚动），不与快捷键分组混排：Agent 状态符号颜色（`AGENT_STATUS_LEGEND`：`! pending` 待审批 黄、`● running` 运行中 绿、`○ idle` 空闲/未知 灰、`◌ initializing` 初始化 黄、`✕ error` 出错 红、`· closed` 已关闭 深灰）与侧栏/Tab 同源，并标明 Tab 样式（选中 Tab 青底黑字；未选中 Tab 深色底 + 状态色）。
 
@@ -25,12 +25,13 @@
 ### 2.2 键盘分派顺序（`handle_key`）
 
 1. `Ctrl+Q`：无条件退出。
-2. `Ctrl+B`：无条件折叠/展开侧边栏。
-3. `Ctrl+W`（仅 `modal.is_none()`）：关闭当前 Tab（统一入口）：Bot Tab 仅关闭视图（切回当前 Workspace 的 Agent Tab，不发 `bot.remove.request`）；根 Agent 归档；子 Agent 仅关闭 Tab 视图并切回父 Tab（含 Bot 的隐藏会话）；在 Insert 模式下同样生效。
-4. `Ctrl+C`：当前 Agent 运行中则取消运行；否则退出（Modal 打开时同样生效）。
-5. `modal.is_some()` → `handle_modal_key`，后续分派全部跳过。
-6. `InputMode::Insert` → `handle_insert_key`。
-7. `InputMode::Normal` → `handle_normal_key`：先匹配与焦点无关的键，未命中再按 `state.focus` 分派侧边栏/时间线动作。
+2. `Ctrl+B`：折叠/展开侧边栏；仅在 Insert Composer 编辑态（无 Modal、当前不是文件 Tab 且 Bot 处于 Chat）例外，交给 `Composer::apply_edit_key` 作光标左移。
+3. `Ctrl+K`（无 Modal 或当前为 Command Center）：打开/关闭 Command Center；Insert Composer 编辑态例外，交给 `Composer::apply_edit_key` 作删至行尾（Normal 与 Modal 下的全局切换不变）。
+4. `Ctrl+W`（仅 `modal.is_none()`）：关闭当前 Tab（统一入口）：Bot Tab 仅关闭视图（切回当前 Workspace 的 Agent Tab，不发 `bot.remove.request`）；根 Agent 归档；子 Agent 仅关闭 Tab 视图并切回父 Tab（含 Bot 的隐藏会话）；在 Insert 模式下同样生效（保留关闭 Tab，不绑定删词）。
+5. `Ctrl+C`：当前 Agent 运行中则取消运行；否则退出（Modal 打开时同样生效）。
+6. `modal.is_some()` → `handle_modal_key`，后续分派全部跳过。
+7. `InputMode::Insert` → `handle_insert_key`。
+8. `InputMode::Normal` → `handle_normal_key`：先匹配与焦点无关的键，未命中再按 `state.focus` 分派侧边栏/时间线动作。
    - 左栏面板优先：焦点在 Sidebar 且 History / Schedules / Task Board 打开时，按键先交给对应 `handle_history_key` / `handle_schedules_key` / `handle_task_board_key`；Task Board 归档确认框显示时接管 Normal 按键（即使焦点在右侧），避免误触确认/取消之外的键。
 
 ### 2.3 鼠标分派顺序（`handle_mouse`）
@@ -63,8 +64,9 @@
 | `Ctrl+Q` | 退出 |
 | `Ctrl+C` | 当前 Agent 运行中则取消运行；否则退出 |
 | `Ctrl+B` | 折叠/展开侧边栏 |
-| `Ctrl+K`（无其他弹窗或 Command Center 打开时） | 打开/关闭全局搜索与命令面板（Command Center） |
-| `Ctrl+H`（Normal 且无弹窗时） | 在左侧栏打开/关闭历史面板（History） |
+| `Ctrl+K`（无其他弹窗或 Command Center 打开时；Insert Composer 编辑态除外） | 打开/关闭全局搜索与命令面板（Command Center）；Insert Composer 编辑态下为删除光标到行尾 |
+| `Ctrl+H`（Normal 且无弹窗时） | 在左侧栏打开/关闭历史面板（History）；Insert Composer 编辑态下为 Backspace |
+| `Ctrl+B`（Insert Composer 编辑态除外） | 折叠/展开侧边栏；Insert Composer 编辑态下为光标左移 |
 | `Ctrl+W`（无弹窗时） | 关闭当前 Tab：Bot Tab 仅关闭视图（切回 Agent Tab，不发 `bot.remove`）；根 Agent 归档；子 Agent 仅关闭视图 |
 
 ### 3.1.1 左侧栏顶部菜单行
@@ -157,11 +159,15 @@
 | `Ctrl+←/→`、`Alt+←/→`、`Alt+B` / `Alt+F` | 光标按词左 / 右移动（非空白字符算一个词；tmux 下请用 `Ctrl+←/→`） |
 | `Home` / `End`、`Ctrl+A` / `Ctrl+E` | 光标移到当前行首 / 行尾 |
 | `Ctrl+Home` / `Ctrl+End` | 光标移到全文开头 / 结尾 |
-| `Ctrl+B` / `Ctrl+F`、`Ctrl+P` / `Ctrl+N` | **不绑定**：`Ctrl+B` 是 tmux 默认 prefix，`Ctrl+F/P/N` 留给终端/复用层，避免与 tmux 冲突 |
+| `Ctrl+B` / `Ctrl+F` | 光标左 / 右移动一字符（readline/emacs 语义；边界无操作）。Insert Composer 编辑态下优先作行编辑，不再折叠侧边栏；Normal/Modal 下 `Ctrl+B` 仍折叠/展开侧边栏 |
+| `Ctrl+K` | 删除光标到当前行尾（readline kill-line；光标在行尾时删除换行符与下一行合并，文末/空文本无操作）。Insert Composer 编辑态下不再打开 Command Center（Normal/Modal 仍用 `Ctrl+K` / `/`） |
+| `Ctrl+D` | 删除光标处字符（宽字符整字删除；文末/空文本无操作，不当 EOF 退出；Question 表单中的 `Ctrl+D` 仍为 Dismiss） |
+| `Ctrl+H` | 删除光标前一个字符（Backspace；Insert Composer 中不再触发 History，Normal 无弹窗时 `Ctrl+H` 仍切换历史面板） |
 | `Ctrl+U` | 清空草稿（连同已附加文件一并清空） |
+| `Ctrl+W` | **保留既有全局绑定**：关闭当前 Tab/归档（Insert 模式下同样生效），不作为删词；`Ctrl+P` / `Ctrl+N` 不绑定（留给终端/复用层） |
 | `Alt+Backspace` | 移除最后一个附件文件（无附件时仅在状态栏提示） |
 
-上述移动键同样适用于复用了 `Composer::apply_edit_key` 的弹窗输入框（新建 Agent Prompt、重命名、新建 Workspace、在线服务 URL、计划新建/编辑表单等）。
+上述移动/编辑键同样适用于复用了 `Composer::apply_edit_key` 的弹窗输入框（新建 Agent Prompt、重命名、新建 Workspace、在线服务 URL、计划新建/编辑表单等）；其中被全局抢占的 `Ctrl+B` 在弹窗/非 Insert 上下文仍保持原全局行为，Command Center 查询框中 `Ctrl+K` 仍关闭弹窗。
 
 ### 3.4 Modal — Help
 
