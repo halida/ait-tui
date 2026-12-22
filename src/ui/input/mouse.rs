@@ -580,6 +580,9 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.open_online_modal();
             Vec::new()
         }
+        ClickKind::HeaderAgentsCount
+        | ClickKind::HeaderProcessCount
+        | ClickKind::HeaderWorkingCount => Vec::new(),
         ClickKind::StatusUsageBadge => {
             state.mode = InputMode::Normal;
             state.open_usage_modal()

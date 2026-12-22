@@ -5764,3 +5764,44 @@
                 .all(|tab| tab.id != "bot-task")
         );
     }
+
+    #[test]
+    fn header_process_counts_summarize_live_and_working_agents_across_hosts() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.connection = ConnectionStatus::Connected {
+            version: "0.3.25".to_owned(),
+        };
+        assert_eq!(state.header_process_counts(), None);
+        state.host_registry.mark_agents_loaded(LOCAL_HOST_ID);
+        assert_eq!(state.header_process_counts(), Some((0, 0)));
+
+        let snapshot = |id: &str, status: &str, host_id: &str| AgentSnapshot {
+            id: id.to_owned(),
+            provider: "codex".to_owned(),
+            status: status.to_owned(),
+            host_id: host_id.to_owned(),
+            ..Default::default()
+        };
+        let mut idle_with_turn = snapshot("idle-turn", "idle", "node-remote");
+        idle_with_turn.active_turn = Some(json!({"turnId": "t1"}));
+        state.agents = vec![
+            snapshot("local-running", "running", LOCAL_HOST_ID),
+            snapshot("local-idle", "idle", LOCAL_HOST_ID),
+            snapshot("local-closed", "closed", LOCAL_HOST_ID),
+            snapshot("local-error", "error", LOCAL_HOST_ID),
+            snapshot("remote-idle", "idle", "node-remote"),
+            snapshot("remote-initializing", "initializing", "node-remote"),
+            idle_with_turn,
+            snapshot("remote-closed", "closed", "node-remote"),
+        ];
+        assert_eq!(state.live_agent_process_count(), 5);
+        assert_eq!(state.working_agent_process_count(), 2);
+        assert_eq!(state.header_process_counts(), Some((5, 2)));
+
+        state.connection = ConnectionStatus::Connecting;
+        assert_eq!(state.header_process_counts(), None);
+        state.connection = ConnectionStatus::Disconnected {
+            reason: "bye".to_owned(),
+        };
+        assert_eq!(state.header_process_counts(), None);
+    }

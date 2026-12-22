@@ -936,6 +936,20 @@ impl AgentSnapshot {
         self.bot_dispatched || self.bot_scope.is_some()
     }
 
+    /// Whether the daemon reports a live provider process owning this
+    /// snapshot. `closed` and `error` snapshots have no live session;
+    /// `idle`, `running` and `initializing` each own one provider process.
+    pub fn has_live_process(&self) -> bool {
+        matches!(self.status.as_str(), "initializing" | "idle" | "running")
+    }
+
+    /// Whether the live provider process is working on an active turn.
+    /// Daemon snapshots use `running` (or an active `activeTurn`) while a
+    /// turn is in progress.
+    pub fn is_working(&self) -> bool {
+        self.has_live_process() && (self.status == "running" || self.active_turn.is_some())
+    }
+
     pub fn is_archived(&self) -> bool {
         self.archived_at
             .as_deref()
@@ -2047,6 +2061,29 @@ mod tests {
         }))
         .expect("entry");
         assert_eq!(no_id.message_id(), None);
+    }
+
+    #[test]
+    fn agent_snapshot_live_and_working_process_classification() {
+        let snapshot = |status: &str, active_turn: Option<Value>| AgentSnapshot {
+            status: status.to_owned(),
+            active_turn,
+            ..Default::default()
+        };
+        assert!(snapshot("running", None).has_live_process());
+        assert!(snapshot("running", None).is_working());
+        assert!(snapshot("idle", None).has_live_process());
+        assert!(!snapshot("idle", None).is_working());
+        assert!(snapshot("initializing", None).has_live_process());
+        assert!(!snapshot("initializing", None).is_working());
+        let idle_turn = snapshot("idle", Some(json!({"turnId": "t1"})));
+        assert!(idle_turn.has_live_process());
+        assert!(idle_turn.is_working());
+        for status in ["closed", "error"] {
+            assert!(!snapshot(status, None).has_live_process());
+            let stale_turn = snapshot(status, Some(json!({"turnId": "t1"})));
+            assert!(!stale_turn.is_working());
+        }
     }
 
     #[test]

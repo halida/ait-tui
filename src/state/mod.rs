@@ -477,6 +477,36 @@ impl AppState {
         self.supports_method(FILE_UPLOAD_METHOD)
     }
 
+    /// Number of loaded active Agent snapshots (across hosts) that own a live
+    /// provider process: `initializing`, `idle` or `running` in daemon terms.
+    /// `closed`/`error` records and synthetic file/Bot tabs are excluded.
+    pub fn live_agent_process_count(&self) -> usize {
+        self.agents
+            .iter()
+            .filter(|agent| agent.has_live_process())
+            .count()
+    }
+
+    /// Number of live Agent processes currently working on an active turn
+    /// (daemon status `running` or a non-null `activeTurn`).
+    pub fn working_agent_process_count(&self) -> usize {
+        self.agents.iter().filter(|agent| agent.is_working()).count()
+    }
+
+    /// Process counters shown in the header, or `None` while disconnected /
+    /// before the initial Agent list has loaded (shown as `-`).
+    pub fn header_process_counts(&self) -> Option<(usize, usize)> {
+        if !self.connection.is_connected() {
+            return None;
+        }
+        if self.agents.is_empty() && !self.host_registry.agents_loaded(LOCAL_HOST_ID) {
+            return None;
+        }
+        Some((
+            self.live_agent_process_count(),
+            self.working_agent_process_count(),
+        ))
+    }
 }
 
 fn thinking_options_for_model(

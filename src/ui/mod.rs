@@ -320,13 +320,17 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
     render_hover_shortcut(frame, area, state);
 }
 
-/// Floating shortcut badge for the clickable item under the mouse. Only shown
-/// while hovered and only for targets that have a keyboard equivalent.
+/// Floating hover badge for the clickable item under the mouse: an explanatory
+/// annotation when the target defines one, otherwise its keyboard shortcut.
 fn render_hover_shortcut(frame: &mut Frame, area: Rect, state: &AppState) {
     let Some(kind) = state.hover_target.as_ref() else {
         return;
     };
-    let Some(shortcut) = kind.shortcut_hint() else {
+    let raw_label = if let Some(tip) = kind.hover_tip() {
+        format!(" {tip} ")
+    } else if let Some(shortcut) = kind.shortcut_hint() {
+        format!(" [{shortcut}] ")
+    } else {
         return;
     };
     let target = state.layout.hit_map.target_rect(kind).map(|rect| ClickTarget {
@@ -336,9 +340,12 @@ fn render_hover_shortcut(frame: &mut Frame, area: Rect, state: &AppState) {
     let Some(target) = target else {
         return;
     };
-    let label = format!(" [{shortcut}] ");
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let label = fit_text(&raw_label, area.width as usize);
     let width = display_width(&label) as u16;
-    if width == 0 || width > area.width || area.height == 0 {
+    if width == 0 {
         return;
     }
     let rect = hover_shortcut_rect(area, target.rect, width);
@@ -534,6 +541,85 @@ fn header_left_spans(
     (spans, header_status, online_header)
 }
 
+fn process_count_labels(state: &AppState) -> (String, String) {
+    match state.header_process_counts() {
+        Some((processes, working)) => (processes.to_string(), working.to_string()),
+        None => ("-".to_owned(), "-".to_owned()),
+    }
+}
+
+fn spans_width(spans: &[Span<'_>]) -> usize {
+    spans
+        .iter()
+        .map(|span| display_width(&span.content))
+        .sum()
+}
+
+/// `Agents: <all> / <live> / <working>` header segment with distinct colors
+/// and per-number hover targets.
+fn header_count_spans(
+    state: &AppState,
+    prefix: &str,
+    include_workspaces: bool,
+    start_x: u16,
+    y: u16,
+    max_x: u16,
+) -> (Vec<Span<'static>>, Vec<(ClickKind, Rect)>) {
+    let (processes, working) = process_count_labels(state);
+    let label_style = Style::default().fg(Color::White);
+    let separator_style = Style::default().fg(Color::DarkGray);
+    let count_style = |color: Color, kind: &ClickKind| {
+        let mut style = Style::default().fg(color);
+        if state.is_hovered(kind) {
+            style = style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+        }
+        style
+    };
+    let mut spans = Vec::new();
+    let mut rects = Vec::new();
+    let mut x = start_x as usize;
+    let max_x = max_x as usize;
+    let mut push = |text: String, style: Style, kind: Option<ClickKind>| {
+        let width = display_width(&text);
+        if let Some(kind) = kind
+            && x < max_x
+        {
+            let visible = width.min(max_x - x);
+            if visible > 0 {
+                rects.push((kind, Rect::new(x as u16, y, visible as u16, 1)));
+            }
+        }
+        spans.push(Span::styled(text, style));
+        x += width;
+    };
+    push(prefix.to_owned(), label_style, None);
+    push(
+        state.agents.len().to_string(),
+        count_style(Color::Cyan, &ClickKind::HeaderAgentsCount),
+        Some(ClickKind::HeaderAgentsCount),
+    );
+    push(" / ".to_owned(), separator_style, None);
+    push(
+        processes,
+        count_style(Color::Green, &ClickKind::HeaderProcessCount),
+        Some(ClickKind::HeaderProcessCount),
+    );
+    push(" / ".to_owned(), separator_style, None);
+    push(
+        working,
+        count_style(Color::Yellow, &ClickKind::HeaderWorkingCount),
+        Some(ClickKind::HeaderWorkingCount),
+    );
+    if include_workspaces {
+        push(
+            format!("  Workspaces:{}", state.workspaces.len()),
+            label_style,
+            None,
+        );
+    }
+    (spans, rects)
+}
+
 fn render_header(frame: &mut Frame, area: Rect, state: &mut AppState) -> Option<Rect> {
     // Connected is the normal state, so it shows only the daemon version;
     // the transitional/error states keep their words.
@@ -588,14 +674,21 @@ fn render_header(frame: &mut Frame, area: Rect, state: &mut AppState) -> Option<
             online_header,
             ClickKind::OnlineHeader,
         );
-        spans.push(Span::styled(
-            format!(
-                " │ Agents: {}  Workspaces: {}",
-                state.agents.len(),
-                state.workspaces.len()
-            ),
-            Style::default().fg(Color::White),
-        ));
+        let counts_x = left_area
+            .x
+            .saturating_add(spans_width(&spans) as u16);
+        let (count_spans, count_rects) = header_count_spans(
+            state,
+            " │ Agents: ",
+            true,
+            counts_x,
+            left_area.y,
+            left_area.x + left_area.width,
+        );
+        spans.extend(count_spans);
+        for (kind, rect) in count_rects {
+            state.layout.hit_map.push(HitLayer::Overlay, rect, kind);
+        }
         frame.render_widget(Paragraph::new(Line::from(spans)), left_area);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(badge_text, badge_style)))
@@ -631,11 +724,19 @@ fn render_header(frame: &mut Frame, area: Rect, state: &mut AppState) -> Option<
             online_header,
             ClickKind::OnlineHeader,
         );
-        spans.push(Span::raw(" "));
-        spans.push(Span::styled(
-            format!("Agents:{}", state.agents.len()),
-            Style::default(),
-        ));
+        let counts_x = area.x.saturating_add(spans_width(&spans) as u16);
+        let (count_spans, count_rects) = header_count_spans(
+            state,
+            " Agents: ",
+            false,
+            counts_x,
+            area.y,
+            area.x + area.width,
+        );
+        spans.extend(count_spans);
+        for (kind, rect) in count_rects {
+            state.layout.hit_map.push(HitLayer::Overlay, rect, kind);
+        }
         spans.push(Span::raw(" "));
         spans.push(Span::styled(format!("!{pending}"), badge_style));
         frame.render_widget(Paragraph::new(Line::from(spans)), area);

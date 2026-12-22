@@ -8247,3 +8247,137 @@ fn modal_row_rect(modal: &crate::state::ModalLayout, y: u16) -> Rect {
             other => panic!("expected Bot thinking picker, got {other:?}"),
         }
     }
+
+    #[test]
+    fn header_shows_live_and_working_agent_process_counts_across_hosts() {
+        let mut state = sample_state();
+        state.agents[2].host_id = "node-remote".to_owned();
+        state.agents.push(AgentSnapshot {
+            id: "agent-4".to_owned(),
+            status: "closed".to_owned(),
+            host_id: "node-remote".to_owned(),
+            ..Default::default()
+        });
+        state.agents.push(AgentSnapshot {
+            id: "agent-5".to_owned(),
+            status: "error".to_owned(),
+            host_id: "node-remote".to_owned(),
+            ..Default::default()
+        });
+
+        let wide = render_text(&mut state, 120, 36);
+        let top = wide.lines().next().expect("top line");
+        assert!(top.contains("Agents: 5 / 3 / 1"), "{top}");
+        assert!(top.contains("Workspaces:2"), "{top}");
+
+        let narrow = render_text(&mut state, 80, 36);
+        let top = narrow.lines().next().expect("top line");
+        assert!(top.contains("Agents: 5 / 3 / 1"), "{top}");
+
+        let tiny = render_text(&mut state, 42, 36);
+        let top = tiny.lines().next().expect("top line");
+        assert!(top.contains("Agents: 5 / 3 / 1"), "{top}");
+    }
+
+    #[test]
+    fn header_counts_have_distinct_colors_and_hover_annotations() {
+        use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
+
+        fn moved(column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind: MouseEventKind::Moved,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }
+        }
+        fn compact(text: String) -> String {
+            text.chars().filter(|ch| !ch.is_whitespace()).collect()
+        }
+
+        let mut state = sample_state();
+        let backend = TestBackend::new(120, 36);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, &mut state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let agents_rect = state
+            .layout
+            .hit_map
+            .target_rect(&ClickKind::HeaderAgentsCount)
+            .expect("agents count rect");
+        let process_rect = state
+            .layout
+            .hit_map
+            .target_rect(&ClickKind::HeaderProcessCount)
+            .expect("process count rect");
+        let working_rect = state
+            .layout
+            .hit_map
+            .target_rect(&ClickKind::HeaderWorkingCount)
+            .expect("working count rect");
+        assert_eq!(buffer[(agents_rect.x, agents_rect.y)].fg, Color::Cyan);
+        assert_eq!(buffer[(process_rect.x, process_rect.y)].fg, Color::Green);
+        assert_eq!(buffer[(working_rect.x, working_rect.y)].fg, Color::Yellow);
+
+        input::handle_mouse(&mut state, moved(process_rect.x, process_rect.y));
+        assert_eq!(state.hover_target, Some(ClickKind::HeaderProcessCount));
+        let text = compact(render_text(&mut state, 120, 36));
+        assert!(text.contains("真实Agent进程数"), "{text}");
+        assert!(!text.contains("正在工作的Agent进程数"), "{text}");
+
+        render(&mut state, 120, 36);
+        let working_rect = state
+            .layout
+            .hit_map
+            .target_rect(&ClickKind::HeaderWorkingCount)
+            .expect("working count rect");
+        input::handle_mouse(&mut state, moved(working_rect.x, working_rect.y));
+        assert_eq!(state.hover_target, Some(ClickKind::HeaderWorkingCount));
+        let text = compact(render_text(&mut state, 120, 36));
+        assert!(text.contains("正在工作的Agent进程数"), "{text}");
+        assert!(!text.contains("真实Agent进程数"), "{text}");
+
+        render(&mut state, 120, 36);
+        let agents_rect = state
+            .layout
+            .hit_map
+            .target_rect(&ClickKind::HeaderAgentsCount)
+            .expect("agents count rect");
+        input::handle_mouse(&mut state, moved(agents_rect.x, agents_rect.y));
+        assert_eq!(state.hover_target, Some(ClickKind::HeaderAgentsCount));
+        let text = compact(render_text(&mut state, 120, 36));
+        assert!(text.contains("已加载的活跃Agent总数"), "{text}");
+
+        input::handle_mouse(&mut state, moved(0, 35));
+        let text = compact(render_text(&mut state, 120, 36));
+        assert!(!text.contains("已加载的活跃Agent总数"), "{text}");
+    }
+
+    #[test]
+    fn header_process_counts_show_dash_when_disconnected_or_loading() {
+        let mut state = sample_state();
+        state.connection = ConnectionStatus::Disconnected {
+            reason: "closed".to_owned(),
+        };
+        let disconnected = render_text(&mut state, 120, 36);
+        let top = disconnected.lines().next().expect("top line");
+        assert!(top.contains("Agents: 3 / - / -"), "{top}");
+
+        let mut state = AppState::new("ws://127.0.0.1:7316/v1/ws".to_owned());
+        state.connection = ConnectionStatus::Connecting;
+        let connecting = render_text(&mut state, 120, 36);
+        let top = connecting.lines().next().expect("top line");
+        assert!(top.contains("Agents: 0 / - / -"), "{top}");
+
+        state.connection = ConnectionStatus::Connected {
+            version: "0.3.21".to_owned(),
+        };
+        let loading = render_text(&mut state, 120, 36);
+        let top = loading.lines().next().expect("top line");
+        assert!(top.contains("Agents: 0 / - / -"), "{top}");
+
+        state.host_registry.mark_agents_loaded(LOCAL_HOST_ID);
+        let loaded = render_text(&mut state, 120, 36);
+        let top = loaded.lines().next().expect("top line");
+        assert!(top.contains("Agents: 0 / 0 / 0"), "{top}");
+    }

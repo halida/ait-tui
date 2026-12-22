@@ -72,6 +72,9 @@ pub enum ClickKind {
     BotSelfModelProviderRow(usize),
     BotSelfModelModelRow(usize),
     HeaderStatus,
+    HeaderAgentsCount,
+    HeaderProcessCount,
+    HeaderWorkingCount,
     OnlineHeader,
     StatusUsageBadge,
     PendingBadge,
@@ -152,6 +155,17 @@ impl ClickKind {
         )
     }
 
+    /// Explanatory tooltip shown while hovering this target. Takes precedence
+    /// over [`Self::shortcut_hint`] because these items have no key action.
+    pub fn hover_tip(&self) -> Option<&'static str> {
+        match self {
+            ClickKind::HeaderAgentsCount => Some("已加载的活跃 Agent 总数"),
+            ClickKind::HeaderProcessCount => Some("真实 Agent 进程数（空闲+工作中）"),
+            ClickKind::HeaderWorkingCount => Some("正在工作的 Agent 进程数（执行回合）"),
+            _ => None,
+        }
+    }
+
     /// Keyboard shortcut for the action triggered by clicking this target.
     /// `None` when the item is mouse-only or the shortcut depends on typing.
     pub fn shortcut_hint(&self) -> Option<&'static str> {
@@ -181,6 +195,9 @@ impl ClickKind {
             ClickKind::BotSelfModelSearchRow(_)
             | ClickKind::BotSelfModelProviderRow(_)
             | ClickKind::BotSelfModelModelRow(_) => "Enter",
+            ClickKind::HeaderAgentsCount
+            | ClickKind::HeaderProcessCount
+            | ClickKind::HeaderWorkingCount => return None,
             ClickKind::HeaderStatus | ClickKind::OnlineHeader => "o",
             ClickKind::StatusUsageBadge => "u",
             ClickKind::PendingBadge | ClickKind::PermissionNext => "p",
