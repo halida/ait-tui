@@ -275,24 +275,14 @@ fn render_files_pane(
     layout: &mut ModalLayout,
 ) {
     let focused = modal.focus == GitDiffFocus::Files;
-    let border_style = if focused {
-        Style::default().fg(Color::Cyan)
-    } else {
-        Style::default().fg(Color::DarkGray)
-    };
     let title = format!(" 文件 ({}) ", modal.diff_files.len());
     let block = Block::bordered()
+        .border_type(crate::ui::focus::focus_border_type(focused))
         .title(Span::styled(
             title,
-            if focused {
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(Color::Gray)
-            },
+            crate::ui::focus::focus_title_style(focused),
         ))
-        .border_style(border_style);
+        .border_style(crate::ui::focus::focus_border_style(focused));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
@@ -438,11 +428,6 @@ fn render_files_pane(
 
 fn render_diff_pane(frame: &mut Frame, area: Rect, modal: &mut GitDiffModal) {
     let focused = modal.focus == GitDiffFocus::Diff;
-    let border_style = if focused {
-        Style::default().fg(Color::Cyan)
-    } else {
-        Style::default().fg(Color::DarkGray)
-    };
 
     let mut flags = Vec::new();
     if modal.ignore_whitespace {
@@ -471,17 +456,12 @@ fn render_diff_pane(frame: &mut Frame, area: Rect, modal: &mut GitDiffModal) {
     let title = fit_text(&raw_title, area.width.saturating_sub(2) as usize);
 
     let block = Block::bordered()
+        .border_type(crate::ui::focus::focus_border_type(focused))
         .title(Span::styled(
             title,
-            if focused {
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(Color::Gray)
-            },
+            crate::ui::focus::focus_title_style(focused),
         ))
-        .border_style(border_style);
+        .border_style(crate::ui::focus::focus_border_style(focused));
     let inner = block.inner(area);
     frame.render_widget(block, area);
 

@@ -418,7 +418,52 @@ fn apply_bot_editor_provider_selection(
     (need_models, need_modes)
 }
 
+/// Thinking options for a Bot's execution: includes an explicit Default entry
+/// (`__default__` maps back to `None`) followed by the selected/available
+/// model's thinking options.
+pub(crate) fn bot_thinking_options_for_model(
+    models: &[ModelInfo],
+    current_model: Option<&str>,
+) -> Vec<SelectOption> {
+    let mut options = vec![SelectOption {
+        id: "__default__".to_owned(),
+        label: "Default".to_owned(),
+    }];
+    let chosen = current_model
+        .and_then(|model_id| models.iter().find(|model| model.id == model_id))
+        .filter(|model| !model.thinking_options.is_empty())
+        .or_else(|| models.iter().find(|model| !model.thinking_options.is_empty()));
+    if let Some(model) = chosen {
+        for option in &model.thinking_options {
+            if option.id != "__default__" && !options.iter().any(|existing| existing.id == option.id)
+            {
+                options.push(option.clone());
+            }
+        }
+    }
+    options
+}
+
 impl AppState {
+    /// Thinking options for the active Bot when its model exposes thinking
+    /// options in the host catalog cache.
+    pub fn active_bot_thinking_options(&self) -> Option<Vec<SelectOption>> {
+        let modal = self.active_bot()?;
+        let execution = &modal.bot.as_ref()?.execution;
+        let key = self.bot_catalog_cache_key(&modal.host_id);
+        let models = self.bot_catalog_cache.models.get(&key)?.get(&execution.provider)?;
+        if !models
+            .iter()
+            .any(|model| !model.thinking_options.is_empty())
+        {
+            return None;
+        }
+        Some(bot_thinking_options_for_model(
+            models,
+            execution.model.as_deref(),
+        ))
+    }
+
     pub(crate) fn bot_catalog_cache_key(&self, host_id: &str) -> BotCatalogCacheKey {
         let host = effective_host_id(host_id).to_owned();
         let mut features = self.host_registry.features(&host).to_vec();

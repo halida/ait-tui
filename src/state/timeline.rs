@@ -213,6 +213,12 @@ fn parse_entry_time(timestamp: &str) -> Option<DateTime<Local>> {
         .map(|time| time.with_timezone(&Local))
 }
 
+/// Format an ISO-8601 timestamp as local wall-clock `HH:MM`; invalid or empty
+/// timestamps yield `None`.
+pub fn format_local_hhmm(timestamp: &str) -> Option<String> {
+    parse_entry_time(timestamp).map(|time| time.format("%H:%M").to_string())
+}
+
 /// Mirrors ait `formatDuration`: whole seconds under a minute, then `2m 12s`
 /// and `1h 5m`.
 pub fn format_turn_duration(duration_ms: i64) -> String {

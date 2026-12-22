@@ -392,9 +392,7 @@ impl AppState {
             return;
         };
         let still_pending = self
-            .agents
-            .iter()
-            .find(|agent| agent.id == modal.agent_id)
+            .agent_by_id(&modal.agent_id)
             .is_some_and(|agent| {
                 agent
                     .pending_permissions

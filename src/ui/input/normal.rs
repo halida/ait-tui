@@ -82,11 +82,7 @@ pub(super) fn handle_normal_key(
             _ => {}
         }
     }
-    if ctrl
-        && key.code == KeyCode::Char('y')
-        && !state.is_bot_tab_active()
-        && !state.is_file_tab_active()
-    {
+    if ctrl && key.code == KeyCode::Char('y') && !state.is_file_tab_active() {
         return state.copy_current_agent_id();
     }
     if state.is_file_tab_active() && state.focus == Focus::Timeline {
@@ -310,7 +306,14 @@ pub(super) fn handle_normal_key(
             state.open_rename_workspace_modal()
         }
         KeyCode::Char('R') if !alt => state.open_rename_agent_modal(),
-        KeyCode::Char(' ') if state.is_bot_tab_active() => state.toggle_bot_pause(),
+        KeyCode::Char(' ') if state.is_bot_tab_active() => {
+            if state.bot_selected_collapsible() {
+                state.bot_toggle_selected_collapsible();
+                Vec::new()
+            } else {
+                state.toggle_bot_pause()
+            }
+        }
         KeyCode::Char(ch @ '1'..='9') => {
             let idx = (ch as u8 - b'1') as usize;
             state.select_agent_tab_index(idx)
@@ -398,13 +401,19 @@ pub(super) fn handle_normal_key(
                     Vec::new()
                 }
                 KeyCode::Enter => {
-                    let has_explicit_selection = state
-                        .selected_agent
-                        .as_deref()
-                        .and_then(|id| state.timeline_views.get(id))
-                        .is_some_and(|view| {
-                            view.selected_entry.is_some() || view.selected_collapsed.is_some()
-                        });
+                    let has_explicit_selection = if state.is_bot_tab_active() {
+                        state
+                            .active_bot()
+                            .is_some_and(|modal| modal.selected_entry.is_some())
+                    } else {
+                        state
+                            .selected_agent
+                            .as_deref()
+                            .and_then(|id| state.timeline_views.get(id))
+                            .is_some_and(|view| {
+                                view.selected_entry.is_some() || view.selected_collapsed.is_some()
+                            })
+                    };
                     if state.current_permission().is_some() && !has_explicit_selection {
                         state.open_permission_detail_modal();
                         Vec::new()

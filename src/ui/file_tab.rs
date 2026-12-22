@@ -701,19 +701,13 @@ pub fn render_file_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
     };
     let title = format!(" {rel_path} [{mode_tag}{wrap_tag}{stale_tag}{loading_tag}] ");
 
-    let border_color = if focused {
-        Color::Cyan
-    } else {
-        Color::DarkGray
-    };
     let block = Block::bordered()
+        .border_type(crate::ui::focus::focus_border_type(focused))
         .title(Span::styled(
             fit_text(&title, inner_width),
-            Style::default()
-                .fg(border_color)
-                .add_modifier(Modifier::BOLD),
+            crate::ui::focus::focus_title_style(focused),
         ))
-        .border_style(Style::default().fg(border_color));
+        .border_style(crate::ui::focus::focus_border_style(focused));
     let block = with_bottom_titles(block, area.width, &status_message, pos_hint);
     let inner = block.inner(area);
     frame.render_widget(block, area);

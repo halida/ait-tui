@@ -2,6 +2,7 @@ pub mod bot;
 pub mod command_center;
 pub mod composer;
 pub mod file_tab;
+pub mod focus;
 pub mod git_diff;
 pub mod history;
 pub mod input;
@@ -53,6 +54,13 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
 
     state.layout.pending_badge = render_header(frame, header_area, state);
 
+    let bot_subview = state
+        .active_bot()
+        .is_some_and(|modal| modal.view != BotPane::Chat);
+    let insert_active = state.mode == InputMode::Insert
+        && !state.is_file_tab_active()
+        && !bot_subview;
+
     let (sidebar_area, right_area) = if state.sidebar_visible {
         let sidebar_pct = if state
             .schedules_panel()
@@ -71,8 +79,12 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
     };
 
     if let Some(sidebar_area) = sidebar_area {
-        let sidebar_result =
-            sidebar::render_sidebar(frame, sidebar_area, state, state.focus == Focus::Sidebar);
+        let sidebar_result = sidebar::render_sidebar(
+            frame,
+            sidebar_area,
+            state,
+            state.focus == Focus::Sidebar && !insert_active,
+        );
         let workspaces_panel = state.active_sidebar_panel() == SidebarPanelKind::Workspaces;
         {
             let hit_map = &mut state.layout.hit_map;
@@ -174,9 +186,6 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
     state.layout.tab_bar = Some(tab_bar_area);
     render_agent_tabs(frame, tab_bar_area, state);
 
-    let bot_subview = state
-        .active_bot()
-        .is_some_and(|modal| modal.view != BotPane::Chat);
     if state.is_file_tab_active() {
         state.layout.timeline = Some(below_tabs_area);
         file_tab::render_file_tab(frame, below_tabs_area, state);
@@ -207,7 +216,7 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         .areas(below_tabs_area);
 
         state.layout.timeline = Some(timeline_area);
-        render_conversation_area(frame, timeline_area, state);
+        render_conversation_area(frame, timeline_area, state, insert_active);
         if permission_height > 0 {
             state.layout.permission_bar = Some(permission_area);
             render_permission(frame, permission_area, state);
@@ -242,16 +251,19 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         let current_agent = state.current_agent().cloned();
         let subagents = state.current_subagents();
         let prompt_suggestion = state.current_prompt_suggestion().map(str::to_owned);
+        let show_thinking_default =
+            state.is_bot_tab_active() && state.active_bot_thinking_options().is_some();
         let controls_layout = composer::render_composer(
             frame,
             composer_area,
             &state.composer,
-            state.mode == InputMode::Insert,
+            insert_active,
             &composer_title,
             current_agent.as_ref(),
             &subagents,
             state.hover_target.as_ref(),
             prompt_suggestion.as_deref(),
+            show_thinking_default,
         );
         state.layout.composer_model = controls_layout.model;
         state.layout.composer_thinking = controls_layout.thinking;
@@ -819,9 +831,15 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
     frame.render_widget(Paragraph::new(Line::from(spans)), inner);
 }
 
-fn render_conversation_area(frame: &mut Frame, area: Rect, state: &mut AppState) {
+fn render_conversation_area(
+    frame: &mut Frame,
+    area: Rect,
+    state: &mut AppState,
+    insert_active: bool,
+) {
     if state.is_bot_tab_active() {
-        let (tickets_btn, settings_btn) = bot::render_bot_chat(frame, area, state);
+        let focused = state.focus == Focus::Timeline && !insert_active;
+        let (tickets_btn, settings_btn) = bot::render_bot_chat(frame, area, state, focused);
         state.layout.bot_tickets_button = tickets_btn;
         state.layout.bot_settings_button = settings_btn;
         state
@@ -833,7 +851,7 @@ fn render_conversation_area(frame: &mut Frame, area: Rect, state: &mut AppState)
             .hit_map
             .push_opt(HitLayer::Overlay, settings_btn, ClickKind::BotSettingsButton);
     } else {
-        let timeline_rows = render_timeline_area(frame, area, state);
+        let timeline_rows = render_timeline_area(frame, area, state, insert_active);
         let agent_id = state.current_agent().map(|agent| agent.id.clone());
         {
             let hit_map = &mut state.layout.hit_map;
@@ -883,6 +901,7 @@ fn render_timeline_area(
     frame: &mut Frame,
     area: Rect,
     state: &mut AppState,
+    insert_active: bool,
 ) -> timeline::TimelineRenderRows {
     let agent_id = state.selected_agent.clone();
     let mut view = agent_id
@@ -902,7 +921,7 @@ fn render_timeline_area(
         state.current_timeline(),
         state.timeline_mode,
         &mut view,
-        state.focus == Focus::Timeline,
+        state.focus == Focus::Timeline && !insert_active,
         can_rewind,
         can_fork,
         state.animation_tick,

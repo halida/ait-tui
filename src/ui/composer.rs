@@ -593,23 +593,26 @@ pub fn render_composer(
     subagents: &[&AgentSnapshot],
     hover_target: Option<&ClickKind>,
     prompt_suggestion: Option<&str>,
+    show_thinking_default: bool,
 ) -> ComposerControlsLayout {
-    let border_style = if active {
-        Style::default().fg(Color::Cyan)
+    let (border_type, border_style, mut title_style) = if active {
+        (
+            crate::ui::focus::insert_border_type(),
+            crate::ui::focus::insert_border_style(),
+            crate::ui::focus::insert_title_style(),
+        )
     } else {
-        Style::default().fg(Color::DarkGray)
-    };
-    let mut title_style = if active {
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(Color::Gray)
+        (
+            crate::ui::focus::focus_border_type(false),
+            crate::ui::focus::focus_border_style(false),
+            crate::ui::focus::focus_title_style(false),
+        )
     };
     if hover_target == Some(&ClickKind::Composer) {
         title_style = title_style.add_modifier(Modifier::UNDERLINED);
     }
     let mut block = Block::bordered()
+        .border_type(border_type)
         .title(Span::styled(format!(" {title} "), title_style))
         .border_style(border_style);
     let controls_layout = if area.width > 4 && area.height >= 2 {
@@ -620,6 +623,7 @@ pub fn render_composer(
             area.y + area.height - 1,
             area.width.saturating_sub(2) as usize,
             hover_target,
+            show_thinking_default,
         );
         block = block.title_bottom(left_line);
         if let Some(right_line) = right_line {
@@ -889,6 +893,7 @@ fn composer_toolbar_line(
     bottom_y: u16,
     max_width: usize,
     hover_target: Option<&ClickKind>,
+    show_thinking_default: bool,
 ) -> (Line<'static>, Option<Line<'static>>, ComposerControlsLayout) {
     let mut layout = ComposerControlsLayout::default();
     let Some(agent) = agent else {
@@ -920,6 +925,12 @@ fn composer_toolbar_line(
         parts.push((
             ControlSlot::Thinking,
             format!(" Thinking: {thinking} ▾ "),
+            Style::default().fg(Color::Yellow),
+        ));
+    } else if show_thinking_default {
+        parts.push((
+            ControlSlot::Thinking,
+            " Thinking: default ▾ ".to_owned(),
             Style::default().fg(Color::Yellow),
         ));
     }

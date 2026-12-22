@@ -1325,7 +1325,22 @@
     fn flatten_help(text: &str) -> String {
         text.chars()
             .filter(|ch| {
-                !ch.is_whitespace() && !matches!(ch, '┌' | '┐' | '└' | '┘' | '│' | '─' | '▍')
+                !ch.is_whitespace()
+                    && !matches!(
+                        ch,
+                        '┌' | '┐'
+                            | '└'
+                            | '┘'
+                            | '│'
+                            | '─'
+                            | '┏'
+                            | '┓'
+                            | '┗'
+                            | '┛'
+                            | '┃'
+                            | '━'
+                            | '▍'
+                    )
             })
             .collect()
     }
@@ -5231,7 +5246,12 @@
 
         let buf_focused = draw_buf(&mut state);
         let timeline = state.layout.timeline.expect("bot chat area");
-        assert_eq!(buf_focused[(timeline.x, timeline.y)].fg, Color::Cyan);
+        assert_eq!(buf_focused[(timeline.x, timeline.y)].fg, Color::LightCyan);
+        assert_eq!(
+            buf_focused[(timeline.x, timeline.y)].symbol(),
+            "┏",
+            "focused Bot Chat uses thick frame"
+        );
         let text: String = (0..36)
             .map(|y| {
                 (0..120)
@@ -7523,3 +7543,707 @@
 fn modal_row_rect(modal: &crate::state::ModalLayout, y: u16) -> Rect {
     inner_row_rect(modal.rect, y)
 }
+
+    fn render_buffer(state: &mut AppState, width: u16, height: u16) -> ratatui::buffer::Buffer {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw(frame, state)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    fn buffer_text(buffer: &ratatui::buffer::Buffer) -> String {
+        let area = buffer.area();
+        let mut out = String::new();
+        for y in area.y..area.y + area.height {
+            for x in area.x..area.x + area.width {
+                out.push_str(buffer[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    fn squash_text(text: &str) -> String {
+        text.chars().filter(|ch| !ch.is_whitespace()).collect()
+    }
+
+    fn find_row_containing(buffer: &ratatui::buffer::Buffer, needle: &str) -> Option<u16> {
+        let area = buffer.area();
+        let needle = squash_text(needle);
+        for y in area.y..area.y + area.height {
+            let row: String = (area.x..area.x + area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect();
+            if squash_text(&row).contains(&needle) {
+                return Some(y);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn focus_frames_use_thick_bright_border_and_inverted_titles() {
+        let mut state = sample_state();
+        state.mode = InputMode::Normal;
+        state.focus = Focus::Sidebar;
+        let buf = render_buffer(&mut state, 120, 36);
+        let sidebar = state.layout.sidebar.expect("sidebar");
+        let timeline = state.layout.timeline.expect("timeline");
+        // Focused sidebar: thick bright-cyan bold frame + inverted title.
+        assert_eq!(buf[(sidebar.x, sidebar.y)].symbol(), "┏");
+        assert_eq!(buf[(sidebar.x, sidebar.y)].fg, Color::LightCyan);
+        assert!(buf[(sidebar.x, sidebar.y)].modifier.contains(Modifier::BOLD));
+        assert_eq!(buf[(sidebar.x + 1, sidebar.y)].bg, Color::Cyan);
+        assert_eq!(buf[(sidebar.x + 1, sidebar.y)].fg, Color::Black);
+        assert!(
+            buf[(sidebar.x + 1, sidebar.y)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+        // Unfocused timeline: plain dark-gray frame + muted gray title.
+        assert_eq!(buf[(timeline.x, timeline.y)].symbol(), "┌");
+        assert_eq!(buf[(timeline.x, timeline.y)].fg, Color::DarkGray);
+        assert!(!buf[(timeline.x, timeline.y)].modifier.contains(Modifier::BOLD));
+        assert_eq!(buf[(timeline.x + 1, timeline.y)].fg, Color::Gray);
+        assert_ne!(buf[(timeline.x + 1, timeline.y)].bg, Color::Cyan);
+        assert_eq!(buf[(timeline.x + 1, timeline.y)].bg, Color::Reset);
+
+        // Focused timeline: thick bright-cyan + inverted title, sidebar muted.
+        state.focus = Focus::Timeline;
+        let buf = render_buffer(&mut state, 120, 36);
+        let sidebar = state.layout.sidebar.expect("sidebar");
+        let timeline = state.layout.timeline.expect("timeline");
+        assert_eq!(buf[(timeline.x, timeline.y)].symbol(), "┏");
+        assert_eq!(buf[(timeline.x, timeline.y)].fg, Color::LightCyan);
+        assert!(buf[(timeline.x, timeline.y)].modifier.contains(Modifier::BOLD));
+        assert_eq!(buf[(timeline.x + 1, timeline.y)].bg, Color::Cyan);
+        assert_eq!(buf[(timeline.x + 1, timeline.y)].fg, Color::Black);
+        assert_eq!(buf[(sidebar.x, sidebar.y)].symbol(), "┌");
+        assert_eq!(buf[(sidebar.x, sidebar.y)].fg, Color::DarkGray);
+        assert_eq!(buf[(sidebar.x + 1, sidebar.y)].fg, Color::Gray);
+
+        // Insert mode: only the Composer is visually active (green thick frame);
+        // Sidebar and Timeline both fall back to the unfocused plain frame.
+        state.mode = InputMode::Insert;
+        state.focus = Focus::Timeline;
+        let buf = render_buffer(&mut state, 120, 36);
+        let sidebar = state.layout.sidebar.expect("sidebar");
+        let timeline = state.layout.timeline.expect("timeline");
+        let composer = state.layout.composer.expect("composer");
+        assert_eq!(buf[(sidebar.x, sidebar.y)].symbol(), "┌");
+        assert_eq!(buf[(sidebar.x, sidebar.y)].fg, Color::DarkGray);
+        assert_eq!(buf[(timeline.x, timeline.y)].symbol(), "┌");
+        assert_eq!(buf[(timeline.x, timeline.y)].fg, Color::DarkGray);
+        assert_eq!(buf[(composer.x, composer.y)].symbol(), "┏");
+        assert_eq!(buf[(composer.x, composer.y)].fg, Color::LightGreen);
+        assert!(buf[(composer.x, composer.y)].modifier.contains(Modifier::BOLD));
+        assert_eq!(buf[(composer.x + 1, composer.y)].bg, Color::Green);
+        assert_eq!(buf[(composer.x + 1, composer.y)].fg, Color::Black);
+    }
+
+    #[test]
+    fn bot_chat_and_file_and_git_diff_subpanes_use_focus_frame_helpers() {
+        use crate::bot::{BotConversation, BotExecution, BotStateKind, BotView};
+        use crate::state::{BotModal, BotPane, FileLoadState, FileTabState, GitDiffFocus, GitDiffModal};
+
+        // Bot Chat focused vs unfocused.
+        let mut state = sample_state();
+        state.selected_workspace = Some("wks_1".to_owned());
+        state.bot_tabs.insert(
+            "wks_1".to_owned(),
+            BotModal {
+                host_id: LOCAL_HOST_ID.to_owned(),
+                workspace_id: "wks_1".to_owned(),
+                workspace_title: "ait".to_owned(),
+                supported: true,
+                loaded: true,
+                view: BotPane::Chat,
+                follow: true,
+                bot: Some(BotView {
+                    workspace_id: "wks_1".to_owned(),
+                    execution: BotExecution {
+                        provider: "codex".to_owned(),
+                        model: Some("gpt-5".to_owned()),
+                        ..Default::default()
+                    },
+                    builtin_channel_id: "chan-1".to_owned(),
+                    state: BotStateKind::Active,
+                    ..Default::default()
+                }),
+                conversation: Some(BotConversation {
+                    id: "conv-1".to_owned(),
+                    channel_id: "chan-1".to_owned(),
+                    ..Default::default()
+                }),
+                history_loaded: true,
+                ..Default::default()
+            },
+        );
+        state.select_bot_tab();
+        state.focus = Focus::Timeline;
+        let buf = render_buffer(&mut state, 120, 36);
+        let timeline = state.layout.timeline.expect("bot chat");
+        assert_eq!(buf[(timeline.x, timeline.y)].symbol(), "┏");
+        assert_eq!(buf[(timeline.x, timeline.y)].fg, Color::LightCyan);
+        assert_eq!(buf[(timeline.x + 1, timeline.y)].bg, Color::Cyan);
+        assert_eq!(buf[(timeline.x + 1, timeline.y)].fg, Color::Black);
+        state.focus = Focus::Sidebar;
+        let buf = render_buffer(&mut state, 120, 36);
+        assert_eq!(buf[(timeline.x, timeline.y)].symbol(), "┌");
+        assert_eq!(buf[(timeline.x, timeline.y)].fg, Color::DarkGray);
+        assert_eq!(buf[(timeline.x + 1, timeline.y)].fg, Color::Gray);
+
+        // Insert mode in Bot Chat: Composer is the single visual focus.
+        state.mode = InputMode::Insert;
+        state.focus = Focus::Timeline;
+        let buf = render_buffer(&mut state, 120, 36);
+        let sidebar = state.layout.sidebar.expect("sidebar");
+        let composer = state.layout.composer.expect("composer");
+        assert_eq!(buf[(timeline.x, timeline.y)].symbol(), "┌");
+        assert_eq!(buf[(timeline.x, timeline.y)].fg, Color::DarkGray);
+        assert_eq!(buf[(sidebar.x, sidebar.y)].symbol(), "┌");
+        assert_eq!(buf[(sidebar.x, sidebar.y)].fg, Color::DarkGray);
+        assert_eq!(buf[(composer.x, composer.y)].symbol(), "┏");
+        assert_eq!(buf[(composer.x, composer.y)].fg, Color::LightGreen);
+        state.mode = InputMode::Normal;
+
+        // File Tab focused vs unfocused.
+        let mut state = sample_state();
+        let mut tab = FileTabState::new(
+            "wks_1".to_owned(),
+            LOCAL_HOST_ID.to_owned(),
+            "/tmp/ait".to_owned(),
+            "src/auth.rs".to_owned(),
+            false,
+        );
+        tab.load_state = FileLoadState::Error("not loaded".to_owned());
+        let tab_id = tab.id.clone();
+        state.file_tabs.insert(tab_id.clone(), tab);
+        state.select_agent(tab_id);
+        state.focus = Focus::Timeline;
+        let buf = render_buffer(&mut state, 120, 36);
+        let timeline = state.layout.timeline.expect("file tab");
+        assert_eq!(buf[(timeline.x, timeline.y)].symbol(), "┏");
+        assert_eq!(buf[(timeline.x, timeline.y)].fg, Color::LightCyan);
+        assert_eq!(buf[(timeline.x + 1, timeline.y)].bg, Color::Cyan);
+        assert_eq!(buf[(timeline.x + 1, timeline.y)].fg, Color::Black);
+        state.focus = Focus::Sidebar;
+        let buf = render_buffer(&mut state, 120, 36);
+        assert_eq!(buf[(timeline.x, timeline.y)].symbol(), "┌");
+        assert_eq!(buf[(timeline.x, timeline.y)].fg, Color::DarkGray);
+        assert_eq!(buf[(timeline.x + 1, timeline.y)].fg, Color::Gray);
+
+        // Git Diff: outer frame stays Plain Cyan; focused inner pane is Thick.
+        let mut state = sample_state();
+        let mut modal = GitDiffModal::new(
+            "wks_1".to_owned(),
+            "ait".to_owned(),
+            LOCAL_HOST_ID.to_owned(),
+            "/tmp/ait".to_owned(),
+            true,
+            true,
+            Vec::new(),
+        );
+        modal.status_loading = false;
+        modal.diff_loading = false;
+        modal.focus = GitDiffFocus::Files;
+        state.modal = Some(Modal::GitDiff(Box::new(modal)));
+        render_buffer(&mut state, 120, 36);
+        let modal_layout = state.layout.modal.clone().expect("git diff layout");
+        let outer = modal_layout.rect;
+        let files = modal_layout.git_diff_files_area.expect("files pane");
+        let content = modal_layout.git_diff_content_area.expect("diff pane");
+        let buf = render_buffer(&mut state, 120, 36);
+        assert_eq!(buf[(outer.x, outer.y)].symbol(), "┌");
+        assert_eq!(buf[(outer.x, outer.y)].fg, Color::Cyan);
+        assert_eq!(buf[(files.x, files.y)].symbol(), "┏");
+        assert_eq!(buf[(files.x, files.y)].fg, Color::LightCyan);
+        assert_eq!(buf[(files.x + 1, files.y)].bg, Color::Cyan);
+        assert_eq!(buf[(content.x, content.y)].symbol(), "┌");
+        assert_eq!(buf[(content.x, content.y)].fg, Color::DarkGray);
+        assert_eq!(buf[(content.x + 1, content.y)].fg, Color::Gray);
+
+        if let Some(Modal::GitDiff(modal)) = state.modal.as_mut() {
+            modal.focus = GitDiffFocus::Diff;
+        }
+        let buf = render_buffer(&mut state, 120, 36);
+        let modal_layout = state.layout.modal.clone().expect("git diff layout");
+        let files = modal_layout.git_diff_files_area.expect("files pane");
+        let content = modal_layout.git_diff_content_area.expect("diff pane");
+        assert_eq!(buf[(content.x, content.y)].symbol(), "┏");
+        assert_eq!(buf[(content.x, content.y)].fg, Color::LightCyan);
+        assert_eq!(buf[(content.x + 1, content.y)].bg, Color::Cyan);
+        assert_eq!(buf[(files.x, files.y)].symbol(), "┌");
+        assert_eq!(buf[(files.x, files.y)].fg, Color::DarkGray);
+        assert_eq!(buf[(files.x + 1, files.y)].fg, Color::Gray);
+    }
+
+    fn bot_chat_feature_state() -> AppState {
+        use crate::bot::{
+            BotConversation, BotExecution, BotNotification, BotStateKind, BotTurn,
+            BotTurnMessage, BotView,
+        };
+        use crate::state::{BotModal, BotPane};
+
+        let mut state = AppState::new("ws://example.invalid".to_owned());
+        state.workspaces.push(Workspace {
+            id: "wks_1".to_owned(),
+            name: "ait".to_owned(),
+            workspace_directory: "/tmp/ait".to_owned(),
+            ..Default::default()
+        });
+        state.selected_workspace = Some("wks_1".to_owned());
+        state.host_registry.set_capabilities(
+            LOCAL_HOST_ID,
+            crate::bot::BOT_CORE_CAPABILITIES
+                .iter()
+                .map(|method| (*method).to_owned())
+                .collect(),
+        );
+        let timestamp = "2026-12-22T10:05:00Z";
+        state.bot_tabs.insert(
+            "wks_1".to_owned(),
+            BotModal {
+                host_id: LOCAL_HOST_ID.to_owned(),
+                workspace_id: "wks_1".to_owned(),
+                workspace_title: "ait".to_owned(),
+                supported: true,
+                loaded: true,
+                view: BotPane::Chat,
+                follow: true,
+                bot: Some(BotView {
+                    workspace_id: "wks_1".to_owned(),
+                    execution: BotExecution {
+                        provider: "codex".to_owned(),
+                        model: Some("gpt-5".to_owned()),
+                        ..Default::default()
+                    },
+                    builtin_channel_id: "chan-1".to_owned(),
+                    state: BotStateKind::Active,
+                    ..Default::default()
+                }),
+                conversation: Some(BotConversation {
+                    id: "conv-1".to_owned(),
+                    channel_id: "chan-1".to_owned(),
+                    generation: 0,
+                    next_sequence: 4,
+                    ..Default::default()
+                }),
+                turns: vec![
+                    BotTurn {
+                        id: "turn-0".to_owned(),
+                        conversation_id: "conv-1".to_owned(),
+                        sequence: 0,
+                        generation: 0,
+                        text: "hello".to_owned(),
+                        messages: vec![BotTurnMessage {
+                            id: "m0".to_owned(),
+                            text: "hi back".to_owned(),
+                            status: "completed".to_owned(),
+                        }],
+                        status: "completed".to_owned(),
+                        created_at: timestamp.to_owned(),
+                        ..Default::default()
+                    },
+                    BotTurn {
+                        id: "turn-1".to_owned(),
+                        conversation_id: "conv-1".to_owned(),
+                        sequence: 1,
+                        generation: 0,
+                        status: "completed".to_owned(),
+                        wake: vec![BotNotification {
+                            id: "n1".to_owned(),
+                            kind: "workspace".to_owned(),
+                            title: "workspace changed".to_owned(),
+                            summary: Some("file saved".to_owned()),
+                        }],
+                        silent: true,
+                        ..Default::default()
+                    },
+                    BotTurn {
+                        id: "turn-2".to_owned(),
+                        conversation_id: "conv-1".to_owned(),
+                        sequence: 2,
+                        generation: 0,
+                        status: "completed".to_owned(),
+                        wake: vec![BotNotification {
+                            id: "n2".to_owned(),
+                            kind: "workspace".to_owned(),
+                            title: "second event".to_owned(),
+                            summary: None,
+                        }],
+                        silent: true,
+                        ..Default::default()
+                    },
+                    BotTurn {
+                        id: "turn-3".to_owned(),
+                        conversation_id: "conv-1".to_owned(),
+                        sequence: 3,
+                        generation: 0,
+                        text: "next".to_owned(),
+                        messages: vec![BotTurnMessage {
+                            id: "m3".to_owned(),
+                            text: "done".to_owned(),
+                            status: "completed".to_owned(),
+                        }],
+                        status: "completed".to_owned(),
+                        created_at: "not-a-timestamp".to_owned(),
+                        ..Default::default()
+                    },
+                ],
+                history_loaded: true,
+                ..Default::default()
+            },
+        );
+        state.select_bot_tab();
+        state.focus = Focus::Timeline;
+        state
+    }
+
+    #[test]
+    fn bot_chat_v_mode_folds_wake_turns_selects_entries_and_shows_reply_time() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        let mut state = bot_chat_feature_state();
+        let buf = render_buffer(&mut state, 120, 40);
+        let text = buffer_text(&buf);
+        assert!(
+            text.contains("Bot: ait") && squash_text(&text).contains("全部"),
+            "{text}"
+        );
+        let expected_time =
+            crate::state::timeline::format_local_hhmm("2026-12-22T10:05:00Z").unwrap();
+        let bot_row = find_row_containing(&buf, "Bot ──").expect("bot header row");
+        let row: String = (0..120)
+            .map(|x| buf[(x, bot_row)].symbol())
+            .collect();
+        assert!(row.contains(&expected_time), "missing Bot reply time: {row}");
+        // Invalid timestamp hides the time instead of rendering garbage.
+        assert!(!text.contains("NaN"));
+
+        // Narrow widths degrade gracefully without panicking.
+        let narrow = render_buffer(&mut state, 40, 20);
+        let _ = buffer_text(&narrow);
+
+        // `v` switches to Conversation mode and folds the two silent wake turns.
+        let _ = input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE));
+        assert_eq!(state.timeline_mode, crate::state::timeline::TimelineMode::Conversation);
+        let buf = render_buffer(&mut state, 120, 40);
+        let text = buffer_text(&buf);
+        let flat = squash_text(&text);
+        assert!(flat.contains("对话"), "{text}");
+        assert!(flat.contains("2条工作区事件唤醒"), "{text}");
+        assert!(!text.contains("workspace changed"), "{text}");
+
+        // `[` selects the collapsed segment and renders the ▌ marker.
+        let _ = input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('['), KeyModifiers::NONE));
+        assert_eq!(state.active_bot().unwrap().selected_entry, Some(1));
+        let buf = render_buffer(&mut state, 120, 40);
+        let row_y = find_row_containing(&buf, "工作区事件唤醒").expect("collapsed row");
+        let row: String = (0..120).map(|x| buf[(x, row_y)].symbol()).collect();
+        assert!(row.contains("▌▸"), "missing selection marker: {row}");
+
+        // Enter expands: the collapsed header row stays visible with ▾/收起 and
+        // the child turns render right below it.
+        let _ = input::handle_key(&mut state, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let buf = render_buffer(&mut state, 120, 40);
+        let expanded = buffer_text(&buf);
+        let expanded_flat = squash_text(&expanded);
+        assert!(expanded.contains("workspace changed"), "{expanded}");
+        assert!(expanded_flat.contains("2条工作区事件唤醒"), "{expanded}");
+        assert!(expanded_flat.contains("▾"), "{expanded}");
+        assert!(expanded_flat.contains("收起"), "{expanded}");
+        let header_y = find_row_containing(&buf, "收起").expect("expanded header row");
+        let header_row: String = (0..120)
+            .map(|x| buf[(x, header_y)].symbol())
+            .collect();
+        assert!(header_row.contains("▌▾"), "selected expanded header: {header_row}");
+        // Enter again collapses the selected expanded segment.
+        let _ = input::handle_key(&mut state, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let buf = render_buffer(&mut state, 120, 40);
+        let collapsed = buffer_text(&buf);
+        assert!(!collapsed.contains("workspace changed"), "{collapsed}");
+        let collapsed_flat = squash_text(&collapsed);
+        assert!(collapsed_flat.contains("▸") && collapsed_flat.contains("展开"), "{collapsed}");
+        // Space also toggles the selected collapsible segment and keeps the header.
+        let _ = input::handle_key(&mut state, KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+        let buf = render_buffer(&mut state, 120, 40);
+        assert!(buffer_text(&buf).contains("workspace changed"));
+        let _ = input::handle_key(&mut state, KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+        let buf = render_buffer(&mut state, 120, 40);
+        assert!(!buffer_text(&buf).contains("workspace changed"));
+
+        // Clicking the collapsed header expands it; clicking the expanded
+        // header (still a Collapsed hit target) collapses it.
+        let buf = render_buffer(&mut state, 120, 40);
+        let row_y = find_row_containing(&buf, "工作区事件唤醒").expect("collapsed row");
+        let timeline = state.layout.timeline.expect("timeline");
+        let click_header = |state: &mut AppState, row_y: u16| {
+            input::handle_mouse(
+                state,
+                MouseEvent {
+                    kind: MouseEventKind::Down(MouseButton::Left),
+                    column: timeline.x + 2,
+                    row: row_y,
+                    modifiers: KeyModifiers::NONE,
+                },
+            );
+        };
+        click_header(&mut state, row_y);
+        let buf = render_buffer(&mut state, 120, 40);
+        assert!(buffer_text(&buf).contains("workspace changed"));
+        let expanded_header_y = find_row_containing(&buf, "收起").expect("expanded header");
+        click_header(&mut state, expanded_header_y);
+        let buf = render_buffer(&mut state, 120, 40);
+        assert!(!buffer_text(&buf).contains("workspace changed"));
+
+        // Expand with a click, then collapse with Enter on the selected header.
+        let collapsed_header_y =
+            find_row_containing(&buf, "工作区事件唤醒").expect("collapsed header");
+        click_header(&mut state, collapsed_header_y);
+        let buf = render_buffer(&mut state, 120, 40);
+        assert!(buffer_text(&buf).contains("workspace changed"));
+        let _ = input::handle_key(&mut state, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let buf = render_buffer(&mut state, 120, 40);
+        assert!(!buffer_text(&buf).contains("workspace changed"));
+
+        // `]` moves from the expanded header to its first child, and Enter on
+        // the selected child collapses the whole segment.
+        let collapsed_header_y =
+            find_row_containing(&buf, "工作区事件唤醒").expect("collapsed header");
+        click_header(&mut state, collapsed_header_y);
+        let _ = input::handle_key(&mut state, KeyEvent::new(KeyCode::Char(']'), KeyModifiers::NONE));
+        {
+            let modal = state.active_bot().unwrap();
+            assert_eq!(modal.selected_entry, Some(1));
+            assert_eq!(modal.selected_collapsed, None);
+        }
+        let _ = input::handle_key(&mut state, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let buf = render_buffer(&mut state, 120, 40);
+        assert!(!buffer_text(&buf).contains("workspace changed"));
+        {
+            let modal = state.active_bot().unwrap();
+            assert_eq!(modal.selected_entry, Some(1));
+            assert_eq!(modal.selected_collapsed, Some(1));
+        }
+
+        // Click a normal turn row to select it.
+        let timeline = state.layout.timeline.expect("timeline");
+        let you_row = find_row_containing(&buf, "You ──").expect("user header");
+        input::handle_mouse(
+            &mut state,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: timeline.x + 2,
+                row: you_row,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert_eq!(state.active_bot().unwrap().selected_entry, Some(0));
+        assert_eq!(state.focus, Focus::Timeline);
+        let buf = render_buffer(&mut state, 120, 40);
+        let you_row = find_row_containing(&buf, "You ──").expect("user header");
+        let row: String = (0..120).map(|x| buf[(x, you_row)].symbol()).collect();
+        assert!(row.contains("▌ You"), "missing selected marker: {row}");
+    }
+
+    #[test]
+    fn bot_chat_projects_session_usage_prompt_suggestion_and_permissions() {
+        use crate::bot::{BotConversation, BotExecution, BotStateKind, BotTurn, BotView};
+        use crate::client::protocol::AgentUsage;
+        use crate::state::{BotModal, BotPane};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut state = AppState::new("ws://example.invalid".to_owned());
+        state.workspaces.push(Workspace {
+            id: "wks_1".to_owned(),
+            name: "ait".to_owned(),
+            workspace_directory: "/tmp/ait".to_owned(),
+            ..Default::default()
+        });
+        state.selected_workspace = Some("wks_1".to_owned());
+        state.host_registry.set_capabilities(
+            LOCAL_HOST_ID,
+            crate::bot::BOT_CORE_CAPABILITIES
+                .iter()
+                .map(|method| (*method).to_owned())
+                .collect(),
+        );
+        let permission = PendingPermission {
+            id: "perm-bot".to_owned(),
+            provider: "codex".to_owned(),
+            name: "bash".to_owned(),
+            kind: "tool".to_owned(),
+            title: Some("Run command".to_owned()),
+            description: None,
+            detail: Some(json!({"type": "shell", "command": "cargo test"})),
+            owner_agent_id: None,
+            requesting_agent_id: None,
+            question_form: None,
+            raw: json!({}),
+        };
+        state.bot_tabs.insert(
+            "wks_1".to_owned(),
+            BotModal {
+                host_id: LOCAL_HOST_ID.to_owned(),
+                workspace_id: "wks_1".to_owned(),
+                workspace_title: "ait".to_owned(),
+                supported: true,
+                loaded: true,
+                view: BotPane::Chat,
+                follow: true,
+                bot: Some(BotView {
+                    workspace_id: "wks_1".to_owned(),
+                    execution: BotExecution {
+                        provider: "codex".to_owned(),
+                        model: Some("gpt-5".to_owned()),
+                        ..Default::default()
+                    },
+                    builtin_channel_id: "chan-1".to_owned(),
+                    state: BotStateKind::Active,
+                    ..Default::default()
+                }),
+                conversation: Some(BotConversation {
+                    id: "conv-1".to_owned(),
+                    channel_id: "chan-1".to_owned(),
+                    generation: 0,
+                    next_sequence: 1,
+                    session_agent_id: Some("session-1".to_owned()),
+                    ..Default::default()
+                }),
+                turns: vec![BotTurn {
+                    id: "turn-1".to_owned(),
+                    conversation_id: "conv-1".to_owned(),
+                    sequence: 1,
+                    generation: 0,
+                    text: "hello".to_owned(),
+                    status: "completed".to_owned(),
+                    ..Default::default()
+                }],
+                history_loaded: true,
+                session_usage: Some(AgentUsage {
+                    total_cost_usd: Some(0.12),
+                    context_window_max_tokens: Some(1_000),
+                    context_window_used_tokens: Some(420),
+                    ..Default::default()
+                }),
+                session_prompt_suggestion: Some("Run cargo test".to_owned()),
+                session_pending_permissions: vec![permission],
+                ..Default::default()
+            },
+        );
+        state.select_bot_tab();
+        state.focus = Focus::Timeline;
+        state.sync_synthetic_agents();
+
+        let snapshot = state.current_agent().expect("bot snapshot").clone();
+        assert_eq!(snapshot.last_usage.as_ref().unwrap().total_cost_usd, Some(0.12));
+        assert_eq!(snapshot.prompt_suggestion.as_deref(), Some("Run cargo test"));
+        assert_eq!(snapshot.pending_permissions.len(), 1);
+        assert_eq!(
+            snapshot.pending_permissions[0].owner_agent_id.as_deref(),
+            Some("session-1")
+        );
+        assert_eq!(state.total_pending_permissions(), 1);
+        assert_eq!(
+            state.pending_agent_ids(),
+            vec![crate::state::bot_tab_id("wks_1")]
+        );
+
+        let buf = render_buffer(&mut state, 120, 36);
+        let text = buffer_text(&buf);
+        assert!(state.layout.composer_context_usage.is_some());
+        assert!(text.contains("42%"), "{text}");
+        assert!(text.contains("$0.12"), "{text}");
+        assert!(text.contains("Run cargo test"), "{text}");
+        assert!(text.contains("[Tab]"), "{text}");
+        assert!(text.contains("PERMISSION"), "{text}");
+
+        // `C` opens ContextUsage for the Bot snapshot.
+        let _ = input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('C'), KeyModifiers::NONE));
+        assert!(matches!(state.modal, Some(Modal::ContextUsage)));
+        state.modal = None;
+
+        // Prompt suggestion is shown in Insert and accepted with Tab.
+        state.mode = InputMode::Insert;
+        let _ = input::handle_key(&mut state, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(state.composer.text(), "Run cargo test");
+        state.mode = InputMode::Normal;
+
+        // `y` resolves the Bot permission against the hidden session agent id.
+        let actions = input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            crate::state::Action::Rpc(RpcRequest { method, params, .. })
+                if method == "agent.permission.resolve.request"
+                    && params["agentId"] == "session-1"
+                    && params["response"]["behavior"] == "allow"
+        )), "{actions:?}");
+
+        // `P` opens PermissionDetail with target_agent_id = session-1.
+        let _ = input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('P'), KeyModifiers::NONE));
+        match &state.modal {
+            Some(Modal::PermissionDetail(modal)) => {
+                assert_eq!(modal.target_agent_id, "session-1");
+                assert_eq!(modal.host_id, LOCAL_HOST_ID);
+            }
+            other => panic!("expected permission detail modal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bot_composer_shows_thinking_default_and_click_opens_picker() {
+        use crate::client::protocol::{ModelInfo, SelectOption};
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        let mut state = bot_chat_feature_state();
+        if let Some(bot) = state.active_bot_mut().and_then(|modal| modal.bot.as_mut()) {
+            bot.execution.thinking = None;
+        }
+        let key = state.bot_catalog_cache_key(LOCAL_HOST_ID);
+        state.bot_catalog_cache.models.insert(
+            key,
+            std::collections::HashMap::from([(
+                "codex".to_owned(),
+                vec![ModelInfo {
+                    id: "gpt-5".to_owned(),
+                    label: "GPT-5".to_owned(),
+                    thinking_options: vec![
+                        SelectOption {
+                            id: "low".to_owned(),
+                            label: "Low".to_owned(),
+                        },
+                        SelectOption {
+                            id: "high".to_owned(),
+                            label: "High".to_owned(),
+                        },
+                    ],
+                }],
+            )]),
+        );
+        state.sync_synthetic_agents();
+        let buf = render_buffer(&mut state, 120, 36);
+        let thinking = state.layout.composer_thinking.expect("thinking control");
+        let row: String = (0..120)
+            .map(|x| buf[(x, thinking.y)].symbol())
+            .collect();
+        assert!(row.contains("Thinking: default"), "{row}");
+        input::handle_mouse(
+            &mut state,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: thinking.x + 1,
+                row: thinking.y,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        match &state.modal {
+            Some(Modal::Picker(picker)) => {
+                assert_eq!(picker.kind, crate::state::PickerKind::Thinking);
+                assert_eq!(picker.agent_id, crate::state::bot_tab_id("wks_1"));
+                let ids: Vec<&str> = picker.options.iter().map(|o| o.id.as_str()).collect();
+                assert_eq!(ids, ["__default__", "low", "high"]);
+            }
+            other => panic!("expected Bot thinking picker, got {other:?}"),
+        }
+    }

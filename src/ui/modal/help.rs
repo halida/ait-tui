@@ -22,6 +22,10 @@ pub(super) fn help_left_sections() -> &'static [HelpSection] {
                     "关闭当前 Tab（Bot·子Agent 仅关视图；根 Agent 归档）",
                 ),
                 ("Tab / Shift+Tab", "焦点 侧栏 / 主区"),
+                (
+                    "焦点框",
+                    "粗亮框+反色标题=当前焦点；Insert Composer 为绿色粗框（单一视觉焦点）",
+                ),
                 ("?", "打开 / 关闭帮助"),
             ],
         },
@@ -367,8 +371,20 @@ pub(super) fn help_right_sections() -> &'static [HelpSection] {
                     "Bot 任务 / 设置 · 重置确认 · 刷新",
                 ),
                 (
+                    "Chat v",
+                    "Timeline 全部 / 对话模式（对话模式折叠工作区事件唤醒）",
+                ),
+                (
+                    "Chat [ / ] · Enter / Space",
+                    "选上/下一条 · 展开/收起折叠段（未选中折叠段时 Space 暂停 Bot）",
+                ),
+                (
+                    "Chat Ctrl+Y · Ctrl+J · f",
+                    "复制 Bot 会话 ID / 运行中暂存排队 / 提示用 @ 引用文件",
+                ),
+                (
                     "Chat Composer m/t/M/c/C",
-                    "Model 编辑 / Thinking·Mode 设置 / 子Agent / 上下文（同底栏）",
+                    "Model 编辑 / Thinking 切换（Bot）· Mode 由 Bot 设置管理 / 子Agent / 上下文（同底栏）",
                 ),
                 (
                     "Bot Tab Ctrl+W / ×",

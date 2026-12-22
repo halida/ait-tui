@@ -541,7 +541,53 @@ impl AppState {
 
     pub fn open_thinking_picker(&mut self) -> Vec<Action> {
         if self.is_bot_tab_active() {
-            self.status_message = "Bot 的 Thinking 请在 Bot 设置中修改".to_owned();
+            let Some(modal) = self.active_bot() else {
+                self.status_message = "No agent selected".to_owned();
+                return Vec::new();
+            };
+            let Some(bot) = modal.bot.as_ref() else {
+                self.status_message = "请先设置 Bot".to_owned();
+                return Vec::new();
+            };
+            let execution = bot.execution.clone();
+            let workspace_id = modal.workspace_id.clone();
+            let host_id = effective_host_id(&modal.host_id).to_owned();
+            let tab_id = bot_tab_id(&workspace_id);
+            let cached_models = self
+                .bot_catalog_models_for_host(&host_id)
+                .get(&execution.provider)
+                .cloned()
+                .unwrap_or_default();
+            let (options, loading) = if !cached_models.is_empty() {
+                (
+                    bot_thinking_options_for_model(
+                        &cached_models,
+                        execution.model.as_deref(),
+                    ),
+                    false,
+                )
+            } else {
+                (Vec::new(), true)
+            };
+            let mut modal = PickerModal {
+                kind: PickerKind::Thinking,
+                agent_id: tab_id,
+                provider: execution.provider.clone(),
+                current_id: execution.thinking.clone(),
+                title: format!("Select Thinking ({})", execution.provider),
+                options,
+                selected_idx: 0,
+                loading,
+                filter: String::new(),
+                error: None,
+            };
+            modal.select_current_if_present();
+            self.modal = Some(Modal::Picker(modal));
+            if loading {
+                return vec![
+                    self.bot_fetch_models_action(&host_id, execution.provider),
+                ];
+            }
             return Vec::new();
         }
         let Some(agent) = self.current_agent().cloned() else {
@@ -579,7 +625,8 @@ impl AppState {
 
     pub fn open_mode_picker(&mut self) -> Vec<Action> {
         if self.is_bot_tab_active() {
-            self.status_message = "Bot 的 Mode 请在 Bot 设置中修改".to_owned();
+            self.status_message =
+                "Bot 权限由 Bot 设置管理，不支持切换 provider Mode".to_owned();
             return Vec::new();
         }
         let Some(agent) = self.current_agent().cloned() else {
@@ -636,6 +683,38 @@ impl AppState {
                 } else {
                     Some(option.id.clone())
                 };
+                if is_bot_tab_id(&picker.agent_id) {
+                    let Some(workspace_id) = bot_tab_workspace(&picker.agent_id).map(str::to_owned)
+                    else {
+                        return Vec::new();
+                    };
+                    let Some((host_id, execution)) = self.bot_tabs.get_mut(&workspace_id).and_then(
+                        |modal| {
+                            let host_id = modal.host_id.clone();
+                            let bot = modal.bot.as_mut()?;
+                            bot.execution.thinking = value.clone();
+                            Some((host_id, bot.execution.clone()))
+                        },
+                    ) else {
+                        return Vec::new();
+                    };
+                    self.status_message =
+                        format!("Switching thinking to {}…", option.label);
+                    let kind = RequestKind::BotThinkingUpdate {
+                        workspace_id: workspace_id.clone(),
+                    };
+                    let action = self.bot_request_action_kind(
+                        &host_id,
+                        BOT_UPDATE_METHOD,
+                        json!({
+                            "workspaceId": workspace_id,
+                            "execution": execution.to_value(),
+                        }),
+                        kind,
+                    );
+                    self.sync_synthetic_agents();
+                    return vec![action];
+                }
                 if let Some(agent) = self.agents.iter_mut().find(|a| a.id == picker.agent_id) {
                     agent.thinking = value.clone();
                 }

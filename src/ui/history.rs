@@ -25,11 +25,6 @@ pub fn render_history_sidebar(
             ..Default::default()
         };
     };
-    let border_style = if focused {
-        Style::default().fg(Color::Cyan)
-    } else {
-        Style::default().fg(Color::DarkGray)
-    };
     let raw_title = if modal.loading && modal.entries.is_empty() {
         " 历史 · 加载中… ".to_owned()
     } else if modal.hosts.len() > 1 {
@@ -43,13 +38,9 @@ pub fn render_history_sidebar(
     };
     let title = fit_text(&raw_title, area.width.saturating_sub(2) as usize);
     let block = Block::bordered()
-        .title(Span::styled(
-            title,
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ))
-        .border_style(border_style);
+        .border_type(crate::ui::focus::focus_border_type(focused))
+        .title(Span::styled(title, crate::ui::focus::focus_title_style(focused)))
+        .border_style(crate::ui::focus::focus_border_style(focused));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height == 0 {

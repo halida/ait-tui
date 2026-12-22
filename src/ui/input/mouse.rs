@@ -725,6 +725,18 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.focus = Focus::Sidebar;
             state.select_bot_directory_entry(index)
         }
+        ClickKind::BotChatCollapsed { key, anchor } => {
+            state.mode = InputMode::Normal;
+            state.focus = Focus::Timeline;
+            state.bot_toggle_collapsed_key(&key, anchor);
+            Vec::new()
+        }
+        ClickKind::BotChatEntry { index } => {
+            state.mode = InputMode::Normal;
+            state.focus = Focus::Timeline;
+            state.bot_select_entry(index);
+            Vec::new()
+        }
         ClickKind::TimelineCollapsed { start, end } => {
             state.mode = InputMode::Normal;
             state.focus = Focus::Timeline;

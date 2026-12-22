@@ -208,7 +208,7 @@ fn display_width(text: &str) -> usize {
 /// clickable fork badge. Extras degrade (drop duration, then time, then badge)
 /// instead of overflowing narrow terminals. Returns the line and the fork
 /// badge `(start_column, width)` when it was rendered.
-fn assistant_header_line(
+pub(crate) fn assistant_header_line(
     selection_marker: &str,
     role: &str,
     color: Color,
@@ -603,16 +603,11 @@ pub(crate) fn render_conversation_frame(
     status_message: &str,
     top_right_actions: &[ConversationAction],
 ) -> ConversationFrameLayout {
-    let title_style = Style::default()
-        .fg(Color::White)
-        .add_modifier(Modifier::BOLD);
-    let border_style = if focused {
-        Style::default().fg(Color::Cyan)
-    } else {
-        Style::default().fg(Color::DarkGray)
-    };
+    let title_style = crate::ui::focus::focus_title_style(focused);
     let available = area.width.saturating_sub(2) as usize;
-    let mut block = Block::bordered().border_style(border_style);
+    let mut block = Block::bordered()
+        .border_type(crate::ui::focus::focus_border_type(focused))
+        .border_style(crate::ui::focus::focus_border_style(focused));
     let mut action_rects: Vec<Option<Rect>> = vec![None; top_right_actions.len()];
 
     let total_actions_width: usize = top_right_actions

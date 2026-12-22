@@ -107,6 +107,8 @@ pub enum ClickKind {
     TaskBoardRow(String),
     TimelineCollapsed { start: usize, end: usize },
     TimelineEntry { index: usize, is_tool: bool },
+    BotChatCollapsed { key: String, anchor: usize },
+    BotChatEntry { index: usize },
     TimelineRewind(usize),
     TimelineFork(usize),
     /// Clickable file link in conversation text; indexes `UiLayout::file_links`.
@@ -144,7 +146,10 @@ impl ClickKind {
     /// entries stay clickable (to select the message) but do not repaint on
     /// hover, so moving the mouse over the conversation is cheap.
     pub fn shows_hover_highlight(&self) -> bool {
-        !matches!(self, ClickKind::TimelineEntry { is_tool: false, .. })
+        !matches!(
+            self,
+            ClickKind::TimelineEntry { is_tool: false, .. } | ClickKind::BotChatEntry { .. }
+        )
     }
 
     /// Keyboard shortcut for the action triggered by clicking this target.
@@ -214,6 +219,8 @@ impl ClickKind {
                     return None;
                 }
             }
+            ClickKind::BotChatCollapsed { .. } => "Enter / Space",
+            ClickKind::BotChatEntry { .. } => return None,
             ClickKind::TimelineRewind(_) => "z",
             ClickKind::TimelineFork(_) => "F",
             ClickKind::FileLink(_) => return None,

@@ -73,7 +73,7 @@ use crate::bot::{
     PROVIDER_FEATURES_LIST_METHOD, PROVIDER_MODES_LIST_METHOD,
 };
 use crate::client::protocol::{
-    AgentListResult, AgentSnapshot, FeaturesResult, LiveEvent, ModelInfo, ModelsResult,
+    AgentListResult, AgentSnapshot, AgentUsage, FeaturesResult, LiveEvent, ModelInfo, ModelsResult,
     ModesResult, PendingPermission, ProviderInfo, ProvidersResult, SelectOption, TimelinePage,
     Workspace, WorkspaceListResult, parse_live_event,
 };

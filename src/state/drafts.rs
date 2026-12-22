@@ -169,6 +169,11 @@ impl AppState {
     /// host and hand the user a command to run in their local terminal.
     /// The command is also returned as `CopyText` for OSC 52 delivery.
     pub fn open_share_file_modal(&mut self) -> Vec<Action> {
+        if self.is_bot_tab_active() {
+            self.status_message =
+                "Bot 协议暂不支持文件附件，请在输入框使用 @ 引用工作区文件".to_owned();
+            return Vec::new();
+        }
         if matches!(self.modal, Some(Modal::ShareFile(_))) {
             return Vec::new();
         }
@@ -859,6 +864,13 @@ impl AppState {
 
     pub(crate) fn send_composer_with_behavior(&mut self, active_turn_behavior: Option<String>) -> Vec<Action> {
         if self.is_bot_tab_active() {
+            let queued = active_turn_behavior.as_deref() == Some("queue")
+                || self
+                    .active_bot()
+                    .is_some_and(|modal| modal.turns.iter().any(|turn| turn.is_pending()));
+            if queued {
+                return self.send_bot_message_with_behavior(true);
+            }
             return self.send_bot_message();
         }
         let Some(agent_id) = self.selected_agent.clone() else {

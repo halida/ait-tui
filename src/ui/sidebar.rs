@@ -254,21 +254,15 @@ pub fn render_sidebar(
     }
 
     let header = Rect::new(area.x, area.y, area.width, 1.min(area.height));
-    let border_style = if focused {
-        Style::default().fg(Color::Cyan)
-    } else {
-        Style::default().fg(Color::DarkGray)
-    };
     let title = format!(" Workspaces [s:{}] ", state.sidebar_group_mode.label());
-    let mut title_style = Style::default()
-        .fg(Color::White)
-        .add_modifier(Modifier::BOLD);
+    let mut title_style = crate::ui::focus::focus_title_style(focused);
     if state.is_hovered(&ClickKind::SidebarHeader) {
         title_style = title_style.add_modifier(Modifier::UNDERLINED);
     }
     let block = Block::bordered()
+        .border_type(crate::ui::focus::focus_border_type(focused))
         .title(Span::styled(title, title_style))
-        .border_style(border_style);
+        .border_style(crate::ui::focus::focus_border_style(focused));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height == 0 {
@@ -378,25 +372,20 @@ fn render_bot_directory_sidebar(
     focused: bool,
 ) -> SidebarRenderResult {
     let header = Rect::new(area.x, area.y, area.width, 1.min(area.height));
-    let border_style = if focused {
-        Style::default().fg(Color::Cyan)
-    } else {
-        Style::default().fg(Color::DarkGray)
-    };
     let raw_title = if dir.loading {
         " Bots · 加载中… ".to_owned()
     } else {
         format!(" Bots ({}) ", dir.rows.len())
     };
     let title = fit_text(&raw_title, area.width.saturating_sub(2) as usize);
+    let mut title_style = crate::ui::focus::focus_title_style(focused);
+    if state.is_hovered(&ClickKind::SidebarHeader) {
+        title_style = title_style.add_modifier(Modifier::UNDERLINED);
+    }
     let block = Block::bordered()
-        .title(Span::styled(
-            title,
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ))
-        .border_style(border_style);
+        .border_type(crate::ui::focus::focus_border_type(focused))
+        .title(Span::styled(title, title_style))
+        .border_style(crate::ui::focus::focus_border_style(focused));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height == 0 {

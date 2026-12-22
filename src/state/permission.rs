@@ -459,9 +459,7 @@ impl AppState {
         let agent_id = modal.agent_id.clone();
         let request_id = modal.permission.id.clone();
         let found = self
-            .agents
-            .iter()
-            .find(|agent| agent.id == agent_id)
+            .agent_by_id(&agent_id)
             .and_then(|agent| {
                 agent
                     .pending_permissions

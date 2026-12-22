@@ -45,6 +45,12 @@ pub enum RequestKind {
     BotTab {
         workspace_id: String,
     },
+    BotSessionSnapshot {
+        workspace_id: String,
+    },
+    BotThinkingUpdate {
+        workspace_id: String,
+    },
     FileExplorer {
         tab_id: String,
     },
@@ -356,7 +362,10 @@ impl AppState {
                 }
             }
             RequestKind::SendMessage { .. } => {}
-            RequestKind::BotDirectoryGet { .. } | RequestKind::BotTab { .. } => {}
+            RequestKind::BotDirectoryGet { .. }
+            | RequestKind::BotTab { .. }
+            | RequestKind::BotSessionSnapshot { .. }
+            | RequestKind::BotThinkingUpdate { .. } => {}
             RequestKind::FileExplorer { tab_id } => {
                 if let Some(tab) = self.file_tabs.get_mut(tab_id)
                     && effective_host_id(&tab.host_id) == host
@@ -511,7 +520,9 @@ impl AppState {
                 "Attachment upload failed ({error}); draft restored"
             ));
         }
-        self.status_message = error.to_owned();
+        if !matches!(pending.kind, RequestKind::BotSessionSnapshot { .. }) {
+            self.status_message = error.to_owned();
+        }
         actions
     }
 
@@ -886,8 +897,12 @@ impl AppState {
                         modal.tickets.loading = false;
                         modal.tickets.action_pending = false;
                         modal.tickets.detail_loading = false;
+                        modal.session_usage = None;
+                        modal.session_prompt_suggestion = None;
+                        modal.session_pending_permissions.clear();
                     }
                 }
+                self.sync_synthetic_agents();
                 if let Some(dir) = self.bot_directory_mut() {
                     dir.pending.clear();
                     dir.inflight.clear();
@@ -1061,7 +1076,46 @@ impl AppState {
                     if agent.host_id.is_empty() {
                         agent.host_id = host_id.to_owned();
                     }
-                    self.upsert_agent(agent);
+                    let kind_workspace = match context.map(|ctx| &ctx.kind) {
+                        Some(RequestKind::BotSessionSnapshot { workspace_id }) => {
+                            Some(workspace_id.clone())
+                        }
+                        _ => None,
+                    };
+                    let is_hidden_session = kind_workspace.is_some()
+                        || self.is_bot_session_agent(&agent.id);
+                    if is_hidden_session {
+                        let target_workspace = kind_workspace.or_else(|| {
+                            self.bot_tabs
+                                .iter()
+                                .find(|(_, modal)| {
+                                    modal
+                                        .conversation
+                                        .as_ref()
+                                        .and_then(|conversation| {
+                                            conversation.session_agent_id.as_deref()
+                                        })
+                                        == Some(agent.id.as_str())
+                                })
+                                .map(|(workspace_id, _)| workspace_id.clone())
+                        });
+                        if let Some(workspace_id) = target_workspace
+                            && let Some(modal) = self.bot_tabs.get_mut(&workspace_id)
+                            && modal
+                                .conversation
+                                .as_ref()
+                                .and_then(|conversation| conversation.session_agent_id.as_deref())
+                                == Some(agent.id.as_str())
+                        {
+                            modal.session_usage = agent.last_usage.clone();
+                            modal.session_prompt_suggestion = agent.prompt_suggestion.clone();
+                            modal.session_pending_permissions =
+                                agent.pending_permissions.clone();
+                        }
+                        self.sync_synthetic_agents();
+                    } else {
+                        self.upsert_agent(agent);
+                    }
                 }
                 self.reconcile_question_modal();
                 self.reconcile_permission_detail_modal();
@@ -1172,9 +1226,38 @@ impl AppState {
                 let picker_agent_model = match &self.modal {
                     Some(Modal::Picker(picker)) => self
                         .agent_by_id(&picker.agent_id)
-                        .and_then(|a| a.model.clone()),
+                        .and_then(|a| a.model.clone())
+                        .or_else(|| {
+                            if is_bot_tab_id(&picker.agent_id) {
+                                bot_tab_workspace(&picker.agent_id)
+                                    .and_then(|ws| self.bot_tabs.get(ws))
+                                    .and_then(|modal| modal.bot.as_ref())
+                                    .and_then(|bot| bot.execution.model.clone())
+                            } else {
+                                None
+                            }
+                        }),
                     _ => None,
                 };
+                let picker_host_matches = match &self.modal {
+                    Some(Modal::Picker(picker)) => {
+                        let picker_host = if is_bot_tab_id(&picker.agent_id) {
+                            bot_tab_workspace(&picker.agent_id)
+                                .and_then(|ws| self.bot_tabs.get(ws))
+                                .map(|modal| effective_host_id(&modal.host_id).to_owned())
+                                .unwrap_or_else(|| LOCAL_HOST_ID.to_owned())
+                        } else {
+                            effective_host_id(&self.host_for_agent(&picker.agent_id)).to_owned()
+                        };
+                        picker_host == effective_host_id(host_id)
+                            && picker.provider == parsed.provider
+                    }
+                    _ => false,
+                };
+                let picker_is_bot = matches!(
+                    &self.modal,
+                    Some(Modal::Picker(picker)) if is_bot_tab_id(&picker.agent_id)
+                );
                 self.apply_schedule_models_result(host_id, &parsed);
                 self.apply_bot_models_result(host_id, &parsed);
                 let bot_agent_actions = self.apply_bot_agent_config_models(host_id, &parsed);
@@ -1209,8 +1292,7 @@ impl AppState {
                         }
                     }
                     Some(Modal::Picker(picker))
-                        if local
-                            && picker.provider == parsed.provider
+                        if picker_host_matches
                             && matches!(&picker.kind, PickerKind::Model | PickerKind::Thinking) =>
                     {
                         picker.loading = false;
@@ -1226,6 +1308,12 @@ impl AppState {
                                         label: m.label.clone(),
                                     })
                                     .collect(),
+                                PickerKind::Thinking if picker_is_bot => {
+                                    bot_thinking_options_for_model(
+                                        &parsed.models,
+                                        picker_agent_model.as_deref(),
+                                    )
+                                }
                                 PickerKind::Thinking => thinking_options_for_model(
                                     &parsed.models,
                                     picker_agent_model.as_deref(),
@@ -2007,6 +2095,111 @@ impl AppState {
                     {
                         *offset %= agent.pending_permissions.len();
                     }
+                }
+            }
+        }
+
+        // Bot tabs hold pending permissions from the hidden session snapshot and
+        // active turns; clear them too so the bar/modals disappear immediately.
+        let mut bot_matched_ids: Vec<String> = Vec::new();
+        let mut bot_changed = false;
+        for (workspace_id, modal) in &mut self.bot_tabs {
+            let tab_id = bot_tab_id(workspace_id);
+            let session_id = modal
+                .conversation
+                .as_ref()
+                .and_then(|conversation| conversation.session_agent_id.clone());
+            let matches_agent = tab_id == agent_id
+                || session_id.as_deref() == Some(agent_id);
+            let permission_matches = |permission: &PendingPermission| {
+                if request_id.is_empty() {
+                    matches_agent
+                } else {
+                    permission.id == request_id
+                        && (matches_agent
+                            || permission.action_agent_id(&tab_id) == agent_id
+                            || session_id.as_deref().is_some_and(|session_id| {
+                                permission.action_agent_id(session_id) == agent_id
+                            }))
+                }
+            };
+            if request_id.is_empty() {
+                if !matches_agent {
+                    continue;
+                }
+            } else {
+                let any_match = matches_agent
+                    || modal
+                        .session_pending_permissions
+                        .iter()
+                        .any(permission_matches)
+                    || modal
+                        .turns
+                        .iter()
+                        .any(|turn| turn.pending_permissions.iter().any(permission_matches));
+                if !any_match {
+                    continue;
+                }
+            }
+            let before = modal.session_pending_permissions.len()
+                + modal
+                    .turns
+                    .iter()
+                    .map(|turn| turn.pending_permissions.len())
+                    .sum::<usize>();
+            if request_id.is_empty() {
+                modal.session_pending_permissions.clear();
+                for turn in &mut modal.turns {
+                    turn.pending_permissions.clear();
+                }
+            } else {
+                modal
+                    .session_pending_permissions
+                    .retain(|permission| permission.id != request_id);
+                for turn in &mut modal.turns {
+                    turn.pending_permissions
+                        .retain(|permission| permission.id != request_id);
+                }
+            }
+            let after = modal.session_pending_permissions.len()
+                + modal
+                    .turns
+                    .iter()
+                    .map(|turn| turn.pending_permissions.len())
+                    .sum::<usize>();
+            if after != before {
+                bot_changed = true;
+            }
+            if !bot_matched_ids.contains(&tab_id) {
+                bot_matched_ids.push(tab_id);
+            }
+            if let Some(session_id) = session_id
+                && !bot_matched_ids.contains(&session_id)
+            {
+                bot_matched_ids.push(session_id);
+            }
+        }
+        if bot_changed {
+            self.sync_synthetic_agents();
+        }
+        for matched_id in bot_matched_ids {
+            if request_id.is_empty() {
+                self.question_drafts
+                    .retain(|(aid, _), _| aid != &matched_id);
+                self.pending_permission_offsets.remove(&matched_id);
+            } else {
+                self.question_drafts
+                    .remove(&(matched_id.clone(), request_id.to_owned()));
+                if let Some(agent) = self.agent_by_id(&matched_id).cloned() {
+                    if agent.pending_permissions.is_empty() {
+                        self.pending_permission_offsets.remove(&matched_id);
+                    } else if let Some(offset) =
+                        self.pending_permission_offsets.get_mut(&matched_id)
+                    {
+                        *offset %= agent.pending_permissions.len();
+                    }
+                } else {
+                    self.pending_permission_offsets.remove(&matched_id);
                 }
             }
         }

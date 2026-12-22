@@ -665,7 +665,6 @@ impl AppState {
     pub fn current_prompt_suggestion(&self) -> Option<&str> {
         if self.modal.is_some()
             || self.is_file_tab_active()
-            || self.is_bot_tab_active()
             || !self.composer.is_empty()
             || !self.draft_attachments.is_empty()
             || self.current_agent_running()

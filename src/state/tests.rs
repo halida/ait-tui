@@ -4995,3 +4995,414 @@
         assert_eq!(history_request_after(&actions), Some(100));
     }
 
+
+    #[test]
+    fn bot_thinking_picker_opens_from_cache_and_updates_execution_across_hosts() {
+        use crate::client::protocol::{ModelInfo, SelectOption};
+
+        let mut state = bot_test_state();
+        state.open_bot_tab();
+        state.on_rpc_result(
+            BOT_GET_METHOD,
+            json!({"bot": bot_view_json("active"), "workspaceId": "w1"}),
+        );
+        let actions = state.open_mode_picker();
+        assert!(actions.is_empty());
+        assert_eq!(
+            state.status_message,
+            "Bot 权限由 Bot 设置管理，不支持切换 provider Mode"
+        );
+
+        // Cached host catalog builds the picker immediately (default + options).
+        let key = state.bot_catalog_cache_key(LOCAL_HOST_ID);
+        state.bot_catalog_cache.models.insert(
+            key,
+            HashMap::from([(
+                "codex".to_owned(),
+                vec![ModelInfo {
+                    id: "gpt-5".to_owned(),
+                    label: "GPT-5".to_owned(),
+                    thinking_options: vec![
+                        SelectOption {
+                            id: "low".to_owned(),
+                            label: "Low".to_owned(),
+                        },
+                        SelectOption {
+                            id: "high".to_owned(),
+                            label: "High".to_owned(),
+                        },
+                    ],
+                }],
+            )]),
+        );
+        let actions = state.open_thinking_picker();
+        assert!(actions.is_empty());
+        match &mut state.modal {
+            Some(Modal::Picker(picker)) => {
+                assert_eq!(picker.kind, PickerKind::Thinking);
+                assert_eq!(picker.agent_id, bot_tab_id("w1"));
+                assert_eq!(picker.provider, "codex");
+                assert_eq!(picker.current_id.as_deref(), Some("high"));
+                let ids: Vec<&str> = picker.options.iter().map(|o| o.id.as_str()).collect();
+                assert_eq!(ids, ["__default__", "low", "high"]);
+                let low = picker
+                    .options
+                    .iter()
+                    .position(|o| o.id == "low")
+                    .unwrap();
+                picker.selected_idx = low;
+            }
+            other => panic!("expected picker, got {other:?}"),
+        }
+        let actions = state.confirm_picker_selection();
+        assert!(state.modal.is_none());
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { host_id, method, params, .. })]
+                if host_id == LOCAL_HOST_ID
+                    && method == BOT_UPDATE_METHOD
+                    && params["workspaceId"] == "w1"
+                    && params["execution"]["provider"] == "codex"
+                    && params["execution"]["model"] == "gpt-5"
+                    && params["execution"]["modeId"] == "auto"
+                    && params["execution"]["thinking"] == "low"
+        ), "{actions:?}");
+        assert_eq!(
+            state.active_bot().unwrap().bot.as_ref().unwrap().execution.thinking.as_deref(),
+            Some("low")
+        );
+        assert_eq!(
+            state.current_agent().unwrap().thinking.as_deref(),
+            Some("low")
+        );
+
+        // __default__ maps back to None.
+        let _ = state.open_thinking_picker();
+        if let Some(Modal::Picker(picker)) = &mut state.modal {
+            picker.selected_idx = picker
+                .options
+                .iter()
+                .position(|o| o.id == "__default__")
+                .unwrap();
+        }
+        let actions = state.confirm_picker_selection();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == BOT_UPDATE_METHOD && params["execution"]["thinking"].is_null()
+        ), "{actions:?}");
+        assert!(state.active_bot().unwrap().bot.as_ref().unwrap().execution.thinking.is_none());
+
+        // Remote host: models request and bot.update are routed to the Bot host,
+        // and the returned models fill the still-open Bot Thinking picker.
+        let mut state = bot_test_state();
+        state.open_bot_tab();
+        state.on_rpc_result(
+            BOT_GET_METHOD,
+            json!({"bot": bot_view_json("active"), "workspaceId": "w1"}),
+        );
+        {
+            let modal = state.active_bot_mut().unwrap();
+            modal.host_id = "node-1".to_owned();
+            let bot = modal.bot.as_mut().unwrap();
+            bot.execution.mode_id = Some("plan".to_owned());
+            bot.execution.thinking = None;
+        }
+        let actions = state.open_thinking_picker();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { host_id, method, params, .. })]
+                if host_id == "node-1"
+                    && method == "provider.models.list.request"
+                    && params["provider"] == "codex"
+        ), "{actions:?}");
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Picker(picker)) if picker.kind == PickerKind::Thinking && picker.loading
+        ));
+        let _ = state.on_rpc_result_for_host(
+            "provider.models.list.request",
+            json!({
+                "provider": "codex",
+                "models": [{"id": "gpt-5", "thinkingOptions": [{"id": "low", "label": "Low"}]}]
+            }),
+            "node-1",
+        );
+        match &mut state.modal {
+            Some(Modal::Picker(picker)) => {
+                assert!(!picker.loading);
+                let ids: Vec<&str> = picker.options.iter().map(|o| o.id.as_str()).collect();
+                assert_eq!(ids, ["__default__", "low"]);
+                picker.selected_idx = picker
+                    .options
+                    .iter()
+                    .position(|o| o.id == "low")
+                    .unwrap();
+            }
+            other => panic!("expected picker, got {other:?}"),
+        }
+        let actions = state.confirm_picker_selection();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { host_id, method, params, .. })]
+                if host_id == "node-1"
+                    && method == BOT_UPDATE_METHOD
+                    && params["workspaceId"] == "w1"
+                    && params["execution"]["modeId"] == "plan"
+                    && params["execution"]["thinking"] == "low"
+        ), "{actions:?}");
+    }
+
+    #[test]
+    fn bot_session_snapshot_syncs_usage_suggestion_and_permissions_without_public_agent() {
+        let mut state = bot_test_state();
+        let mut caps = state.host_registry.capabilities(LOCAL_HOST_ID).to_vec();
+        caps.push("agent.get.request".to_owned());
+        state.host_registry.set_capabilities(LOCAL_HOST_ID, caps);
+        state.open_bot_tab();
+        state.on_rpc_result(
+            BOT_GET_METHOD,
+            json!({"bot": bot_view_json("active"), "workspaceId": "w1"}),
+        );
+        state.on_rpc_result(
+            BOT_CONVERSATION_OPEN_METHOD,
+            json!({"conversation": {
+                "id": "conv-1", "channelId": "chan-1", "generation": 0,
+                "nextSequence": 2, "sessionAgentId": "bot-session"
+            }}),
+        );
+        let actions = state.on_rpc_result(
+            BOT_HISTORY_GET_METHOD,
+            json!({"turns": [{
+                "id": "turn-1", "conversationId": "conv-1", "sequence": 1,
+                "generation": 0, "status": "completed",
+                "createdAt": "2026-12-22T10:00:00Z"
+            }]}),
+        );
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { host_id, method, params, .. })
+                if host_id == LOCAL_HOST_ID
+                    && method == "agent.get.request"
+                    && params["agentId"] == "bot-session"
+        )), "{actions:?}");
+
+        let _ = state.on_rpc_result(
+            "agent.get.request",
+            json!({"agent": {
+                "id": "bot-session",
+                "provider": "codex",
+                "status": "needs_input",
+                "lastUsage": {
+                    "contextWindowMaxTokens": 1000,
+                    "contextWindowUsedTokens": 420,
+                    "totalCostUsd": 0.12
+                },
+                "runtimeInfo": {"extra": {"promptSuggestion": "Run cargo test"}},
+                "pendingPermissions": [{
+                    "id": "p1", "provider": "codex", "name": "bash",
+                    "kind": "tool", "title": "Run"
+                }]
+            }}),
+        );
+        // Hidden session never enters the public agents list.
+        assert!(state.agents.iter().all(|agent| agent.id != "bot-session"));
+        let modal = state.bot_tabs.get("w1").unwrap();
+        assert_eq!(
+            modal.session_usage.as_ref().unwrap().context_window_used_tokens,
+            Some(420)
+        );
+        assert_eq!(
+            modal.session_prompt_suggestion.as_deref(),
+            Some("Run cargo test")
+        );
+        assert_eq!(modal.session_pending_permissions.len(), 1);
+        let snapshot = state.agent_by_id(&bot_tab_id("w1")).cloned().unwrap();
+        assert_eq!(snapshot.last_usage.as_ref().unwrap().total_cost_usd, Some(0.12));
+        assert_eq!(snapshot.prompt_suggestion.as_deref(), Some("Run cargo test"));
+        assert_eq!(snapshot.pending_permissions.len(), 1);
+        assert_eq!(
+            snapshot.pending_permissions[0].owner_agent_id.as_deref(),
+            Some("bot-session")
+        );
+        assert_eq!(state.total_pending_permissions(), 1);
+        assert_eq!(state.pending_agent_ids(), vec![bot_tab_id("w1")]);
+
+        // Snapshot RPC errors stay silent and do not overwrite the status line.
+        let before = state.status_message.clone();
+        let action = state
+            .bot_session_snapshot_action("w1")
+            .expect("snapshot action");
+        let request_id = action.rpc_request_id().unwrap().to_owned();
+        let _ = state.on_client_event(ClientEvent::RpcError {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: "agent.get.request".to_owned(),
+            request_id: Some(request_id),
+            code: "offline".to_owned(),
+            message: "temporary failure".to_owned(),
+        });
+        assert_eq!(state.status_message, before);
+
+        // Resetting the conversation clears the cached snapshot fields.
+        let _ = state.on_rpc_result(
+            BOT_CONVERSATION_RESET_METHOD,
+            json!({"conversation": {
+                "id": "conv-1", "channelId": "chan-1", "generation": 1,
+                "nextSequence": 0, "sessionAgentId": "bot-session-2"
+            }}),
+        );
+        let modal = state.bot_tabs.get("w1").unwrap();
+        assert!(modal.session_usage.is_none());
+        assert!(modal.session_prompt_suggestion.is_none());
+        assert!(modal.session_pending_permissions.is_empty());
+
+        // Local disconnect clears the cached snapshot fields too.
+        let _ = state.on_client_event(ClientEvent::Disconnected {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            reason: "test".to_owned(),
+        });
+        let modal = state.bot_tabs.get("w1").unwrap();
+        assert!(modal.session_usage.is_none());
+        assert!(modal.session_prompt_suggestion.is_none());
+        assert!(modal.session_pending_permissions.is_empty());
+    }
+
+    #[test]
+    fn bot_chat_page_and_scroll_follow_use_rendered_viewport_height() {
+        let mut state = bot_test_state();
+        state.open_bot_tab();
+        state.on_rpc_result(
+            BOT_GET_METHOD,
+            json!({"bot": bot_view_json("active"), "workspaceId": "w1"}),
+        );
+        {
+            let modal = state.active_bot_mut().unwrap();
+            modal.view = BotPane::Chat;
+            modal.viewport_height = 6;
+            modal.total_lines = 20;
+            modal.scroll = 0;
+            modal.follow = false;
+        }
+        state.page_down_current();
+        assert_eq!(state.active_bot().unwrap().scroll, 5);
+        assert!(!state.active_bot().unwrap().follow);
+        state.page_down_current();
+        assert_eq!(state.active_bot().unwrap().scroll, 10);
+        state.bot_scroll(2);
+        assert_eq!(state.active_bot().unwrap().scroll, 12);
+        state.bot_scroll(10);
+        assert_eq!(state.active_bot().unwrap().scroll, 14);
+        assert!(
+            state.active_bot().unwrap().follow,
+            "scrolling to the bottom restores follow"
+        );
+        state.page_up_current();
+        assert_eq!(state.active_bot().unwrap().scroll, 9);
+        assert!(!state.active_bot().unwrap().follow);
+
+        // Bot non-Chat subviews keep the fixed 10-line page step.
+        {
+            let modal = state.active_bot_mut().unwrap();
+            modal.view = BotPane::Settings;
+            modal.viewport_height = 6;
+            modal.total_lines = 20;
+            modal.scroll = 0;
+            modal.follow = false;
+        }
+        state.page_down_current();
+        assert_eq!(state.active_bot().unwrap().scroll, 10);
+    }
+
+    #[test]
+    fn bot_permission_resolve_clears_bot_pending_permissions_and_closes_modals() {
+        use crate::client::protocol::PendingPermission;
+
+        let mut state = bot_test_state();
+        let mut caps = state.host_registry.capabilities(LOCAL_HOST_ID).to_vec();
+        caps.push("agent.get.request".to_owned());
+        state.host_registry.set_capabilities(LOCAL_HOST_ID, caps);
+        state.open_bot_tab();
+        state.on_rpc_result(
+            BOT_GET_METHOD,
+            json!({"bot": bot_view_json("active"), "workspaceId": "w1"}),
+        );
+        state.on_rpc_result(
+            BOT_CONVERSATION_OPEN_METHOD,
+            json!({"conversation": {
+                "id": "conv-1", "channelId": "chan-1", "generation": 0,
+                "nextSequence": 2, "sessionAgentId": "bot-session"
+            }}),
+        );
+        state.on_rpc_result(
+            BOT_HISTORY_GET_METHOD,
+            json!({"turns": [{
+                "id": "turn-1", "conversationId": "conv-1", "sequence": 1,
+                "generation": 0, "status": "needs_approval",
+                "pendingPermissions": [{
+                    "id": "p-tool", "provider": "codex", "name": "bash",
+                    "kind": "tool", "title": "Run command"
+                }]
+            }]}),
+        );
+        {
+            let modal = state.active_bot_mut().unwrap();
+            modal.session_pending_permissions.push(
+                PendingPermission::from_value(&json!({
+                    "id": "p-question",
+                    "provider": "codex",
+                    "name": "AskUserQuestion",
+                    "kind": "question",
+                    "title": "Question",
+                    "input": {"questions": [{
+                        "header": "H1",
+                        "question": "Continue?",
+                        "options": [{"label": "Yes"}]
+                    }]}
+                }))
+                .expect("question permission"),
+            );
+        }
+        state.sync_synthetic_agents();
+        assert_eq!(state.total_pending_permissions(), 2);
+        assert_eq!(state.pending_agent_ids(), vec![bot_tab_id("w1")]);
+        state.open_permission_detail_modal();
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::PermissionDetail(modal))
+                if modal.target_agent_id == "bot-session"
+                    && modal.permission.id == "p-tool"
+        ));
+
+        // Resolve the tool permission: Bot turn/session snapshots clear
+        // immediately and the open PermissionDetail modal closes right away.
+        let _ = state.on_rpc_result(
+            "agent.permission.resolve.request",
+            json!({"agentId": "bot-session", "requestId": "p-tool"}),
+        );
+        let modal = state.active_bot().unwrap();
+        assert!(modal.turns[0].pending_permissions.is_empty());
+        assert_eq!(modal.session_pending_permissions.len(), 1);
+        assert_eq!(modal.session_pending_permissions[0].id, "p-question");
+        assert_eq!(state.total_pending_permissions(), 1);
+        assert!(state.modal.is_none(), "PermissionDetail should close immediately");
+
+        // The remaining question permission opens Modal::Question and also
+        // closes immediately once its resolve response arrives.
+        state.open_permission_detail_modal();
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Question(modal))
+                if modal.target_agent_id == "bot-session"
+                    && modal.request_id == "p-question"
+        ));
+        let _ = state.on_rpc_result(
+            "agent.permission.resolve.request",
+            json!({"agentId": "bot-session", "requestId": "p-question"}),
+        );
+        let modal = state.active_bot().unwrap();
+        assert!(modal.session_pending_permissions.is_empty());
+        assert!(state.total_pending_permissions() == 0);
+        assert!(state.pending_agent_ids().is_empty());
+        assert!(state.modal.is_none(), "Question modal should close immediately");
+        assert!(state.pending_permission_offsets.is_empty());
+    }

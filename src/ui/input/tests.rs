@@ -2983,3 +2983,111 @@
         assert!(state.schedules_panel().is_none());
     }
 
+
+    #[test]
+    fn bot_ctrl_y_copies_session_agent_id_or_reports_not_started() {
+        let mut state = bot_input_state();
+        {
+            let modal = state.active_bot_mut().unwrap();
+            modal.conversation.as_mut().unwrap().session_agent_id =
+                Some("bot-session-id".to_owned());
+            modal.turns.push(crate::bot::BotTurn {
+                id: "turn-1".to_owned(),
+                conversation_id: "conv-1".to_owned(),
+                sequence: 1,
+                generation: 0,
+                status: "completed".to_owned(),
+                ..Default::default()
+            });
+        }
+        state.sync_synthetic_agents();
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::CopyText { text }] if text == "bot-session-id"
+        ), "{actions:?}");
+        assert_eq!(
+            state.status_message,
+            "Bot 会话 ID 已复制到剪贴板: bot-session-id"
+        );
+
+        // Session id present but no started turn -> not started yet.
+        let mut state = bot_input_state();
+        state
+            .active_bot_mut()
+            .unwrap()
+            .conversation
+            .as_mut()
+            .unwrap()
+            .session_agent_id = Some("bot-session-id".to_owned());
+        state.sync_synthetic_agents();
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL),
+        );
+        assert!(actions.is_empty());
+        assert_eq!(
+            state.status_message,
+            "Bot 会话尚未启动，暂无可复制的 Agent ID"
+        );
+    }
+
+    #[test]
+    fn bot_ctrl_j_reports_message_queued_and_keeps_queued_turn_status() {
+        let mut state = bot_input_state();
+        state.active_bot_mut().unwrap().turns.push(crate::bot::BotTurn {
+            id: "turn-running".to_owned(),
+            conversation_id: "conv-1".to_owned(),
+            sequence: 1,
+            generation: 0,
+            status: "running".to_owned(),
+            ..Default::default()
+        });
+        state.sync_synthetic_agents();
+        state.mode = InputMode::Insert;
+        state.composer.set_text("queued text");
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::CONTROL),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == crate::bot::BOT_MESSAGE_SEND_METHOD
+                    && params["text"] == "queued text"
+        ), "{actions:?}");
+        assert_eq!(state.status_message, "Message queued");
+        assert!(state.composer.is_empty());
+        let _ = state.on_rpc_result(
+            crate::bot::BOT_MESSAGE_SEND_METHOD,
+            serde_json::json!({
+                "accepted": true,
+                "turn": {
+                    "id": "turn-queued", "conversationId": "conv-1",
+                    "sequence": 2, "generation": 0, "status": "queued",
+                    "text": "queued text"
+                }
+            }),
+        );
+        assert_eq!(state.status_message, "Message queued");
+    }
+
+    #[test]
+    fn bot_f_share_file_hints_to_use_at_mention_without_opening_modal() {
+        let mut state = bot_input_state();
+        state.mode = InputMode::Normal;
+        state.focus = Focus::Timeline;
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE),
+        );
+        assert!(actions.is_empty());
+        assert!(state.modal.is_none());
+        assert_eq!(
+            state.status_message,
+            "Bot 协议暂不支持文件附件，请在输入框使用 @ 引用工作区文件"
+        );
+    }

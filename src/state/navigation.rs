@@ -289,6 +289,34 @@ impl AppState {
             .iter()
             .filter_map(|turn| (!turn.created_at.is_empty()).then_some(turn.created_at.clone()))
             .max();
+        let session_agent_id = modal
+            .conversation
+            .as_ref()
+            .and_then(|conversation| conversation.session_agent_id.clone());
+        let mut pending_permissions: Vec<PendingPermission> = Vec::new();
+        let active_turn_pending = modal
+            .turns
+            .iter()
+            .filter(|turn| turn.is_pending())
+            .flat_map(|turn| turn.pending_permissions.iter().cloned())
+            .chain(modal.session_pending_permissions.iter().cloned());
+        for mut permission in active_turn_pending {
+            if pending_permissions
+                .iter()
+                .any(|existing: &PendingPermission| existing.id == permission.id)
+            {
+                continue;
+            }
+            if permission
+                .owner_agent_id
+                .as_deref()
+                .is_none_or(|owner| owner.trim().is_empty())
+                && let Some(session_id) = session_agent_id.as_deref()
+            {
+                permission.owner_agent_id = Some(session_id.to_owned());
+            }
+            pending_permissions.push(permission);
+        }
         AgentSnapshot {
             id: bot_tab_id(&modal.workspace_id),
             provider,
@@ -303,6 +331,9 @@ impl AppState {
             last_error: modal.error.clone(),
             updated_at,
             host_id: modal.host_id.clone(),
+            last_usage: modal.session_usage.clone(),
+            prompt_suggestion: modal.session_prompt_suggestion.clone(),
+            pending_permissions,
             ..Default::default()
         }
     }
@@ -1031,11 +1062,21 @@ impl AppState {
         }
     }
 
+    fn bot_page_step(&self) -> usize {
+        match self.active_bot() {
+            Some(modal) if modal.view == BotPane::Chat && modal.viewport_height > 0 => {
+                modal.viewport_height.saturating_sub(1).max(1)
+            }
+            _ => PAGE_SCROLL_LINES,
+        }
+    }
+
     pub fn page_up_current(&mut self) {
         if let Some(tab) = self.active_file_tab_mut() {
             tab.page_up();
         } else if self.is_bot_tab_active() {
-            self.bot_scroll(-(PAGE_SCROLL_LINES as isize));
+            let step = self.bot_page_step();
+            self.bot_scroll(-(step as isize));
         } else if let Some(view) = self.current_view_mut() {
             view.page_up();
         }
@@ -1045,7 +1086,8 @@ impl AppState {
         if let Some(tab) = self.active_file_tab_mut() {
             tab.page_down();
         } else if self.is_bot_tab_active() {
-            self.bot_scroll(PAGE_SCROLL_LINES as isize);
+            let step = self.bot_page_step();
+            self.bot_scroll(step as isize);
         } else if let Some(view) = self.current_view_mut() {
             view.page_down();
         }
@@ -1085,17 +1127,48 @@ impl AppState {
     }
 
     pub fn total_pending_permissions(&self) -> usize {
-        self.agents.iter().map(AgentSnapshot::pending_count).sum()
+        let mut total: usize = self
+            .agents
+            .iter()
+            .filter(|agent| !self.is_bot_session_agent(&agent.id))
+            .map(AgentSnapshot::pending_count)
+            .sum();
+        for modal in self.bot_tabs.values() {
+            total += self.bot_tab_snapshot(modal).pending_count();
+        }
+        total
     }
 
     pub fn pending_agent_ids(&self) -> Vec<String> {
-        self.ordered_agent_ids()
+        let mut ids: Vec<String> = self
+            .ordered_agent_ids()
             .into_iter()
             .filter(|id| {
-                self.agent_by_id(id)
-                    .is_some_and(AgentSnapshot::has_pending_permission)
+                !self.is_bot_session_agent(id)
+                    && self
+                        .agent_by_id(id)
+                        .is_some_and(AgentSnapshot::has_pending_permission)
             })
-            .collect()
+            .collect();
+        let mut workspace_order = self.ordered_workspace_ids();
+        let mut extra_keys: Vec<String> = self
+            .bot_tabs
+            .keys()
+            .filter(|key| !workspace_order.contains(key))
+            .cloned()
+            .collect();
+        extra_keys.sort();
+        workspace_order.extend(extra_keys);
+        for workspace_id in workspace_order {
+            let Some(modal) = self.bot_tabs.get(&workspace_id) else {
+                continue;
+            };
+            let snapshot = self.bot_tab_snapshot(modal);
+            if snapshot.has_pending_permission() && !ids.contains(&snapshot.id) {
+                ids.push(snapshot.id);
+            }
+        }
+        ids
     }
 
     pub fn current_permission(&self) -> Option<(&AgentSnapshot, &PendingPermission)> {

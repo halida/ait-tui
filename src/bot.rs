@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value, json};
 
+use crate::client::protocol::PendingPermission;
+
 pub const BOT_GET_METHOD: &str = "bot.get.request";
 pub const BOT_SETUP_METHOD: &str = "bot.setup.request";
 pub const BOT_UPDATE_METHOD: &str = "bot.update.request";
@@ -563,7 +565,8 @@ impl BotNotification {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
+#[allow(dead_code)]
 pub struct BotTurn {
     pub id: String,
     pub conversation_id: String,
@@ -580,6 +583,7 @@ pub struct BotTurn {
     pub wake: Vec<BotNotification>,
     pub silent: bool,
     pub passive: bool,
+    pub pending_permissions: Vec<PendingPermission>,
 }
 
 impl BotTurn {
@@ -607,6 +611,10 @@ impl BotTurn {
                     .collect()
             })
             .unwrap_or_default();
+        let pending_permissions = array_values(value.get("pendingPermissions"))
+            .into_iter()
+            .filter_map(PendingPermission::from_value)
+            .collect();
         Some(Self {
             id,
             conversation_id: str_at(value, "conversationId").unwrap_or_default(),
@@ -623,6 +631,7 @@ impl BotTurn {
             wake,
             silent: value.get("silent").and_then(Value::as_bool).unwrap_or(false),
             passive: value.get("passive").and_then(Value::as_bool).unwrap_or(false),
+            pending_permissions,
         })
     }
 

@@ -105,6 +105,91 @@ pub struct BotModal {
     pub tickets: BotTicketsState,
     pub last_poll_tick: u64,
     pub markdown_cache: crate::ui::markdown::MarkdownCache,
+    /// Selected logical Bot Chat entry (representative turn index).
+    pub selected_entry: Option<usize>,
+    /// When the selected row is a folded process segment header, its start index.
+    pub selected_collapsed: Option<usize>,
+    /// Expanded collapsed process segments keyed by stable segment key.
+    pub expanded_entries: HashSet<String>,
+    /// Last rendered viewport height / total lines for page scrolling and follow.
+    pub viewport_height: usize,
+    pub total_lines: usize,
+    pub entry_count: usize,
+    /// Line span of each visible logical entry keyed by representative turn index.
+    pub entry_anchors: HashMap<usize, (usize, usize)>,
+    /// Line span of each folded segment header keyed by its stable segment key.
+    pub collapsed_anchors: HashMap<String, (usize, usize)>,
+    /// Hidden Bot session snapshot fields synced via `agent.get.request`.
+    pub session_usage: Option<AgentUsage>,
+    pub session_prompt_suggestion: Option<String>,
+    pub session_pending_permissions: Vec<PendingPermission>,
+    pub session_snapshot_poll_tick: u64,
+    /// Whether the in-flight Bot message was queued behind an active turn.
+    pub pending_send_queued: bool,
+}
+
+/// One logical row of the Bot Chat conversation. Process wake/silent turns can
+/// be folded into a single collapsible row in Conversation view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BotChatRow {
+    Turn {
+        index: usize,
+    },
+    Collapsed {
+        start: usize,
+        end: usize,
+        key: String,
+        count: usize,
+        expanded: bool,
+    },
+}
+
+pub fn bot_turn_is_collapsible(turn: &BotTurn) -> bool {
+    turn.silent && (turn.has_wake() || turn.passive)
+}
+
+pub fn bot_chat_collapsed_key(turns: &[BotTurn], start: usize) -> String {
+    match turns.get(start) {
+        Some(turn) if !turn.id.is_empty() => format!("bot-wake:{}", turn.id),
+        Some(turn) => format!("bot-wake-seq:{}", turn.sequence),
+        None => format!("bot-wake-idx:{start}"),
+    }
+}
+
+pub fn bot_chat_rows(
+    turns: &[BotTurn],
+    mode: TimelineMode,
+    expanded: &HashSet<String>,
+) -> Vec<BotChatRow> {
+    if mode == TimelineMode::All {
+        return (0..turns.len())
+            .map(|index| BotChatRow::Turn { index })
+            .collect();
+    }
+    let mut rows = Vec::new();
+    let mut index = 0usize;
+    while index < turns.len() {
+        if !bot_turn_is_collapsible(&turns[index]) {
+            rows.push(BotChatRow::Turn { index });
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < turns.len() && bot_turn_is_collapsible(&turns[index]) {
+            index += 1;
+        }
+        let end = index;
+        let key = bot_chat_collapsed_key(turns, start);
+        let is_expanded = expanded.contains(&key);
+        rows.push(BotChatRow::Collapsed {
+            start,
+            end,
+            key,
+            count: end - start,
+            expanded: is_expanded,
+        });
+    }
+    rows
 }
 
 #[derive(Debug, Clone)]
@@ -721,6 +806,38 @@ impl AppState {
         }
     }
 
+    /// Request the hidden Bot session Agent snapshot via `agent.get.request`.
+    /// The response is routed back to the matching Bot tab and never inserted
+    /// into the public `agents` list.
+    pub(crate) fn bot_session_snapshot_action(&mut self, workspace_id: &str) -> Option<Action> {
+        let host_id = {
+            let modal = self.bot_tabs.get(workspace_id)?;
+            if !Self::bot_session_started(modal) {
+                return None;
+            }
+            effective_host_id(&modal.host_id).to_owned()
+        };
+        if !self.bot_host_supports(&host_id, "agent.get.request") {
+            return None;
+        }
+        let session_id = self
+            .bot_tabs
+            .get(workspace_id)?
+            .conversation
+            .as_ref()?
+            .session_agent_id
+            .clone()?;
+        let kind = RequestKind::BotSessionSnapshot {
+            workspace_id: workspace_id.to_owned(),
+        };
+        Some(self.bot_request_action_kind(
+            &host_id,
+            "agent.get.request",
+            json!({ "agentId": session_id }),
+            kind,
+        ))
+    }
+
     pub(crate) fn open_bot_editor(&mut self, editing: bool) -> Vec<Action> {
         let Some(workspace_id) = self.selected_bot_workspace().map(str::to_owned) else {
             return Vec::new();
@@ -1002,6 +1119,14 @@ impl AppState {
     }
 
     pub(crate) fn send_bot_text(&mut self, text: String) -> Vec<Action> {
+        self.send_bot_text_with_behavior(text, false)
+    }
+
+    pub(crate) fn send_bot_text_with_behavior(
+        &mut self,
+        text: String,
+        queued: bool,
+    ) -> Vec<Action> {
         let Some(modal) = self.active_bot_mut() else {
             return Vec::new();
         };
@@ -1036,7 +1161,12 @@ impl AppState {
         let workspace_id = modal.workspace_id.clone();
         modal.pending = true;
         modal.error = None;
-        self.status_message = "Sending message…".to_owned();
+        modal.pending_send_queued = queued;
+        self.status_message = if queued {
+            "Message queued".to_owned()
+        } else {
+            "Sending message…".to_owned()
+        };
         vec![self.bot_request_action(
             &host_id,
             BOT_MESSAGE_SEND_METHOD,
@@ -1050,6 +1180,10 @@ impl AppState {
     }
 
     pub fn send_bot_message(&mut self) -> Vec<Action> {
+        self.send_bot_message_with_behavior(false)
+    }
+
+    pub(crate) fn send_bot_message_with_behavior(&mut self, queued: bool) -> Vec<Action> {
         if !self.draft_attachments.is_empty() {
             self.status_message = "Bot 消息暂不支持附件".to_owned();
             return Vec::new();
@@ -1059,7 +1193,7 @@ impl AppState {
             self.status_message = "Empty message not sent".to_owned();
             return Vec::new();
         }
-        let actions = self.send_bot_text(text);
+        let actions = self.send_bot_text_with_behavior(text, queued);
         if !actions.is_empty() {
             self.composer.take();
             self.reset_composer_autocomplete_ui();
@@ -1481,9 +1615,163 @@ impl AppState {
                         modal.scroll = modal.scroll.saturating_sub((-delta) as usize);
                     } else if delta > 0 {
                         modal.scroll = modal.scroll.saturating_add(delta as usize);
+                        if modal.view == BotPane::Chat && modal.total_lines > 0 {
+                            let max_scroll =
+                                modal.total_lines.saturating_sub(modal.viewport_height);
+                            modal.scroll = modal.scroll.min(max_scroll);
+                            if modal.scroll >= max_scroll {
+                                modal.follow = true;
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
+
+    /// Select the next/previous visible logical Bot Chat entry and scroll the
+    /// viewport so the selected entry stays visible.
+    pub fn bot_cycle_entry(&mut self, delta: isize) -> bool {
+        let Some(modal) = self.active_bot() else {
+            return false;
+        };
+        if modal.view != BotPane::Chat {
+            return false;
+        }
+        let mode = self.timeline_mode;
+        let rows = bot_chat_rows(&modal.turns, mode, &modal.expanded_entries);
+        if rows.is_empty() {
+            return false;
+        }
+        // Visible logical entries: folded header + (when expanded) its children.
+        let mut targets: Vec<(usize, Option<usize>, Option<String>)> = Vec::new();
+        for row in rows {
+            match row {
+                BotChatRow::Collapsed {
+                    start,
+                    end,
+                    key,
+                    expanded,
+                    ..
+                } => {
+                    targets.push((start, Some(start), Some(key)));
+                    if expanded {
+                        for index in start..end {
+                            targets.push((index, None, None));
+                        }
+                    }
+                }
+                BotChatRow::Turn { index } => targets.push((index, None, None)),
+            }
+        }
+        if targets.is_empty() {
+            return false;
+        }
+        let modal = self.active_bot_mut().expect("active bot");
+        let current = modal
+            .selected_entry
+            .and_then(|selected| {
+                targets
+                    .iter()
+                    .position(|(anchor, collapsed, _)| {
+                        *anchor == selected && *collapsed == modal.selected_collapsed
+                    })
+            })
+            .unwrap_or(targets.len() - 1) as isize;
+        let next = (current + delta).clamp(0, targets.len() as isize - 1) as usize;
+        let (anchor, collapsed, collapsed_key) = targets[next].clone();
+        modal.selected_entry = Some(anchor);
+        modal.selected_collapsed = collapsed;
+        modal.follow = false;
+        let lines = if let Some(key) = collapsed_key {
+            modal.collapsed_anchors.get(&key).copied()
+        } else {
+            modal.entry_anchors.get(&anchor).copied()
+        };
+        if let Some((start, count)) = lines {
+            let height = modal.viewport_height.max(1);
+            if start < modal.scroll {
+                modal.scroll = start;
+            } else if start + count > modal.scroll + height {
+                modal.scroll = (start + count).saturating_sub(height);
+            }
+        }
+        true
+    }
+
+    /// Whether the currently selected Bot Chat turn belongs to a collapsible
+    /// process segment in Conversation view.
+    pub fn bot_selected_collapsible(&self) -> bool {
+        let Some(modal) = self.active_bot() else {
+            return false;
+        };
+        if modal.view != BotPane::Chat || self.timeline_mode != TimelineMode::Conversation {
+            return false;
+        }
+        let Some(selected) = modal.selected_entry else {
+            return false;
+        };
+        bot_chat_rows(&modal.turns, self.timeline_mode, &modal.expanded_entries)
+            .iter()
+            .any(|row| match row {
+                BotChatRow::Collapsed { start, end, .. } => {
+                    modal.selected_collapsed == Some(*start)
+                        || (*start <= selected && selected < *end)
+                }
+                BotChatRow::Turn { .. } => false,
+            })
+    }
+
+    /// Toggle the collapsed process segment containing the selected Bot Chat
+    /// turn (or the segment containing the given turn index).
+    pub fn bot_toggle_selected_collapsible(&mut self) {
+        let Some(modal) = self.active_bot() else {
+            return;
+        };
+        if modal.view != BotPane::Chat || self.timeline_mode != TimelineMode::Conversation {
+            return;
+        }
+        let Some(selected) = modal.selected_entry else {
+            return;
+        };
+        let rows = bot_chat_rows(&modal.turns, self.timeline_mode, &modal.expanded_entries);
+        let key = rows.into_iter().find_map(|row| match row {
+            BotChatRow::Collapsed {
+                start, end, key, ..
+            } => {
+                let header_selected = modal.selected_collapsed == Some(start);
+                let child_selected = modal.selected_collapsed.is_none()
+                    && start <= selected
+                    && selected < end;
+                (header_selected || child_selected).then_some((key, start))
+            }
+            BotChatRow::Turn { .. } => None,
+        });
+        let Some((key, anchor)) = key else {
+            return;
+        };
+        let modal = self.active_bot_mut().expect("active bot");
+        if !modal.expanded_entries.remove(&key) {
+            modal.expanded_entries.insert(key);
+        }
+        modal.selected_entry = Some(anchor);
+        modal.selected_collapsed = Some(anchor);
+    }
+
+    pub fn bot_toggle_collapsed_key(&mut self, key: &str, anchor: usize) {
+        if let Some(modal) = self.active_bot_mut() {
+            modal.selected_entry = Some(anchor);
+            modal.selected_collapsed = Some(anchor);
+            if !modal.expanded_entries.remove(key) {
+                modal.expanded_entries.insert(key.to_owned());
+            }
+        }
+    }
+
+    pub fn bot_select_entry(&mut self, index: usize) {
+        if let Some(modal) = self.active_bot_mut() {
+            modal.selected_entry = Some(index);
+            modal.selected_collapsed = None;
         }
     }
 
@@ -1503,7 +1791,19 @@ impl AppState {
     pub fn poll_bot(&mut self) -> Vec<Action> {
         let mut actions = Vec::new();
         let tick = self.animation_tick;
-        let mut poll_specs = Vec::new();
+        let host_ids: Vec<String> = self
+            .bot_tabs
+            .values()
+            .map(|modal| effective_host_id(&modal.host_id).to_owned())
+            .collect();
+        let snapshot_supported: HashMap<String, bool> = host_ids
+            .into_iter()
+            .map(|host_id| {
+                let supported = self.supports_method_for_host(&host_id, "agent.get.request");
+                (host_id, supported)
+            })
+            .collect();
+        let mut poll_specs: Vec<(String, String, Value, RequestKind)> = Vec::new();
         for modal in self.bot_tabs.values_mut() {
             if !modal.supported || modal.loading || modal.pending {
                 continue;
@@ -1525,29 +1825,61 @@ impl AppState {
                 continue;
             }
             let after_sequence = modal.history_poll_after();
-            let host_id = modal.host_id.clone();
+            let host_id = effective_host_id(&modal.host_id).to_owned();
             let workspace_id = modal.workspace_id.clone();
             modal.last_poll_tick = tick;
             for turn_id in pending_ids {
                 poll_specs.push((
                     host_id.clone(),
-                    BOT_TURN_GET_METHOD,
+                    BOT_TURN_GET_METHOD.to_owned(),
                     json!({ "workspaceId": workspace_id, "turnId": turn_id }),
+                    RequestKind::Generic,
                 ));
             }
             poll_specs.push((
-                host_id,
-                BOT_HISTORY_GET_METHOD,
+                host_id.clone(),
+                BOT_HISTORY_GET_METHOD.to_owned(),
                 json!({
                     "workspaceId": workspace_id,
                     "conversationId": conversation_id,
                     "afterSequence": after_sequence,
                     "limit": BOT_HISTORY_PAGE,
                 }),
+                RequestKind::Generic,
             ));
+            let session_started = {
+                let Some(conversation) = modal.conversation.as_ref() else {
+                    continue;
+                };
+                if conversation.session_agent_id.is_none() {
+                    false
+                } else {
+                    modal.turns.iter().any(|turn| {
+                        turn.generation == conversation.generation && turn.status != "queued"
+                    })
+                }
+            };
+            if session_started
+                && snapshot_supported.get(&host_id).copied().unwrap_or(false)
+                && tick.saturating_sub(modal.session_snapshot_poll_tick) >= interval
+                && let Some(session_id) = modal
+                    .conversation
+                    .as_ref()
+                    .and_then(|conversation| conversation.session_agent_id.clone())
+            {
+                modal.session_snapshot_poll_tick = tick;
+                poll_specs.push((
+                    host_id,
+                    "agent.get.request".to_owned(),
+                    json!({ "agentId": session_id }),
+                    RequestKind::BotSessionSnapshot {
+                        workspace_id: workspace_id.clone(),
+                    },
+                ));
+            }
         }
-        for (host_id, method, params) in poll_specs {
-            actions.push(self.bot_request_action(&host_id, method, params));
+        for (host_id, method, params, kind) in poll_specs {
+            actions.push(self.bot_request_action_kind(&host_id, &method, params, kind));
         }
         actions.extend(self.bot_tickets_poll_tick(tick));
         actions
@@ -2106,11 +2438,16 @@ impl AppState {
                 if !has_bot {
                     return self.open_bot_editor_for(&key, false);
                 }
-                self.bot_after_loaded(&key)
+                let mut actions = self.bot_after_loaded(&key);
+                actions.extend(self.bot_session_snapshot_action(&key));
+                actions
             }
             BOT_SETUP_METHOD | BOT_UPDATE_METHOD => {
                 let bot = result.get("bot").and_then(BotView::from_value);
                 let setup = method == BOT_SETUP_METHOD;
+                let keeping_view = context.is_some_and(|ctx| {
+                    matches!(ctx.kind, RequestKind::BotThinkingUpdate { .. })
+                });
                 if let Some(modal) = self.bot_tabs.get_mut(&key) {
                     modal.pending = false;
                     modal.error = None;
@@ -2118,26 +2455,34 @@ impl AppState {
                     if let Some(bot) = bot {
                         modal.bot = Some(bot);
                     }
-                    modal.view = if setup {
-                        BotPane::Chat
-                    } else {
-                        BotPane::Settings
-                    };
+                    if setup {
+                        modal.view = BotPane::Chat;
+                    } else if !keeping_view {
+                        modal.view = BotPane::Settings;
+                    }
                     if setup {
                         modal.conversation = None;
                         modal.turns.clear();
                         modal.history_loaded = false;
+                        modal.selected_entry = None;
+                        modal.selected_collapsed = None;
+                        modal.expanded_entries.clear();
+                        modal.session_usage = None;
+                        modal.session_prompt_suggestion = None;
+                        modal.session_pending_permissions.clear();
                     }
                 }
                 self.status_message = if setup {
                     "Bot 已创建".to_owned()
+                } else if keeping_view {
+                    "Thinking 已更新".to_owned()
                 } else {
                     "Bot 设置已保存".to_owned()
                 };
                 if setup {
                     self.bot_after_loaded(&key)
                 } else {
-                    Vec::new()
+                    self.bot_session_snapshot_action(&key).into_iter().collect()
                 }
             }
             BOT_PERMISSIONS_UPDATE_METHOD => {
@@ -2163,7 +2508,7 @@ impl AppState {
                 if resume && active {
                     self.bot_after_loaded(&key)
                 } else {
-                    Vec::new()
+                    self.bot_session_snapshot_action(&key).into_iter().collect()
                 }
             }
             BOT_REMOVE_METHOD => {
@@ -2184,6 +2529,13 @@ impl AppState {
                     modal.tickets = BotTicketsState::default();
                     modal.message_id = None;
                     modal.pending_send_text = None;
+                    modal.pending_send_queued = false;
+                    modal.session_usage = None;
+                    modal.session_prompt_suggestion = None;
+                    modal.session_pending_permissions.clear();
+                    modal.selected_entry = None;
+                    modal.selected_collapsed = None;
+                    modal.expanded_entries.clear();
                     modal.loaded = true;
                     modal.loading = false;
                     modal.view = BotPane::Settings;
@@ -2224,6 +2576,12 @@ impl AppState {
                         modal.scroll = 0;
                         modal.follow = true;
                         modal.view = BotPane::Chat;
+                        modal.selected_entry = None;
+                        modal.selected_collapsed = None;
+                        modal.expanded_entries.clear();
+                        modal.session_usage = None;
+                        modal.session_prompt_suggestion = None;
+                        modal.session_pending_permissions.clear();
                     }
                     if let Some(conversation) = conversation {
                         modal.conversation = Some(conversation);
@@ -2250,6 +2608,7 @@ impl AppState {
                         }),
                     ));
                 }
+                actions.extend(self.bot_session_snapshot_action(&key));
                 actions
             }
             BOT_CONVERSATION_LIST_METHOD => {
@@ -2281,7 +2640,7 @@ impl AppState {
                     modal.history_loaded = conversation_id.is_none();
                     modal.conversation = conversation;
                 }
-                conversation_id
+                let mut actions = conversation_id
                     .map(|conversation_id| {
                         vec![self.bot_request_action(
                             &modal_host,
@@ -2294,7 +2653,9 @@ impl AppState {
                             }),
                         )]
                     })
-                    .unwrap_or_default()
+                    .unwrap_or_default();
+                actions.extend(self.bot_session_snapshot_action(&key));
+                actions
             }
             BOT_HISTORY_GET_METHOD => {
                 let turns = result
@@ -2315,7 +2676,7 @@ impl AppState {
                     modal.history_loaded = true;
                     modal.error = None;
                 }
-                Vec::new()
+                self.bot_session_snapshot_action(&key).into_iter().collect()
             }
             BOT_TURN_GET_METHOD => {
                 if let Some(turn) = result.get("turn").and_then(BotTurn::from_value)
@@ -2323,7 +2684,7 @@ impl AppState {
                 {
                     modal.upsert_turn(turn);
                 }
-                Vec::new()
+                self.bot_session_snapshot_action(&key).into_iter().collect()
             }
             BOT_TURN_CANCEL_METHOD => {
                 if let Some(turn) = result.get("turn").and_then(BotTurn::from_value)
@@ -2332,7 +2693,7 @@ impl AppState {
                     modal.upsert_turn(turn);
                 }
                 self.status_message = "已请求取消 Bot 回合".to_owned();
-                Vec::new()
+                self.bot_session_snapshot_action(&key).into_iter().collect()
             }
             BOT_MESSAGE_SEND_METHOD => {
                 let accepted = result
@@ -2340,12 +2701,14 @@ impl AppState {
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
                 let turn = result.get("turn").and_then(BotTurn::from_value);
+                let turn_status = turn.as_ref().map(|turn| turn.status.clone());
                 let mut rejected_text = None;
                 if let Some(modal) = self.bot_tabs.get_mut(&key) {
                     modal.pending = false;
                     if !accepted {
                         modal.error = Some("Bot 未接受消息".to_owned());
                         rejected_text = modal.pending_send_text.clone();
+                        modal.pending_send_queued = false;
                     } else {
                         modal.error = None;
                         if let Some(turn) = turn {
@@ -2360,11 +2723,19 @@ impl AppState {
                     self.restore_tab_text(&bot_tab_id(&key), text);
                 }
                 self.status_message = if accepted {
-                    "消息已发送".to_owned()
+                    if turn_status.as_deref() == Some("queued") {
+                        "Message queued".to_owned()
+                    } else {
+                        "消息已发送".to_owned()
+                    }
                 } else {
                     "Bot 未接受消息".to_owned()
                 };
-                Vec::new()
+                let mut actions = Vec::new();
+                if accepted {
+                    actions.extend(self.bot_session_snapshot_action(&key));
+                }
+                actions
             }
             BOT_MEMORY_GET_METHOD => {
                 let text = result

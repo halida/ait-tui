@@ -583,6 +583,24 @@ impl AppState {
     }
 
     pub fn copy_current_agent_id(&mut self) -> Vec<Action> {
+        if self.is_bot_tab_active() {
+            let session_id = self.active_bot().and_then(|modal| {
+                if Self::bot_session_started(modal) {
+                    modal
+                        .conversation
+                        .as_ref()
+                        .and_then(|conversation| conversation.session_agent_id.clone())
+                } else {
+                    None
+                }
+            });
+            let Some(session_id) = session_id else {
+                self.status_message = "Bot 会话尚未启动，暂无可复制的 Agent ID".to_owned();
+                return Vec::new();
+            };
+            self.status_message = format!("Bot 会话 ID 已复制到剪贴板: {session_id}");
+            return vec![Action::CopyText { text: session_id }];
+        }
         let Some(agent_id) = self.current_agent().map(|agent| agent.id.clone()) else {
             self.status_message = "No agent selected".to_owned();
             return Vec::new();

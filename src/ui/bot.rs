@@ -14,16 +14,18 @@ use crate::bot::{
     ticket_status_symbol, ticket_waiting_label,
 };
 use crate::client::protocol::{ModelInfo, ProviderFeatureKind};
+use crate::state::timeline::{TimelineMode, TurnEndMeta, format_local_hhmm};
 use crate::state::{
-    AppState, BotAgentConfigField, BotEditorField, BotPane, BotTicketInputMode, ClickKind, Focus,
-    HitLayer, ModalLayout,
+    AppState, BotAgentConfigField, BotChatRow, BotEditorField, BotPane, BotTicketInputMode,
+    ClickKind, Focus, HitLayer, InputMode, ModalLayout, bot_chat_rows,
 };
 use crate::ui::apply_line_hover_bg;
 use crate::ui::composer::{cursor_line_spans, display_width};
 use crate::ui::markdown::{MarkdownCache, render_with_prefix};
 use crate::ui::sidebar::fit_text;
 use crate::ui::timeline::{
-    ConversationAction, render_conversation_frame, role_header_line, wrap_text,
+    ConversationAction, assistant_header_line, render_conversation_frame, role_header_line,
+    wrap_text,
 };
 
 fn bot_title(view: BotPane, editing: bool, workspace: &str, detail_title: Option<&str>) -> String {
@@ -142,9 +144,17 @@ fn push_turn_lines(
     turn: &BotTurn,
     width: usize,
     markdown_cache: &mut MarkdownCache,
+    selected: bool,
 ) {
+    let marker = if selected { "▌" } else { " " };
     if turn.has_wake() {
         lines.push(Line::from(vec![
+            Span::styled(
+                marker.to_owned(),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
             role_badge("事件", Color::Yellow),
             Span::styled(" Bot 被工作区事件唤醒", Style::default().fg(Color::Gray)),
         ]));
@@ -164,7 +174,7 @@ fn push_turn_lines(
             }
         }
     } else {
-        lines.push(role_header_line(" ", "You", Color::Cyan, width));
+        lines.push(role_header_line(marker, "You", Color::Cyan, width));
         render_with_prefix(
             lines,
             markdown_cache,
@@ -178,7 +188,19 @@ fn push_turn_lines(
     }
     let messages = turn.visible_messages();
     if !messages.is_empty() {
-        lines.push(role_header_line(" ", "Bot", Color::Green, width));
+        let meta = format_local_hhmm(&turn.created_at).map(|end_time| TurnEndMeta {
+            end_time,
+            duration: None,
+        });
+        let (header, _) = assistant_header_line(
+            " ",
+            "Bot",
+            Color::Green,
+            width,
+            meta.as_ref(),
+            false,
+        );
+        lines.push(header);
         for message in &messages {
             let marker = if message.status == "streaming" && turn.is_pending() {
                 "┃ "
@@ -225,32 +247,79 @@ fn push_turn_lines(
     lines.push(Line::from(""));
 }
 
-fn build_chat_lines(modal: &mut crate::state::BotModal, width: usize) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
+#[derive(Debug, Clone)]
+enum BotChatLineTarget {
+    Entry(usize),
+    Collapsed { key: String, anchor: usize },
+}
+
+struct BotChatLines {
+    lines: Vec<Line<'static>>,
+    targets: Vec<Option<BotChatLineTarget>>,
+    anchors: HashMap<usize, (usize, usize)>,
+    collapsed_anchors: HashMap<String, (usize, usize)>,
+    entry_count: usize,
+}
+
+impl BotChatLines {
+    fn new() -> Self {
+        Self {
+            lines: Vec::new(),
+            targets: Vec::new(),
+            anchors: HashMap::new(),
+            collapsed_anchors: HashMap::new(),
+            entry_count: 0,
+        }
+    }
+
+    fn push(&mut self, line: Line<'static>, target: Option<BotChatLineTarget>) {
+        self.lines.push(line);
+        self.targets.push(target);
+    }
+}
+
+fn build_chat_lines(
+    modal: &mut crate::state::BotModal,
+    width: usize,
+    mode: TimelineMode,
+) -> BotChatLines {
+    let mut out = BotChatLines::new();
     if !modal.supported {
-        lines.push(Line::from(Span::styled(
-            "  此主机不支持 Bot（需更新主机或连接支持 Bot 的 Host）",
-            Style::default().fg(Color::Yellow),
-        )));
-        return lines;
+        out.push(
+            Line::from(Span::styled(
+                "  此主机不支持 Bot（需更新主机或连接支持 Bot 的 Host）",
+                Style::default().fg(Color::Yellow),
+            )),
+            None,
+        );
+        return out;
     }
     if !modal.loaded && modal.loading {
-        lines.push(Line::from(Span::styled(
-            "  加载 Bot 中…",
-            Style::default().fg(Color::Gray),
-        )));
-        return lines;
+        out.push(
+            Line::from(Span::styled(
+                "  加载 Bot 中…",
+                Style::default().fg(Color::Gray),
+            )),
+            None,
+        );
+        return out;
     }
     let Some(bot) = &modal.bot else {
-        lines.push(Line::from(Span::styled(
-            "  尚未设置 Bot",
-            Style::default().fg(Color::Yellow),
-        )));
-        lines.push(Line::from(Span::styled(
-            "  按 s 选择 provider / model 并启用 Bot",
-            Style::default().fg(Color::Gray),
-        )));
-        return lines;
+        out.push(
+            Line::from(Span::styled(
+                "  尚未设置 Bot",
+                Style::default().fg(Color::Yellow),
+            )),
+            None,
+        );
+        out.push(
+            Line::from(Span::styled(
+                "  按 s 选择 provider / model 并启用 Bot",
+                Style::default().fg(Color::Gray),
+            )),
+            None,
+        );
+        return out;
     };
     let state_color = if bot.state.is_active() {
         Color::Green
@@ -273,35 +342,127 @@ fn build_chat_lines(modal: &mut crate::state::BotModal, width: usize) -> Vec<Lin
             Style::default().fg(Color::Red),
         ));
     }
-    lines.push(Line::from(status_spans));
+    out.push(Line::from(status_spans), None);
     if !bot.state.is_active() {
-        lines.push(Line::from(Span::styled(
-            if bot.state.is_paused() {
-                "  Bot 已暂停；按 Space 恢复后可继续对话"
-            } else {
-                "  Bot 当前不可用"
-            },
-            Style::default().fg(Color::Yellow),
-        )));
+        out.push(
+            Line::from(Span::styled(
+                if bot.state.is_paused() {
+                    "  Bot 已暂停；按 Space 恢复后可继续对话"
+                } else {
+                    "  Bot 当前不可用"
+                },
+                Style::default().fg(Color::Yellow),
+            )),
+            None,
+        );
     }
-    lines.push(Line::from(""));
+    out.push(Line::from(""), None);
     if modal.turns.is_empty() {
         if modal.history_loading {
-            lines.push(Line::from(Span::styled(
-                "  加载对话中…",
-                Style::default().fg(Color::Gray),
-            )));
+            out.push(
+                Line::from(Span::styled(
+                    "  加载对话中…",
+                    Style::default().fg(Color::Gray),
+                )),
+                None,
+            );
         } else if modal.history_loaded {
-            lines.push(Line::from(Span::styled(
-                "  发送一条消息，开始与 Bot 对话。",
-                Style::default().fg(Color::Gray),
-            )));
+            out.push(
+                Line::from(Span::styled(
+                    "  发送一条消息，开始与 Bot 对话。",
+                    Style::default().fg(Color::Gray),
+                )),
+                None,
+            );
         }
     }
-    for turn in &modal.turns {
-        push_turn_lines(&mut lines, turn, width, &mut modal.markdown_cache);
+    let rows = bot_chat_rows(&modal.turns, mode, &modal.expanded_entries);
+    for row in rows {
+        let line_start = out.lines.len();
+        match row {
+            BotChatRow::Collapsed {
+                start,
+                end,
+                key,
+                count,
+                expanded,
+            } => {
+                let selected = modal.selected_collapsed == Some(start)
+                    || (!expanded
+                        && modal
+                            .selected_entry
+                            .is_some_and(|selected| start <= selected && selected < end));
+                let marker = if selected { "▌" } else { " " };
+                let arrow = if expanded { "▾" } else { "▸" };
+                let action = if expanded { "收起" } else { "展开" };
+                let header =
+                    format!("{marker}{arrow} ⋯ {count} 条工作区事件唤醒  <Enter {action}>");
+                let style = Style::default().fg(Color::Gray).add_modifier(if selected {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                });
+                out.push(
+                    Line::from(Span::styled(fit_text(&header, width.max(1)), style)),
+                    Some(BotChatLineTarget::Collapsed {
+                        key: key.clone(),
+                        anchor: start,
+                    }),
+                );
+                out.collapsed_anchors
+                    .insert(key, (line_start, 1));
+                out.entry_count += 1;
+                if expanded {
+                    for index in start..end {
+                        let child_start = out.lines.len();
+                        let Some(turn) = modal.turns.get(index) else {
+                            continue;
+                        };
+                        let selected =
+                            modal.selected_entry == Some(index) && modal.selected_collapsed.is_none();
+                        let mut turn_lines = Vec::new();
+                        push_turn_lines(
+                            &mut turn_lines,
+                            turn,
+                            width,
+                            &mut modal.markdown_cache,
+                            selected,
+                        );
+                        for line in turn_lines {
+                            out.push(line, Some(BotChatLineTarget::Entry(index)));
+                        }
+                        let count_lines = (out.lines.len() - child_start).max(1);
+                        out.anchors.insert(index, (child_start, count_lines));
+                        out.entry_count += 1;
+                    }
+                } else {
+                    out.push(Line::from(""), None);
+                }
+            }
+            BotChatRow::Turn { index } => {
+                let Some(turn) = modal.turns.get(index) else {
+                    continue;
+                };
+                let selected =
+                    modal.selected_entry == Some(index) && modal.selected_collapsed.is_none();
+                let mut turn_lines = Vec::new();
+                push_turn_lines(
+                    &mut turn_lines,
+                    turn,
+                    width,
+                    &mut modal.markdown_cache,
+                    selected,
+                );
+                for line in turn_lines {
+                    out.push(line, Some(BotChatLineTarget::Entry(index)));
+                }
+                let count_lines = (out.lines.len() - line_start).max(1);
+                out.anchors.insert(index, (line_start, count_lines));
+                out.entry_count += 1;
+            }
+        }
     }
-    lines
+    out
 }
 
 fn push_section_title(lines: &mut Vec<Line<'static>>, title: &str) {
@@ -1960,6 +2121,7 @@ pub fn render_bot_chat(
     frame: &mut Frame,
     area: Rect,
     state: &mut AppState,
+    focused: bool,
 ) -> (Option<Rect>, Option<Rect>) {
     let (host_id, workspace_title, supported, has_bot, running, initializing, latest_prompt, open_tickets, waiting_tickets) = {
         let Some(modal) = state.active_bot() else {
@@ -1982,10 +2144,11 @@ pub fn render_bot_chat(
         .current_agent()
         .map(|agent| (agent.provider.clone(), agent.status.clone()))
         .unwrap_or_else(|| ("bot".to_owned(), "idle".to_owned()));
+    let mode_label = state.timeline_mode.label();
     let title = if workspace_title.trim().is_empty() {
-        format!(" Bot [{provider} · {status}] ")
+        format!(" Bot [{provider} · {status}] · {mode_label} ")
     } else {
-        format!(" Bot: {workspace_title} [{provider} · {status}] ")
+        format!(" Bot: {workspace_title} [{provider} · {status}] · {mode_label} ")
     };
 
     let mut actions = Vec::new();
@@ -2033,7 +2196,7 @@ pub fn render_bot_chat(
         frame,
         area,
         &title,
-        state.focus == Focus::Timeline,
+        focused,
         running,
         initializing,
         latest_prompt,
@@ -2057,23 +2220,51 @@ pub fn render_bot_chat(
         return (tickets_rect, settings_rect);
     }
     let width = inner.width as usize;
-    let lines = state
-        .active_bot_mut()
-        .map(|modal| build_chat_lines(modal, width))
-        .unwrap_or_default();
-    let height = inner.height as usize;
-    let max_scroll = lines.len().saturating_sub(height);
-    let Some(modal) = state.active_bot_mut() else {
-        return (tickets_rect, settings_rect);
-    };
-    let scroll = if modal.follow {
-        max_scroll
-    } else {
-        modal.scroll.min(max_scroll)
-    };
-    modal.scroll = scroll;
+    let mode = state.timeline_mode;
     let hover_target = state.hover_target.clone();
-    let mut visible: Vec<Line<'static>> = lines.into_iter().skip(scroll).take(height).collect();
+    let (built, scroll, height) = {
+        let Some(modal) = state.active_bot_mut() else {
+            return (tickets_rect, settings_rect);
+        };
+        let built = build_chat_lines(modal, width, mode);
+        let height = inner.height as usize;
+        let total = built.lines.len();
+        let max_scroll = total.saturating_sub(height);
+        let scroll = if modal.follow {
+            max_scroll
+        } else {
+            modal.scroll.min(max_scroll)
+        };
+        modal.scroll = scroll;
+        modal.viewport_height = height;
+        modal.total_lines = total;
+        modal.entry_count = built.entry_count;
+        (built, scroll, height)
+    };
+    if let Some(modal) = state.active_bot_mut() {
+        modal.entry_anchors = built.anchors.clone();
+        modal.collapsed_anchors = built.collapsed_anchors.clone();
+    }
+    let total = built.lines.len();
+    let end = (scroll + height).min(total);
+    let mut visible: Vec<Line<'static>> =
+        built.lines.into_iter().skip(scroll).take(end.saturating_sub(scroll)).collect();
+    let visible_targets: Vec<Option<BotChatLineTarget>> = built
+        .targets
+        .into_iter()
+        .skip(scroll)
+        .take(end.saturating_sub(scroll))
+        .collect();
+    if let Some(ClickKind::BotChatCollapsed { key: hovered_key, .. }) = hover_target.as_ref() {
+        for (offset, target) in visible_targets.iter().enumerate() {
+            if let Some(BotChatLineTarget::Collapsed { key, .. }) = target
+                && key == hovered_key
+                && let Some(line) = visible.get_mut(offset)
+            {
+                apply_line_hover_bg(line, width, true);
+            }
+        }
+    }
     let mut file_links: Vec<(Rect, crate::file_links::FileLinkTarget)> = Vec::new();
     for (offset, line) in visible.iter_mut().enumerate() {
         let links =
@@ -2098,6 +2289,32 @@ pub fn render_bot_chat(
         }
     }
     frame.render_widget(Paragraph::new(visible), inner);
+    for (offset, target) in visible_targets.iter().enumerate() {
+        let Some(target) = target else {
+            continue;
+        };
+        let y = inner.y.saturating_add(offset as u16);
+        let rect = Rect::new(inner.x, y, inner.width, 1);
+        match target {
+            BotChatLineTarget::Entry(index) => {
+                state.layout.hit_map.push(
+                    HitLayer::Base,
+                    rect,
+                    ClickKind::BotChatEntry { index: *index },
+                );
+            }
+            BotChatLineTarget::Collapsed { key, anchor } => {
+                state.layout.hit_map.push(
+                    HitLayer::Base,
+                    rect,
+                    ClickKind::BotChatCollapsed {
+                        key: key.clone(),
+                        anchor: *anchor,
+                    },
+                );
+            }
+        }
+    }
     for (index, (rect, _)) in file_links.iter().enumerate() {
         state
             .layout
@@ -2118,7 +2335,8 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
     };
     let view = modal.view;
     if view == BotPane::Chat {
-        let _ = render_bot_chat(frame, area, state);
+        let focused = state.focus == Focus::Timeline && state.mode != InputMode::Insert;
+        let _ = render_bot_chat(frame, area, state, focused);
         return layout;
     }
     let editing = match view {
@@ -2156,19 +2374,36 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
         ticket_answerable,
     );
     frame.render_widget(Clear, area);
-    let border_color = if view == BotPane::ConfirmRemove {
-        Color::Red
+    let focused = state.focus == Focus::Timeline && state.mode != InputMode::Insert;
+    let (border_type, border_style, title_style) = if view == BotPane::ConfirmRemove {
+        (
+            if focused {
+                ratatui::widgets::BorderType::Thick
+            } else {
+                ratatui::widgets::BorderType::Plain
+            },
+            if focused {
+                Style::default().fg(Color::LightRed).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::Red)
+            },
+            if focused {
+                Style::default().bg(Color::Red).fg(Color::Black).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::LightRed).add_modifier(Modifier::BOLD)
+            },
+        )
     } else {
-        Color::Cyan
+        (
+            crate::ui::focus::focus_border_type(focused),
+            crate::ui::focus::focus_border_style(focused),
+            crate::ui::focus::focus_title_style(focused),
+        )
     };
     let block = Block::bordered()
-        .title(Span::styled(
-            title,
-            Style::default()
-                .fg(border_color)
-                .add_modifier(Modifier::BOLD),
-        ))
-        .border_style(Style::default().fg(border_color));
+        .border_type(border_type)
+        .title(Span::styled(title, title_style))
+        .border_style(border_style);
     let block = crate::ui::timeline::with_bottom_titles(
         block,
         area.width,
@@ -2818,7 +3053,7 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
             }
         }
         BotPane::Chat => {
-            let _ = render_bot_chat(frame, content_area, state);
+            let _ = render_bot_chat(frame, content_area, state, focused);
         }
     }
 

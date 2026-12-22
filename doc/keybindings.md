@@ -94,29 +94,29 @@
 | `p` | 跳到下一个有待审批的 Agent（当前 Agent 有多条待审批时先在当前 Agent 内轮换） |
 | `P` | 打开当前待审批权限的详情弹窗（`Modal::PermissionDetail`；若当前为 Question 类权限则直接打开 `Modal::Question`） |
 | `r` | 刷新列表与当前 Timeline |
-| `v` | 切换 Timeline 视图：`全部`（默认）/ `对话`（只显示对话与关键事件，过程条目折叠为一行占位）；当前模式显示在 Timeline 标题 |
+| `v` | 切换 Timeline / Bot Chat 视图：`全部`（默认）/ `对话`（只显示对话与关键事件，过程条目折叠为一行占位）；当前模式显示在会话框标题 |
 | `o` | 打开在线服务弹窗（浏览器登录 / 账号与在线主机 / 退出登录） |
 | `u` | 打开 Usage 弹窗（额度窗口 / 余额 / Token 用量历史） |
 | `D` | 打开当前 Workspace 的只读 Git Changes / Diff 查看器（分支/ahead/behind/dirty 摘要、文件列表、Unified Diff、比较模式切换与刷新） |
 | `S` | 在左侧栏打开/切换 Schedules 计划面板（替换 Workspace 列表而不覆盖右侧 Timeline/Composer；跨主机计划列表 / 详情与运行记录 / 暂停恢复、立即运行、删除、新建与编辑） |
-| `f` | 打开 Share File 弹窗（生成本地传输命令，把本地文件传到本机附加到当前对话） |
+| `f` | 打开 Share File 弹窗（生成本地传输命令，把本地文件传到本机附加到当前对话）；Bot Tab 下不打开弹窗，状态栏提示协议暂不支持附件并改用 `@` 引用工作区文件 |
 | `s` | 切换侧边栏分组（Status / Project / Host）；Host 模式按主机分组显示全部主机（本机 + 已登录在线服务）的 Workspace |
-| `m` / `t` / `M` | 打开当前 Agent 的 Model / Thinking / Mode 选择器 |
+| `m` / `t` / `M` | 打开当前 Agent 的 Model / Thinking / Mode 选择器；Bot Chat 下 `m` 打开 Bot 模型编辑，Thinking 通过点击 Composer 底栏 `Thinking` 控件切换（`bot.update.request`，由 `BotExecution.thinking` 生效；底栏在模型有 thinking 选项时显示 `Thinking: default ▾`），`M` 提示 `Bot 权限由 Bot 设置管理，不支持切换 provider Mode`；Bot Chat 下 Normal `t`/`T` 保留 Bot Tickets |
 | `c` | 打开当前 Tab 的子 Agent 列表（`PickerKind::Subagent`，Agent 与 Bot Tab 同一入口）；Bot Tab 下列出 Bot 内置对话的隐藏会话 `sessionAgentId`（首个已开始回合后出现一行 `Bot session`）；无子 Agent 时状态栏提示 `No subagents for current agent` |
-| `Ctrl+Y` | 复制当前 Agent 的完整 ID 到剪贴板（OSC 52，同点击会话框右上角 `[<agent id>]` 按钮；Bot/文件 Tab 不触发） |
+| `Ctrl+Y` | 复制当前 Agent 的完整 ID 到剪贴板（OSC 52，同点击会话框右上角 `[<agent id>]` 按钮）；Bot Tab 复制当前 Bot 隐藏会话的 `sessionAgentId`（`Bot 会话 ID 已复制到剪贴板: <id>`；会话尚未启动时提示 `Bot 会话尚未启动，暂无可复制的 Agent ID`）；文件 Tab 不触发 |
 | `C` | 打开当前 Agent 的上下文窗口与费用详情弹窗（`Modal::ContextUsage`；与 `u` 账号级 Provider Usage 额度弹窗区分，无选中 Agent 时提示 `No agent selected`） |
 | `h` / `l`（`H` / `L` 亦兼容） | 在当前 Workspace 的可见 Tabs（含 Bot Tab）间循环切换 |
 | `Alt+h` / `Alt+l`（或 `Alt+←/→`） | 左/右移动当前 Agent Tab；顺序在当前会话内按 Workspace 保持（`workspace_tab_order`），不受 Agent 更新时间影响 |
 | `R` | 重命名当前对象：焦点在 Sidebar 时重命名当前 Workspace，否则重命名当前 Agent Tab（Bot Tab 为重置确认，打开 Rename 弹窗） |
 | `1`–`9` | 跳到第 N 个可见 Tab（Agent Tabs 与 Bot Tab 共用同一序列） |
 | `Tab` / `Shift+Tab` | 在 Sidebar 与 Timeline 之间切焦点 |
-| `[` / `]` | 选择上一条/下一条 Timeline 条目 |
+| `[` / `]` | 选择上一条/下一条 Timeline / Bot Chat 可见逻辑条目（Bot Chat 含折叠段，自动滚动视口保持选中可见） |
 | `z` | 对当前选中的 `user_message` 打开 Rewind 回退弹窗（需主机支持 `agent.rewind.request` 且 Agent 具备 `supportsRewindConversation`/`Files`/`Both` 至少一项；也可点击选中用户消息标题行右侧 `[z 回退]` 按钮；旧 daemon 或无能力时隐藏入口） |
 | `F` | 对当前选中的 Assistant 消息（需带 `messageId`、所在主机握手支持 `agent.fork_context.request`）打开 Fork 分叉确认弹窗；也可点击选中 Assistant 消息标题行右侧 `[F 分叉]` 按钮；旧 daemon 或无能力时隐藏入口并提示 |
 
 普通 Agent Timeline 中每条已完成的 Assistant 回合在标题行右侧显示本地结束时间 `HH:MM` 与耗时（如 `7s · 10:00`；耗时按 ait `deriveStreamTurnTiming` 语义从回合 `user_message` 到该回合最后一条时间戳计算，运行中的未完成回合不显示结束时间）。窄终端优先去掉耗时，再隐藏时间、最后隐藏 `[F 分叉]` 徽标，不挤占正文；缺少/非法时间戳时安全隐藏。
 
-普通 Agent 会话框右上角显示当前 Agent ID `[<agent id>]`（窄终端截断显示可见部分，hover 高亮并显示 `[Ctrl+Y]` 徽标），点击或 Normal 下 `Ctrl+Y` 通过 OSC 52 复制**完整** Agent ID 到剪贴板并更新状态栏；Bot Chat 与文件 Tab 不显示该按钮。
+普通 Agent 会话框右上角显示当前 Agent ID `[<agent id>]`（窄终端截断显示可见部分，hover 高亮并显示 `[Ctrl+Y]` 徽标），点击或 Normal 下 `Ctrl+Y` 通过 OSC 52 复制**完整** Agent ID 到剪贴板并更新状态栏；Bot Chat 与文件 Tab 不显示该按钮（Bot Chat 仍可用 `Ctrl+Y` 复制隐藏会话 `sessionAgentId`）。
 
 子 Agent Tab 策略：
 - 只要 Agent 带 `parent_agent_id`（普通 Agent 的子 Agent 或 Bot 会话创建的子 Agent，无论同 Workspace、跨 Workspace、父 Agent 不在列表还是 Working directory 未匹配到 Workspace），默认都不在 Tab 栏占位，也不会被自动选中；只有没有父 Agent 的根 Agent 默认占 Tab。侧边栏状态与 Agent 计数仍包含隐藏子 Agent（running / pending permission 会反映到 Workspace 状态分组）。
@@ -135,7 +135,8 @@
 | Timeline | `j` / `↓`、`k` / `↑` | 向下/向上滚动 1 行 |
 | Timeline | `PgDn` / `PgUp` | 翻页（Timeline/Bot Chat 按可见高度，文件 Tab 按视口高度） |
 | Timeline | `g` / `Home`、`G` / `End` | 跳到顶 / 底 |
-| Timeline | `Enter` / `Space` | 未显式选中 Timeline 条目且当前有待审批权限时，`Enter` 打开权限详情弹窗（Question 打开答题弹窗）；已选中条目时 `Enter` 与 `Space` 折叠/展开选中工具调用或过程折叠段（`Space` 始终折叠/展开） |
+| Timeline | `Enter` / `Space` | 未显式选中 Timeline / Bot Chat 条目且当前有待审批权限时，`Enter` 打开权限详情弹窗（Question 打开答题弹窗）；已选中条目时 `Enter` 与 `Space` 折叠/展开选中工具调用或过程折叠段（Bot Chat 选中折叠段时 `Space` 展开/收起，否则 `Space` 仍暂停/恢复 Bot） |
+| 任意可聚焦面板 | 边框与标题 | 聚焦框使用 `Thick` 粗框（`┏━┓┃┗━┛`）+ `LightCyan` BOLD + 反色 Cyan 标题；未聚焦保持 `Plain` 细框 + `DarkGray` + `Gray` 标题；Insert 模式激活的 Composer 使用 `Thick` + `LightGreen` BOLD + 反色 Green 标题，且 Sidebar / Timeline 同时降为未聚焦（单一视觉焦点） |
 
 所有可上下滚动的视图与弹窗统一支持 `PageUp` / `PageDown`（带 Shift 等修饰同样按 `PageUp`/`PageDown` 处理）：列表/选择类视图每次移动一页（固定 10 项，首尾 clamp，不回绕），内容滚动类视图翻一页（固定 10 行或按当前可见高度），`j`/`k` 的原有行为保持不变。覆盖：Timeline、Bot Chat/Settings/Tickets/TicketDetail/Setup/Memory、Sidebar Workspace 列表、Bot 目录、History、Schedules（列表/详情/表单）、Task Board（列表）、文件预览 Tab、Git Changes / Diff 弹窗、Help、Command Center、Usage、Picker、New Agent（Provider/Model/Search）、Question（Options/TextInput）、Rewind、Fork、Online 弹窗。
 
@@ -266,24 +267,26 @@ Normal 下按 `N` 打开。默认类型为 `Directory` 并预填当前 Workspace
 
 每个 Workspace 至多一个 Bot 单例 Tab（与 `ait` `panel-manifest.ts` 的 `kind: "bot", singleton: true, showCloseButton: true` 一致）。Bot Tab 与普通 Agent Tab 统一：`AppState::synthetic_agents` 把每个打开的 Bot 适配为 `bot-tab:<workspace>` 的 AgentSnapshot，`selected_agent`、Tab 栏、`h/l`/`1-9`/`Alt+h/l`、Composer、子 Agent、草稿隔离、点击/中键/`Ctrl+W` 关闭都走同一条 Agent Tab 路径；Bot Chat 渲染复用同一套右侧布局（内容区 + 权限条 + 共享 Composer），Bot 只保留对话/设置数据适配层与 Settings/Setup/MemoryEdit/Confirm 子视图。Normal 下按 `b` 打开并跳转当前 Workspace 的 Bot Tab：已打开时保留聊天记录、滚动位置和统一 Composer 草稿并直接跳回（未加载成功时触发一次刷新）；首次打开时在 Tab 栏按统一 Tab 列表追加 Bot Tab，按所属主机路由 `bot.get.request`，主机未声明 Bot 核心能力时显示不支持提示。Tab 栏始终保留，右侧 Tab 栏下方渲染 Bot Chat（共享布局）或 Bot 子视图。`Ctrl+W`、点击 Bot Tab 的 `×` 或中键仅关闭 Bot Tab 视图并返回当前 Workspace 的 Agent Tab，不调用 `bot.remove.request`。在 Bot Tab 上仍可打开 `?`/`B`/`S`/`n` 等真正弹窗，`modal::render_modal` 照常覆盖。全局列表 `B` 跨本机与在线主机遍历全部 Workspace 逐个（每主机同时 1 个）调用 `bot.get.request`，汇总显示所有非 retired 的 Bot（active 在前、暂停在后），`j/k` 选择、`Enter` 切到对应 Workspace 并打开其 Bot Tab、`r` 刷新、`Esc` 关闭；不支持 Bot 的主机会在列表顶部提示。打开后调用 `bot.get.request`：未设置 Bot 时自动进入 Setup 选择 provider / model 并 `bot.setup.request`；已设置时进入 Chat，加载内置对话（`bot.conversation.open.request` 或暂停时的 `bot.conversation.list.request`）与历史（`bot.history.get.request`），并加载 Channel 列表与记忆。运行中的 Bot Chat 每 ~1s 轮询待处理回合（`bot.turn.get.request`）与新增历史（`bot.history.get.request` `afterSequence`），空闲时每 ~3s 轮询；RPC 响应按 workspace/host/conversation 路由回对应 Bot Tab，切走 Tab 后响应不丢失。
 
-Bot Chat 复用普通 Agent Tab 的 Normal/Insert 按键路径：全局与 Tab 键、`i/a` 输入、`Esc` 退出输入（不关闭 Bot Tab）、`Enter` 发送、`Shift+Enter` 换行、`Ctrl+Enter` 发送（Bot 无排队）、`j/k/PgUp/PgDn/g/G` 滚动、`y/d` 快速回复、`c` 子 Agent、`h/l`/`1-9` 切 Tab、`Ctrl+W` 关闭；Bot 专属动作保留 `Space` 暂停、`x` 取消回合、`R` 重置确认、`s` 设置、`r` 刷新。进入 Settings / Setup / MemoryEdit / ConfirmReset / ConfirmRemove 子视图后按键由 Bot 子视图独占处理。
+Bot Chat 复用普通 Agent Tab 的 Normal/Insert 按键路径：全局与 Tab 键、`i/a` 输入、`Esc` 退出输入（不关闭 Bot Tab）、`Enter` 发送、`Shift+Enter` 换行、`Ctrl+J` 运行中暂存排队（状态栏 `Message queued`）、`j/k/PgUp/PgDn/g/G` 滚动（翻页按实际视口高度，滚底恢复 `follow`）、`v` 切换 `全部/对话`（对话模式折叠连续的 silent wake 工作区事件为 `▸ ⋯ N 条工作区事件唤醒`，`Enter`/`Space`/点击可展开/收起）、`[`/`]` 与点击在可见逻辑条目间选择并显示 `▌` 标记、`Ctrl+Y` 复制 Bot 隐藏会话 ID、`y/d/p/P` 共享权限审批（合并活跃回合与隐藏会话快照的待审批，路由到真实 `sessionAgentId`）、`c` 子 Agent、`h/l`/`1-9` 切 Tab、`Ctrl+W` 关闭；Bot 专属动作保留 `Space` 暂停（未选中折叠段时）、`x` 取消回合、`R` 重置确认、`s` 设置、`r` 刷新。会话框标题显示 `Bot: <workspace> [provider · status] · <全部|对话>`；Bot 回复标题行右侧同 Agent 显示本地 `HH:MM`（非法/缺失时间安全隐藏、窄屏降级）；隐藏会话通过 `agent.get.request`（`RequestKind::BotSessionSnapshot`，绝不写入公开 `self.agents`）同步 `lastUsage`（Composer 上下文/费用与 `C` 详情）、`promptSuggestion`（空草稿 ghost + `Tab` 接受）和 `pendingPermissions`。进入 Settings / Setup / MemoryEdit / ConfirmReset / ConfirmRemove 子视图后按键由 Bot 子视图独占处理。
 
 | 视图 | 按键 | 动作 |
 |---|---|---|
 | Chat | `i` / `a` | 进入共享 Composer 的 Insert 模式（草稿按 Tab 隔离） |
-| Chat 输入 | `Enter` / `Ctrl+Enter` | 发送 `bot.message.send.request`（带 `conversationId` + 稳定 `messageId`，失败恢复草稿可用同 id 重试） |
+| Chat 输入 | `Enter` / `Ctrl+J` | 发送 `bot.message.send.request`（带 `conversationId` + 稳定 `messageId`，失败恢复草稿可用同 id 重试）；运行中有回合时 `Ctrl+J` 暂存排队并显示 `Message queued`（收到 `turn.status == "queued"` 保留该提示） |
 | Chat 输入 | `Shift+Enter` | 换行 |
 | Chat 输入 | `Esc` | 退出输入模式 |
 | Chat | `j` / `k`、`PgUp` / `PgDn`、`g` / `G` | 滚动对话 / 跳顶 / 跟随底部（焦点在 Sidebar 时 `j/k` 仍操作 Sidebar） |
 | Chat | `y` / `d` | 复用快速回复：向 Bot 对话发送 `yes, continue` / `no, deny`（不改动草稿） |
 | Chat | `x` | 取消当前运行中的 Bot 回合（`bot.turn.cancel.request`） |
-| Chat | `Space` | 暂停 / 恢复 Bot（`bot.pause.request` / `bot.resume.request`） |
+| Chat | `Space` | 选中可折叠过程段时展开 / 收起；否则暂停 / 恢复 Bot（`bot.pause.request` / `bot.resume.request`） |
+| Chat | `v` · `[` / `]` · `Enter` | 切换 `全部/对话` 与折叠唤醒事件 / 选择上一条·下一条可见逻辑条目并自动滚动 / 展开·收起选中折叠段（无显式选中且待审批时打开权限详情） |
+| Chat | `Ctrl+Y` · `f` | 复制 Bot 隐藏会话 `sessionAgentId`（未启动时提示）/ 提示 Bot 不支持附件并改用 `@` 引用文件（不打开 Share File 弹窗） |
 | Chat | `c` | 打开当前 Bot 会话的子 Agent / Bot 分发任务列表（与普通 Agent Tab 相同，`PickerKind::Subagent`；Bot 分发任务默认不自动开 Tab，按需打开） |
 | Chat | `R`、`s` / 点击右上角 `[设置]`、`t` / 点击右上角 `[任务]`、`r` | 重置对话确认 / 打开设置（与右上角按钮共用 `open_bot_settings`） / 打开 Bot 任务（Tickets，主机支持 `bot.ticket.*` 时可用） / 刷新 |
 | Chat | `h/l`、`1-9` | 在当前 Workspace 的 Tabs（含 Bot Tab）间切换 |
 | Chat | `Esc` | 不关闭 Bot Tab（关闭用 `Ctrl+W` 或 `×`） |
 | Chat / Bot Tab | `Ctrl+W` | 仅关闭 Bot Tab 视图并回到当前 Workspace 的 Agent Tab |
-| Chat 共享 Composer | Model / Thinking / Mode / Subagents | 与 Agent Tab 同底栏：Model 打开 Bot 模型编辑；Thinking/Mode 在 Bot 设置中修改；Subagents 打开 Bot 隐藏会话列表 |
+| Chat 共享 Composer | Model / Thinking / Mode / Subagents / 上下文 | 与 Agent Tab 同底栏：Model 打开 Bot 模型编辑；Thinking 显示 `Thinking: default ▾` 或当前值，点击打开 Thinking Picker 并发送 `bot.update.request`（保留 provider/model/modeId）；Mode 提示 `Bot 权限由 Bot 设置管理，不支持切换 provider Mode`；Subagents 打开 Bot 隐藏会话列表；右侧上下文/费用（`lastUsage` 快照）与 `C` 详情、空草稿 Prompt Suggestion `Tab` 接受同 Agent |
 | 设置 | `Esc` / `q` | 返回 Chat |
 | 设置 | `PgDn` / `PgUp` | 向下/向上滚动设置内容（10 行，首尾 clamp） |
 | Setup / 编辑模型 | `↑` / `↓`、`j` / `k` | Provider 焦点切换 Provider（按 Host + 能力缓存拉取模型）；Model 焦点切换模型 |

@@ -325,6 +325,10 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
 
 
 fn cycle_entry(state: &mut AppState, delta: isize) -> Vec<Action> {
+    if state.is_bot_tab_active() {
+        state.bot_cycle_entry(delta);
+        return Vec::new();
+    }
     let Some(agent_id) = state.selected_agent.clone() else {
         return Vec::new();
     };
@@ -386,6 +390,10 @@ fn cycle_entry(state: &mut AppState, delta: isize) -> Vec<Action> {
 }
 
 fn toggle_selected_tool(state: &mut AppState) -> Vec<Action> {
+    if state.is_bot_tab_active() {
+        state.bot_toggle_selected_collapsible();
+        return Vec::new();
+    }
     let Some(agent_id) = state.selected_agent.clone() else {
         return Vec::new();
     };
