@@ -9,8 +9,8 @@ use crate::client::protocol::{AgentSnapshot, TimelineEntry};
 use crate::state::timeline::{
     ItemCategory, Row, Timeline, TimelineLineTarget as LineTarget, TimelineLinesCache,
     TimelineLinesKey, TimelineMode, TurnEndMeta, assistant_turn_end_meta, collapsed_segment_key,
-    item_category, item_role_label, item_text, item_type, tool_detail_lines, tool_summary,
-    truncate_chars,
+    entry_is_expanded, item_category, item_role_label, item_text, item_type, tool_detail_lines,
+    tool_summary, truncate_chars,
 };
 use std::collections::HashMap;
 
@@ -486,22 +486,63 @@ fn push_entry_lines(
         }
         "reasoning" => {
             let text = item_text(&entry.item);
-            let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            let summary = truncate_chars(&compact, 220);
-            let header = format!("[{role}] {summary}");
-            let wrapped = wrap_limited(&header, width, 8);
-            for (line_index, text) in wrapped.into_iter().enumerate() {
-                let prefix = if line_index == 0 {
-                    selection_marker
-                } else {
-                    " "
-                };
-                lines.push(Line::from(Span::styled(
-                    format!("{prefix}{text}"),
-                    Style::default()
-                        .fg(role_color)
-                        .add_modifier(Modifier::ITALIC),
-                )));
+            let marker = if expanded { "▾" } else { "▸" };
+            if expanded {
+                let header = format!(
+                    "{marker} [{role}] <Enter 折叠>"
+                );
+                let wrapped = wrap_limited(&header, width, 8);
+                for (line_index, text) in wrapped.into_iter().enumerate() {
+                    let prefix = if line_index == 0 {
+                        selection_marker
+                    } else {
+                        " "
+                    };
+                    lines.push(Line::from(Span::styled(
+                        format!("{prefix}{text}"),
+                        Style::default()
+                            .fg(role_color)
+                            .add_modifier(Modifier::ITALIC),
+                    )));
+                }
+                let body_width = width.saturating_sub(2).max(1);
+                let mut emitted = 0usize;
+                'lines: for source_line in text.split('\n') {
+                    for chunk in wrap_text(source_line, body_width) {
+                        if emitted >= 300 {
+                            lines.push(Line::from(Span::styled(
+                                "  … (truncated)",
+                                Style::default().fg(Color::DarkGray),
+                            )));
+                            break 'lines;
+                        }
+                        lines.push(Line::from(Span::styled(
+                            format!("  {chunk}"),
+                            Style::default()
+                                .fg(Color::Gray)
+                                .add_modifier(Modifier::ITALIC),
+                        )));
+                        emitted += 1;
+                    }
+                }
+            } else {
+                let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                let summary = truncate_chars(&compact, 220);
+                let header = format!("{marker} [{role}] {summary} <Enter 展开>");
+                let wrapped = wrap_limited(&header, width, 8);
+                for (line_index, text) in wrapped.into_iter().enumerate() {
+                    let prefix = if line_index == 0 {
+                        selection_marker
+                    } else {
+                        " "
+                    };
+                    lines.push(Line::from(Span::styled(
+                        format!("{prefix}{text}"),
+                        Style::default()
+                            .fg(role_color)
+                            .add_modifier(Modifier::ITALIC),
+                    )));
+                }
             }
         }
         _ => {
@@ -672,6 +713,7 @@ pub fn render_timeline(
     agent: Option<&AgentSnapshot>,
     timeline: Option<&Timeline>,
     mode: TimelineMode,
+    appearance: &crate::settings::AppearanceSettings,
     view: &mut TimelineView,
     focused: bool,
     can_rewind: bool,
@@ -680,6 +722,8 @@ pub fn render_timeline(
     hover_target: Option<&ClickKind>,
     status_message: &str,
 ) -> TimelineRenderRows {
+    let auto_expand_reasoning = appearance.auto_expand_reasoning;
+    let tool_call_detail_level = appearance.tool_call_detail_level;
     let title = match agent {
         Some(agent) => format!(
             " Agent: {} [{} · {}] · {} ",
@@ -804,6 +848,8 @@ pub fn render_timeline(
         selected_collapsed: view.selected_collapsed,
         can_rewind,
         can_fork,
+        auto_expand_reasoning,
+        tool_call_detail_level,
     };
     let cache_hit = view
         .lines_cache
@@ -831,7 +877,12 @@ pub fn render_timeline(
                         let entry = &entries[index];
                         let selected = view.selected_entry == Some(index)
                             && view.selected_collapsed.is_none();
-                        let expanded = view.expanded.contains(&entry.entry_key());
+                        let expanded = entry_is_expanded(
+                            entry,
+                            auto_expand_reasoning,
+                            tool_call_detail_level,
+                            &view.expanded,
+                        );
                         let compact = mode == TimelineMode::Conversation
                             && item_category(item_type(&entry.item)) == ItemCategory::KeyEvent;
                         push_entry_lines(
@@ -882,7 +933,12 @@ pub fn render_timeline(
                                 let entry = &entries[index];
                                 let child_selected = view.selected_entry == Some(index)
                                     && view.selected_collapsed.is_none();
-                                let child_expanded = view.expanded.contains(&entry.entry_key());
+                                let child_expanded = entry_is_expanded(
+                                    entry,
+                                    auto_expand_reasoning,
+                                    tool_call_detail_level,
+                                    &view.expanded,
+                                );
                                 push_entry_lines(
                                     &mut lines,
                                     &mut line_meta,

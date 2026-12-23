@@ -1045,6 +1045,7 @@ fn render_timeline_area(
         state.current_agent(),
         state.current_timeline(),
         state.timeline_mode,
+        &state.settings.appearance,
         &mut view,
         state.focus == Focus::Timeline && !insert_active,
         can_rewind,

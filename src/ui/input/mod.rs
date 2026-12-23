@@ -471,7 +471,10 @@ fn toggle_selected_tool(state: &mut AppState) -> Vec<Action> {
                 view.expanded.remove(&key);
                 return Vec::new();
             }
-            if entries[selected].item_type() == "tool_call" {
+            if matches!(
+                entries[selected].item_type(),
+                "tool_call" | "reasoning"
+            ) {
                 let entry_key = entries[selected].entry_key();
                 if !view.expanded.remove(&entry_key) {
                     view.expanded.insert(entry_key);
@@ -486,14 +489,17 @@ fn toggle_selected_tool(state: &mut AppState) -> Vec<Action> {
         .selected_entry
         .unwrap_or(entries.len() - 1)
         .min(entries.len() - 1);
-    let target = (0..=start)
-        .rev()
-        .find(|&index| entries[index].item_type() == "tool_call")
-        .or_else(|| {
-            (start..entries.len()).find(|&index| entries[index].item_type() == "tool_call")
-        });
+    let expandable = |index: usize| {
+        matches!(entries[index].item_type(), "tool_call" | "reasoning")
+    };
+    let target = expandable(start).then_some(start).or_else(|| {
+        (0..=start)
+            .rev()
+            .find(|&index| expandable(index))
+            .or_else(|| (start..entries.len()).find(|&index| expandable(index)))
+    });
     let Some(index) = target else {
-        state.status_message = "No tool call entry to toggle".to_owned();
+        state.status_message = "No expandable entry to toggle".to_owned();
         return Vec::new();
     };
     view.selected_entry = Some(index);

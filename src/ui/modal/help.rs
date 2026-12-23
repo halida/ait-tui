@@ -1,11 +1,12 @@
-pub(super) struct HelpSection {
-    pub(super) title: &'static str,
-    pub(super) entries: &'static [(&'static str, &'static str)],
+#[derive(Clone, Copy)]
+pub(crate) struct HelpSection {
+    pub(crate) title: &'static str,
+    pub(crate) entries: &'static [(&'static str, &'static str)],
 }
 
-pub(super) const HELP_KEY_WIDTH: usize = 15;
+pub(crate) const HELP_KEY_WIDTH: usize = 15;
 
-pub(super) fn help_left_sections() -> &'static [HelpSection] {
+pub(crate) fn help_left_sections() -> &'static [HelpSection] {
     static SECTIONS: &[HelpSection] = &[
         HelpSection {
             title: "全局（任意位置）",
@@ -290,7 +291,7 @@ pub(super) fn help_left_sections() -> &'static [HelpSection] {
     SECTIONS
 }
 
-pub(super) fn help_right_sections() -> &'static [HelpSection] {
+pub(crate) fn help_right_sections() -> &'static [HelpSection] {
     static SECTIONS: &[HelpSection] = &[
         HelpSection {
             title: "主区 Timeline",
@@ -301,7 +302,7 @@ pub(super) fn help_right_sections() -> &'static [HelpSection] {
                 ("[ / ]", "选择上一条 / 下一条条目"),
                 (
                     "Enter / Space",
-                    "展开·收起工具或过程段；无选中且有审批时 Enter 打开详情",
+                    "展开·收起思考、工具或过程段；无选中且有审批时 Enter 打开详情",
                 ),
                 ("v / r / x", "全部·对话视图 / 刷新 / 取消运行"),
                 ("z / [z 回退]", "回退选中 user_message（Rewind，两步确认）"),
@@ -635,5 +636,16 @@ pub(super) fn help_right_sections() -> &'static [HelpSection] {
         },
     ];
     SECTIONS
+}
+
+/// All help sections in display order (left column then right column). The
+/// Settings Shortcuts section reuses this exact data source instead of
+/// duplicating the key table.
+pub(crate) fn all_help_sections() -> Vec<HelpSection> {
+    help_left_sections()
+        .iter()
+        .chain(help_right_sections())
+        .copied()
+        .collect()
 }
 

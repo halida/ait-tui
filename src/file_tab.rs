@@ -311,23 +311,61 @@ fn suffix_label(parts: &[&str], depth: usize) -> String {
     parts[parts.len() - take..].join("/")
 }
 
-/// Resolve an external editor command from environment variables and fallbacks:
-/// `$VISUAL` -> `$EDITOR` -> `nvim` -> `vim` -> `vi`.
-pub fn resolve_editor_command<F, P>(env_var: F, binary_exists: P) -> Option<(String, Vec<String>)>
+static CONFIGURED_EXTERNAL_EDITOR: std::sync::RwLock<String> =
+    std::sync::RwLock::new(String::new());
+
+/// Update the process-wide external editor override read by the editor launcher.
+pub fn set_configured_external_editor(value: &str) {
+    let mut guard = CONFIGURED_EXTERNAL_EDITOR
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard.as_str() != value {
+        *guard = value.to_owned();
+    }
+}
+
+fn configured_external_editor() -> String {
+    CONFIGURED_EXTERNAL_EDITOR
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// Parse a configured editor command line into `(program, args)`.
+pub fn parse_external_editor_command(raw: &str) -> Option<(String, Vec<String>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut parts = split_command_words(trimmed);
+    if parts.is_empty() {
+        return None;
+    }
+    let program = parts.remove(0);
+    Some((program, parts))
+}
+
+/// Resolve an external editor: an explicit configured command wins, otherwise
+/// fall back to `$VISUAL` -> `$EDITOR` -> `nvim` -> `vim` -> `vi`.
+pub fn resolve_external_editor<F, P>(
+    configured: &str,
+    env_var: F,
+    binary_exists: P,
+) -> Option<(String, Vec<String>)>
 where
     F: Fn(&str) -> Option<String>,
     P: Fn(&str) -> bool,
 {
+    if !configured.trim().is_empty()
+        && let Some(parsed) = parse_external_editor_command(configured)
+    {
+        return Some(parsed);
+    }
     for key in ["VISUAL", "EDITOR"] {
-        if let Some(raw) = env_var(key) {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() {
-                let mut parts = split_command_words(trimmed);
-                if !parts.is_empty() {
-                    let program = parts.remove(0);
-                    return Some((program, parts));
-                }
-            }
+        if let Some(raw) = env_var(key)
+            && let Some(parsed) = parse_external_editor_command(&raw)
+        {
+            return Some(parsed);
         }
     }
     for candidate in ["nvim", "vim", "vi"] {
@@ -336,6 +374,54 @@ where
         }
     }
     None
+}
+
+/// Resolve the external editor command using the settings override plus
+/// environment variables and fallbacks: `settings` -> `$VISUAL` -> `$EDITOR`
+/// -> `nvim` -> `vim` -> `vi`.
+pub fn resolve_editor_command<F, P>(env_var: F, binary_exists: P) -> Option<(String, Vec<String>)>
+where
+    F: Fn(&str) -> Option<String>,
+    P: Fn(&str) -> bool,
+{
+    resolve_external_editor(&configured_external_editor(), env_var, binary_exists)
+}
+
+/// Human-readable command preview for the Settings external-editor row.
+pub fn external_editor_preview(configured: &str) -> String {
+    let trimmed = configured.trim();
+    if !trimmed.is_empty() {
+        return match parse_external_editor_command(trimmed) {
+            Some((program, args)) => {
+                format!("当前生效: {}（来自设置）", format_editor_command(&program, &args))
+            }
+            None => "当前生效: 无法解析设置中的编辑器命令".to_owned(),
+        };
+    }
+    match resolve_external_editor(
+        "",
+        |key| std::env::var(key).ok(),
+        binary_exists_on_path,
+    ) {
+        Some((program, args)) => format!(
+            "当前生效: {}（自动检测）",
+            format_editor_command(&program, &args)
+        ),
+        None => "当前生效: 未找到可用编辑器（请安装 nvim/vim/vi 或设置 $VISUAL/$EDITOR）"
+            .to_owned(),
+    }
+}
+
+fn format_editor_command(program: &str, args: &[String]) -> String {
+    if args.is_empty() {
+        return program.to_owned();
+    }
+    let mut out = program.to_owned();
+    for arg in args {
+        out.push(' ');
+        out.push_str(arg);
+    }
+    out
 }
 
 /// Build arguments for launching an external editor on `file_path`, optionally
@@ -509,7 +595,7 @@ mod tests {
             "EDITOR" => Some("vim".to_owned()),
             _ => None,
         };
-        let (prog, args) = resolve_editor_command(env, |_| false).unwrap();
+        let (prog, args) = resolve_external_editor("", env, |_| false).unwrap();
         assert_eq!(prog, "nvim");
         assert_eq!(args, vec!["-u", "NONE"]);
 
@@ -517,14 +603,50 @@ mod tests {
             "EDITOR" => Some("code --wait".to_owned()),
             _ => None,
         };
-        let (prog, args) = resolve_editor_command(env_only_editor, |_| false).unwrap();
+        let (prog, args) = resolve_external_editor("", env_only_editor, |_| false).unwrap();
         assert_eq!(prog, "code");
         assert_eq!(args, vec!["--wait"]);
 
         let (prog, args) =
-            resolve_editor_command(|_| None, |bin| bin == "vim" || bin == "vi").unwrap();
+            resolve_external_editor("", |_| None, |bin| bin == "vim" || bin == "vi").unwrap();
         assert_eq!(prog, "vim");
         assert!(args.is_empty());
+    }
+
+    #[test]
+    fn configured_external_editor_wins_and_splits_arguments() {
+        let env = |k: &str| match k {
+            "VISUAL" => Some("code --wait".to_owned()),
+            "EDITOR" => Some("vim".to_owned()),
+            _ => None,
+        };
+        let (prog, args) = resolve_external_editor("nvim -u NONE --cmd 'set nu'", env, |_| true)
+            .expect("configured editor");
+        assert_eq!(prog, "nvim");
+        assert_eq!(args, vec!["-u", "NONE", "--cmd", "set nu"]);
+
+        // Blank configured value falls back to VISUAL -> EDITOR -> binaries.
+        let (prog, args) = resolve_external_editor("   ", env, |_| false).unwrap();
+        assert_eq!(prog, "code");
+        assert_eq!(args, vec!["--wait"]);
+        assert_eq!(
+            resolve_external_editor("  ", |_| None, |_| false),
+            None
+        );
+        assert_eq!(
+            parse_external_editor_command("  "),
+            None
+        );
+    }
+
+    #[test]
+    fn external_editor_preview_reports_configured_and_auto_detected_commands() {
+        assert_eq!(
+            external_editor_preview("nvim -u NONE"),
+            "当前生效: nvim -u NONE（来自设置）"
+        );
+        let auto = external_editor_preview("");
+        assert!(auto.starts_with("当前生效:"), "{auto}");
     }
 
     #[test]

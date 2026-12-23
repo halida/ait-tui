@@ -284,7 +284,7 @@ fn render_modal_inner(
 }
 
 
-mod help;
+pub(crate) mod help;
 mod help_render;
 mod new_agent;
 mod online;

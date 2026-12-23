@@ -453,6 +453,10 @@ pub struct TimelineLinesKey {
     pub selected_collapsed: Option<usize>,
     pub can_rewind: bool,
     pub can_fork: bool,
+    /// Appearance defaults participate in the cache key so changing them
+    /// immediately invalidates the cached rendered lines.
+    pub auto_expand_reasoning: bool,
+    pub tool_call_detail_level: crate::settings::ToolCallDetailLevel,
 }
 
 /// Cached wrapped lines and per-line click metadata for one timeline view.
@@ -490,6 +494,25 @@ pub fn collapsed_segment_key(entries: &[TimelineEntry], start: usize) -> String 
         Some(entry) => format!("process:{}", entry.entry_key()),
         None => format!("process:{start}"),
     }
+}
+
+/// Whether an entry's default appearance preference expands it unless the
+/// user explicitly toggled it. `expanded` stores the toggled key: for
+/// default-collapsed entries membership means expanded; for default-expanded
+/// entries membership means manually collapsed.
+pub fn entry_is_expanded(
+    entry: &TimelineEntry,
+    auto_expand_reasoning: bool,
+    tool_call_detail_level: crate::settings::ToolCallDetailLevel,
+    expanded: &HashSet<String>,
+) -> bool {
+    let default_expanded = match item_type(&entry.item) {
+        "reasoning" => auto_expand_reasoning,
+        "tool_call" => tool_call_detail_level == crate::settings::ToolCallDetailLevel::Detailed,
+        _ => false,
+    };
+    let toggled = expanded.contains(&entry.entry_key());
+    if default_expanded { !toggled } else { toggled }
 }
 
 fn process_categories(kind: &str) -> ProcessKind {

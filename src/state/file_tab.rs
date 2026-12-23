@@ -143,6 +143,15 @@ impl FileTabState {
         }
     }
 
+    /// New file preview tabs inherit the default soft-wrap preference.
+    pub fn with_default_wrap(mut self, wrap: bool) -> Self {
+        self.wrap = wrap;
+        if wrap {
+            self.scroll_x = 0;
+        }
+        self
+    }
+
     pub fn is_markdown(&self) -> bool {
         is_markdown_path(&self.rel_path)
     }
@@ -441,13 +450,15 @@ impl AppState {
 
         let explorer_supported = self.host_supports_method(&host_id, FS_EXPLORER_METHOD);
         let subscribe_supported = self.host_supports_method(&host_id, FS_FILE_SUBSCRIBE_METHOD);
+        let wrap_default = self.settings.editor.file_default_wrap;
         let mut tab = FileTabState::new(
             workspace_id.clone(),
             host_id.clone(),
             cwd.clone(),
             rel_path.clone(),
             subscribe_supported,
-        );
+        )
+        .with_default_wrap(wrap_default);
         if !explorer_supported {
             tab.load_state = FileLoadState::Error(
                 "当前主机 daemon 不支持文件读取（fs.explorer.request），请升级 daemon".to_owned(),
@@ -849,6 +860,7 @@ impl AppState {
         let path = tab.full_local_path();
         let line = Some(tab.source_line_at_visual(usize::from(tab.scroll_y)));
         let tab_id = tab.id.clone();
+        crate::file_tab::set_configured_external_editor(&self.settings.editor.external_editor);
         vec![Action::OpenExternalEditor { tab_id, path, line }]
     }
 
@@ -1417,5 +1429,37 @@ mod tests {
             actions.as_slice(),
             [Action::OpenExternalEditor { line: Some(3), .. }]
         ));
+    }
+
+    #[test]
+    fn viewer_preferences_apply_to_new_file_tabs_and_editor_action() {
+        let mut state = setup_state();
+        state.settings.editor.file_default_wrap = true;
+        state.settings.editor.external_editor = "nvim -u NONE".to_owned();
+        let _ = state.open_file_tab(
+            "ws_1".to_owned(),
+            LOCAL_HOST_ID.to_owned(),
+            "/repo".to_owned(),
+            "src/lib.rs".to_owned(),
+        );
+        let tab = state.active_file_tab().expect("file tab");
+        assert!(tab.wrap, "new file tab inherits file_default_wrap");
+        assert_eq!(tab.scroll_x, 0);
+        let tab_id = tab.id.clone();
+        let actions = state.open_active_file_in_external_editor();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::OpenExternalEditor { tab_id: action_tab_id, line: Some(1), .. }]
+                if action_tab_id == &tab_id
+        ));
+        // Existing tabs keep their own wrap state; newly opened tabs use the new default.
+        state.settings.editor.file_default_wrap = false;
+        let _ = state.open_file_tab(
+            "ws_1".to_owned(),
+            LOCAL_HOST_ID.to_owned(),
+            "/repo".to_owned(),
+            "src/other.rs".to_owned(),
+        );
+        assert!(!state.active_file_tab().unwrap().wrap);
     }
 }
