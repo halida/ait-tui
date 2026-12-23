@@ -499,6 +499,7 @@ pub enum Modal {
     Online(OnlineModal),
     Usage(UsageModal),
     ContextUsage,
+    QueuedMessages(QueuedMessagesModal),
     CommandCenter(Box<CommandCenterModal>),
     RenameAgent(RenameAgentModal),
     RenameWorkspace(RenameWorkspaceModal),

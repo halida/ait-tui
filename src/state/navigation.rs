@@ -1925,6 +1925,8 @@ impl AppState {
             self.timeline_views.remove(agent_id);
             self.discard_agent_draft(agent_id);
         }
+        self.prune_local_queued_sends(false);
+        self.reconcile_queued_messages_modal();
         self.bump_directory_rev();
         self.workspace_active_agent.remove(workspace_id);
         self.workspace_tab_order.remove(workspace_id);
@@ -2083,6 +2085,8 @@ impl AppState {
         self.timeline_views.remove(agent_id);
         self.workspace_active_agent.retain(|_, v| v != agent_id);
         self.discard_agent_draft(agent_id);
+        self.prune_local_queued_sends(false);
+        self.reconcile_queued_messages_modal();
         self.bump_directory_rev();
 
         if !was_selected {

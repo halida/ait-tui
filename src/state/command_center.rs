@@ -980,6 +980,7 @@ mod tests {
             bot_scope: None,
             bot_dispatched: false,
             archived_at: None,
+            input_queue: None,
             last_usage: None,
             prompt_suggestion: None,
             rewind: Default::default(),

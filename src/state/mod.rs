@@ -16,6 +16,7 @@ mod navigation;
 mod online_usage;
 mod pending_agent;
 mod permission;
+mod queued_messages;
 mod question;
 mod model_selector;
 mod rpc;
@@ -44,6 +45,7 @@ pub use navigation::*;
 pub use online_usage::*;
 pub use pending_agent::*;
 pub use permission::*;
+pub use queued_messages::*;
 pub use question::*;
 pub use model_selector::*;
 pub use rpc::*;
@@ -364,6 +366,8 @@ pub struct AppState {
     pub pending_fork: Option<crate::fork::PendingFork>,
     /// A send blocked on file uploads; resolved by the upload results.
     pub pending_send: Option<PendingSend>,
+    /// Optimistically tracked queued sends waiting for the daemon queue snapshot.
+    pub(crate) local_queued_sends: Vec<LocalQueuedSend>,
     /// Outgoing RPCs keyed by request id, used to route responses and failures precisely.
     pending_requests: HashMap<String, PendingRequest>,
     /// Monotonic sequence for Git Diff compare-mode requests.
@@ -448,6 +452,7 @@ impl AppState {
             pending_fork_contexts: HashMap::new(),
             pending_fork: None,
             pending_send: None,
+            local_queued_sends: Vec::new(),
             pending_requests: HashMap::new(),
             git_diff_request_seq: 0,
             permission_detail_preserved: HashMap::new(),

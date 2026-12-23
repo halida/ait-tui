@@ -1943,6 +1943,7 @@ fn out_of_order_send_responses_follow_pending_request_kind() {
         Some(RequestKind::SendMessage {
             agent_id,
             queued: true,
+            ..
         }) if agent_id == "a1"
     ));
 
@@ -1958,6 +1959,7 @@ fn out_of_order_send_responses_follow_pending_request_kind() {
         Some(RequestKind::SendMessage {
             agent_id,
             queued: false,
+            ..
         }) if agent_id == "a1"
     ));
     assert_ne!(queued_id, normal_id);

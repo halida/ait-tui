@@ -47,6 +47,10 @@ pub(crate) fn help_left_sections() -> &'static [HelpSection] {
                 ("s / v", "侧栏分组 Status·Project·Host / Timeline 全部·对话"),
                 ("m / t / M", "Model / Thinking / Mode 选择器"),
                 ("c / C", "子 Agent 列表 / 上下文与费用详情"),
+                (
+                    "Q / 点击 Message queued [Q]",
+                    "查看当前 Agent / Bot 排队消息详情（只读，多条列表/空态）",
+                ),
                 ("Ctrl+Y / 右上角 ID", "复制当前 Agent 完整 ID 到剪贴板"),
                 (
                     "y / d / p / P",
@@ -340,6 +344,10 @@ pub(crate) fn help_right_sections() -> &'static [HelpSection] {
                 ),
                 ("Ctrl+J", "运行中暂存消息到下一轮（空闲时发送）"),
                 (
+                    "Message queued [Q] / Q",
+                    "点击底部提示或按 Q 查看当前排队消息详情",
+                ),
+                (
                     "Esc / Ctrl+A/E/U",
                     "返回 Normal / 行首·行尾·清空（连同附件）",
                 ),
@@ -386,7 +394,7 @@ pub(crate) fn help_right_sections() -> &'static [HelpSection] {
                 ),
                 (
                     "Chat Ctrl+Y · Ctrl+J · f",
-                    "复制 Bot 会话 ID / 运行中暂存排队 / 提示用 @ 引用文件",
+                    "复制 Bot 会话 ID / 运行中暂存排队（`Message queued [Q]` 点击或 Q 看排队详情）/ 提示用 @ 引用文件",
                 ),
                 (
                     "Chat Composer m/t/M/c/C",
@@ -500,6 +508,21 @@ pub(crate) fn help_right_sections() -> &'static [HelpSection] {
                 ),
                 ("Esc / q", "关闭弹窗"),
                 ("点击底栏用度角标", "打开 Usage 详情（hover 高亮）"),
+            ],
+        },
+        HelpSection {
+            title: "弹窗：排队消息（Q / 点击 Message queued [Q]）",
+            entries: &[
+                (
+                    "Q / 点击 Message queued [Q]",
+                    "打开当前 Agent / Bot 排队消息详情（只读：内容、队列位置、目标与时间）",
+                ),
+                ("Esc / Enter / q", "关闭弹窗返回原界面"),
+                (
+                    "j/k · ↑/↓ · PgUp/PgDn · g/G · 滚轮",
+                    "滚动 / 翻页（按可见高度）/ 首尾 / 滚动 3 行",
+                ),
+                ("点击弹窗外", "关闭弹窗"),
             ],
         },
         HelpSection {

@@ -195,6 +195,9 @@ pub(super) fn handle_task_board_key(
 }
 
 pub(super) fn handle_bot_pane_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) -> Vec<Action> {
+    if key.code == KeyCode::Char('Q') && !ctrl && !alt {
+        return state.open_queued_messages_modal();
+    }
     let view = match state.active_bot() {
         Some(modal) => modal.view,
         None => return Vec::new(),

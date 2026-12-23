@@ -992,6 +992,7 @@ fn render_conversation_area(
             if let (Some(rect), Some(agent_id)) = (timeline_rows.agent_id_button, agent_id) {
                 hit_map.push(HitLayer::Overlay, rect, ClickKind::AgentIdCopy(agent_id));
             }
+            hit_map.push_opt(HitLayer::Overlay, timeline_rows.status_click, ClickKind::QueuedStatus);
             for (y, start, end) in &timeline_rows.collapsed {
                 hit_map.push(
                     HitLayer::Base,

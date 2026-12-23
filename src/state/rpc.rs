@@ -30,6 +30,7 @@ pub enum RequestKind {
     },
     SendMessage {
         agent_id: String,
+        message_id: String,
         queued: bool,
     },
     RenameAgent {
@@ -379,7 +380,13 @@ impl AppState {
                     modal.error = Some(error.to_owned());
                 }
             }
-            RequestKind::SendMessage { .. } => {}
+            RequestKind::SendMessage {
+                queued, message_id, ..
+            } => {
+                if *queued {
+                    self.remove_local_queued_send(message_id);
+                }
+            }
             RequestKind::BotDirectoryGet { .. }
             | RequestKind::BotTab { .. }
             | RequestKind::BotSessionSnapshot { .. }
@@ -647,6 +654,8 @@ impl AppState {
     ) -> Action {
         let host_id = self.host_for_agent(&agent_id);
         let queued = active_turn_behavior.as_deref() == Some("queue");
+        let image_count = images.len();
+        let attachment_count = attachments.len();
         let message_id = uuid::Uuid::new_v4().to_string();
         let mut params = json!({
             "agentId": agent_id,
@@ -662,11 +671,25 @@ impl AppState {
         if !attachments.is_empty() {
             params["attachments"] = json!(attachments);
         }
+        if queued {
+            self.record_local_queued_send(
+                &host_id,
+                &agent_id,
+                &message_id,
+                &text,
+                image_count,
+                attachment_count,
+            );
+        }
         self.issue_host_rpc(
             &host_id,
             "agent.message.send.request",
             params,
-            RequestKind::SendMessage { agent_id, queued },
+            RequestKind::SendMessage {
+                agent_id,
+                message_id,
+                queued,
+            },
         )
     }
 
@@ -922,6 +945,7 @@ impl AppState {
                 }
                 self.clear_bot_catalog_cache_for_host(&disconnected_host);
                 self.clear_autocomplete_cache_for_host(&host_id);
+                self.clear_queued_state_for_host(&disconnected_host);
                 if host_id != LOCAL_HOST_ID {
                     // Drop the remote host's records; only reselect when the
                     // user's current workspace/tab belonged to that host.
@@ -1111,6 +1135,8 @@ impl AppState {
                     .retain(|a| effective_host_id(&a.host_id) != host_id);
                 self.agents.extend(parsed.entries);
                 self.bump_directory_rev();
+                self.prune_local_queued_sends(true);
+                self.reconcile_queued_messages_modal();
                 for agent_id in &removed_agents {
                     self.open_subagent_tabs.remove(agent_id);
                     self.discard_agent_draft(agent_id);
@@ -1737,15 +1763,24 @@ impl AppState {
                 actions
             }
             "agent.message.send.request" => {
-                let queued = matches!(
-                    context.map(|ctx| &ctx.kind),
-                    Some(RequestKind::SendMessage { queued: true, .. })
-                );
+                let send_kind = context.and_then(|ctx| match &ctx.kind {
+                    RequestKind::SendMessage { message_id, queued, .. } => {
+                        Some((message_id.clone(), *queued))
+                    }
+                    _ => None,
+                });
+                let queued = send_kind.as_ref().is_some_and(|(_, queued)| *queued);
                 let accepted = result
                     .get("accepted")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 if accepted {
+                    if queued && let Some((message_id, _)) = &send_kind {
+                        self.accept_local_queued_send(
+                            message_id,
+                            result.get("placement").and_then(Value::as_str),
+                        );
+                    }
                     let agent_id = context.and_then(|ctx| ctx.agent_id.clone()).or_else(|| {
                         result
                             .get("agentId")
@@ -1761,12 +1796,17 @@ impl AppState {
                         "Message sent".to_owned()
                     };
                 } else {
+                    if queued && let Some((message_id, _)) = &send_kind {
+                        self.remove_local_queued_send(message_id);
+                    }
                     let error = result
                         .get("error")
                         .and_then(Value::as_str)
                         .unwrap_or("rejected");
                     self.status_message = format!("Send failed: {error}");
                 }
+                self.prune_local_queued_sends(false);
+                self.reconcile_queued_messages_modal();
                 Vec::new()
             }
             "agent.cancel.request" => {
@@ -2038,6 +2078,7 @@ impl AppState {
                     return Vec::new();
                 };
                 let mut actions = Vec::new();
+                let mut queue_authoritative = false;
                 match event {
                     LiveEvent::TimelineItem {
                         agent_id,
@@ -2101,7 +2142,15 @@ impl AppState {
                             }
                         }
                     }
+                    LiveEvent::QueueUpdated { agent_id, queue } => {
+                        if let Some(agent) = self.agents.iter_mut().find(|a| a.id == agent_id) {
+                            agent.input_queue = Some(queue);
+                        }
+                        queue_authoritative = true;
+                    }
                 }
+                self.prune_local_queued_sends(queue_authoritative);
+                self.reconcile_queued_messages_modal();
                 actions
             }
             _ => Vec::new(),
@@ -2137,6 +2186,8 @@ impl AppState {
                 self.agents.retain(|agent| agent.id != id);
                 self.open_subagent_tabs.remove(&id);
                 self.discard_agent_draft(&id);
+                self.prune_local_queued_sends(false);
+                self.reconcile_queued_messages_modal();
                 if was_selected {
                     let (workspace_id, closed_idx) = previous_tab_context.unwrap_or((None, None));
                     let actions = self.select_neighbor_after_removal(
@@ -2179,6 +2230,8 @@ impl AppState {
         } else {
             self.agents.push(agent);
         }
+        self.prune_local_queued_sends(true);
+        self.reconcile_queued_messages_modal();
     }
 
     pub(crate) fn remove_permission(&mut self, agent_id: &str, request_id: &str) {

@@ -804,6 +804,63 @@ fn val_non_neg_f64(value: &Value, key: &str) -> Option<f64> {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentQueuedInput {
+    pub message_id: String,
+    pub text: String,
+    pub image_count: usize,
+    pub attachment_count: usize,
+    pub created_at: Option<String>,
+}
+
+impl AgentQueuedInput {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let message_id = val_str(value, "messageId")?;
+        let created_at = val_str(value, "createdAt").filter(|text| !text.trim().is_empty());
+        Some(Self {
+            message_id,
+            text: val_str(value, "text").unwrap_or_default(),
+            image_count: val_u64(value, "imageCount").unwrap_or(0) as usize,
+            attachment_count: val_u64(value, "attachmentCount").unwrap_or(0) as usize,
+            created_at,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentInputQueue {
+    pub next_turn: Vec<AgentQueuedInput>,
+    pub next_step: Vec<AgentQueuedInput>,
+}
+
+impl AgentInputQueue {
+    pub fn from_value(value: &Value) -> Self {
+        let parse = |key: &str| {
+            value
+                .get(key)
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(AgentQueuedInput::from_value)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        Self {
+            next_turn: parse("nextTurn"),
+            next_step: parse("nextStep"),
+        }
+    }
+
+    pub fn contains_message(&self, message_id: &str) -> bool {
+        self.next_turn
+            .iter()
+            .chain(self.next_step.iter())
+            .any(|item| item.message_id == message_id)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 #[allow(dead_code)]
 pub struct AgentSnapshot {
@@ -835,6 +892,9 @@ pub struct AgentSnapshot {
     pub bot_dispatched: bool,
     /// Archived timestamp; history still lists archived Agents with this set.
     pub archived_at: Option<String>,
+    /// Host-owned input queue projection (`agent.get.request` / `queue_updated`).
+    /// `None` when an older daemon does not report queue snapshots.
+    pub input_queue: Option<AgentInputQueue>,
     /// Last reported token usage / context window / session cost from daemon.
     pub last_usage: Option<AgentUsage>,
     /// Follow-up prompt predicted by the provider (`runtimeInfo.extra.promptSuggestion`).
@@ -927,6 +987,10 @@ impl AgentSnapshot {
             bot_scope,
             bot_dispatched,
             archived_at: val_str(value, "archivedAt").filter(|value| !value.trim().is_empty()),
+            input_queue: value
+                .get("inputQueue")
+                .filter(|queue| queue.is_object())
+                .map(AgentInputQueue::from_value),
             last_usage: value.get("lastUsage").and_then(AgentUsage::from_value),
             prompt_suggestion,
             rewind: crate::rewind::RewindCapabilities::from_agent_value(value),
@@ -1388,6 +1452,10 @@ pub enum LiveEvent {
         status: String,
         error: Option<String>,
     },
+    QueueUpdated {
+        agent_id: String,
+        queue: AgentInputQueue,
+    },
 }
 
 /// Parse daemon push events. Real daemon emits timeline updates via `agent_stream`
@@ -1444,6 +1512,10 @@ pub fn parse_live_event(method: &str, params: &Value) -> Option<LiveEvent> {
                     status: "error".to_owned(),
                     error: val_str(event, "error"),
                 }),
+                "queue_updated" => {
+                    let queue = event.get("queue").map(AgentInputQueue::from_value)?;
+                    Some(LiveEvent::QueueUpdated { agent_id, queue })
+                }
                 _ => None,
             }
         }

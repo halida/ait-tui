@@ -2385,7 +2385,14 @@ pub fn render_bot_chat(
         state.animation_tick,
         &state.status_message,
         &actions,
+        state.is_hovered(&ClickKind::QueuedStatus),
     );
+    if let Some(rect) = frame_layout.status_click {
+        state
+            .layout
+            .hit_map
+            .push(HitLayer::Overlay, rect, ClickKind::QueuedStatus);
+    }
     let (tickets_rect, settings_rect) = if has_tickets_action {
         (
             frame_layout.top_right_actions.first().copied().flatten(),
@@ -2597,14 +2604,22 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
         .border_type(border_type)
         .title(Span::styled(title, title_style))
         .border_style(border_style);
-    let block = crate::ui::timeline::with_bottom_titles(
+    let (block, status_click) = crate::ui::timeline::with_bottom_titles(
         block,
-        area.width,
+        area,
         &state.status_message,
         None,
+        true,
+        state.is_hovered(&ClickKind::QueuedStatus),
     );
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    if let Some(rect) = status_click {
+        state
+            .layout
+            .hit_map
+            .push(HitLayer::Overlay, rect, ClickKind::QueuedStatus);
+    }
     if inner.width == 0 || inner.height == 0 {
         return layout;
     }

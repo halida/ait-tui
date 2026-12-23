@@ -102,6 +102,8 @@ pub enum ClickKind {
     ComposerMode,
     ComposerSubagents,
     ComposerContextUsage,
+    /// Clickable bottom-border `Message queued [Q]` status hint.
+    QueuedStatus,
     ComposerAutocompleteRow(usize),
     Composer,
     TabNew,
@@ -234,6 +236,7 @@ impl ClickKind {
             ClickKind::ComposerMode => "M",
             ClickKind::ComposerSubagents => "c",
             ClickKind::ComposerContextUsage => "C",
+            ClickKind::QueuedStatus => "Q",
             ClickKind::ComposerAutocompleteRow(_) => "Enter",
             ClickKind::Composer => "i",
             ClickKind::TabNew => "n",

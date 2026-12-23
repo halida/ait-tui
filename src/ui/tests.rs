@@ -81,6 +81,7 @@
                 bot_scope: None,
                 bot_dispatched: false,
                 archived_at: None,
+                input_queue: None,
                 last_usage: None,
                 prompt_suggestion: None,
                 rewind: Default::default(),
@@ -108,6 +109,7 @@
                 bot_scope: None,
                 bot_dispatched: false,
                 archived_at: None,
+                input_queue: None,
                 last_usage: None,
                 prompt_suggestion: None,
                 rewind: Default::default(),
@@ -135,6 +137,7 @@
                 bot_scope: None,
                 bot_dispatched: false,
                 archived_at: None,
+                input_queue: None,
                 last_usage: None,
                 prompt_suggestion: None,
                 rewind: Default::default(),
@@ -8973,4 +8976,425 @@ fn modal_row_rect(modal: &crate::state::ModalLayout, y: u16) -> Rect {
         let loaded = render_text(&mut state, 120, 36);
         let top = loaded.lines().next().expect("top line");
         assert!(top.contains("Agents: 0 / 0 / 0"), "{top}");
+    }
+
+    #[test]
+    fn status_message_queued_is_clickable_with_q_hint_and_opens_readonly_modal() {
+        use crate::state::QueuedMessagesTarget;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        let mut state = sample_state();
+        state.selected_agent = Some("agent-1".to_owned());
+        state.selected_workspace = Some("wks_1".to_owned());
+        state.status_message = "Message queued".to_owned();
+        state.on_event(
+            "agent_stream",
+            &json!({
+                "agentId": "agent-1",
+                "event": {
+                    "type": "queue_updated",
+                    "provider": "codex",
+                    "queue": {
+                        "nextTurn": [
+                            {"messageId": "m1", "text": "first queued message",
+                             "imageCount": 1, "attachmentCount": 2,
+                             "createdAt": "2026-12-23T10:00:00+08:00"},
+                            {"messageId": "m2", "text": "second queued message", "createdAt": null}
+                        ],
+                        "nextStep": [{"messageId": "s1", "text": "steer queued message"}]
+                    }
+                }
+            }),
+        );
+
+        let rendered = render_text(&mut state, 120, 36);
+        assert!(rendered.contains("Message queued [Q]"), "{rendered}");
+        let rect = state
+            .layout
+            .hit_map
+            .target_rect(&ClickKind::QueuedStatus)
+            .expect("queued status click target");
+        let mouse = |kind: MouseEventKind, x: u16, y: u16| MouseEvent {
+            kind,
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Moved, rect.x + 1, rect.y),
+        );
+        assert_eq!(state.hover_target, Some(ClickKind::QueuedStatus));
+        render(&mut state, 120, 36);
+        let hovered = render_text(&mut state, 120, 36);
+        assert!(hovered.contains("[Q]"), "{hovered}");
+
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), rect.x + 1, rect.y),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::QueuedMessages(modal))
+                if modal.target == QueuedMessagesTarget::Agent("agent-1".to_owned())
+        ));
+        let modal_text = render_text(&mut state, 120, 36);
+        let modal_flat = squash_text(&modal_text);
+        let expected_time =
+            crate::state::timeline::format_local_hhmm("2026-12-23T10:00:00+08:00").unwrap();
+        for needle in [
+            "排队消息",
+            "Agent: fix-login-bug",
+            "ID: agent-1",
+            "Host: local",
+            "排队消息: 3 条",
+            "first queued message",
+            "second queued message",
+            "steer queued message",
+            "下一轮",
+            "当前回合下一步",
+            "图片 1",
+            "附件 2",
+            "时间未知",
+            expected_time.as_str(),
+            "Esc / Enter 关闭",
+        ] {
+            assert!(
+                modal_flat.contains(&squash_text(needle)),
+                "missing {needle}:\n{modal_text}"
+            );
+        }
+
+        // Esc closes back to the normal UI.
+        let _ = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        );
+        assert!(state.modal.is_none());
+
+        // Normal Q opens the same modal; Enter closes it.
+        let _ = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT),
+        );
+        assert!(matches!(state.modal, Some(Modal::QueuedMessages(_))));
+        let _ = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        assert!(state.modal.is_none());
+
+        // Insert Q remains a literal character instead of opening the modal.
+        state.mode = InputMode::Insert;
+        state.composer.set_text("");
+        let _ = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT),
+        );
+        assert!(state.modal.is_none());
+        assert_eq!(state.composer.text(), "Q");
+
+        // Opening from Insert via click preserves Insert mode after closing.
+        state.mode = InputMode::Insert;
+        state.composer.set_text("");
+        render(&mut state, 120, 36);
+        let rect = state
+            .layout
+            .hit_map
+            .target_rect(&ClickKind::QueuedStatus)
+            .expect("queued status click target");
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), rect.x + 1, rect.y),
+        );
+        assert!(matches!(state.modal, Some(Modal::QueuedMessages(_))));
+        let _ = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        );
+        assert!(state.modal.is_none());
+        assert_eq!(state.mode, InputMode::Insert);
+    }
+
+    #[test]
+    fn queued_messages_modal_empty_click_outside_scroll_and_narrow_layout() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        let mut state = sample_state();
+        state.selected_agent = Some("agent-1".to_owned());
+        state.selected_workspace = Some("wks_1".to_owned());
+        state.status_message = "消息已发送".to_owned();
+        render(&mut state, 120, 36);
+        assert!(
+            state
+                .layout
+                .hit_map
+                .target_rect(&ClickKind::QueuedStatus)
+                .is_none(),
+            "non-queued status must not be clickable"
+        );
+        assert!(!render_text(&mut state, 120, 36).contains("Message queued [Q]"));
+
+        // Message queued with no queue data still opens a useful empty state.
+        state.status_message = "Message queued".to_owned();
+        render(&mut state, 120, 36);
+        let rect = state
+            .layout
+            .hit_map
+            .target_rect(&ClickKind::QueuedStatus)
+            .expect("queued status click target");
+        let mouse = |kind: MouseEventKind, x: u16, y: u16| MouseEvent {
+            kind,
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        };
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), rect.x, rect.y),
+        );
+        let empty = render_text(&mut state, 120, 36);
+        let empty_flat = squash_text(&empty);
+        assert!(empty_flat.contains(&squash_text("排队消息: 0 条")), "{empty}");
+        assert!(empty_flat.contains(&squash_text("当前没有排队消息")), "{empty}");
+        assert!(empty_flat.contains(&squash_text("已发送或已开始执行")), "{empty}");
+
+        // Click outside closes; click inside keeps the modal open.
+        let modal_rect = state.layout.modal.as_ref().expect("modal layout").rect;
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                modal_rect.x + 2,
+                modal_rect.y + 2,
+            ),
+        );
+        assert!(matches!(state.modal, Some(Modal::QueuedMessages(_))));
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), 0, 0),
+        );
+        assert!(state.modal.is_none());
+
+        // Many long queued messages scroll with j/k, PgUp/PgDn, g/G and wheel.
+        let items: Vec<_> = (0..14)
+            .map(|idx| {
+                json!({
+                    "messageId": format!("m{idx}"),
+                    "text": format!("第 {idx} 条排队消息内容很长，用来验证折行与滚动不会截断或溢出"),
+                    "createdAt": "2026-12-23T10:00:00+08:00"
+                })
+            })
+            .collect();
+        state.on_event(
+            "agent_stream",
+            &json!({
+                "agentId": "agent-1",
+                "event": {
+                    "type": "queue_updated",
+                    "provider": "codex",
+                    "queue": {"nextTurn": items, "nextStep": []}
+                }
+            }),
+        );
+        state.status_message = "Message queued".to_owned();
+        let _ = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT),
+        );
+        assert!(matches!(state.modal, Some(Modal::QueuedMessages(_))));
+        render(&mut state, 100, 18);
+        let max_scroll = match &state.modal {
+            Some(Modal::QueuedMessages(modal)) => {
+                assert!(modal.max_scroll > 0, "long queue should need scrolling");
+                assert!(modal.viewport_rows > 0);
+                modal.max_scroll
+            }
+            _ => unreachable!(),
+        };
+        let _ = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        );
+        assert_eq!(
+            match &state.modal {
+                Some(Modal::QueuedMessages(modal)) => modal.scroll,
+                _ => 0,
+            },
+            1
+        );
+        let _ = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE),
+        );
+        let after_page = match &state.modal {
+            Some(Modal::QueuedMessages(modal)) => modal.scroll,
+            _ => 0,
+        };
+        assert!(after_page > 1 && after_page <= max_scroll);
+        let _ = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT),
+        );
+        assert_eq!(
+            match &state.modal {
+                Some(Modal::QueuedMessages(modal)) => modal.scroll,
+                _ => 0,
+            },
+            max_scroll
+        );
+        let _ = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE),
+        );
+        assert_eq!(
+            match &state.modal {
+                Some(Modal::QueuedMessages(modal)) => modal.scroll,
+                _ => 0,
+            },
+            0
+        );
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::ScrollDown, 50, 10),
+        );
+        assert_eq!(
+            match &state.modal {
+                Some(Modal::QueuedMessages(modal)) => modal.scroll,
+                _ => 0,
+            },
+            3
+        );
+        let _ = input::handle_mouse(&mut state, mouse(MouseEventKind::ScrollUp, 50, 10));
+        assert_eq!(
+            match &state.modal {
+                Some(Modal::QueuedMessages(modal)) => modal.scroll,
+                _ => 0,
+            },
+            0
+        );
+        let _ = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE),
+        );
+        assert_eq!(
+            match &state.modal {
+                Some(Modal::QueuedMessages(modal)) => modal.scroll,
+                _ => 0,
+            },
+            0
+        );
+
+        // Narrow terminal renders wrapped content and truncates safely.
+        let narrow = render_text(&mut state, 42, 16);
+        assert!(squash_text(&narrow).contains(&squash_text("排队消息")), "{narrow}");
+        assert!(!narrow.contains("NaN"), "{narrow}");
+
+        // Updates while open are reflected live: queue drained -> empty state.
+        state.on_event(
+            "agent_stream",
+            &json!({
+                "agentId": "agent-1",
+                "event": {"type": "queue_updated", "provider": "codex",
+                          "queue": {"nextTurn": [], "nextStep": []}}
+            }),
+        );
+        let drained = render_text(&mut state, 100, 24);
+        assert!(
+            squash_text(&drained).contains(&squash_text("当前没有排队消息")),
+            "{drained}"
+        );
+        // A shrunken viewport clamps the stored scroll offset back to 0.
+        assert_eq!(
+            match &state.modal {
+                Some(Modal::QueuedMessages(modal)) => modal.scroll,
+                _ => 0,
+            },
+            0
+        );
+    }
+
+    #[test]
+    fn bot_chat_queued_status_opens_bot_queue_modal_and_narrow_status_stays_clickable() {
+        use crate::bot::BotTurn;
+        use crate::state::QueuedMessagesTarget;
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        let mut state = bot_chat_feature_state();
+        state.active_bot_mut().unwrap().turns.push(BotTurn {
+            id: "turn-queued".to_owned(),
+            conversation_id: "conv-1".to_owned(),
+            sequence: 9,
+            generation: 0,
+            status: "queued".to_owned(),
+            message_id: "bot-m1".to_owned(),
+            text: "bot queued follow-up".to_owned(),
+            created_at: "2026-12-23T10:00:00+08:00".to_owned(),
+            ..Default::default()
+        });
+        state.status_message = "Message queued".to_owned();
+        let rendered = render_text(&mut state, 120, 40);
+        assert!(rendered.contains("Message queued [Q]"), "{rendered}");
+        let rect = state
+            .layout
+            .hit_map
+            .target_rect(&ClickKind::QueuedStatus)
+            .expect("bot queued status click target");
+        let mouse = |kind: MouseEventKind, x: u16, y: u16| MouseEvent {
+            kind,
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        };
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), rect.x, rect.y),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::QueuedMessages(modal))
+                if modal.target == QueuedMessagesTarget::Bot("wks_1".to_owned())
+        ));
+        let modal_text = render_text(&mut state, 120, 40);
+        let modal_flat = squash_text(&modal_text);
+        assert!(modal_flat.contains(&squash_text("Bot: ait")), "{modal_text}");
+        assert!(modal_flat.contains(&squash_text("bot queued follow-up")), "{modal_text}");
+        assert!(modal_flat.contains(&squash_text("Bot 排队中")), "{modal_text}");
+        let _ = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE),
+        );
+        assert!(state.modal.is_none());
+
+        // Q also works while a Bot subview (e.g. Settings) is active.
+        state.active_bot_mut().unwrap().view = crate::state::BotPane::Settings;
+        state.mode = InputMode::Normal;
+        let _ = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::QueuedMessages(modal))
+                if modal.target == QueuedMessagesTarget::Bot("wks_1".to_owned())
+        ));
+        let _ = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        );
+        assert!(state.modal.is_none());
+        state.active_bot_mut().unwrap().view = crate::state::BotPane::Chat;
+
+        // Narrow terminal keeps the queued status clickable (truncated if needed).
+        state.status_message = "Message queued".to_owned();
+        let _ = render_text(&mut state, 52, 24);
+        assert!(
+            state
+                .layout
+                .hit_map
+                .target_rect(&ClickKind::QueuedStatus)
+                .is_some(),
+            "narrow queued status should preserve click target"
+        );
     }

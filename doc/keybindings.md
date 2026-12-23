@@ -36,7 +36,7 @@
 
 ### 2.3 鼠标分派顺序（`handle_mouse`）
 
-- **滚轮**：Modal（Help 滚动帮助内容 / Picker 选择移动 / NewAgent 按行命中移动 Provider 或 Model / Usage·Question·PermissionDetail·Rewind·GitDiff 滚动或移动）→ Tab 栏（切换 Tab，含 Bot Tab）→ 侧边栏（移动选中；History/Schedules/Task Board 列表移动选中、Schedules 详情/表单滚动）→ 滚动当前 Tab 内容（Bot Chat 对话或 Agent Timeline）3 行。
+- **滚轮**：Modal（Help 滚动帮助内容 / Picker 选择移动 / NewAgent 按行命中移动 Provider 或 Model / Usage·Question·PermissionDetail·Rewind·GitDiff 滚动或移动 / 排队消息滚动 3 行）→ Tab 栏（切换 Tab，含 Bot Tab）→ 侧边栏（移动选中；History/Schedules/Task Board 列表移动选中、Schedules 详情/表单滚动）→ 滚动当前 Tab 内容（Bot Chat 对话或 Agent Timeline）3 行。
 - **左键 `handle_left_click`**：
   1. Modal 打开时：点击弹窗外关闭；Help 任意点击关闭；Picker 点行即选中并确认；NewAgent 点 provider/model 行或 prompt 区域切焦点。
   2. 待审批角标/允许/拒绝/下一个审批按钮。
@@ -106,6 +106,7 @@
 | `c` | 打开当前 Tab 的子 Agent 列表（`PickerKind::Subagent`，Agent 与 Bot Tab 同一入口）；Bot Tab 下列出 Bot 内置对话的隐藏会话 `sessionAgentId`（首个已开始回合后出现一行 `Bot session`）；无子 Agent 时状态栏提示 `No subagents for current agent` |
 | `Ctrl+Y` | 复制当前 Agent 的完整 ID 到剪贴板（OSC 52，同点击会话框右上角 `[<agent id>]` 按钮）；Bot Tab 复制当前 Bot 隐藏会话的 `sessionAgentId`（`Bot 会话 ID 已复制到剪贴板: <id>`；会话尚未启动时提示 `Bot 会话尚未启动，暂无可复制的 Agent ID`）；文件 Tab 不触发 |
 | `C` | 打开当前 Agent 的上下文窗口与费用详情弹窗（`Modal::ContextUsage`；与 `u` 账号级 Provider Usage 额度弹窗区分，无选中 Agent 时提示 `No agent selected`） |
+| `Q` | 打开当前 Agent / Bot Chat 的只读排队消息详情弹窗（`Modal::QueuedMessages`；与点击会话框底边 `Message queued [Q]` 提示共用入口；文件 Tab 提示不支持，无选中 Agent 提示 `No agent selected`；Insert 模式下 `Q` 作为输入字符） |
 | `h` / `l`（`H` / `L` 亦兼容） | 在当前 Workspace 的可见 Tabs（含 Bot Tab）间循环切换 |
 | `Alt+h` / `Alt+l`（或 `Alt+←/→`） | 左/右移动当前 Agent Tab；顺序在当前会话内按 Workspace 保持（`workspace_tab_order`），不受 Agent 更新时间影响 |
 | `R` | 重命名当前对象：焦点在 Sidebar 时重命名当前 Workspace，否则重命名当前 Agent Tab（Bot Tab 为重置确认，打开 Rename 弹窗） |
@@ -151,7 +152,7 @@
 | `@` | 弹出当前工作区文件/目录引用建议（Agent Tab 与 Bot Chat 均可用，接入 `directory.suggestions.request`，含文件与目录、防抖 `limit 50`、按主机路由；选中后插入 `@相对路径 `，含空格路径自动加引号；主机不支持或无 cwd 时静默降级） |
 | 补全弹窗：`↑` / `↓`、滚轮 | 在候选项间上下移动选择（不影响底部 Timeline 滚动） |
 | 补全弹窗：点击行 | 直接选中并应用该候选项（保持在 Insert 模式） |
-| `Ctrl+J` | 当前 Agent 运行中时暂存/排队到下一轮（`activeTurnBehavior: "queue"`，不打断当前轮）；空闲时等同发送 |
+| `Ctrl+J` | 当前 Agent 运行中时暂存/排队到下一轮（`activeTurnBehavior: "queue"`，不打断当前轮）；空闲时等同发送。排队后底部边框左侧显示可点击的 `Message queued [Q]`（hover 高亮并显示 `[Q]`），点击或 Normal 按 `Q` 查看排队详情（不改输入/发送行为；Insert 模式下 `Q` 仍为文本） |
 | `Shift+Enter` / `Alt+Enter` | 插入换行 |
 | `Esc` | 补全弹窗打开时先取消弹窗并留在 Insert 模式；弹窗未打开时回到 Normal |
 | 普通字符、`Backspace`、`Delete` | 文本编辑（`Composer::apply_edit_key`） |
@@ -268,12 +269,12 @@ Normal 下按 `N` 打开。默认类型为 `Directory` 并预填当前 Workspace
 
 每个 Workspace 至多一个 Bot 单例 Tab（与 `ait` `panel-manifest.ts` 的 `kind: "bot", singleton: true, showCloseButton: true` 一致）。Bot Tab 与普通 Agent Tab 统一：`AppState::synthetic_agents` 把每个打开的 Bot 适配为 `bot-tab:<workspace>` 的 AgentSnapshot，`selected_agent`、Tab 栏、`h/l`/`1-9`/`Alt+h/l`、Composer、子 Agent、草稿隔离、点击/中键/`Ctrl+W` 关闭都走同一条 Agent Tab 路径；Bot Chat 渲染复用同一套右侧布局（内容区 + 权限条 + 共享 Composer），Bot 只保留对话/设置数据适配层与 Settings/Setup/MemoryEdit/Confirm 子视图。Normal 下按 `b` 打开并跳转当前 Workspace 的 Bot Tab：已打开时保留聊天记录、滚动位置和统一 Composer 草稿并直接跳回（未加载成功时触发一次刷新）；首次打开时在 Tab 栏按统一 Tab 列表追加 Bot Tab，按所属主机路由 `bot.get.request`，主机未声明 Bot 核心能力时显示不支持提示。Tab 栏始终保留，右侧 Tab 栏下方渲染 Bot Chat（共享布局）或 Bot 子视图。`Ctrl+W`、点击 Bot Tab 的 `×` 或中键仅关闭 Bot Tab 视图并返回当前 Workspace 的 Agent Tab，不调用 `bot.remove.request`。在 Bot Tab 上仍可打开 `?`/`B`/`S`/`n` 等真正弹窗，`modal::render_modal` 照常覆盖。全局列表 `B` 跨本机与在线主机遍历全部 Workspace 逐个（每主机同时 1 个）调用 `bot.get.request`，汇总显示所有非 retired 的 Bot（active 在前、暂停在后），`j/k` 选择、`Enter` 切到对应 Workspace 并打开其 Bot Tab、`r` 刷新、`Esc` 关闭；不支持 Bot 的主机会在列表顶部提示。打开后调用 `bot.get.request`：未设置 Bot 时自动进入 Setup 选择 provider / model 并 `bot.setup.request`；已设置时进入 Chat，加载内置对话（`bot.conversation.open.request` 或暂停时的 `bot.conversation.list.request`）与历史（`bot.history.get.request`），并加载 Channel 列表与记忆。运行中的 Bot Chat 每 ~1s 轮询待处理回合（`bot.turn.get.request`）与新增历史（`bot.history.get.request` `afterSequence`），空闲时每 ~3s 轮询；RPC 响应按 workspace/host/conversation 路由回对应 Bot Tab，切走 Tab 后响应不丢失。
 
-Bot Chat 复用普通 Agent Tab 的 Normal/Insert 按键路径：全局与 Tab 键、`i/a` 输入、`Esc` 退出输入（不关闭 Bot Tab）、`Enter` 发送、`Shift+Enter` 换行、`Ctrl+J` 运行中暂存排队（状态栏 `Message queued`）、`j/k/PgUp/PgDn/g/G` 滚动（翻页按实际视口高度，滚底恢复 `follow`）、`v` 切换 `全部/对话`（对话模式折叠连续的 silent wake 工作区事件为 `▸ ⋯ N 条工作区事件唤醒`，`Enter`/`Space`/点击可展开/收起）、`[`/`]` 与点击在可见逻辑条目间选择并显示 `▌` 标记、`Ctrl+Y` 复制 Bot 隐藏会话 ID、`y/d/p/P` 共享权限审批（合并活跃回合与隐藏会话快照的待审批，路由到真实 `sessionAgentId`）、`c` 子 Agent、`h/l`/`1-9` 切 Tab、`Ctrl+W` 关闭；Bot 专属动作保留 `Space` 暂停（未选中折叠段时）、`x` 取消回合、`R` 重置确认、`s` 设置、`r` 刷新。会话框标题显示 `Bot: <workspace> [provider · status] · <全部|对话>`；Bot 回复标题行右侧同 Agent 显示本地 `HH:MM`（非法/缺失时间安全隐藏、窄屏降级）；隐藏会话通过 `agent.get.request`（`RequestKind::BotSessionSnapshot`，绝不写入公开 `self.agents`）同步 `lastUsage`（Composer 上下文/费用与 `C` 详情）、`promptSuggestion`（空草稿 ghost + `Tab` 接受）和 `pendingPermissions`。进入 Settings / Setup / MemoryEdit / ConfirmReset / ConfirmRemove 子视图后按键由 Bot 子视图独占处理。
+Bot Chat 复用普通 Agent Tab 的 Normal/Insert 按键路径：全局与 Tab 键、`i/a` 输入、`Esc` 退出输入（不关闭 Bot Tab）、`Enter` 发送、`Shift+Enter` 换行、`Ctrl+J` 运行中暂存排队（底栏 `Message queued [Q]`，点击或 `Q` 看排队详情）、`j/k/PgUp/PgDn/g/G` 滚动（翻页按实际视口高度，滚底恢复 `follow`）、`v` 切换 `全部/对话`（对话模式折叠连续的 silent wake 工作区事件为 `▸ ⋯ N 条工作区事件唤醒`，`Enter`/`Space`/点击可展开/收起）、`[`/`]` 与点击在可见逻辑条目间选择并显示 `▌` 标记、`Ctrl+Y` 复制 Bot 隐藏会话 ID、`y/d/p/P` 共享权限审批（合并活跃回合与隐藏会话快照的待审批，路由到真实 `sessionAgentId`）、`c` 子 Agent、`h/l`/`1-9` 切 Tab、`Ctrl+W` 关闭；Bot 专属动作保留 `Space` 暂停（未选中折叠段时）、`x` 取消回合、`R` 重置确认、`s` 设置、`r` 刷新。会话框标题显示 `Bot: <workspace> [provider · status] · <全部|对话>`；Bot 回复标题行右侧同 Agent 显示本地 `HH:MM`（非法/缺失时间安全隐藏、窄屏降级）；隐藏会话通过 `agent.get.request`（`RequestKind::BotSessionSnapshot`，绝不写入公开 `self.agents`）同步 `lastUsage`（Composer 上下文/费用与 `C` 详情）、`promptSuggestion`（空草稿 ghost + `Tab` 接受）和 `pendingPermissions`。进入 Settings / Setup / MemoryEdit / ConfirmReset / ConfirmRemove 子视图后按键由 Bot 子视图独占处理。
 
 | 视图 | 按键 | 动作 |
 |---|---|---|
 | Chat | `i` / `a` | 进入共享 Composer 的 Insert 模式（草稿按 Tab 隔离） |
-| Chat 输入 | `Enter` / `Ctrl+J` | 发送 `bot.message.send.request`（带 `conversationId` + 稳定 `messageId`，失败恢复草稿可用同 id 重试）；运行中有回合时 `Ctrl+J` 暂存排队并显示 `Message queued`（收到 `turn.status == "queued"` 保留该提示） |
+| Chat 输入 | `Enter` / `Ctrl+J` | 发送 `bot.message.send.request`（带 `conversationId` + 稳定 `messageId`，失败恢复草稿可用同 id 重试）；运行中有回合时 `Ctrl+J` 暂存排队并显示 `Message queued [Q]`（点击或 Normal `Q` 看 Bot 排队详情；收到 `turn.status == "queued"` 保留该提示） |
 | Chat 输入 | `Shift+Enter` | 换行 |
 | Chat 输入 | `Esc` | 退出输入模式 |
 | Chat | `j` / `k`、`PgUp` / `PgDn`、`g` / `G` | 滚动对话 / 跳顶 / 跟随底部（焦点在 Sidebar 时 `j/k` 仍操作 Sidebar） |
@@ -585,6 +586,21 @@ Normal 下选中带 `messageId` 的 Assistant 消息按 `F` 或点击标题行�
 | `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 立即关闭弹窗并开始分叉（先取上下文再创建；pending 期间再次按 F 会提示正在分叉） |
 | `Esc` / 点击弹窗外 | 取消并关闭弹窗，不创建 Agent |
 
+
+### 3.25 Modal — 排队消息（Queued Messages，Q / 点击 Message queued [Q]）
+
+在普通 Agent 或 Bot Chat 中，将消息用 `Ctrl+J` 暂存排队后，会话框底边左侧状态提示显示 `Message queued [Q]`（仅该状态可点击；普通状态不注册热区）。点击该提示或 Normal 下按 `Q` 打开只读弹窗 `Modal::QueuedMessages`，捕获当前目标（Agent id 或 Bot workspace id）；弹窗读取实时队列数据（Agent 的 daemon `inputQueue`：`nextTurn` / `nextStep`，以及本客户端乐观提交的排队记录；Bot 的 `status == "queued"` 回合与待确认发送），展示目标 Agent/Bot、ID、Host、消息文本（按宽度折行完整滚动查看）、队列位置/顺序、本地排队时间、图片/附件数量。无排队/已发送/出队/队列为空时显示空态；旧 Host 未上报 `inputQueue` 时仅显示本客户端提交的排队消息并提示；Agent 被归档/移除、Bot 被移除或 Host 断连时自动关闭弹窗并清理本地排队数据；队列快照或实时 `queue_updated` 更新时弹窗内容同步刷新，本地记录与 daemon 队列按 `messageId` 去重归并。
+
+| 按键 / 鼠标 | 动作 |
+|---|---|
+| `Q`（Normal；Bot 非 Chat 子视图亦可用） / 点击 `Message queued [Q]` | 打开当前 Agent / Bot 排队消息详情（只读；不改变 Ctrl+J 排队与发送行为） |
+| `Esc` / `Enter` / `q` / `Q` | 关闭弹窗并返回原界面与输入模式 |
+| `j` / `k`、`↓` / `↑` | 向下 / 向上滚动 1 行 |
+| `PgDn` / `PgUp` | 按可见正文高度（上限 10 行，首尾 clamp）向下 / 向上翻页 |
+| `g` / `Home`、`G` / `End` | 跳到顶部 / 底部（滚动受限时夹逼到最大滚动量） |
+| 滚轮 | 向下 / 向上滚动 3 行 |
+| 鼠标左键 | 点击弹窗外关闭；点击弹窗内无操作（只读）；hover `Message queued [Q]` 高亮并显示 `[Q]` 徽标 |
+| Narrow | 窄终端正文折行、标题/提示截断不溢出，弹窗仍可滚动查看全部内容 |
 
 ## 4. 新增/修改按键的规范
 

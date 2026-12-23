@@ -122,6 +122,9 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
             if key.code == KeyCode::Char('W') && !ctrl && !alt {
                 return state.open_workspaces_panel();
             }
+            if key.code == KeyCode::Char('Q') && !ctrl && !alt {
+                return state.open_queued_messages_modal();
+            }
             if state.sidebar_visible && state.focus == Focus::Sidebar {
                 if state.is_task_board_open() {
                     return handle_task_board_key(state, key, ctrl, alt);
@@ -332,6 +335,7 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
             | Modal::Settings(_)
             | Modal::Usage(_)
             | Modal::ContextUsage
+            | Modal::QueuedMessages(_)
             | Modal::ArchiveWorkspace(_)
             | Modal::ShareFile(_)
             | Modal::PermissionDetail(_)

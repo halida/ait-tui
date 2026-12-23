@@ -52,6 +52,28 @@ pub(super) fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, 
         }
     }
 
+    if matches!(state.modal, Some(Modal::QueuedMessages(_))) {
+        match key.code {
+            KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | 'Q') => {
+                state.modal = None;
+            }
+            KeyCode::Up | KeyCode::Char('k') => state.scroll_queued_messages(-1),
+            KeyCode::Down | KeyCode::Char('j') => state.scroll_queued_messages(1),
+            KeyCode::PageUp => {
+                let page = state.queued_messages_page();
+                state.scroll_queued_messages(-page);
+            }
+            KeyCode::PageDown => {
+                let page = state.queued_messages_page();
+                state.scroll_queued_messages(page);
+            }
+            KeyCode::Home | KeyCode::Char('g') => state.queued_messages_scroll_home(),
+            KeyCode::End | KeyCode::Char('G') => state.queued_messages_scroll_end(),
+            _ => {}
+        }
+        return Vec::new();
+    }
+
     if matches!(state.modal, Some(Modal::CommandCenter(_))) {
         return handle_command_center_key(state, key, ctrl, alt);
     }

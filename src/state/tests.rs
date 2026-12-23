@@ -6483,3 +6483,367 @@
         };
         assert_eq!(state.header_process_counts(), None);
     }
+
+    #[test]
+    fn queued_messages_agent_snapshot_and_live_queue_updates() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [{
+                    "agent": {
+                        "id": "a1", "provider": "codex", "status": "running",
+                        "title": "Queued Agent", "workspaceId": "w1",
+                        "inputQueue": {
+                            "nextTurn": [
+                                {"messageId": "m1", "text": "first queued", "imageCount": 1, "attachmentCount": 2,
+                                 "createdAt": "2026-12-23T10:00:00+08:00"},
+                                {"messageId": "m2", "text": "second queued", "createdAt": null}
+                            ],
+                            "nextStep": [
+                                {"messageId": "s1", "text": "steer queued"}
+                            ]
+                        }
+                    }
+                }]
+            }),
+        );
+        state.selected_agent = Some("a1".to_owned());
+        let target = QueuedMessagesTarget::Agent("a1".to_owned());
+        let view = state.queued_messages_view(&target).expect("agent queue view");
+        assert_eq!(view.target_kind, "Agent");
+        assert_eq!(view.target_title, "Queued Agent");
+        assert_eq!(view.target_id, "a1");
+        assert_eq!(view.host_id, LOCAL_HOST_ID);
+        assert!(view.snapshot_supported);
+        assert_eq!(view.items.len(), 3);
+        assert_eq!(view.items[0].kind, QueuedMessageKind::NextTurn);
+        assert_eq!(view.items[0].message_id, "m1");
+        assert_eq!(view.items[0].text, "first queued");
+        assert_eq!(view.items[0].image_count, 1);
+        assert_eq!(view.items[0].attachment_count, 2);
+        assert_eq!(view.items[0].position_label, "下一轮 · 第 1/2 位");
+        assert_eq!(view.items[1].kind, QueuedMessageKind::NextTurn);
+        assert_eq!(view.items[1].position_label, "下一轮 · 第 2/2 位");
+        assert_eq!(view.items[2].kind, QueuedMessageKind::NextStep);
+        assert_eq!(view.items[2].text, "steer queued");
+        assert_eq!(view.items[2].position_label, "当前回合下一步 · 第 1/1 位");
+
+        // Live `queue_updated` replaces the daemon projection in place.
+        state.on_event(
+            "agent_stream",
+            &json!({
+                "agentId": "a1",
+                "event": {
+                    "type": "queue_updated",
+                    "provider": "codex",
+                    "queue": {
+                        "nextTurn": [{"messageId": "m3", "text": "live applied"}],
+                        "nextStep": []
+                    }
+                }
+            }),
+        );
+        let view = state.queued_messages_view(&target).unwrap();
+        assert_eq!(view.items.len(), 1);
+        assert_eq!(view.items[0].message_id, "m3");
+        assert_eq!(view.items[0].text, "live applied");
+        assert_eq!(view.items[0].kind, QueuedMessageKind::NextTurn);
+
+        // Empty daemon queue is a valid empty state (not hidden).
+        state.on_event(
+            "agent_stream",
+            &json!({
+                "agentId": "a1",
+                "event": {"type": "queue_updated", "provider": "codex",
+                          "queue": {"nextTurn": [], "nextStep": []}}
+            }),
+        );
+        let view = state.queued_messages_view(&target).unwrap();
+        assert!(view.snapshot_supported);
+        assert!(view.items.is_empty());
+    }
+
+    #[test]
+    fn local_queued_send_reconciles_with_daemon_queue_timeline_and_failures() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [{"agent": {
+                    "id": "a1", "provider": "codex", "status": "running",
+                    "title": "Runner", "workspaceId": "w1"
+                }}]
+            }),
+        );
+        state.selected_agent = Some("a1".to_owned());
+        state.selected_workspace = Some("w1".to_owned());
+        let target = QueuedMessagesTarget::Agent("a1".to_owned());
+
+        state.composer.set_text("queued locally");
+        let actions = state.queue_current_composer();
+        assert_eq!(actions.len(), 1);
+        let request_id = actions[0].rpc_request_id().unwrap().to_owned();
+        let message_id = actions[0].rpc_params().unwrap()["messageId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let view = state.queued_messages_view(&target).unwrap();
+        assert!(!view.snapshot_supported);
+        assert_eq!(view.items.len(), 1);
+        assert_eq!(view.items[0].kind, QueuedMessageKind::LocalPending);
+        assert_eq!(view.items[0].text, "queued locally");
+        assert!(view.items[0].created_at.is_some());
+
+        let _ = state.on_client_event(ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: "agent.message.send.request".to_owned(),
+            request_id,
+            result: json!({"accepted": true, "messageId": message_id, "placement": "queued"}),
+        });
+        let view = state.queued_messages_view(&target).unwrap();
+        assert_eq!(view.items.len(), 1);
+        assert_eq!(view.items[0].kind, QueuedMessageKind::LocalQueued);
+
+        // Daemon queue snapshot takes over and drops the local duplicate.
+        state.on_event(
+            "agent_stream",
+            &json!({
+                "agentId": "a1",
+                "event": {"type": "queue_updated", "provider": "codex",
+                          "queue": {"nextTurn": [{
+                              "messageId": message_id, "text": "queued locally"
+                          }], "nextStep": []}}
+            }),
+        );
+        assert!(state.local_queued_sends.is_empty());
+        let view = state.queued_messages_view(&target).unwrap();
+        assert!(view.snapshot_supported);
+        assert_eq!(view.items.len(), 1);
+        assert_eq!(view.items[0].kind, QueuedMessageKind::NextTurn);
+        assert_eq!(view.items[0].message_id, message_id);
+
+        // Rejected queued send removes the optimistic entry immediately.
+        state.composer.set_text("rejected queued");
+        let actions = state.queue_current_composer();
+        let rejected_request = actions[0].rpc_request_id().unwrap().to_owned();
+        let _ = state.on_client_event(ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: "agent.message.send.request".to_owned(),
+            request_id: rejected_request,
+            result: json!({"accepted": false, "error": "busy"}),
+        });
+        assert!(state.local_queued_sends.is_empty());
+
+        // Timeline user_message carrying the client message id also retires it.
+        state.agents[0].input_queue = None;
+        state.composer.set_text("starts next turn");
+        let actions = state.queue_current_composer();
+        let request_id = actions[0].rpc_request_id().unwrap().to_owned();
+        let message_id = actions[0].rpc_params().unwrap()["messageId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let _ = state.on_client_event(ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: "agent.message.send.request".to_owned(),
+            request_id,
+            result: json!({"accepted": true, "placement": "queued"}),
+        });
+        assert_eq!(state.local_queued_sends.len(), 1);
+        state.on_event(
+            "agent_stream",
+            &json!({
+                "agentId": "a1",
+                "seq": 9,
+                "event": {
+                    "type": "timeline",
+                    "provider": "codex",
+                    "item": {
+                        "type": "user_message",
+                        "text": "starts next turn",
+                        "clientMessageId": message_id
+                    }
+                }
+            }),
+        );
+        assert!(state.local_queued_sends.is_empty());
+
+        // RPC failure also drops the optimistic queue entry.
+        state.composer.set_text("will fail");
+        let actions = state.queue_current_composer();
+        let failed_request = actions[0].rpc_request_id().unwrap().to_owned();
+        state.on_request_send_failed(&failed_request);
+        assert!(state.local_queued_sends.is_empty());
+    }
+
+    #[test]
+    fn queued_messages_modal_reconciles_on_remove_disconnect_and_no_agent() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [{"agent": {
+                    "id": "a1", "provider": "codex", "status": "running",
+                    "title": "Runner", "workspaceId": "w1",
+                    "inputQueue": {"nextTurn": [{"messageId": "m1", "text": "queued"}], "nextStep": []}
+                }}]
+            }),
+        );
+        state.selected_agent = Some("a1".to_owned());
+        let _ = state.open_queued_messages_modal();
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::QueuedMessages(modal))
+                if modal.target == QueuedMessagesTarget::Agent("a1".to_owned())
+        ));
+
+        // Removing the target closes the read-only modal.
+        state.on_event(
+            "agent.update",
+            &json!({"kind": "remove", "agentId": "a1"}),
+        );
+        assert!(state.modal.is_none());
+
+        // Disconnect clears local queue state / agent queue snapshot and closes modal.
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [{"agent": {
+                    "id": "a1", "provider": "codex", "status": "running",
+                    "title": "Runner", "workspaceId": "w1",
+                    "inputQueue": {"nextTurn": [{"messageId": "m1", "text": "queued"}], "nextStep": []}
+                }}]
+            }),
+        );
+        state.selected_agent = Some("a1".to_owned());
+        let _ = state.open_queued_messages_modal();
+        assert!(matches!(state.modal, Some(Modal::QueuedMessages(_))));
+        let _ = state.on_client_event(ClientEvent::Disconnected {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            reason: "bye".to_owned(),
+        });
+        assert!(state.modal.is_none());
+        assert!(state.local_queued_sends.is_empty());
+        assert!(state.agents.iter().all(|agent| agent.input_queue.is_none()));
+
+        let mut empty = AppState::new("ws://test/v1/ws".to_owned());
+        let _ = empty.open_queued_messages_modal();
+        assert!(empty.modal.is_none());
+        assert_eq!(empty.status_message, "No agent selected");
+    }
+
+    #[test]
+    fn queued_messages_bot_view_tracks_turns_pending_and_removal() {
+        use crate::bot::{BotConversation, BotExecution, BotStateKind, BotTurn, BotView};
+
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces.push(Workspace {
+            id: "w1".to_owned(),
+            workspace_directory: "/repo".to_owned(),
+            ..Default::default()
+        });
+        state.selected_workspace = Some("w1".to_owned());
+        state.selected_agent = Some(bot_tab_id("w1"));
+        state.bot_tabs.insert(
+            "w1".to_owned(),
+            BotModal {
+                host_id: LOCAL_HOST_ID.to_owned(),
+                workspace_id: "w1".to_owned(),
+                workspace_title: "repo bot".to_owned(),
+                supported: true,
+                loaded: true,
+                view: BotPane::Chat,
+                bot: Some(BotView {
+                    workspace_id: "w1".to_owned(),
+                    execution: BotExecution {
+                        provider: "codex".to_owned(),
+                        model: Some("gpt-5".to_owned()),
+                        ..Default::default()
+                    },
+                    builtin_channel_id: "chan-1".to_owned(),
+                    state: BotStateKind::Active,
+                    ..Default::default()
+                }),
+                conversation: Some(BotConversation {
+                    id: "conv-1".to_owned(),
+                    channel_id: "chan-1".to_owned(),
+                    ..Default::default()
+                }),
+                turns: vec![
+                    BotTurn {
+                        id: "t1".to_owned(),
+                        sequence: 1,
+                        status: "queued".to_owned(),
+                        message_id: "b-m1".to_owned(),
+                        text: "first bot queued".to_owned(),
+                        created_at: "2026-12-23T10:00:00+08:00".to_owned(),
+                        ..Default::default()
+                    },
+                    BotTurn {
+                        id: "t2".to_owned(),
+                        sequence: 2,
+                        status: "running".to_owned(),
+                        text: "running turn".to_owned(),
+                        ..Default::default()
+                    },
+                    BotTurn {
+                        id: "t3".to_owned(),
+                        sequence: 3,
+                        status: "queued".to_owned(),
+                        message_id: "b-m2".to_owned(),
+                        text: "second bot queued".to_owned(),
+                        ..Default::default()
+                    },
+                ],
+                pending: true,
+                message_id: Some("b-pending".to_owned()),
+                pending_send_text: Some("pending bot".to_owned()),
+                pending_send_at: Some("2026-12-23T10:05:00+08:00".to_owned()),
+                pending_send_queued: true,
+                ..Default::default()
+            },
+        );
+        let _ = state.open_queued_messages_modal();
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::QueuedMessages(modal))
+                if modal.target == QueuedMessagesTarget::Bot("w1".to_owned())
+        ));
+        let target = QueuedMessagesTarget::Bot("w1".to_owned());
+        let view = state.queued_messages_view(&target).unwrap();
+        assert_eq!(view.target_kind, "Bot");
+        assert_eq!(view.target_title, "repo bot");
+        assert_eq!(view.target_id, "w1");
+        assert_eq!(view.items.len(), 3);
+        assert_eq!(view.items[0].kind, QueuedMessageKind::BotQueued);
+        assert_eq!(view.items[0].text, "first bot queued");
+        assert_eq!(view.items[1].text, "second bot queued");
+        assert_eq!(view.items[2].kind, QueuedMessageKind::BotPending);
+        assert_eq!(view.items[2].text, "pending bot");
+        assert_eq!(view.items[2].position_label, "Bot 提交中 · 第 3/3 位");
+
+        // Dequeued/running turns leave the queue and pending clears after response.
+        {
+            let modal = state.bot_tabs.get_mut("w1").unwrap();
+            modal.pending = false;
+            modal.pending_send_text = None;
+            modal.turns[0].status = "completed".to_owned();
+        }
+        let view = state.queued_messages_view(&target).unwrap();
+        assert_eq!(view.items.len(), 1);
+        assert_eq!(view.items[0].text, "second bot queued");
+        assert_eq!(view.items[0].position_label, "Bot 排队中 · 第 1/1 位");
+
+        {
+            let modal = state.bot_tabs.get_mut("w1").unwrap();
+            modal.turns[2].status = "running".to_owned();
+        }
+        assert!(state.queued_messages_view(&target).unwrap().items.is_empty());
+
+        // Removing the Bot closes an open queued-messages modal.
+        state.bot_tabs.get_mut("w1").unwrap().bot = None;
+        state.reconcile_queued_messages_modal();
+        assert!(state.modal.is_none());
+    }

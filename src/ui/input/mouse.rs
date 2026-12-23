@@ -44,6 +44,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                 state.scroll_usage(-3);
                 return Vec::new();
             }
+            if matches!(state.modal, Some(Modal::QueuedMessages(_))) {
+                state.scroll_queued_messages(-3);
+                return Vec::new();
+            }
             if let Some(Modal::GitDiff(modal)) = &mut state.modal {
                 let on_files = state
                     .layout
@@ -169,6 +173,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             }
             if matches!(state.modal, Some(Modal::Usage(_))) {
                 state.scroll_usage(3);
+                return Vec::new();
+            }
+            if matches!(state.modal, Some(Modal::QueuedMessages(_))) {
+                state.scroll_queued_messages(3);
                 return Vec::new();
             }
             if let Some(Modal::GitDiff(modal)) = &mut state.modal {
@@ -721,6 +729,7 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.open_context_usage_modal();
             Vec::new()
         }
+        ClickKind::QueuedStatus => state.open_queued_messages_modal(),
         ClickKind::ComposerAutocompleteRow(index) => {
             state.apply_composer_autocomplete_index(index);
             Vec::new()

@@ -708,7 +708,7 @@ pub fn render_file_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
             crate::ui::focus::focus_title_style(focused),
         ))
         .border_style(crate::ui::focus::focus_border_style(focused));
-    let block = with_bottom_titles(block, area.width, &status_message, pos_hint);
+    let (block, _) = with_bottom_titles(block, area, &status_message, pos_hint, false, false);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height == 0 {

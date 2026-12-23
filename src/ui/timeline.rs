@@ -80,63 +80,102 @@ pub fn working_spinner(tick: u64) -> &'static str {
 /// message is truncated or omitted rather than overlapping it.
 pub(crate) fn with_bottom_titles<'a>(
     mut block: Block<'a>,
-    area_width: u16,
+    area: Rect,
     status_message: &str,
     trailing: Option<(String, Style)>,
-) -> Block<'a> {
-    let available = area_width.saturating_sub(2) as usize;
-    if available == 0 {
-        return block;
+    queued_clickable: bool,
+    status_hovered: bool,
+) -> (Block<'a>, Option<Rect>) {
+    let available = area.width.saturating_sub(2) as usize;
+    if available == 0 || area.height == 0 {
+        return (block, None);
     }
-    let status = status_message.trim();
-    let status = if status.is_empty() {
-        None
-    } else {
-        Some(format!(" {status} "))
-    };
-    match (status, trailing) {
-        (None, None) => block,
-        (None, Some((text, style))) => {
-            let fitted = fit_text(&text, available);
-            block.title_bottom(Line::from(Span::styled(fitted, style)).left_aligned())
-        }
-        (Some(status), None) => {
-            let fitted = fit_text(&status, available);
-            block.title_bottom(
-                Line::from(Span::styled(fitted, Style::default().fg(Color::Cyan)))
-                    .left_aligned(),
-            )
-        }
-        (Some(status), Some((text, style))) => {
-            let status_natural = status.chars().map(char_width).sum::<usize>();
-            let trailing_natural = text.chars().map(char_width).sum::<usize>();
-            let gap = 1usize;
-            let (status_text, trailing_text) =
-                if status_natural + gap + trailing_natural <= available {
-                    (status, text)
-                } else if available >= 12 {
-                    // Share the row so a long trailing prompt cannot hide the
-                    // status message completely. The trailing hint keeps the
-                    // larger share; the status gets at most a third.
-                    let status_budget = status_natural.min((available / 3).max(4));
-                    let status_fitted = fit_text(&status, status_budget);
-                    let status_width = status_fitted.chars().map(char_width).sum::<usize>();
-                    let trailing_budget = available.saturating_sub(status_width + gap);
-                    let trailing_fitted = fit_text(&text, trailing_budget);
-                    (status_fitted, trailing_fitted)
-                } else {
-                    // Too narrow to show both: keep only the trailing hint.
-                    (String::new(), fit_text(&text, available))
-                };
-            if !status_text.is_empty() {
-                block = block.title_bottom(
-                    Line::from(Span::styled(status_text, Style::default().fg(Color::Cyan)))
-                        .left_aligned(),
+    let status_core = status_message.trim();
+    if status_core.is_empty() {
+        return match trailing {
+            None => (block, None),
+            Some((text, style)) => {
+                let fitted = fit_text(&text, available);
+                let block = block.title_bottom(
+                    Line::from(Span::styled(fitted, style)).left_aligned(),
                 );
+                (block, None)
             }
-            block.title_bottom(
-                Line::from(Span::styled(trailing_text, style)).right_aligned(),
-            )
+        };
+    }
+    let queued = queued_clickable && status_core == "Message queued";
+    let status_core = if queued {
+        format!("{status_core} [Q]")
+    } else {
+        status_core.to_owned()
+    };
+    let status = format!(" {status_core} ");
+    let mut status_style = Style::default().fg(Color::Cyan);
+    if queued {
+        status_style = status_style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+        if status_hovered {
+            status_style = status_style.bg(HOVER_BG);
+        }
+    }
+    let bottom_y = area.y + area.height - 1;
+    let status_rect = |width: usize| -> Option<Rect> {
+        (queued && width > 0)
+            .then(|| Rect::new(area.x.saturating_add(1), bottom_y, width.min(available) as u16, 1))
+    };
+    match trailing {
+        None => {
+            let fitted = fit_text(&status, available);
+            let width = display_width(&fitted);
+            let block = block.title_bottom(
+                Line::from(Span::styled(fitted, status_style)).left_aligned(),
+            );
+            (block, status_rect(width))
+        }
+        Some((text, style)) => {
+            let status_natural = display_width(&status);
+            let trailing_natural = display_width(&text);
+            let gap = 1usize;
+            if status_natural + gap + trailing_natural <= available {
+                block = block.title_bottom(
+                    Line::from(Span::styled(status, status_style)).left_aligned(),
+                );
+                block = block.title_bottom(
+                    Line::from(Span::styled(text, style)).right_aligned(),
+                );
+                let rect = status_rect(status_natural);
+                (block, rect)
+            } else if available >= 12 {
+                // Share the row so a long trailing prompt cannot hide the
+                // status message completely. The trailing hint keeps the
+                // larger share; the status gets at most a third.
+                let status_budget = status_natural.min((available / 3).max(4));
+                let status_fitted = fit_text(&status, status_budget);
+                let status_width = display_width(&status_fitted);
+                let trailing_budget = available.saturating_sub(status_width + gap);
+                let trailing_fitted = fit_text(&text, trailing_budget);
+                if status_width > 0 {
+                    block = block.title_bottom(
+                        Line::from(Span::styled(status_fitted, status_style)).left_aligned(),
+                    );
+                    block = block.title_bottom(
+                        Line::from(Span::styled(trailing_fitted, style)).right_aligned(),
+                    );
+                    let rect = status_rect(status_width);
+                    (block, rect)
+                } else {
+                    block = block.title_bottom(
+                        Line::from(Span::styled(trailing_fitted, style)).right_aligned(),
+                    );
+                    (block, None)
+                }
+            } else {
+                // Too narrow to show both: keep only the trailing hint.
+                let fitted = fit_text(&text, available);
+                let block = block.title_bottom(
+                    Line::from(Span::styled(fitted, style)).right_aligned(),
+                );
+                (block, None)
+            }
         }
     }
 }
@@ -326,6 +365,7 @@ pub struct TimelineRenderRows {
     pub fork_button: Option<(Rect, usize)>,
     pub file_links: Vec<(Rect, crate::file_links::FileLinkTarget)>,
     pub agent_id_button: Option<Rect>,
+    pub status_click: Option<Rect>,
 }
 
 fn line_is_hovered(meta: &Option<LineTarget>, hover_target: &ClickKind) -> bool {
@@ -596,6 +636,7 @@ pub(crate) struct ConversationAction {
 pub(crate) struct ConversationFrameLayout {
     pub inner: Rect,
     pub top_right_actions: Vec<Option<Rect>>,
+    pub status_click: Option<Rect>,
 }
 
 pub(crate) fn conversation_trailing_title(
@@ -643,6 +684,7 @@ pub(crate) fn render_conversation_frame(
     animation_tick: u64,
     status_message: &str,
     top_right_actions: &[ConversationAction],
+    status_hovered: bool,
 ) -> ConversationFrameLayout {
     let title_style = crate::ui::focus::focus_title_style(focused);
     let available = area.width.saturating_sub(2) as usize;
@@ -697,12 +739,20 @@ pub(crate) fn render_conversation_frame(
 
     let trailing_title =
         conversation_trailing_title(running, initializing, latest_prompt, animation_tick);
-    let block = with_bottom_titles(block, area.width, status_message, trailing_title);
+    let (block, status_click) = with_bottom_titles(
+        block,
+        area,
+        status_message,
+        trailing_title,
+        true,
+        status_hovered,
+    );
     let inner = block.inner(area);
     frame.render_widget(block, area);
     ConversationFrameLayout {
         inner,
         top_right_actions: action_rects,
+        status_click,
     }
 }
 
@@ -766,9 +816,11 @@ pub fn render_timeline(
         animation_tick,
         status_message,
         &actions,
+        matches!(hover_target, Some(ClickKind::QueuedStatus)),
     );
     let mut rendered = TimelineRenderRows {
         agent_id_button: frame_layout.top_right_actions.first().copied().flatten(),
+        status_click: frame_layout.status_click,
         ..Default::default()
     };
     let inner = frame_layout.inner;

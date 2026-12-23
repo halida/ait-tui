@@ -97,6 +97,8 @@ pub struct BotModal {
     /// Retry identity for the pending send; kept until the host accepts it.
     pub message_id: Option<String>,
     pub pending_send_text: Option<String>,
+    /// Local creation time of the in-flight Bot send, shown while queued.
+    pub pending_send_at: Option<String>,
     pub editor: Option<BotEditor>,
     pub selected_agent_config: usize,
     pub agent_config_editor: Option<BotAgentConfigEditor>,
@@ -1187,6 +1189,7 @@ impl AppState {
         if modal.message_id.is_none() || modal.pending_send_text.as_deref() != Some(text.as_str()) {
             modal.message_id = Some(uuid::Uuid::new_v4().to_string());
             modal.pending_send_text = Some(text.clone());
+            modal.pending_send_at = Some(chrono::Utc::now().to_rfc3339());
         }
         let message_id = modal.message_id.clone().unwrap_or_default();
         let host_id = modal.host_id.clone();
@@ -2545,6 +2548,7 @@ impl AppState {
     ) -> Vec<Action> {
         let actions = self.handle_bot_rpc_result_inner(host_id, method, result, context);
         self.sync_synthetic_agents();
+        self.reconcile_queued_messages_modal();
         actions
     }
 
@@ -2716,6 +2720,7 @@ impl AppState {
                     modal.tickets = BotTicketsState::default();
                     modal.message_id = None;
                     modal.pending_send_text = None;
+                    modal.pending_send_at = None;
                     modal.pending_send_queued = false;
                     modal.session_usage = None;
                     modal.session_prompt_suggestion = None;
@@ -2903,6 +2908,7 @@ impl AppState {
                         }
                         modal.message_id = None;
                         modal.pending_send_text = None;
+                        modal.pending_send_at = None;
                         modal.follow = true;
                     }
                 }
