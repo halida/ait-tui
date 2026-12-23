@@ -1409,6 +1409,135 @@
     }
 
     #[test]
+    fn settings_modal_size_matrix_real_catalog_navigation_search_and_controls() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let compact = |text: &str| -> String {
+            text.chars()
+                .filter(|ch| !ch.is_whitespace() && !matches!(ch, '│' | '┃' | '┏' | '┓' | '┗' | '┛' | '━' | '─'))
+                .collect()
+        };
+        for (width, height, narrow) in
+            [(120, 36, false), (80, 24, false), (60, 20, true), (80, 14, true)]
+        {
+            let mut state = sample_state();
+            let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+            let _ = crate::ui::input::handle_key(&mut state, key(KeyCode::Char(',')));
+            let text = frame_text_of(&mut state, width, height);
+            let flat = compact(&text);
+            let Some(Modal::Settings(modal)) = &state.modal else {
+                panic!("settings modal should stay open at {width}x{height}");
+            };
+            assert_eq!(modal.narrow, narrow, "{width}x{height}");
+            let layout = state.layout.modal.as_ref().expect("settings layout");
+            assert!(layout.rect.x + layout.rect.width <= width);
+            assert!(layout.rect.y + layout.rect.height <= height);
+            if narrow {
+                assert!(layout.settings_nav_area.is_some());
+                assert!(layout.settings_detail_area.is_none());
+                assert!(flat.contains("通用") && flat.contains("外观"), "{width}x{height}\n{text}");
+                assert!(!flat.contains("默认发送行为"), "{width}x{height}\n{text}");
+            } else {
+                let nav = layout.settings_nav_area.expect("wide nav area");
+                let detail = layout.settings_detail_area.expect("wide detail area");
+                assert!(nav.x + nav.width <= detail.x, "{width}x{height}");
+                assert!(flat.contains("应用") && flat.contains("通用"), "{width}x{height}\n{text}");
+                assert!(flat.contains("默认发送行为"), "{width}x{height}\n{text}");
+            }
+            assert!(!flat.contains("通知"), "P0 must not show P1 notifications section");
+
+            // Enter narrow detail / keep wide detail and cycle the first enum.
+            let _ = crate::ui::input::handle_key(&mut state, key(KeyCode::Enter));
+            let _ = frame_text_of(&mut state, width, height);
+            let Some(Modal::Settings(modal)) = &state.modal else {
+                panic!("settings modal should stay open");
+            };
+            if narrow {
+                assert_eq!(modal.narrow_view, crate::state::SettingsNarrowView::Detail);
+            }
+            assert_eq!(modal.focus, crate::state::SettingsPaneFocus::Detail);
+            let detail_text = frame_text_of(&mut state, width, height);
+            assert!(compact(&detail_text).contains("默认发送行为"), "{width}x{height}\n{detail_text}");
+            let _ = crate::ui::input::handle_key(&mut state, key(KeyCode::Char(' ')));
+            assert_eq!(
+                state.settings.general.send_behavior,
+                crate::settings::SendBehavior::Interrupt,
+                "{width}x{height}"
+            );
+
+            // Cross-section search result renders and jumps to the target row.
+            let _ = crate::ui::input::handle_key(&mut state, key(KeyCode::Char('/')));
+            for ch in "外部编辑器".chars() {
+                let _ = crate::ui::input::handle_key(&mut state, key(KeyCode::Char(ch)));
+            }
+            let search_text = frame_text_of(&mut state, width, height);
+            let search_flat = compact(&search_text);
+            assert!(
+                search_flat.contains("编辑器与查看器") && search_flat.contains("外部编辑"),
+                "{width}x{height}\n{search_text}"
+            );
+            let _ = crate::ui::input::handle_key(&mut state, key(KeyCode::Enter));
+            let jumped = frame_text_of(&mut state, width, height);
+            assert!(compact(&jumped).contains("外部编辑器命令"), "{width}x{height}\n{jumped}");
+            assert!(matches!(
+                &state.modal,
+                Some(Modal::Settings(modal))
+                    if modal.section == crate::settings::SettingsSectionId::Editor
+                        && modal.focus == crate::state::SettingsPaneFocus::Detail
+                        && modal.detail_selected == 0
+            ));
+        }
+    }
+
+    #[test]
+    fn settings_diagnostics_and_about_render_real_local_and_remote_hosts() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let compact = |text: &str| -> String {
+            text.chars()
+                .filter(|ch| !ch.is_whitespace() && !matches!(ch, '│' | '┃' | '┏' | '┓' | '┗' | '┛' | '━' | '─'))
+                .collect()
+        };
+        let mut state = sample_state();
+        state.settings_path = Some("/tmp/ait-tui-settings-p0-test/settings.json".into());
+        state.hosts.push(crate::state::HostInfo {
+            id: "node-remote".to_owned(),
+            label: "Remote".to_owned(),
+            server_id: "srv-remote".to_owned(),
+            version: Some("0.3.20".to_owned()),
+        });
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let _ = crate::ui::input::handle_key(&mut state, key(KeyCode::Char(',')));
+        // `G` jumps to About in the nav pane.
+        let _ = crate::ui::input::handle_key(&mut state, key(KeyCode::Char('G')));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Settings(modal)) if modal.section == crate::settings::SettingsSectionId::About
+        ));
+        let about = compact(&frame_text_of(&mut state, 120, 36));
+        assert!(about.contains("关于"), "{about}");
+        assert!(about.contains("ait-tuiv"), "{about}");
+        assert!(about.contains("0.3.21") && about.contains("0.3.20"), "{about}");
+        assert!(about.contains("Remote"), "{about}");
+        assert!(about.contains("版本不一致"), "{about}");
+
+        // `g` returns to General, then five `j` reach Diagnostics.
+        let _ = crate::ui::input::handle_key(&mut state, key(KeyCode::Char('g')));
+        for _ in 0..5 {
+            let _ = crate::ui::input::handle_key(&mut state, key(KeyCode::Char('j')));
+        }
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Settings(modal)) if modal.section == crate::settings::SettingsSectionId::Diagnostics
+        ));
+        let diagnostics = compact(&frame_text_of(&mut state, 120, 36));
+        assert!(diagnostics.contains("本机客户端环境信息"), "{diagnostics}");
+        assert!(diagnostics.contains("settings.json"), "{diagnostics}");
+        assert!(diagnostics.contains("ws://127.0.0.1:7316/v1/ws"), "{diagnostics}");
+        assert!(diagnostics.contains("已连接"), "{diagnostics}");
+        assert!(diagnostics.contains("已协商"), "{diagnostics}");
+        assert!(diagnostics.contains("TERM"), "{diagnostics}");
+    }
+
+    #[test]
     fn help_modal_groups_by_ui_region_and_fits_80x24() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         // 80x24：单栏顺序展示左右两栏全部内容并支持滚动，底部固定颜色图例。
@@ -1470,6 +1599,7 @@
             "Permission Details",
             "Rewind",
             "Online Service",
+            "弹窗：设置（, / Ctrl+,）",
             "颜色图例",
         ] {
             assert!(
@@ -1565,6 +1695,7 @@
             "Permission Details",
             "Rewind",
             "Online Service",
+            "弹窗：设置（, / Ctrl+,）",
             "颜色图例",
         ] {
             assert!(

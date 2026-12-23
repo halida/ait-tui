@@ -485,10 +485,7 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.mode = InputMode::Normal;
             state.toggle_bot_directory()
         }
-        ClickKind::SidebarSettings => {
-            state.mode = InputMode::Normal;
-            state.open_settings_modal()
-        }
+        ClickKind::SidebarSettings => state.open_settings_modal(),
         ClickKind::SettingsSearch
         | ClickKind::SettingsNavSection(_)
         | ClickKind::SettingsHostPicker

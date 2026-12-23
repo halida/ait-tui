@@ -57,6 +57,7 @@ ait-tui --probe
 - **顶部状态行**：显示标题、连接状态/版本、在线主机、计数与待审批；计数统一显示为 `Agents: 总数 / 真实进程数 / 工作中数`（如 `Agents: 24 / 16 / 3`，三色区分：总数 Cyan、真实进程 Green、工作中 Yellow），宽屏后接 `Workspaces:M`；真实进程数统计跨 Host 拥有 provider 进程的 Agent（`initializing`/`idle`/`running`，不含 `closed`/`error` 及内部/observed 会话），工作中数统计正在执行回合的进程（`status == running` 或 `activeTurn` 非空）；鼠标悬停各数字显示注释，断连/初始加载中显示 `-`。
 - **Workspace 侧边栏**：顶部一行菜单 `工作区`（默认 Workspace 列表，回到工作区页面）/ `任务`（左栏切换 Task Board 任务看板） / `搜索`（Command Center 弹窗） / `历史`（左栏切换 History） / `计划`（左栏切换 Schedules） / `Bot`（左栏切换全局 Bot 目录），当前激活项反色高亮且右侧对话始终可见；处于 Task Board / History / Schedules / Bot 时 `工作区` 不亮，点击 `工作区` 或 Normal 按 `W` 回到默认列表并高亮 `工作区`；下方按 Status（Needs input / Failed / Ready to review / Working / Done）或 Project 分组，支持折叠、置顶与待审批角标。
 - **全局搜索与命令面板（Command Center）**（`Ctrl+K` / Normal `/` / 点击侧栏 `搜索`）：统一搜索 Workspace、Agent（含子 Agent）、常用动作与当前工作区文件（`directory.suggestions.request`，防抖 `limit 100`，按主机能力自动降级）；分组展示与最近使用本地持久化，`↑/↓` 或 `Alt+j/k` 选择、`PgUp/PgDn` 翻页、`Tab` 切 `[全部]`/`[文件]`、`Enter`/点击切换、执行或打开文件预览 Tab，`Ctrl+I` 向 Composer 插入 `@路径`。
+- **设置（Settings，P0 本地偏好）**（Normal `,` / 支持 CSI-u 终端的 `Ctrl+,` / Command Center「打开设置」/ 点击侧栏底栏 `[ , 设置 ]`）：居中大弹窗（宽屏双栏：左侧应用分组导航 + 右侧设置详情；终端 `< 76` 列或 `< 18` 行自动降级单栏 `Nav ↔ Detail` 堆栈）；顶栏 `/` 跨全部分组模糊搜索标题/说明/关键词，`j/k`、`↑/↓`、`PgUp/PgDn`、`g/G`、`Tab` 切栏、`Esc` 逐层退出，`, ` 关闭且保留原模式与草稿；覆盖「通用」（默认发送行为默认 `steer` / `interrupt` / `queue` 与 `Ctrl+J` 联动、默认对话视图、默认侧栏分组、任务看板默认排序与显示子任务、底栏用量角标开关/百分比口径/管理 Pin 窗口、重置所有本地设置二次确认）、「外观」（始终展开思考过程、工具调用默认详情）、「编辑器与查看器」（外部编辑器命令及生效预览、文件预览默认软换行）、「在线服务」（账号/到期/入口/在线主机摘要、打开管理、退出登录确认）、「快捷键」（与 `?` 帮助同源的只读键位列表）、「诊断」（本地客户端版本/配置路径/数据目录/连接 URL/环境/能力数量）与「关于」（版本与已连接主机版本差异）；修改立即生效并原子写入 `~/.config/ait-tui/settings.json`（不含任何凭证，损坏/非法字段回退默认并提示），运行时按 `s`/`v`/Usage `t`/`Space` 等变更同步落盘并在重启后恢复。P0 仅本地设置（主机级设置、主题系统与终端通知在 P1）。
 - **任务看板 Task Board**（`K` 或点击侧栏顶部 `任务` 菜单在左栏切换，不覆盖右侧对话；也可从 Command Center「打开任务看板（Task Board）」打开）：复用现有 Workspaces/Agents 本地模型按 `Needs action` / `Running` / `Review` / `Done` 四泳道聚合展示（对应 `needs_input` / `running` / `attention|failed` / `done` 语义，无聚合 RPC）；父子任务聚合并在子树间汇总最紧急状态与活动时间，支持 `c` 显示/隐藏子任务；`/` 多词搜索（`Enter` 应用、`Ctrl+U` 清空）、`Tab`/`Shift+Tab` Host 过滤、`p`/`P` Project 过滤、`s` 切换最近/最早排序、`r` 刷新；行内显示状态/工作区/Host/父任务/`[!N]` 待审批/`[等待]`/`[关注]`/`[失败]`/`[Bot]`/`+N` 子任务计数；`j/k` 选中任务后直接使用动作快捷键（无单独详情页）：`Enter`/`o`/点击行直接跳转到对应 Agent Tab（子 Agent / Bot 任务显式开 Tab），`x` 停止运行中 Agent，`Space` 清除 attention（`agent.attention.clear.request`，按主机能力门禁），`a` 归档（活跃子树禁止，左栏内确认框 `Enter/y` 确认、`Esc/n` 取消）；`PgUp/PgDn`、`g/G`、鼠标点击/hover/滚轮与窄终端截断/空态/加载态/错误态均已支持。
 - **文件预览 Tab**（Phase 1：只读预览 + 本地外部编辑器）：在 Command Center 点击或按 `Enter` 打开工作区文件为独立 Tab（同工作区同名文件自动补父目录消歧，重复打开复用）；对话（Timeline/Bot Chat）中出现的文件链接（相对/绝对路径、`file://`、Markdown 链接、行内代码路径，支持 `:行号`/`#L行号`）可直接点击打开或聚焦文件 Tab 并跳转到指定行；通过 `fs.explorer.request` 读取并订阅 `fs.file.subscribe.request`/`fs.file.update` 实时刷新（支持本机与远端主机）；采用 `two-face`（`syntect-fancy` 纯 Rust）+ `syntect-tui` 语法高亮、`tui-markdown` Markdown 渲染（`v` 切换源码）、`tui-scrollview` 视口虚拟化滚动；支持行号、`j/k` 与 `PgUp/PgDn` 整页滚动、`Ctrl+U/Ctrl+D` 半页滚动、`w` 软换行、`/` 页内搜索（`n`/`N` 跳转）、`:` 快速跳转指定行、`r` 刷新、`Ctrl+W` 关闭取消订阅，以及 `e` 暂停 TUI 调用本地外部编辑器（`$VISUAL`→`$EDITOR`→`nvim`→`vim`→`vi`）退出后自动恢复并刷新。
 - **Git Changes / Diff 查看器**（`D` 或 Command Center）：只读查看当前 Workspace 的分支、ahead/behind、dirty/冲突状态与文件 Unified Diff（`checkout.status.get.request` / `checkout.diff.get.request`，按主机能力门禁容错）；宽终端左右分栏、窄终端自动上下分栏，支持 `m` 切换比较模式（Uncommitted/Base/All）、`w` 忽略空白、`W` 软换行、`r` 刷新、`[/]` 切文件、`PgUp/PgDn` 与鼠标点击/滚轮，并在顶部显示当前 Agent 最近回合改动文件摘要、在 Sidebar 空间充足时轻量展示缓存的 `+X -Y` 统计。
@@ -82,6 +83,8 @@ ait-tui --probe
 2. `~/.ait`
 3. `~/.ait-server-desktop`
 4. `~/.ait-server`
+
+本地用户偏好独立保存在 `~/.config/ait-tui/settings.json`（隔离于 daemon 数据目录，写入使用原子 `tmp + rename`，不保存登录凭证）。
 
 ### 连接远端 daemon
 
@@ -138,6 +141,7 @@ ait-tui --url ws://127.0.0.1:7316/v1/ws
 | `b` / `B` | 打开当前 Workspace 的 Bot Tab / 在左侧栏切换全局 Bot 目录（`B`/`Esc` 返回） |
 | `D` | 打开当前 Workspace 的只读 Git Changes / Diff 查看器（`Tab` 切栏、`m` 比较模式、`w` 忽略空白、`W` 换行、`r` 刷新） |
 | `W` | 回到默认 Workspace 工作区列表（关闭左栏任务看板/历史/计划/全局 Bot 目录，自动展开并聚焦侧栏） |
+| `,` / `Ctrl+,` | 打开/关闭设置弹窗（Normal `,`；支持 CSI-u 的终端兼容全局 `Ctrl+,`；也可点击侧栏底栏 `[ , 设置 ]` 或 Command Center「打开设置」） |
 | `K` | 在左侧栏打开/切换任务看板（`Enter`/`o` 打开 Agent、`x` 停止、`Space` 清关注、`a` 归档确认、`/` 搜索、`Tab` 主机、`p` 项目、`c` 子任务、`s` 排序、`Esc/q/W` 返回） |
 alida.com/ait-tui/)；截图与演示均使用虚构数据，不代表任何真实账号或会话内容。可使用 `python3 scripts/record_demo.py` 一键重录演示。
 
@@ -217,6 +221,8 @@ ait-tui --probe
 3. `~/.ait-server-desktop`
 4. `~/.ait-server`
 
+本地用户偏好独立保存在 `~/.config/ait-tui/settings.json`（隔离于 daemon 数据目录，写入使用原子 `tmp + rename`，不保存登录凭证）。
+
 ### 连接远端 daemon
 
 ```bash
@@ -271,6 +277,7 @@ ait-tui --url ws://127.0.0.1:7316/v1/ws
 | `b` / `B` | 打开当前 Workspace 的 Bot Tab / 在左侧栏切换全局 Bot 目录（`B`/`Esc` 返回） |
 | `D` | 打开当前 Workspace 的只读 Git Changes / Diff 查看器（`Tab` 切栏、`m` 比较模式、`w` 忽略空白、`W` 换行、`r` 刷新） |
 | `W` | 回到默认 Workspace 工作区列表（关闭左栏任务看板/历史/计划/全局 Bot 目录，自动展开并聚焦侧栏） |
+| `,` / `Ctrl+,` | 打开/关闭设置弹窗（Normal `,`；支持 CSI-u 的终端兼容全局 `Ctrl+,`；也可点击侧栏底栏 `[ , 设置 ]` 或 Command Center「打开设置」） |
 | `K` | 在左侧栏打开/切换任务看板（`Enter`/`o` 打开 Agent、`x` 停止、`Space` 清关注、`a` 归档确认、`/` 搜索、`Tab` 主机、`p` 项目、`c` 子任务、`s` 排序、`Esc/q/W` 返回） |
 | `o` | 打开在线服务登录与在线主机列表 |
 | `u` | 查看用量额度与 Token 历史（`r` 刷新、`t` 切换已用/剩余、`1/2/3` 切换周期） |

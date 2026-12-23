@@ -233,6 +233,10 @@
         let mut state = AppState::new("ws://test/v1/ws".to_owned());
         state.open_online_modal();
         assert!(matches!(state.modal, Some(Modal::Online(_))));
+        // Keep the assertion deterministic across local/SSH test environments.
+        if let Some(Modal::Online(modal)) = &mut state.modal {
+            modal.manual = false;
+        }
         state.move_online_choice(2);
         let actions = state.confirm_online_modal();
         assert!(matches!(
@@ -254,6 +258,7 @@
             modal.editing_custom = false;
             modal.custom_url = Composer::default();
             modal.error = None;
+            modal.manual = false;
         }
         assert!(state.confirm_online_modal().is_empty());
         assert!(matches!(

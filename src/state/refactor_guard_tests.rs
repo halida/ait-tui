@@ -2875,3 +2875,208 @@ fn sidebar_groups_cache_reuses_stable_results_and_invalidates_on_changes() {
     );
     assert!(state.directory_rev > rev);
 }
+
+// ---------------------------------------------------------------------------
+// Settings P0 black-box regression (open/close, search, controls, persistence,
+// reset, narrow layout, help linkage)
+// ---------------------------------------------------------------------------
+
+fn settings_guard_temp_path(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!(
+        "ait-tui-settings-p0-{tag}-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let path = dir.join("settings.json");
+    (dir, path)
+}
+
+fn settings_key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+fn type_settings_text(state: &mut AppState, text: &str) {
+    for ch in text.chars() {
+        let _ = crate::ui::input::handle_key(state, settings_key(KeyCode::Char(ch)));
+    }
+}
+
+#[test]
+fn settings_p0_blackbox_open_close_preserve_mode_draft_and_sidebar_entry() {
+    let mut state = guard_state();
+    state.mode = InputMode::Insert;
+    state.focus = Focus::Timeline;
+    state.composer.set_text("draft survives settings");
+
+    let buffer = render_guard(&mut state, 120, 36);
+    let (x, y) = find_text(&buffer, 120, 36, "[ , 设置 ]").expect("sidebar settings label");
+    let actions = crate::ui::input::handle_mouse(&mut state, left_click(x + 2, y));
+    assert!(actions.is_empty());
+    assert!(matches!(state.modal, Some(Modal::Settings(_))));
+    assert_eq!(state.mode, InputMode::Insert, "opening settings keeps InputMode");
+    assert_eq!(state.composer.text(), "draft survives settings");
+
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Esc));
+    assert!(state.modal.is_none());
+    assert_eq!(state.mode, InputMode::Insert);
+    assert_eq!(state.focus, Focus::Timeline);
+    assert_eq!(state.composer.text(), "draft survives settings");
+
+    // Normal comma opens and comma closes again without touching the draft.
+    state.mode = InputMode::Normal;
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Char(',')));
+    assert!(matches!(state.modal, Some(Modal::Settings(_))));
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Char(',')));
+    assert!(state.modal.is_none());
+    assert_eq!(state.mode, InputMode::Normal);
+    assert_eq!(state.composer.text(), "draft survives settings");
+}
+
+#[test]
+fn settings_p0_blackbox_search_navigation_controls_persist_and_reset() {
+    let (dir, path) = settings_guard_temp_path("flow");
+    let online_session = dir.join("online-session.json");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&online_session, r#"{"token":"keep-me"}"#).unwrap();
+
+    let mut state = guard_state();
+    state.init_user_settings_from_path(path.clone());
+
+    // Open via Normal comma, search across sections, jump, cycle enum.
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Char(',')));
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Char('/')));
+    assert!(matches!(
+        &state.modal,
+        Some(Modal::Settings(modal)) if modal.search_active && modal.focus == SettingsPaneFocus::Search
+    ));
+    type_settings_text(&mut state, "默认发送行为");
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Enter));
+    assert!(matches!(
+        &state.modal,
+        Some(Modal::Settings(modal))
+            if modal.section == crate::settings::SettingsSectionId::General
+                && modal.focus == SettingsPaneFocus::Detail
+                && modal.detail_selected == 0
+                && modal.search.text().is_empty()
+    ));
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Right));
+    assert_eq!(
+        state.settings.general.send_behavior,
+        crate::settings::SendBehavior::Interrupt
+    );
+    assert_eq!(crate::settings::load_settings(&path).settings.general.send_behavior, crate::settings::SendBehavior::Interrupt);
+
+    // Close with comma, reopen fresh, search editor, edit inline text and save.
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Char(',')));
+    assert!(state.modal.is_none());
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Char(',')));
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Char('/')));
+    type_settings_text(&mut state, "外部编辑器");
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Enter));
+    assert!(matches!(
+        &state.modal,
+        Some(Modal::Settings(modal))
+            if modal.section == crate::settings::SettingsSectionId::Editor && modal.detail_selected == 0
+    ));
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Enter));
+    assert!(matches!(
+        &state.modal,
+        Some(Modal::Settings(modal)) if matches!(modal.subview, SettingsSubView::InlineTextEdit { .. })
+    ));
+    type_settings_text(&mut state, "nvim -u NONE");
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Enter));
+    assert_eq!(state.settings.editor.external_editor, "nvim -u NONE");
+    assert!(matches!(
+        &state.modal,
+        Some(Modal::Settings(modal)) if matches!(modal.subview, SettingsSubView::None)
+    ));
+    let loaded = crate::settings::load_settings(&path);
+    assert_eq!(loaded.settings.editor.external_editor, "nvim -u NONE");
+    assert_eq!(loaded.settings.general.send_behavior, crate::settings::SendBehavior::Interrupt);
+
+    // Search reset action, confirm via y; defaults persist and online session is untouched.
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Char('/')));
+    type_settings_text(&mut state, "重置所有本地设置");
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Enter));
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Enter));
+    assert!(matches!(
+        &state.modal,
+        Some(Modal::Settings(modal)) if matches!(modal.subview, SettingsSubView::Confirm { .. })
+    ));
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Char('y')));
+    assert_eq!(state.settings, crate::settings::UserSettings::default());
+    assert_eq!(crate::settings::load_settings(&path).settings, crate::settings::UserSettings::default());
+    assert_eq!(
+        std::fs::read_to_string(&online_session).unwrap(),
+        r#"{"token":"keep-me"}"#
+    );
+
+    // Reload from disk into a fresh AppState restores defaults.
+    let mut reloaded = AppState::new("ws://example.invalid".to_owned());
+    reloaded.init_user_settings_from_path(path.clone());
+    assert_eq!(reloaded.settings, crate::settings::UserSettings::default());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn settings_p0_blackbox_narrow_navigation_and_shortcuts_open_help() {
+    let (dir, path) = settings_guard_temp_path("narrow");
+    let mut state = guard_state();
+    state.init_user_settings_from_path(path.clone());
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Char(',')));
+    let _ = render_guard(&mut state, 60, 20);
+    assert!(matches!(
+        &state.modal,
+        Some(Modal::Settings(modal))
+            if modal.narrow && modal.narrow_view == SettingsNarrowView::Nav
+    ));
+    let nav_buffer = render_guard(&mut state, 60, 20);
+    let nav_text = frame_text(&nav_buffer, 60, 20);
+    let compact = |text: &str| -> String {
+        text.chars().filter(|ch| !ch.is_whitespace()).collect()
+    };
+    let nav_flat = compact(&nav_text);
+    assert!(nav_flat.contains("通用") && nav_flat.contains("外观"), "{nav_text}");
+    assert!(!nav_flat.contains("默认发送行为"), "{nav_text}");
+
+    // Enter opens single-column detail; Space on row 0 cycles send behavior.
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Enter));
+    let detail = render_guard(&mut state, 60, 20);
+    let detail_text = frame_text(&detail, 60, 20);
+    let detail_flat: String = detail_text.chars().filter(|ch| !ch.is_whitespace()).collect();
+    assert!(detail_flat.contains("默认发送行为"), "{detail_text}");
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Char(' ')));
+    assert_eq!(
+        state.settings.general.send_behavior,
+        crate::settings::SendBehavior::Interrupt
+    );
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Esc));
+    assert!(matches!(
+        &state.modal,
+        Some(Modal::Settings(modal)) if modal.narrow_view == SettingsNarrowView::Nav
+    ));
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Esc));
+    assert!(state.modal.is_none());
+
+    // Reopen, navigate to Shortcuts via j, jump to final action row and open Help.
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Char(',')));
+    for _ in 0..4 {
+        let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Char('j')));
+    }
+    assert!(matches!(
+        &state.modal,
+        Some(Modal::Settings(modal)) if modal.section == crate::settings::SettingsSectionId::Shortcuts
+    ));
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Enter));
+    let _ = render_guard(&mut state, 120, 36);
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Char('G')));
+    let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Enter));
+    assert!(matches!(state.modal, Some(Modal::Help)));
+    // Help includes the Settings section and its shortcuts stay same-source.
+    let _ = render_guard(&mut state, 120, 36);
+    assert!(
+        crate::ui::modal::help::all_help_sections()
+            .iter()
+            .any(|section| section.title.contains("设置"))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

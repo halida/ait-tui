@@ -28,6 +28,10 @@ pub(crate) fn help_left_sections() -> &'static [HelpSection] {
                     "粗亮框+反色标题=当前焦点；Insert Composer 为绿色粗框（单一视觉焦点）",
                 ),
                 ("?", "打开 / 关闭帮助"),
+                (
+                    "Ctrl+,",
+                    "打开 / 切换设置弹窗（需终端支持 CSI-u；Normal 可直接按 ,）",
+                ),
             ],
         },
         HelpSection {
@@ -43,6 +47,7 @@ pub(crate) fn help_left_sections() -> &'static [HelpSection] {
                     "新建 Agent / 重命名当前 Tab（侧栏焦点时重命名 Workspace）",
                 ),
                 ("i / a", "进入 Composer 输入模式"),
+                (",", "打开设置弹窗（宽屏双栏 / 窄屏单栏，应用本地设置）"),
                 ("x / r", "取消运行 / 刷新列表与 Timeline"),
                 ("s / v", "侧栏分组 Status·Project·Host / Timeline 全部·对话"),
                 ("m / t / M", "Model / Thinking / Mode 选择器"),
@@ -99,6 +104,10 @@ pub(crate) fn help_left_sections() -> &'static [HelpSection] {
                 (
                     "B",
                     "全局 Bot 目录（j/k · PgUp/PgDn · g/G · Enter · r · B/Esc）",
+                ),
+                (
+                    "底栏 [ , 设置 ]",
+                    "点击打开设置弹窗（始终位于左侧栏底部边框，不占额外行）",
                 ),
             ],
         },
@@ -655,6 +664,52 @@ pub(crate) fn help_right_sections() -> &'static [HelpSection] {
                 ("x / Ctrl+X", "取消登录 / 退出登录（已登录）"),
                 ("PgUp / PgDn", "滚动在线主机列表 / 长 URL"),
                 ("Esc", "关闭弹窗 / 返回"),
+            ],
+        },
+        HelpSection {
+            title: "弹窗：设置（, / Ctrl+,）",
+            entries: &[
+                (
+                    ", · Ctrl+, · Command Center · 侧栏 [ , 设置 ]",
+                    "打开设置；弹窗内非搜索/编辑态按 , 或 Esc 关闭（保留原模式与草稿）",
+                ),
+                (
+                    "Tab / Shift+Tab · h / l · Enter",
+                    "宽屏左栏分组 ↔ 右栏详情；Enter 进入详情；窄屏 Enter 进入单栏详情、Esc/Backspace 返回分组",
+                ),
+                (
+                    "j/k · ↑/↓ · PgUp/PgDn · g/G",
+                    "移动分组/设置项（只读行跳过）/ 翻页 / 首尾",
+                ),
+                (
+                    "/ · 搜索输入 · ↑/↓ · Enter · Esc",
+                    "跨分组模糊搜索标题/说明/关键词；↑/↓ 选结果，Enter 跳转聚焦，Esc 清空退出",
+                ),
+                (
+                    "Enter / Space · ←/→",
+                    "切换开关、执行动作、编辑文本/多行文本；枚举 ≤3 项直接循环，>3 项 Enter 打开选择子层",
+                ),
+                (
+                    "选择子层：↑/↓ · 输入过滤 · Enter · Esc",
+                    "实时预览 / 过滤选项 / 确认 / 还原上次值",
+                ),
+                (
+                    "单行文本：Enter · Esc",
+                    "进入行内编辑 / 保存校验；Esc 放弃还原（支持粘贴）",
+                ),
+                (
+                    "多行文本：Ctrl+S · Enter · PgUp/PgDn · Esc",
+                    "保存 / 换行 / 滚动 / 取消（支持多行粘贴）",
+                ),
+                (
+                    "确认条：Enter/y · Esc/n",
+                    "确认破坏性动作（重置本地设置、退出登录）/ 取消",
+                ),
+                ("r · H", "刷新/重试错误 · 切换主机（主机设置 P1）"),
+                (
+                    "鼠标",
+                    "点击搜索框/分组/设置项/选项/确认按钮；点窗外关闭（编辑/确认态不误关）；滚轮按区域滚动",
+                ),
             ],
         },
     ];

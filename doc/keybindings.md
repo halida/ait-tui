@@ -29,29 +29,29 @@
 3. `Ctrl+K`（无 Modal 或当前为 Command Center）：打开/关闭 Command Center；Insert Composer 编辑态例外，交给 `Composer::apply_edit_key` 作删至行尾（Normal 与 Modal 下的全局切换不变）。
 4. `Ctrl+W`（仅 `modal.is_none()`）：关闭当前 Tab（统一入口）：Bot Tab 仅关闭视图（切回当前 Workspace 的 Agent Tab，不发 `bot.remove.request`）；根 Agent 归档；子 Agent 仅关闭 Tab 视图并切回父 Tab（含 Bot 的隐藏会话）；在 Insert 模式下同样生效（保留关闭 Tab，不绑定删词）。
 5. `Ctrl+C`：当前 Agent 运行中则取消运行；否则退出（Modal 打开时同样生效）。
-6. `modal.is_some()` → `handle_modal_key`，后续分派全部跳过。
+6. `modal.is_some()` → `handle_modal_key`，后续分派全部跳过；`Modal::Settings` 单独委托 `src/ui/input/settings.rs`（`Esc` 逐层退出、`,` 非搜索/编辑态关闭、`Tab` 宽屏切栏、`/` 搜索等）。
 7. `InputMode::Insert` → `handle_insert_key`。
 8. `InputMode::Normal` → `handle_normal_key`：先匹配与焦点无关的键，未命中再按 `state.focus` 分派侧边栏/时间线动作。
    - 左栏面板优先：焦点在 Sidebar 且 History / Schedules / Task Board 打开时，按键先交给对应 `handle_history_key` / `handle_schedules_key` / `handle_task_board_key`；Task Board 归档确认框显示时接管 Normal 按键（即使焦点在右侧），避免误触确认/取消之外的键。
 
 ### 2.3 鼠标分派顺序（`handle_mouse`）
 
-- **滚轮**：Modal（Help 滚动帮助内容 / Picker 选择移动 / NewAgent 按行命中移动 Provider 或 Model / Usage·Question·PermissionDetail·Rewind·GitDiff 滚动或移动 / 排队消息滚动 3 行）→ Tab 栏（切换 Tab，含 Bot Tab）→ 侧边栏（移动选中；History/Schedules/Task Board 列表移动选中、Schedules 详情/表单滚动）→ 滚动当前 Tab 内容（Bot Chat 对话或 Agent Timeline）3 行。
+- **滚轮**：Modal（Settings 按悬停区域滚动左栏/右栏/搜索/子层 3 行 / Help 滚动帮助内容 / Picker 选择移动 / NewAgent 按行命中移动 Provider 或 Model / Usage·Question·PermissionDetail·Rewind·GitDiff 滚动或移动 / 排队消息滚动 3 行）→ Tab 栏（切换 Tab，含 Bot Tab）→ 侧边栏（移动选中；History/Schedules/Task Board 列表移动选中、Schedules 详情/表单滚动）→ 滚动当前 Tab 内容（Bot Chat 对话或 Agent Timeline）3 行。
 - **左键 `handle_left_click`**：
-  1. Modal 打开时：点击弹窗外关闭；Help 任意点击关闭；Picker 点行即选中并确认；NewAgent 点 provider/model 行或 prompt 区域切焦点。
+  1. Modal 打开时：Settings 委托 `handle_settings_click`（点击搜索框/分组/设置项/子层选项/确认条/重试；编辑态与确认态点击窗外不误关）；其余点击弹窗外关闭；Help 任意点击关闭；Picker 点行即选中并确认；NewAgent 点 provider/model 行或 prompt 区域切焦点。
   2. 待审批角标/允许/拒绝/下一个审批按钮。
   3. Composer 上的 Model / Thinking / Mode / Subagents 控件（打开对应 Picker）与右侧上下文窗口/费用指示（打开 `Modal::ContextUsage`）。
   4. Composer 区域（进入 Insert）。
   5. Tab 栏 `+`（新建 Agent）；Tab 关闭 `×`（统一关闭入口：根 Agent 归档；子 Agent 与 Bot Tab 仅关闭视图）；Tab 项（切到该 Tab 并聚焦内容区，含 Bot Tab）。
   6. Bot 会话框右上角 `[任务]` 与 `[设置]` 按钮（仅 Bot Chat 视图且主机支持时显示，分别打开 Bot Tickets 与 Bot 设置/Setup）。
   6.1 普通 Agent 会话框右上角 `[<agent id>]` 按钮：显示当前 Agent 的 ID（窄终端截断显示），hover 高亮并显示 `[Ctrl+Y]` 徽标，点击（或 Normal 下 `Ctrl+Y`）通过 OSC 52 复制完整 Agent ID 到剪贴板并在状态栏提示；Bot/文件 Tab 不显示。
-  7. 侧栏顶部菜单按钮（工作区 / 任务 / 搜索 / 历史 / 计划 / Bot；点击工作区始终回到默认 Workspace 列表，其余打开任务看板/Command Center 或在左栏切换面板）与左栏面板行（History 搜索/行、Schedules 行/运行记录、Task Board 搜索行/任务行；点击 Task Board 任务行直接打开对应 Agent Tab）。
+  7. 侧栏顶部菜单按钮（工作区 / 任务 / 搜索 / 历史 / 计划 / Bot；点击工作区始终回到默认 Workspace 列表，其余打开任务看板/Command Center 或在左栏切换面板）、侧栏底栏 `[ , 设置 ]`（打开 Settings 弹窗）与左栏面板行（History 搜索/行、Schedules 行/运行记录、Task Board 搜索行/任务行；点击 Task Board 任务行直接打开对应 Agent Tab）。
   8. 对话文字中的文件链接（Timeline 与 Bot Chat 消息内的相对/绝对路径、`file://`、Markdown 链接目标、行内代码路径，支持 `:行号`/`:行号:列`/`:起-止`/`#L行号`）：链接文字蓝色下划线、hover 高亮，点击后在当前工作区打开或聚焦对应文件预览 Tab 并跳转到指定行（绝对路径仅允许当前工作区 cwd 之内，越界或无工作区目录时在状态栏提示，不切 Tab）。
   9. 侧边栏头（切换分组模式）、分组行（折叠/展开）、Workspace 行（选中）。
   10. 时间线：工具调用行切换折叠，其他行选中。
 - **中键**：点击 Tab 项关闭该 Tab（根 Agent 归档；子 Agent 与 Bot Tab 仅关闭视图；仅无 Modal 时）。
 
-左键落到非输入区域时会把 `mode` 复位为 `Normal`，保证从 Insert 误点后回到导航态。
+左键落到非输入区域时会把 `mode` 复位为 `Normal`，保证从 Insert 误点后回到导航态；侧栏底栏 `[ , 设置 ]` 例外：打开设置不修改 `InputMode`，关闭后恢复原模式与草稿。
 
 - **悬停快捷键提示**：鼠标停在可点击目标上时，在目标下方（底部空间不足时移到上方，位置始终限制在终端内）显示浮动徽标 `[<键>]`；映射由 `ClickKind::shortcut_hint()` 集中提供（如 `工作区 → W`、`任务 → K`、`搜索 → /`、`历史 → Ctrl+H`、`计划 → S`、`Bot → B`、`Model → m`、`上下文 → C`、`关闭 Tab → Ctrl+W`、审批 → `y`/`d`/`p`/`Enter` 等），不显示 `j/k`、`h/l` 这类上下左右导航键及无键盘对应的纯鼠标目标，移开鼠标即消失。
 
@@ -68,6 +68,7 @@
 | `Ctrl+H`（Normal 且无弹窗时） | 在左侧栏打开/关闭历史面板（History）；Insert Composer 编辑态下为 Backspace |
 | `Ctrl+B`（Insert Composer 编辑态除外） | 折叠/展开侧边栏；Insert Composer 编辑态下为光标左移 |
 | `Ctrl+W`（无弹窗时） | 关闭当前 Tab：Bot Tab 仅关闭视图（切回 Agent Tab，不发 `bot.remove`）；根 Agent 归档；子 Agent 仅关闭视图 |
+| `Ctrl+,`（CSI-u 终端；非文本编辑态且无其他弹窗或当前为 Settings） | 打开/切换设置弹窗（Normal 可直接按 `,`） |
 
 ### 3.1.1 左侧栏顶部菜单行
 
@@ -80,6 +81,7 @@
 | 按键 | 动作 |
 |---|---|
 | `?` | 打开/关闭帮助 |
+| `,` | 打开设置弹窗（`Modal::Settings`，宽屏双栏 / 窄屏单栏；弹窗内非搜索/编辑态按 `,` 关闭；保留原模式与草稿） |
 | `/` | 打开全局搜索与命令面板（Command Center，等同 `Ctrl+K`） |
 | `q` | 退出 |
 | `i` / `a` | 进入 Insert（需已选中 Agent，否则状态栏提示 `No agent selected`） |
@@ -140,7 +142,7 @@
 | Timeline | `Enter` / `Space` | 未显式选中 Timeline / Bot Chat 条目且当前有待审批权限时，`Enter` 打开权限详情弹窗（Question 打开答题弹窗）；已选中条目时 `Enter` 与 `Space` 折叠/展开选中工具调用或过程折叠段（Bot Chat 选中折叠段时 `Space` 展开/收起，否则 `Space` 仍暂停/恢复 Bot） |
 | 任意可聚焦面板 | 边框与标题 | 聚焦框使用 `Thick` 粗框（`┏━┓┃┗━┛`）+ `LightCyan` BOLD + 反色 Cyan 标题；未聚焦保持 `Plain` 细框 + `DarkGray` + `Gray` 标题；Insert 模式激活的 Composer 使用 `Thick` + `LightGreen` BOLD + 反色 Green 标题，且 Sidebar / Timeline 同时降为未聚焦（单一视觉焦点） |
 
-所有可上下滚动的视图与弹窗统一支持 `PageUp` / `PageDown`（带 Shift 等修饰同样按 `PageUp`/`PageDown` 处理）：列表/选择类视图每次移动一页（固定 10 项，首尾 clamp，不回绕），内容滚动类视图翻一页（固定 10 行或按当前可见高度），`j`/`k` 的原有行为保持不变。覆盖：Timeline、Bot Chat/Settings/Tickets/TicketDetail/Setup/Memory、Sidebar Workspace 列表、Bot 目录、History、Schedules（列表/详情/表单）、Task Board（列表）、文件预览 Tab、Git Changes / Diff 弹窗、Help、Command Center、Usage、Picker、New Agent（Provider/Model/Search）、Question（Options/TextInput）、Rewind、Fork、Online 弹窗。
+所有可上下滚动的视图与弹窗统一支持 `PageUp` / `PageDown`（带 Shift 等修饰同样按 `PageUp`/`PageDown` 处理）：列表/选择类视图每次移动一页（固定 10 项，首尾 clamp，不回绕），内容滚动类视图翻一页（固定 10 行或按当前可见高度），`j`/`k` 的原有行为保持不变。覆盖：Timeline、Bot Chat/Settings/Tickets/TicketDetail/Setup/Memory、Sidebar Workspace 列表、Bot 目录、History、Schedules（列表/详情/表单）、Task Board（列表）、文件预览 Tab、Git Changes / Diff 弹窗、Help、Command Center、Usage、Picker、New Agent（Provider/Model/Search）、Question（Options/TextInput）、Rewind、Fork、Online 弹窗、Settings（分组/详情/搜索/子层）。
 
 ### 3.3 Insert 模式（Composer）
 
@@ -602,11 +604,34 @@ Normal 下选中带 `messageId` 的 Assistant 消息按 `F` 或点击标题行�
 | 鼠标左键 | 点击弹窗外关闭；点击弹窗内无操作（只读）；hover `Message queued [Q]` 高亮并显示 `[Q]` 徽标 |
 | Narrow | 窄终端正文折行、标题/提示截断不溢出，弹窗仍可滚动查看全部内容 |
 
+### 3.26 Modal — 设置（Settings，`,` / `Ctrl+,`）
+
+入口：Normal 下按 `,`；支持 CSI-u 键盘协议的终端全局 `Ctrl+,`（Ins/文本编辑态让位）；Command Center「打开设置（Settings）」；鼠标点击左侧栏底部边框 `[ , 设置 ]`（不增加行数，不挤占顶部菜单按钮）。布局：终端宽 `≥ 76` 列且高 `≥ 18` 行为居中双栏（左栏应用分组导航，右栏设置详情），否则自动降级单栏 `Nav ↔ Detail` 堆栈。打开/关闭不改变 `InputMode`、原焦点与草稿；所有本地修改立即生效并原子写入 `~/.config/ait-tui/settings.json`（损坏 JSON 与非法字段宽容回退默认并提示，未知字段保留，零敏感凭证）。P0 可见分组：通用、外观、编辑器与查看器、在线服务、快捷键、诊断、关于（主机设置、主题系统、终端通知属于 P1，不在 P0 导航出现）。
+
+| 按键 / 鼠标 | 动作 |
+|---|---|
+| `Esc` | 优先退出子编辑 / 选择子层 / 确认条 → 清空搜索 → 窄屏详情返回分组列表 → 关闭弹窗 |
+| `,`（非搜索/编辑态） | 关闭设置弹窗（保留原模式与草稿） |
+| `Tab` / `Shift+Tab` | 宽屏在左栏分组 ↔ 右栏详情切换焦点（窄屏单栏忽略） |
+| `/` | 聚焦顶部搜索框；实时跨全部分组模糊过滤标题/说明/关键词（搜索态内 `,` 作为输入字符） |
+| `j` / `k`、`↑` / `↓`、`PgUp` / `PgDn`、`g` / `G` | 移动分组或设置项（只读行跳过）/ 按视口翻页 / 首尾；切换分组重置详情选中与子视图 |
+| `Enter` / `l` / `→` | 左栏进入右栏详情；窄屏进入单栏详情页 |
+| `h` / `←`（非枚举切换） | 宽屏返回左栏分组导航 |
+| `Enter` / `Space` | 开关切换；动作立即执行（破坏性动作先弹确认条）；枚举 `≤ 3` 项直接循环，`> 3` 项打开内嵌选择子层；文本进入单行行内编辑；多行进入弹窗内多行编辑 |
+| `←` / `→`（枚举项） | 枚举 `≤ 3` 项直接切换上一项/下一项 |
+| 选择子层：`↑`/`↓`、输入过滤、`Enter`、`Esc` | 实时预览选项（`↑/↓` / `PgUp/PgDn`）、输入过滤、`Enter`/点击确认、`Esc` 还原上次值 |
+| 单行文本：`Enter` / `Esc`、粘贴 | 行内编辑（Composer 编辑键与粘贴，换行/控制字符剥离）；`Enter` 保存、`Esc` 放弃还原 |
+| 多行文本：`Ctrl+S`、`Enter`、`PgUp/PgDn`、`Esc` | 保存 / 换行 / 滚动 / 取消（多行粘贴，最长 32 KiB） |
+| 确认条：`Enter` / `y`、`Esc` / `n`、点击 | 确认破坏性动作（重置所有本地设置、退出在线登录）或取消；等待态锁定防重复提交 |
+| `r` | 刷新当前主机配置 / 重试失败项；本地写盘失败时重试写盘并在底部红色条提示（仅本次会话生效） |
+| 搜索态：`↑` / `↓`、`Enter`、`Esc` | 在跨分组扁平结果间移动、跳转对应分组并聚焦该项、清空并退出搜索 |
+| 鼠标 | 点击搜索框聚焦搜索；点击左栏分组切换（窄屏直接进详情）；点击右栏设置项选中并触发切换/编辑；点击选择子项/确认条按钮；滚动滚轮按悬停区域分别滚动左栏/右栏/搜索/子层（3 行/格）；点击弹窗外关闭（子编辑/选择子层/确认条打开时不误关） |
+
 ## 4. 新增/修改按键的规范
 
 1. **先定层级**：全局动作放进 `handle_key` 顶部 `Ctrl+<key>` 分支；模式内动作放进对应 `handle_*_key`；不要跨层重复绑定同一组合键。
 2. **Ctrl 留给全局与文本编辑**：新全局键统一用 `Ctrl+<小写字母>`，在 Modal 打开时也生效；若像 `Ctrl+W` 这样会破坏/归档上下文的动作，必须加 `state.modal.is_none()` 保护。
-3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u f F S n N A x y d D p P r s m t g k j h l R H L M G v b B K W c C z` 以及 `? / [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode；`n`/`N`：新建 Agent/Workspace；`p`/`P`：下一待审批/权限详情），新键优先复用这组语义。
+3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u f F S n N A x y d D p P r s m t g k j h l R H L M G v b B K W c C z` 以及 `? / [ ]`、`,` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode；`n`/`N`：新建 Agent/Workspace；`p`/`P`：下一待审批/权限详情），新键优先复用这组语义。
 4. **破坏性操作需显式键且不复用 Enter**：取消、归档、拒绝用专门字母（`x`、`d`、`Ctrl+W`），并且未选中对象时走 `status_message` 提示而不是 panic。
 5. **列表交互统一**：上下选择 `j/k` 或 `↑/↓`，确认 `Enter`，多焦点切换 `Tab/Shift+Tab`；主界面 `Tab` 固定用于 Sidebar↔Timeline 焦点切换，Modal 内才用于字段切换。
 6. **文本输入只走 Composer**：所有输入框统一调用 `Composer::apply_edit_key`，不要另写编辑逻辑；输入态 `Esc` 必须能退回 Normal。
@@ -620,6 +645,7 @@ Normal 下选中带 `messageId` 的 Assistant 消息按 `F` 或点击标题行�
 | 关注点 | 文件 |
 |---|---|
 | 键盘/鼠标分派与优先级 | `src/ui/input.rs` |
+| 设置弹窗状态/数据源/渲染/输入 | `src/settings.rs`、`src/state/settings/`、`src/ui/settings/`、`src/ui/input/settings.rs` |
 | `Action`、`InputMode`、`Focus`、`Modal` 定义及状态变更 | `src/state/mod.rs` |
 | 文本编辑（`Composer::apply_edit_key`） | `src/ui/composer.rs` |
 | 帮助面板文案与弹窗渲染 | `src/ui/modal.rs` |
