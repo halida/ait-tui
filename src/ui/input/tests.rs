@@ -861,6 +861,94 @@
         assert_eq!(modal.selected_idx, 0);
     }
 
+    #[test]
+    fn subagent_picker_uses_jk_navigation_while_other_pickers_filter() {
+        use crate::client::protocol::SelectOption;
+        use crate::state::PickerKind;
+
+        fn picker(kind: PickerKind, title: &str) -> PickerModal {
+            PickerModal {
+                kind,
+                agent_id: "agent-1".to_owned(),
+                provider: "codex".to_owned(),
+                current_id: None,
+                title: title.to_owned(),
+                options: (0..15)
+                    .map(|index| SelectOption {
+                        id: format!("item-{index:02}"),
+                        label: format!("item-{index:02}"),
+                    })
+                    .collect(),
+                selected_idx: 0,
+                loading: false,
+                filter: String::new(),
+                error: None,
+            }
+        }
+
+        let mut state = state_in_insert();
+        state.modal = Some(Modal::Picker(picker(
+            PickerKind::Subagent {
+                parent_agent_id: "parent".to_owned(),
+            },
+            "Subagents (15)",
+        )));
+
+        input_handle_key(&mut state, KeyCode::Char('j'));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Picker(modal)) if modal.selected_idx == 1 && modal.filter.is_empty()
+        ));
+        input_handle_key(&mut state, KeyCode::Char('j'));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Picker(modal)) if modal.selected_idx == 2 && modal.filter.is_empty()
+        ));
+        input_handle_key(&mut state, KeyCode::Char('k'));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Picker(modal)) if modal.selected_idx == 1 && modal.filter.is_empty()
+        ));
+        // Up/Down and PgUp/PgDn continue to work alongside j/k.
+        input_handle_key(&mut state, KeyCode::Down);
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Picker(modal)) if modal.selected_idx == 2
+        ));
+        input_handle_key(&mut state, KeyCode::Up);
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Picker(modal)) if modal.selected_idx == 1
+        ));
+        input_handle_key(&mut state, KeyCode::PageDown);
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Picker(modal)) if modal.selected_idx == 11
+        ));
+        input_handle_key(&mut state, KeyCode::PageUp);
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Picker(modal)) if modal.selected_idx == 1
+        ));
+        // Other characters still filter and reset the selection.
+        input_handle_key(&mut state, KeyCode::Char('x'));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::Picker(modal)) if modal.filter == "x" && modal.selected_idx == 0
+        ));
+
+        // Model/Thinking/Mode pickers keep j/k as filter input.
+        for kind in [PickerKind::Model, PickerKind::Thinking, PickerKind::Mode] {
+            state.modal = Some(Modal::Picker(picker(kind, "Options")));
+            input_handle_key(&mut state, KeyCode::Char('j'));
+            input_handle_key(&mut state, KeyCode::Char('k'));
+            assert!(matches!(
+                &state.modal,
+                Some(Modal::Picker(modal)) if modal.filter == "jk" && modal.selected_idx == 0
+            ));
+        }
+    }
+
     fn bot_input_state() -> AppState {
         use crate::bot::{BotConversation, BotExecution, BotStateKind, BotView};
         use crate::state::{BotModal, BotPane};

@@ -215,7 +215,8 @@ pub(crate) fn help_left_sections() -> &'static [HelpSection] {
         HelpSection {
             title: "弹窗：Picker（m/t/M/c，打字过滤）",
             entries: &[
-                ("↑/↓ · j/k · PgUp/PgDn", "选择 / 翻页（10 项）"),
+                ("↑/↓ · PgUp/PgDn", "选择 / 翻页（10 项）"),
+                ("j/k（仅 Subagent 列表）", "上/下移动选中，不进入过滤串"),
                 ("输入文字 · Backspace", "过滤候选 / 删除过滤字符"),
                 ("Enter / 点击行", "确认当前项"),
                 ("Esc", "关闭"),

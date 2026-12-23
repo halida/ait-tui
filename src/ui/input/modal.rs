@@ -114,6 +114,11 @@ pub(super) fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, 
     }
 
     if matches!(state.modal, Some(Modal::Picker(_))) {
+        let is_subagent = matches!(
+            &state.modal,
+            Some(Modal::Picker(picker))
+                if matches!(picker.kind, crate::state::PickerKind::Subagent { .. })
+        );
         match key.code {
             KeyCode::Esc => {
                 state.modal = None;
@@ -141,6 +146,18 @@ pub(super) fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, 
             KeyCode::Down => {
                 if let Some(Modal::Picker(picker)) = &mut state.modal {
                     picker.move_selection(1);
+                }
+                return Vec::new();
+            }
+            KeyCode::Char('j') if is_subagent && !ctrl && !alt => {
+                if let Some(Modal::Picker(picker)) = &mut state.modal {
+                    picker.move_selection(1);
+                }
+                return Vec::new();
+            }
+            KeyCode::Char('k') if is_subagent && !ctrl && !alt => {
+                if let Some(Modal::Picker(picker)) = &mut state.modal {
+                    picker.move_selection(-1);
                 }
                 return Vec::new();
             }

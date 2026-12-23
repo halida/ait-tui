@@ -2816,6 +2816,57 @@
     }
 
     #[test]
+    fn picker_hint_mentions_jk_only_for_subagent_list() {
+        use crate::state::{PickerKind, PickerModal};
+
+        let mut state = sample_state();
+        state.modal = Some(Modal::Picker(PickerModal {
+            kind: PickerKind::Subagent {
+                parent_agent_id: "agent-1".to_owned(),
+            },
+            agent_id: "agent-1".to_owned(),
+            provider: "codex".to_owned(),
+            current_id: None,
+            title: "Subagents (1)".to_owned(),
+            options: vec![crate::client::protocol::SelectOption {
+                id: "agent-child".to_owned(),
+                label: "child-task".to_owned(),
+            }],
+            selected_idx: 0,
+            loading: false,
+            filter: String::new(),
+            error: None,
+        }));
+        let subagent_text = render_text(&mut state, 120, 36);
+        assert!(
+            squash_text(&subagent_text).contains(&squash_text("↑/↓ j/k PgUp/PgDn 选择")),
+            "subagent picker hint should include j/k:\n{subagent_text}"
+        );
+
+        state.modal = Some(Modal::Picker(PickerModal {
+            kind: PickerKind::Model,
+            agent_id: "agent-1".to_owned(),
+            provider: "codex".to_owned(),
+            current_id: None,
+            title: "Model".to_owned(),
+            options: vec![crate::client::protocol::SelectOption {
+                id: "gpt-5".to_owned(),
+                label: "gpt-5".to_owned(),
+            }],
+            selected_idx: 0,
+            loading: false,
+            filter: String::new(),
+            error: None,
+        }));
+        let model_text = squash_text(&render_text(&mut state, 120, 36));
+        assert!(
+            model_text.contains(&squash_text("↑/↓ PgUp/PgDn 选择")),
+            "model picker hint should stay without j/k:\n{model_text}"
+        );
+        assert!(!model_text.contains(&squash_text("↑/↓ j/k PgUp/PgDn 选择")));
+    }
+
+    #[test]
     fn bot_tab_subagents_control_renders_hover_and_click_opens_shared_picker() {
         use crate::bot::{BotConversation, BotExecution, BotStateKind, BotTurn, BotView};
         use crate::state::{BotModal, BotPane};

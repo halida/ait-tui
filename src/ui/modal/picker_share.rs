@@ -237,11 +237,13 @@ pub(super) fn render_picker(
     if lines.len() >= max_lines {
         lines.truncate(max_lines.saturating_sub(1));
     }
+    let hint = if matches!(modal.kind, PickerKind::Subagent { .. }) {
+        "↑/↓ j/k PgUp/PgDn 选择  点击或 Enter 确认  输入文字过滤  Esc 取消"
+    } else {
+        "↑/↓ PgUp/PgDn 选择  点击或 Enter 确认  输入文字过滤  Esc 取消"
+    };
     lines.push(Line::from(Span::styled(
-        fit_text(
-            "↑/↓ PgUp/PgDn 选择  点击或 Enter 确认  输入文字过滤  Esc 取消",
-            width,
-        ),
+        fit_text(hint, width),
         Style::default().fg(Color::DarkGray),
     )));
     frame.render_widget(Paragraph::new(lines), inner);

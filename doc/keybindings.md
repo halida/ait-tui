@@ -195,11 +195,12 @@
 | `Esc` | 关闭 |
 | `Enter` | 确认当前项并关闭 |
 | `↑` / `↓` | 上/下移动选中 |
+| `j` / `k`（仅 Subagent 列表） | 上/下移动选中（作为导航，不进入过滤串）；Model / Thinking / Mode 中仍作为过滤字符 |
 | `PgDn` / `PgUp` | 向下/向上翻页移动选中（10 项，首尾 clamp） |
 | `Backspace` | 删除过滤字符 |
 | 非 Ctrl/Alt 可见字符 | 追加到过滤串并重置选中到第 0 项 |
 
-`m` / `t` / `M` 分别打开 Model / Thinking / Mode 选择器；`c` 或点击 Composer 的 Subagents 控件打开 `PickerKind::Subagent`。Subagent 列表支持上述全部交互（搜索过滤、上下选择、滚轮、hover、点击或 Enter 确认、Esc 关闭），确认后调用 `AppState::open_subagent` 打开并选中该子 Agent Tab。
+`m` / `t` / `M` 分别打开 Model / Thinking / Mode 选择器；`c` 或点击 Composer 的 Subagents 控件打开 `PickerKind::Subagent`。Subagent 列表支持上述全部交互（搜索过滤、`↑`/`↓`/`j`/`k` 上下选择、滚轮、hover、点击或 Enter 确认、Esc 关闭），确认后调用 `AppState::open_subagent` 打开并选中该子 Agent Tab。
 
 ### 3.6 Modal — Online Service（在线服务）
 

@@ -7,9 +7,9 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 use crate::online::Phase as OnlinePhase;
 use crate::state::{
     AppState, ArchiveWorkspaceModal, ClickKind, HitLayer, HitMap, Modal, ModalFocus, ModalLayout,
-    NewAgentModal, NewWorkspaceModal, ONLINE_ENTRY_LABELS, PAGE_SCROLL_LINES, PickerModal,
-    RenameAgentModal, RenameWorkspaceModal, ShareFileModal, WorkspaceField, WorkspaceKind,
-    WorktreeAction, format_file_size,
+    NewAgentModal, NewWorkspaceModal, ONLINE_ENTRY_LABELS, PAGE_SCROLL_LINES, PickerKind,
+    PickerModal, RenameAgentModal, RenameWorkspaceModal, ShareFileModal, WorkspaceField,
+    WorkspaceKind, WorktreeAction, format_file_size,
 };
 use crate::ui::composer::{cursor_line_spans, display_width};
 use crate::ui::sidebar::{AGENT_STATUS_LEGEND, fit_text};
