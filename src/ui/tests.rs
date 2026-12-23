@@ -5141,8 +5141,14 @@
             .selected_entry = Some(0);
         render(&mut state, 120, 40);
         let (next_hits, next_misses) = markdown_stats(&state);
-        assert!(next_hits > hits, "unchanged markdown should hit cache");
-        assert_eq!(next_misses, misses, "selection rebuild must not reparse");
+        assert!(
+            next_hits >= hits,
+            "unchanged markdown should be reused (hits must not decrease)"
+        );
+        assert_eq!(
+            next_misses, misses,
+            "selection change rebuilds only headers and must not reparse markdown"
+        );
 
         // Streaming/edit update reparses only the changed message.
         {
@@ -5163,6 +5169,122 @@
             next_misses + 1,
             "only changed message should parse again"
         );
+    }
+
+    #[test]
+    fn timeline_block_cache_reuses_history_on_selection_and_streaming_delta() {
+        let mut state = sample_state();
+        let mut timeline = Timeline::default();
+        for seq in 1..=160u64 {
+            let item = if seq % 2 == 1 {
+                json!({"type": "user_message", "text": format!("question {seq}")})
+            } else {
+                json!({"type": "assistant_message", "text": format!("**answer {seq}** with markdown")})
+            };
+            timeline.append_live(
+                TimelineEntry {
+                    provider: "codex".to_owned(),
+                    item,
+                    timestamp: "2026-12-23T10:00:00Z".to_owned(),
+                    turn_id: Some(format!("turn-{seq}")),
+                    seq_start: seq,
+                    seq_end: seq,
+                },
+                Some("epoch-1"),
+            );
+        }
+        state.timelines.insert("agent-1".to_owned(), timeline);
+        state
+            .timeline_views
+            .insert("agent-1".to_owned(), Default::default());
+        render(&mut state, 120, 36);
+        let stats = |state: &AppState| {
+            let cache = state
+                .timeline_views
+                .get("agent-1")
+                .unwrap()
+                .lines_cache
+                .as_ref()
+                .unwrap();
+            (
+                cache.generation,
+                cache.markdown_cache.hits(),
+                cache.markdown_cache.misses(),
+            )
+        };
+        let (generation, _, initial_misses) = stats(&state);
+        assert_eq!(
+            initial_misses, 160,
+            "initial render parses each markdown entry once"
+        );
+
+        // Moving selection only rebuilds headers; history bodies stay cached.
+        state
+            .timeline_views
+            .get_mut("agent-1")
+            .unwrap()
+            .selected_entry = Some(0);
+        render(&mut state, 120, 36);
+        let (selection_generation, _, misses_after_selection) = stats(&state);
+        assert_eq!(selection_generation, generation + 1);
+        assert_eq!(
+            misses_after_selection, initial_misses,
+            "selection change must not reparse markdown history"
+        );
+
+        // A streaming tail delta reparses only the last message.
+        let next_seq = 161;
+        state.timelines.get_mut("agent-1").unwrap().append_live(
+            TimelineEntry {
+                provider: "codex".to_owned(),
+                item: json!({"type": "assistant_message", "text": " tail"}),
+                timestamp: "2026-12-23T10:00:01Z".to_owned(),
+                turn_id: Some("turn-160".to_owned()),
+                seq_start: next_seq,
+                seq_end: next_seq,
+            },
+            Some("epoch-1"),
+        );
+        render(&mut state, 120, 36);
+        let (delta_generation, _, misses_after_delta) = stats(&state);
+        assert_eq!(delta_generation, selection_generation + 1);
+        assert_eq!(
+            misses_after_delta,
+            misses_after_selection + 1,
+            "only the changed tail message should be re-parsed"
+        );
+
+        // A duplicate delta is ignored by both state revision and line cache.
+        let revision_before = state.timelines.get("agent-1").unwrap().revision;
+        state.timelines.get_mut("agent-1").unwrap().append_live(
+            TimelineEntry {
+                provider: "codex".to_owned(),
+                item: json!({"type": "assistant_message", "text": " tail"}),
+                timestamp: "2026-12-23T10:00:01Z".to_owned(),
+                turn_id: Some("turn-160".to_owned()),
+                seq_start: next_seq,
+                seq_end: next_seq,
+            },
+            Some("epoch-1"),
+        );
+        render(&mut state, 120, 36);
+        assert_eq!(
+            state.timelines.get("agent-1").unwrap().revision,
+            revision_before,
+            "duplicate delta must not bump timeline revision"
+        );
+        let (duplicate_generation, _, duplicate_misses) = stats(&state);
+        assert_eq!(
+            duplicate_generation, delta_generation,
+            "duplicate delta must not invalidate line cache"
+        );
+        assert_eq!(duplicate_misses, misses_after_delta);
+
+        // Width change rebuilds layout blocks and Markdown at the new width.
+        render(&mut state, 100, 36);
+        let (width_generation, _, width_misses) = stats(&state);
+        assert!(width_generation > duplicate_generation);
+        assert!(width_misses > duplicate_misses);
     }
 
     #[test]

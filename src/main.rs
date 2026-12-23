@@ -14,6 +14,8 @@ mod question;
 mod rewind;
 mod schedules;
 mod settings;
+#[cfg(test)]
+mod perf_tests;
 mod state;
 mod task_board;
 mod ui;
@@ -21,7 +23,7 @@ mod usage;
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -330,6 +332,135 @@ fn subscribe_online_account(
     }
 }
 
+/// Maximum number of queued server events applied before yielding to the
+/// renderer/input path. Together with `CLIENT_EVENT_BATCH_BUDGET` this keeps
+/// per-iteration work bounded.
+const CLIENT_EVENT_BATCH_MAX: usize = 64;
+/// Wall-clock budget for draining queued server events in one pass.
+const CLIENT_EVENT_BATCH_BUDGET: Duration = Duration::from_millis(4);
+/// Minimum interval between coalesced streaming redraws. Keyboard/mouse and
+/// other interactive state changes still request an immediate repaint.
+const STREAM_DRAW_COALESCE: Duration = Duration::from_millis(16);
+
+/// Bounded queue-drain budget for server events. Events are taken FIFO from
+/// the channel and any left over stay queued for the next iteration.
+#[derive(Debug)]
+struct EventBatchBudget {
+    max_events: usize,
+    budget: Duration,
+    started: Instant,
+    count: usize,
+}
+
+impl EventBatchBudget {
+    fn new(max_events: usize, budget: Duration, started: Instant) -> Self {
+        Self {
+            max_events,
+            budget,
+            started,
+            count: 0,
+        }
+    }
+
+    fn record(&mut self) {
+        self.count += 1;
+    }
+
+    fn can_take(&self, now: Instant) -> bool {
+        self.count < self.max_events && now.saturating_duration_since(self.started) < self.budget
+    }
+}
+
+/// Coalescing redraw scheduler. Interactive updates request an immediate
+/// deadline; streaming server events are delayed to at most one draw per
+/// `STREAM_DRAW_COALESCE` window relative to the last draw.
+#[derive(Debug)]
+struct RedrawScheduler {
+    dirty: bool,
+    deadline: Option<Instant>,
+    last_draw: Option<Instant>,
+}
+
+impl RedrawScheduler {
+    fn new(now: Instant) -> Self {
+        Self {
+            dirty: true,
+            deadline: Some(now),
+            last_draw: None,
+        }
+    }
+
+    fn request(&mut self, now: Instant, immediate: bool, coalesce: Duration) {
+        let candidate = if immediate {
+            now
+        } else {
+            match self.last_draw {
+                Some(last_draw) => (last_draw + coalesce).max(now),
+                None => now,
+            }
+        };
+        let deadline = if self.dirty {
+            self.deadline
+                .map_or(candidate, |existing| existing.min(candidate))
+        } else {
+            candidate
+        };
+        self.dirty = true;
+        self.deadline = Some(deadline);
+    }
+
+    fn take_due(&mut self, now: Instant) -> bool {
+        if self.dirty && self.deadline.is_some_and(|deadline| deadline <= now) {
+            self.dirty = false;
+            self.deadline = None;
+            self.last_draw = Some(now);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.dirty.then_some(self.deadline).flatten()
+    }
+}
+
+async fn wait_until(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => {
+            tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+        }
+        None => std::future::pending::<()>().await,
+    }
+}
+
+/// A pure timeline delta for a non-selected agent cannot change the visible
+/// UI; skipping its redraw request avoids background traffic repainting the
+/// active tab. Every other event is treated as potentially visible.
+fn client_event_may_change_ui(state: &AppState, event: &ClientEvent) -> bool {
+    match event {
+        ClientEvent::Event { method, params, .. } => {
+            let timeline_only = matches!(
+                method.as_str(),
+                "agent.timeline.append" | "agent.timeline.replacement"
+            ) || (matches!(method.as_str(), "agent_stream" | "agent.stream")
+                && params
+                    .get("event")
+                    .and_then(|event| event.get("type"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("timeline"));
+            if !timeline_only {
+                return true;
+            }
+            let Some(agent_id) = params.get("agentId").and_then(serde_json::Value::as_str) else {
+                return true;
+            };
+            state.selected_agent.as_deref() == Some(agent_id)
+        }
+        _ => true,
+    }
+}
+
 async fn tui_loop(
     terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
     state: &mut AppState,
@@ -355,7 +486,7 @@ async fn tui_loop(
         HashMap::new();
     let mut online_rx: Option<tokio::sync::watch::Receiver<online::Snapshot>> = None;
     let mut online_snapshot: Option<online::Snapshot> = None;
-    let mut needs_redraw = true;
+    let mut redraw = RedrawScheduler::new(Instant::now());
     let mut pending_event: Option<Event> = None;
     let mut pending_editor: Option<ExternalEditorRequest> = None;
 
@@ -369,7 +500,7 @@ async fn tui_loop(
     );
     subscribe_online_account(&online_account, &mut online_rx, &mut online_snapshot);
 
-    loop {
+    'main: loop {
         if let Some(req) = pending_editor.take() {
             let mut ctx = (&mut events, &mut *terminal);
             let outcome = suspend_and_run_editor(
@@ -406,14 +537,18 @@ async fn tui_loop(
                 &mut ignored_editor,
             )
             .await;
-            needs_redraw = true;
+            redraw.request(Instant::now(), true, STREAM_DRAW_COALESCE);
         }
-        if needs_redraw {
+        let now = Instant::now();
+        if redraw.take_due(now) {
             let hover_before = state.hover_target.clone();
             terminal.draw(|frame| ui::draw(frame, state))?;
             // `draw` refreshes hover against the freshly built layout; if that
             // changed the target, repaint once more with the new highlight.
-            needs_redraw = state.hover_target != hover_before;
+            if state.hover_target != hover_before {
+                redraw.request(Instant::now(), true, STREAM_DRAW_COALESCE);
+                continue;
+            }
         }
         if state.should_quit {
             break;
@@ -423,44 +558,14 @@ async fn tui_loop(
             event
         } else {
             let event_stream = events.as_mut().expect("event stream active");
+            let deadline = redraw.deadline();
             tokio::select! {
+                biased;
                 maybe_event = event_stream.next() => {
                     let Some(Ok(event)) = maybe_event else { break; };
                     event
                 }
-                maybe_client = rx.recv() => {
-                    let Some(event) = maybe_client else { break; };
-                    logger.log(&format!("client event: {}", client::summarize_client_event(&event)));
-                    let actions = state.on_client_event(event);
-                    let mut online_changed = false;
-                    let quit = run_actions(
-                        actions,
-                        state,
-                        client,
-                        &remotes,
-                        &mut online_account,
-                        &mut online_changed,
-                        &mut pending_editor,
-                    ).await;
-                    if online_changed {
-                        sync_online_state(
-                            &online_account,
-                            state,
-                            &mut remotes,
-                            &mut synced_login_url,
-                            ev_tx,
-                            logger,
-                        );
-                        subscribe_online_account(
-                            &online_account,
-                            &mut online_rx,
-                            &mut online_snapshot,
-                        );
-                    }
-                    needs_redraw = true;
-                    if quit {
-                        state.should_quit = true;
-                    }
+                _ = wait_until(deadline) => {
                     continue;
                 }
                 maybe_online = async {
@@ -486,12 +591,89 @@ async fn tui_loop(
                                     ev_tx,
                                     logger,
                                 );
-                                needs_redraw = true;
+                                redraw.request(Instant::now(), true, STREAM_DRAW_COALESCE);
                             }
                         }
                         Err(()) => {
                             online_rx = None;
                         }
+                    }
+                    continue;
+                }
+                maybe_client = rx.recv() => {
+                    let Some(first_event) = maybe_client else { break 'main; };
+                    let mut batch = EventBatchBudget::new(
+                        CLIENT_EVENT_BATCH_MAX,
+                        CLIENT_EVENT_BATCH_BUDGET,
+                        Instant::now(),
+                    );
+                    let mut next_event = Some(first_event);
+                    let mut batch_visible = false;
+                    let mut channel_closed = false;
+                    loop {
+                        let event = match next_event.take() {
+                            Some(event) => event,
+                            None => {
+                                if !batch.can_take(Instant::now()) {
+                                    break;
+                                }
+                                match rx.try_recv() {
+                                    Ok(event) => event,
+                                    Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
+                                    Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                                        channel_closed = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        };
+                        batch.record();
+                        logger.log(&format!(
+                            "client event: {}",
+                            client::summarize_client_event(&event)
+                        ));
+                        let may_change_ui = client_event_may_change_ui(state, &event);
+                        let actions = state.on_client_event(event);
+                        let actions_present = !actions.is_empty();
+                        let mut online_changed = false;
+                        let quit = run_actions(
+                            actions,
+                            state,
+                            client,
+                            &remotes,
+                            &mut online_account,
+                            &mut online_changed,
+                            &mut pending_editor,
+                        )
+                        .await;
+                        if online_changed {
+                            sync_online_state(
+                                &online_account,
+                                state,
+                                &mut remotes,
+                                &mut synced_login_url,
+                                ev_tx,
+                                logger,
+                            );
+                            subscribe_online_account(
+                                &online_account,
+                                &mut online_rx,
+                                &mut online_snapshot,
+                            );
+                        }
+                        if may_change_ui || actions_present || online_changed {
+                            batch_visible = true;
+                        }
+                        if quit {
+                            state.should_quit = true;
+                            break;
+                        }
+                    }
+                    if batch_visible {
+                        redraw.request(Instant::now(), false, STREAM_DRAW_COALESCE);
+                    }
+                    if channel_closed {
+                        break 'main;
                     }
                     continue;
                 }
@@ -538,7 +720,7 @@ async fn tui_loop(
                         has_actions,
                         online_changed,
                     ) {
-                        needs_redraw = true;
+                        redraw.request(Instant::now(), true, STREAM_DRAW_COALESCE);
                     }
                     if quit {
                         state.should_quit = true;
@@ -571,13 +753,9 @@ async fn tui_loop(
                         ev_tx,
                         logger,
                     );
-                    subscribe_online_account(
-                        &online_account,
-                        &mut online_rx,
-                        &mut online_snapshot,
-                    );
+                    subscribe_online_account(&online_account, &mut online_rx, &mut online_snapshot);
                 }
-                needs_redraw = true;
+                redraw.request(Instant::now(), true, STREAM_DRAW_COALESCE);
                 if quit {
                     state.should_quit = true;
                 }
@@ -604,7 +782,7 @@ async fn tui_loop(
                         }
                     }
                 }
-                let (actions, redraw) = apply_mouse(state, mouse);
+                let (actions, redraw_changed) = apply_mouse(state, mouse);
                 let mut online_changed = false;
                 let quit = run_actions(
                     actions,
@@ -625,14 +803,10 @@ async fn tui_loop(
                         ev_tx,
                         logger,
                     );
-                    subscribe_online_account(
-                        &online_account,
-                        &mut online_rx,
-                        &mut online_snapshot,
-                    );
+                    subscribe_online_account(&online_account, &mut online_rx, &mut online_snapshot);
                 }
-                if redraw || online_changed {
-                    needs_redraw = true;
+                if redraw_changed || online_changed {
+                    redraw.request(Instant::now(), true, STREAM_DRAW_COALESCE);
                 }
                 if quit {
                     state.should_quit = true;
@@ -660,19 +834,15 @@ async fn tui_loop(
                         ev_tx,
                         logger,
                     );
-                    subscribe_online_account(
-                        &online_account,
-                        &mut online_rx,
-                        &mut online_snapshot,
-                    );
+                    subscribe_online_account(&online_account, &mut online_rx, &mut online_snapshot);
                 }
-                needs_redraw = true;
+                redraw.request(Instant::now(), true, STREAM_DRAW_COALESCE);
                 if quit {
                     state.should_quit = true;
                 }
             }
             Event::Resize(_, _) => {
-                needs_redraw = true;
+                redraw.request(Instant::now(), true, STREAM_DRAW_COALESCE);
             }
             _ => {}
         }
@@ -1020,6 +1190,85 @@ mod tests {
         );
         assert_eq!(err.err().as_deref(), Some("spawn failed"));
         assert_eq!(err_log, vec!["suspend", "resume"]);
+    }
+
+    #[test]
+    fn redraw_scheduler_coalesces_streaming_and_prioritizes_input() {
+        let t0 = Instant::now();
+        let mut scheduler = RedrawScheduler::new(t0);
+        assert!(scheduler.take_due(t0), "initial frame is drawn immediately");
+        let t1 = t0 + Duration::from_millis(1);
+        scheduler.request(t1, false, STREAM_DRAW_COALESCE);
+        let stream_deadline = t0 + STREAM_DRAW_COALESCE;
+        assert_eq!(scheduler.deadline(), Some(stream_deadline));
+        assert!(!scheduler.take_due(t1));
+        // More streaming events in the same window keep the original deadline.
+        let t2 = t0 + Duration::from_millis(5);
+        scheduler.request(t2, false, STREAM_DRAW_COALESCE);
+        assert_eq!(scheduler.deadline(), Some(stream_deadline));
+        // Interactive input pulls the pending draw to "now".
+        let input_at = t0 + Duration::from_millis(6);
+        scheduler.request(input_at, true, STREAM_DRAW_COALESCE);
+        assert_eq!(scheduler.deadline(), Some(input_at));
+        assert!(scheduler.take_due(input_at));
+        // After a draw, the next streaming frame waits for the coalesce window.
+        let t3 = input_at + Duration::from_millis(1);
+        scheduler.request(t3, false, STREAM_DRAW_COALESCE);
+        assert_eq!(scheduler.deadline(), Some(input_at + STREAM_DRAW_COALESCE));
+        assert!(scheduler.take_due(input_at + STREAM_DRAW_COALESCE));
+    }
+
+    #[test]
+    fn event_batch_budget_bounds_count_and_elapsed_time() {
+        let t0 = Instant::now();
+        let mut by_count = EventBatchBudget::new(3, Duration::from_millis(50), t0);
+        assert!(by_count.can_take(t0));
+        for _ in 0..3 {
+            by_count.record();
+        }
+        assert!(!by_count.can_take(t0), "count budget stops the batch");
+        let mut by_time = EventBatchBudget::new(64, Duration::from_millis(4), t0);
+        by_time.record();
+        assert!(by_time.can_take(t0 + Duration::from_millis(3)));
+        assert!(!by_time.can_take(t0 + Duration::from_millis(4)));
+    }
+
+    #[test]
+    fn client_event_ui_visibility_skips_only_background_timeline_deltas() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.selected_agent = Some("agent-1".to_owned());
+        let timeline_delta = |agent_id: &str| ClientEvent::Event {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: "agent_stream".to_owned(),
+            params: serde_json::json!({
+                "agentId": agent_id,
+                "event": {"type": "timeline", "item": {"type": "assistant_message", "text": "x"}}
+            }),
+        };
+        assert!(!client_event_may_change_ui(
+            &state,
+            &timeline_delta("agent-2")
+        ));
+        assert!(client_event_may_change_ui(
+            &state,
+            &timeline_delta("agent-1")
+        ));
+        let turn_status = ClientEvent::Event {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: "agent_stream".to_owned(),
+            params: serde_json::json!({
+                "agentId": "agent-2",
+                "event": {"type": "turn_completed"}
+            }),
+        };
+        assert!(client_event_may_change_ui(&state, &turn_status));
+        let rpc = ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: "agent.list.request".to_owned(),
+            request_id: "r1".to_owned(),
+            result: serde_json::json!({}),
+        };
+        assert!(client_event_may_change_ui(&state, &rpc));
     }
 
     #[test]

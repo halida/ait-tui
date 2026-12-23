@@ -203,7 +203,7 @@ pub struct TimelineView {
     pub pending_scroll_entry: Option<usize>,
     pub projection: ProjectionCache,
     /// Cached wrapped timeline lines; reused across hover/scroll/animation frames.
-    pub lines_cache: Option<crate::state::timeline::TimelineLinesCache>,
+    pub lines_cache: Option<crate::ui::timeline::TimelineLinesCache>,
     pub height: usize,
     pub total_lines: usize,
 }

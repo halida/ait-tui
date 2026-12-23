@@ -1,8 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use chrono::{DateTime, Local};
-use ratatui::text::Line;
 use serde_json::Value;
 
 use crate::client::protocol::{TimelineEntry, TimelinePage};
@@ -14,9 +14,33 @@ pub struct Timeline {
     pub entries: Vec<TimelineEntry>,
     pub has_older: bool,
     pub has_newer: bool,
-    /// Bumped on every timeline mutation so the render layout cache knows
+    /// Bumped when the visible timeline content changes so render caches know
     /// when entry content (not just length) has changed.
     pub revision: u64,
+    /// Content hash per entry, kept in lockstep with `entries` by timeline
+    /// mutations so render blocks can be reused without re-hashing history.
+    pub entry_versions: Vec<u64>,
+    /// `revision` at which `entry_versions` was last synchronized. Direct
+    /// entry edits (tests) leave this stale and fall back to hashing.
+    pub entry_versions_revision: u64,
+}
+
+fn entry_content_version(entry: &TimelineEntry) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    entry.provider.hash(&mut hasher);
+    entry.item.hash(&mut hasher);
+    entry.timestamp.hash(&mut hasher);
+    entry.turn_id.hash(&mut hasher);
+    entry.seq_start.hash(&mut hasher);
+    entry.seq_end.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn same_entries(a: &TimelineEntry, b: &TimelineEntry) -> bool {
+    a.seq_start == b.seq_start
+        && a.seq_end == b.seq_end
+        && a.item == b.item
+        && a.timestamp == b.timestamp
 }
 
 impl Timeline {
@@ -26,15 +50,49 @@ impl Timeline {
         timeline
     }
 
+    fn ensure_entry_versions(&mut self) {
+        if self.entry_versions.len() != self.entries.len()
+            || self.entry_versions_revision != self.revision
+        {
+            self.entry_versions = self.entries.iter().map(entry_content_version).collect();
+            self.entry_versions_revision = self.revision;
+        }
+    }
+
+    /// Whether per-entry content versions can be trusted without hashing.
+    pub fn versions_are_current(&self) -> bool {
+        self.entry_versions.len() == self.entries.len()
+            && self.entry_versions_revision == self.revision
+    }
+
+    /// Content version of one entry: cached token in normal operation, or a
+    /// one-off content hash when entries were mutated directly.
+    pub fn entry_version_at(&self, index: usize) -> u64 {
+        if self.versions_are_current() {
+            self.entry_versions[index]
+        } else {
+            self.entries
+                .get(index)
+                .map(entry_content_version)
+                .unwrap_or(0)
+        }
+    }
+
+    fn finish_change(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.entry_versions_revision = self.revision;
+    }
+
     /// Merge a fetched tail/older page. A different epoch or `reset` replaces the generation.
     pub fn apply_page(&mut self, page: TimelinePage) {
-        self.revision = self.revision.wrapping_add(1);
+        self.ensure_entry_versions();
         let epoch_changed = self
             .epoch
             .as_deref()
             .is_some_and(|current| !page.epoch.is_empty() && current != page.epoch);
         if self.epoch.is_none() || page.reset || epoch_changed {
             self.entries.clear();
+            self.entry_versions.clear();
         }
         if !page.epoch.is_empty() {
             self.epoch = Some(page.epoch);
@@ -45,65 +103,95 @@ impl Timeline {
             self.insert_entry(entry);
         }
         self.normalize();
+        self.finish_change();
     }
 
     /// Apply one live timeline item identified by its sequence number.
     /// Returns true when the epoch changed (caller may want to reload a fresh page).
     pub fn append_live(&mut self, mut entry: TimelineEntry, epoch: Option<&str>) -> bool {
-        self.revision = self.revision.wrapping_add(1);
+        self.ensure_entry_versions();
         let mut reset = false;
+        let mut changed = false;
         if let Some(epoch) = epoch.filter(|e| !e.is_empty()) {
             match self.epoch.as_deref() {
                 Some(current) if current != epoch => {
-                    self.entries.clear();
+                    if !self.entries.is_empty() {
+                        self.entries.clear();
+                        self.entry_versions.clear();
+                        changed = true;
+                    }
                     self.epoch = Some(epoch.to_owned());
                     reset = true;
                 }
-                None => self.epoch = Some(epoch.to_owned()),
+                None => {
+                    self.epoch = Some(epoch.to_owned());
+                }
                 _ => {}
             }
         }
         if self.entries.iter().any(|e| covers_entry(e, &entry)) {
             // Already covered by a merged entry from the loaded page.
+            if changed {
+                self.finish_change();
+            }
             return reset;
         }
-        if let Some(existing) = self
+        if let Some(index) = self
             .entries
-            .iter_mut()
-            .find(|e| e.seq_start == entry.seq_start)
+            .iter()
+            .position(|e| e.seq_start == entry.seq_start)
         {
-            *existing = entry;
-            self.normalize();
+            if self.entries[index] != entry {
+                self.entry_versions[index] = entry_content_version(&entry);
+                self.entries[index] = entry;
+                self.normalize();
+                changed = true;
+            }
+            if changed {
+                self.finish_change();
+            }
             return reset;
         }
 
         // Tool lifecycle updates carry the same callId; replace the latest state in place.
         if entry.item_type() == "tool_call"
             && let Some(call_id) = entry.call_id().map(str::to_owned)
-            && let Some(existing) = self
-                .entries
-                .iter_mut()
-                .rev()
-                .find(|e| e.item_type() == "tool_call" && e.call_id() == Some(call_id.as_str()))
+            && let Some(index) = self.entries.iter().rposition(|e| {
+                e.item_type() == "tool_call" && e.call_id() == Some(call_id.as_str())
+            })
         {
-            existing.item = entry.item;
-            existing.timestamp = entry.timestamp;
-            existing.provider = entry.provider;
-            existing.turn_id = entry.turn_id;
-            existing.seq_end = existing.seq_end.max(entry.seq_end);
-            existing.seq_start = existing.seq_start.min(entry.seq_start);
-            self.normalize();
+            let existing = &self.entries[index];
+            let next = TimelineEntry {
+                provider: entry.provider.clone(),
+                item: entry.item.clone(),
+                timestamp: entry.timestamp.clone(),
+                turn_id: entry.turn_id.clone(),
+                seq_start: existing.seq_start.min(entry.seq_start),
+                seq_end: existing.seq_end.max(entry.seq_end),
+            };
+            if *existing != next {
+                self.entry_versions[index] = entry_content_version(&next);
+                self.entries[index] = next;
+                self.normalize();
+                changed = true;
+            }
+            if changed {
+                self.finish_change();
+            }
             return reset;
         }
 
         // Streaming assistant/reasoning text arrives as adjacent deltas; merge into one bubble.
         if matches!(entry.item_type(), "assistant_message" | "reasoning")
-            && let Some(previous) = self.entries.last_mut()
-            && previous.item_type() == entry.item_type()
-            && previous.turn_id == entry.turn_id
-            && entry.seq_start <= previous.seq_end.saturating_add(1)
-            && entry.seq_start > previous.seq_start
+            && self.entries.last().is_some_and(|previous| {
+                previous.item_type() == entry.item_type()
+                    && previous.turn_id == entry.turn_id
+                    && entry.seq_start <= previous.seq_end.saturating_add(1)
+                    && entry.seq_start > previous.seq_start
+            })
         {
+            let index = self.entries.len() - 1;
+            let previous = &self.entries[index];
             let incoming = text_of(&entry.item);
             let existing = text_of(&previous.item);
             let merged = if !existing.is_empty() && incoming.starts_with(&existing) {
@@ -111,82 +199,137 @@ impl Timeline {
             } else {
                 format!("{existing}{incoming}")
             };
-            set_text(&mut previous.item, merged);
-            previous.timestamp = entry.timestamp;
-            previous.seq_end = entry.seq_end.max(previous.seq_end);
+            let next_seq_end = entry.seq_end.max(previous.seq_end);
+            if merged != existing
+                || previous.timestamp != entry.timestamp
+                || previous.seq_end != next_seq_end
+            {
+                set_text(&mut self.entries[index].item, merged);
+                self.entries[index].timestamp = entry.timestamp;
+                self.entries[index].seq_end = next_seq_end;
+                self.entry_versions[index] = entry_content_version(&self.entries[index]);
+                changed = true;
+            }
+            if changed {
+                self.finish_change();
+            }
             return reset;
         }
 
         let _ = &mut entry;
+        self.entry_versions.push(entry_content_version(&entry));
         self.entries.push(entry);
         self.normalize();
+        changed = true;
+        if changed {
+            self.finish_change();
+        }
         reset
     }
 
     /// Clear entries on a replacement event; an empty epoch records the new generation.
     pub fn replace_epoch(&mut self, epoch: Option<&str>) {
-        self.revision = self.revision.wrapping_add(1);
         self.entries.clear();
+        self.entry_versions.clear();
         if let Some(epoch) = epoch.filter(|e| !e.is_empty()) {
             self.epoch = Some(epoch.to_owned());
         }
         self.has_older = false;
         self.has_newer = false;
+        self.finish_change();
     }
 
     fn insert_entry(&mut self, entry: TimelineEntry) {
+        if self.entry_versions.len() != self.entries.len() {
+            self.ensure_entry_versions();
+        }
         if let Some(call_id) = entry.call_id().map(str::to_owned)
             && entry.item_type() == "tool_call"
-            && let Some(existing) = self
+            && let Some(index) = self
                 .entries
-                .iter_mut()
-                .find(|e| e.item_type() == "tool_call" && e.call_id() == Some(call_id.as_str()))
+                .iter()
+                .position(|e| e.item_type() == "tool_call" && e.call_id() == Some(call_id.as_str()))
         {
-            *existing = TimelineEntry {
+            let existing = &self.entries[index];
+            let merged = TimelineEntry {
                 seq_start: existing.seq_start.min(entry.seq_start),
                 seq_end: existing.seq_end.max(entry.seq_end),
                 ..entry
             };
+            self.entry_versions[index] = entry_content_version(&merged);
+            self.entries[index] = merged;
             return;
         }
-        if let Some(existing) = self
+        if let Some(index) = self
             .entries
-            .iter_mut()
-            .find(|e| e.seq_start == entry.seq_start && e.seq_end == entry.seq_end)
+            .iter()
+            .position(|e| e.seq_start == entry.seq_start && e.seq_end == entry.seq_end)
         {
-            *existing = entry;
+            self.entry_versions[index] = entry_content_version(&entry);
+            self.entries[index] = entry;
             return;
         }
         if self.entries.iter().any(|e| covers_entry(e, &entry)) {
             // Fully covered duplicate.
             return;
         }
+        self.entry_versions.push(entry_content_version(&entry));
         self.entries.push(entry);
     }
 
     fn normalize(&mut self) {
-        self.entries
-            .sort_by_key(|entry| (entry.seq_start, entry.seq_end));
-        self.entries.dedup_by(|a, b| {
-            a.seq_start == b.seq_start
-                && a.seq_end == b.seq_end
-                && a.item == b.item
-                && a.timestamp == b.timestamp
+        if self.entry_versions.len() != self.entries.len() {
+            self.entry_versions = self.entries.iter().map(entry_content_version).collect();
+        }
+        let sorted = self.entries.windows(2).all(|pair| {
+            (pair[0].seq_start, pair[0].seq_end) <= (pair[1].seq_start, pair[1].seq_end)
         });
+        if !sorted {
+            let mut paired: Vec<(TimelineEntry, u64)> = self
+                .entries
+                .drain(..)
+                .zip(self.entry_versions.drain(..))
+                .collect();
+            paired.sort_by_key(|(entry, _)| (entry.seq_start, entry.seq_end));
+            for (entry, version) in paired {
+                self.entries.push(entry);
+                self.entry_versions.push(version);
+            }
+        }
+        if self
+            .entries
+            .windows(2)
+            .any(|pair| same_entries(&pair[0], &pair[1]))
+        {
+            let mut deduped_entries = Vec::with_capacity(self.entries.len());
+            let mut deduped_versions = Vec::with_capacity(self.entries.len());
+            for (entry, version) in self.entries.drain(..).zip(self.entry_versions.drain(..)) {
+                if deduped_entries
+                    .last()
+                    .is_some_and(|previous| same_entries(previous, &entry))
+                {
+                    continue;
+                }
+                deduped_entries.push(entry);
+                deduped_versions.push(version);
+            }
+            self.entries = deduped_entries;
+            self.entry_versions = deduped_versions;
+        }
         // Keep memory bounded for long-lived agents.
         const MAX_ENTRIES: usize = 2000;
         if self.entries.len() > MAX_ENTRIES {
             let drop = self.entries.len() - MAX_ENTRIES;
             self.entries.drain(0..drop);
+            self.entry_versions.drain(0..drop);
         }
     }
 }
 
-
 /// End time and optional duration for one completed assistant turn, derived
 /// from the timeline entry timestamps with the same turn-boundary semantics as
 /// ait's `deriveStreamTurnTiming`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TurnEndMeta {
     /// Local wall-clock completion time (`HH:MM`).
     pub end_time: String,
@@ -436,44 +579,6 @@ pub fn item_category(kind: &str) -> ItemCategory {
 pub enum TimelineLineTarget {
     Entry { index: usize, is_tool: bool },
     Collapsed { start: usize, end: usize },
-}
-
-/// Everything besides hover, scroll and animation that affects rendered line
-/// layout. `entries_revision` + `entries_len` catch any timeline content or
-/// length change without hashing all entries on every frame.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TimelineLinesKey {
-    pub entries_revision: u64,
-    pub entries_len: usize,
-    pub width: usize,
-    pub mode: TimelineMode,
-    pub running: bool,
-    pub expanded: HashSet<String>,
-    pub selected_entry: Option<usize>,
-    pub selected_collapsed: Option<usize>,
-    pub can_rewind: bool,
-    pub can_fork: bool,
-    /// Appearance defaults participate in the cache key so changing them
-    /// immediately invalidates the cached rendered lines.
-    pub auto_expand_reasoning: bool,
-    pub tool_call_detail_level: crate::settings::ToolCallDetailLevel,
-}
-
-/// Cached wrapped lines and per-line click metadata for one timeline view.
-/// Stored hover decoration is never applied to these lines; callers style
-/// only a clone of the visible slice.
-#[derive(Debug, Clone)]
-pub struct TimelineLinesCache {
-    pub key: TimelineLinesKey,
-    /// Increases each time the cached lines are rebuilt (cache miss).
-    pub generation: u64,
-    pub lines: Vec<Line<'static>>,
-    pub line_meta: Vec<Option<TimelineLineTarget>>,
-    /// Clickable fork badge column/width per timeline entry index.
-    pub fork_badge_cols: HashMap<usize, (usize, usize)>,
-    /// Survives layout-cache misses so streaming/selection frames only parse
-    /// Markdown entries whose text or width actually changed.
-    pub markdown_cache: crate::ui::markdown::MarkdownCache,
 }
 
 /// One projected timeline row. Indices always refer to the original
@@ -1201,6 +1306,94 @@ mod tests {
         live_timeline.append_live(nested_assistant, Some("e1"));
         assert_eq!(live_timeline.entries.len(), 2);
         assert_eq!(item_text(&live_timeline.entries[1].item), "正在运行测试");
+    }
+
+    #[test]
+    fn live_mutations_bump_revision_only_on_real_changes_and_keep_versions_aligned() {
+        let mut timeline = Timeline::default();
+        timeline.append_live(
+            entry(1, json!({"type":"user_message","text":"hi"})),
+            Some("e1"),
+        );
+        let rev = timeline.revision;
+        assert!(timeline.versions_are_current());
+
+        // Exact duplicate does not invalidate render caches.
+        timeline.append_live(
+            entry(1, json!({"type":"user_message","text":"hi"})),
+            Some("e1"),
+        );
+        assert_eq!(timeline.revision, rev);
+        assert!(timeline.versions_are_current());
+
+        // Tool lifecycle updates only bump revision when something changed.
+        timeline.append_live(
+            entry(
+                2,
+                json!({"type":"tool_call","callId":"c1","name":"sh","status":"running"}),
+            ),
+            Some("e1"),
+        );
+        let rev = timeline.revision;
+        timeline.append_live(
+            entry(
+                2,
+                json!({"type":"tool_call","callId":"c1","name":"sh","status":"running"}),
+            ),
+            Some("e1"),
+        );
+        assert_eq!(timeline.revision, rev);
+        timeline.append_live(
+            entry(
+                3,
+                json!({"type":"tool_call","callId":"c1","name":"sh","status":"completed"}),
+            ),
+            Some("e1"),
+        );
+        assert!(timeline.revision > rev);
+
+        // Out-of-order delivery still sorts and keeps versions aligned.
+        timeline.append_live(
+            entry(5, json!({"type":"user_message","text":"late"})),
+            Some("e1"),
+        );
+        timeline.append_live(
+            entry(4, json!({"type":"assistant_message","text":"mid"})),
+            Some("e1"),
+        );
+        assert_eq!(
+            timeline
+                .entries
+                .iter()
+                .map(|e| e.seq_start)
+                .collect::<Vec<_>>(),
+            vec![1, 2, 4, 5]
+        );
+        assert!(timeline.versions_are_current());
+        assert_eq!(timeline.entry_versions.len(), timeline.entries.len());
+
+        // 2000-entry truncation drops versions in lockstep.
+        let mut long = Timeline::default();
+        for seq in 1..=2005 {
+            long.append_live(
+                entry(seq, json!({"type":"user_message","text":format!("m{seq}")})),
+                Some("e1"),
+            );
+        }
+        assert_eq!(long.entries.len(), 2000);
+        assert_eq!(long.entries.first().map(|e| e.seq_start), Some(6));
+        assert!(long.versions_are_current());
+        assert_eq!(long.entry_versions.len(), 2000);
+
+        // Epoch replacement clears entries and versions together.
+        long.append_live(
+            entry(3000, json!({"type":"user_message","text":"new"})),
+            Some("e2"),
+        );
+        assert_eq!(long.epoch.as_deref(), Some("e2"));
+        assert_eq!(long.entries.len(), 1);
+        assert!(long.versions_are_current());
+        assert_eq!(long.entry_versions.len(), 1);
     }
 
     #[test]

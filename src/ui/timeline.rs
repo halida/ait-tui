@@ -7,10 +7,9 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::client::protocol::{AgentSnapshot, TimelineEntry};
 use crate::state::timeline::{
-    ItemCategory, Row, Timeline, TimelineLineTarget as LineTarget, TimelineLinesCache,
-    TimelineLinesKey, TimelineMode, TurnEndMeta, assistant_turn_end_meta, collapsed_segment_key,
-    entry_is_expanded, item_category, item_role_label, item_text, item_type, tool_detail_lines,
-    tool_summary, truncate_chars,
+    ItemCategory, Row, Timeline, TimelineLineTarget as LineTarget, TimelineMode, TurnEndMeta,
+    assistant_turn_end_meta, collapsed_segment_key, entry_is_expanded, item_category,
+    item_role_label, item_text, item_type, tool_detail_lines, tool_summary, truncate_chars,
 };
 use std::collections::HashMap;
 
@@ -392,11 +391,310 @@ fn line_is_hovered(meta: &Option<LineTarget>, hover_target: &ClickKind) -> bool 
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn push_entry_lines(
-    lines: &mut Vec<Line<'static>>,
-    line_meta: &mut Vec<Option<LineTarget>>,
+fn entry_role_color(kind: &str) -> Color {
+    match kind {
+        "user_message" => theme::active().accent,
+        "assistant_message" => theme::active().success,
+        "reasoning" => theme::active().warning,
+        "tool_call" => theme::active().attention,
+        "error" => theme::active().danger,
+        "notification" => theme::active().heading,
+        _ => theme::active().muted,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct EntryHeaderKey {
+    entry_version: u64,
+    width: usize,
+    compact_key_event: bool,
+    selected: bool,
+    expanded: bool,
+    can_rewind: bool,
+    can_fork: bool,
+    turn_meta_hash: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct EntryBodyKey {
+    entry_version: u64,
+    width: usize,
+    compact_key_event: bool,
+    expanded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct CollapsedKey {
+    start: usize,
+    end: usize,
+    summary_hash: u64,
+    width: usize,
+    selected: bool,
+    expanded: bool,
+}
+
+#[derive(Debug, Clone)]
+struct EntryRenderBlock {
     index: usize,
+    is_tool: bool,
+    header_key: EntryHeaderKey,
+    body_key: EntryBodyKey,
+    header: Vec<Line<'static>>,
+    body: Vec<Line<'static>>,
+    fork_badge: Option<(usize, usize)>,
+}
+
+impl EntryRenderBlock {
+    fn line_count(&self) -> usize {
+        self.header.len() + self.body.len() + 1
+    }
+
+    fn line(&self, offset: usize) -> Line<'static> {
+        if offset < self.header.len() {
+            self.header[offset].clone()
+        } else if offset < self.header.len() + self.body.len() {
+            self.body[offset - self.header.len()].clone()
+        } else {
+            Line::from("")
+        }
+    }
+
+    fn meta(&self, offset: usize) -> Option<LineTarget> {
+        (offset < self.header.len() + self.body.len()).then_some(LineTarget::Entry {
+            index: self.index,
+            is_tool: self.is_tool,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CollapsedRenderBlock {
+    key: CollapsedKey,
+    lines: Vec<Line<'static>>,
+}
+
+#[derive(Debug, Clone)]
+enum TimelineBlock {
+    Entry(EntryRenderBlock),
+    Collapsed(CollapsedRenderBlock),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum BlockIdentity {
+    Entry(usize),
+    Collapsed { start: usize, end: usize },
+}
+
+impl TimelineBlock {
+    fn identity(&self) -> BlockIdentity {
+        match self {
+            Self::Entry(block) => BlockIdentity::Entry(block.index),
+            Self::Collapsed(block) => BlockIdentity::Collapsed {
+                start: block.key.start,
+                end: block.key.end,
+            },
+        }
+    }
+
+    fn line_count(&self) -> usize {
+        match self {
+            Self::Entry(block) => block.line_count(),
+            Self::Collapsed(block) => block.lines.len(),
+        }
+    }
+
+    fn line(&self, offset: usize) -> Line<'static> {
+        match self {
+            Self::Entry(block) => block.line(offset),
+            Self::Collapsed(block) => block
+                .lines
+                .get(offset)
+                .cloned()
+                .unwrap_or_else(|| Line::from("")),
+        }
+    }
+
+    fn meta(&self, offset: usize) -> Option<LineTarget> {
+        match self {
+            Self::Entry(block) => block.meta(offset),
+            Self::Collapsed(block) => (offset == 0).then_some(LineTarget::Collapsed {
+                start: block.key.start,
+                end: block.key.end,
+            }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TimelineLayoutKey {
+    entries_revision: u64,
+    entries_len: usize,
+    width: usize,
+    mode: TimelineMode,
+    running: bool,
+    expanded: std::collections::HashSet<String>,
+    selected_entry: Option<usize>,
+    selected_collapsed: Option<usize>,
+    can_rewind: bool,
+    can_fork: bool,
+    auto_expand_reasoning: bool,
+    tool_call_detail_level: crate::settings::ToolCallDetailLevel,
+}
+
+/// Per-entry/row render cache for one timeline view. Unchanged entry blocks
+/// are reused across selection, scroll, hover and streaming frames; only the
+/// header or body of entries whose inputs changed is rebuilt. Line content is
+/// immutable and cloned only for the visible viewport.
+#[derive(Debug, Clone)]
+pub struct TimelineLinesCache {
+    pub generation: u64,
+    pub markdown_cache: MarkdownCache,
+    layout: TimelineLayoutKey,
+    turn_meta_revision: u64,
+    turn_meta_running: bool,
+    turn_metas: Vec<Option<TurnEndMeta>>,
+    blocks: Vec<TimelineBlock>,
+    /// Prefix line offsets: `offsets[i]` is the first line of block `i`,
+    /// with `offsets[blocks.len()]` equal to the total line count.
+    offsets: Vec<usize>,
+}
+
+impl TimelineLinesCache {
+    fn finish_offsets(&mut self) {
+        self.offsets.clear();
+        self.offsets.reserve(self.blocks.len() + 1);
+        let mut total = 0usize;
+        self.offsets.push(0);
+        for block in &self.blocks {
+            total += block.line_count();
+            self.offsets.push(total);
+        }
+    }
+
+    fn total_lines(&self) -> usize {
+        self.offsets.last().copied().unwrap_or(0)
+    }
+
+    fn block_index_for_line(&self, line: usize) -> Option<usize> {
+        if self.blocks.is_empty() || line >= self.total_lines() {
+            return None;
+        }
+        let next = self.offsets.partition_point(|&offset| offset <= line);
+        next.checked_sub(1)
+            .filter(|&index| index < self.blocks.len())
+    }
+
+    fn visible_lines(
+        &self,
+        start: usize,
+        end: usize,
+    ) -> (Vec<Line<'static>>, Vec<Option<LineTarget>>) {
+        let start = start.min(self.total_lines());
+        let end = end.min(self.total_lines());
+        let mut lines = Vec::with_capacity(end.saturating_sub(start));
+        let mut metas = Vec::with_capacity(end.saturating_sub(start));
+        let Some(mut block_index) = self.block_index_for_line(start) else {
+            return (lines, metas);
+        };
+        let mut line = start;
+        while line < end && block_index < self.blocks.len() {
+            let block = &self.blocks[block_index];
+            let block_start = self.offsets[block_index];
+            let block_end = self.offsets[block_index + 1];
+            let take_end = end.min(block_end);
+            for absolute in line..take_end {
+                let offset = absolute - block_start;
+                lines.push(block.line(offset));
+                metas.push(block.meta(offset));
+            }
+            line = take_end;
+            block_index += 1;
+        }
+        (lines, metas)
+    }
+
+    fn find_anchor_line(&self, anchor: usize) -> Option<usize> {
+        for (index, block) in self.blocks.iter().enumerate() {
+            match block {
+                TimelineBlock::Entry(entry) if entry.index == anchor => {
+                    return Some(self.offsets[index]);
+                }
+                TimelineBlock::Collapsed(collapsed)
+                    if collapsed.key.start <= anchor && anchor < collapsed.key.end =>
+                {
+                    return Some(self.offsets[index]);
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn first_line_for_entry(&self, entry_index: usize) -> Option<usize> {
+        for (index, block) in self.blocks.iter().enumerate() {
+            if let TimelineBlock::Entry(entry) = block
+                && entry.index == entry_index
+                && !entry.is_tool
+            {
+                return Some(self.offsets[index]);
+            }
+        }
+        None
+    }
+
+    fn fork_badge_for(&self, entry_index: usize) -> Option<(usize, (usize, usize))> {
+        for (index, block) in self.blocks.iter().enumerate() {
+            if let TimelineBlock::Entry(entry) = block
+                && entry.index == entry_index
+                && let Some(badge) = entry.fork_badge
+            {
+                return Some((self.offsets[index], badge));
+            }
+        }
+        None
+    }
+
+    fn first_target_from(&self, scroll: usize) -> Option<LineTarget> {
+        let total = self.total_lines();
+        if scroll >= total {
+            return None;
+        }
+        let mut block_index = self.block_index_for_line(scroll)?;
+        let mut line = scroll;
+        while block_index < self.blocks.len() {
+            let block = &self.blocks[block_index];
+            let block_start = self.offsets[block_index];
+            let start_offset = line.saturating_sub(block_start);
+            for offset in start_offset..block.line_count() {
+                if let Some(target) = block.meta(offset) {
+                    return Some(target);
+                }
+            }
+            block_index += 1;
+            line = self.offsets[block_index];
+        }
+        None
+    }
+}
+
+fn hash_opt_turn_meta(meta: Option<&TurnEndMeta>) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    meta.map(|meta| {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        meta.hash(&mut hasher);
+        hasher.finish()
+    })
+}
+
+fn hash_summary(summary: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    summary.hash(&mut hasher);
+    hasher.finish()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_entry_header(
     entry: &TimelineEntry,
     selected: bool,
     expanded: bool,
@@ -405,39 +703,26 @@ fn push_entry_lines(
     can_rewind: bool,
     can_fork: bool,
     turn_meta: Option<&TurnEndMeta>,
-    fork_badge_cols: &mut HashMap<usize, (usize, usize)>,
-    markdown_cache: &mut MarkdownCache,
-) {
+) -> (Vec<Line<'static>>, Option<(usize, usize)>) {
+    let mut header = Vec::new();
     let selection_marker = if selected { "▌" } else { " " };
     let kind = item_type(&entry.item);
     let role = item_role_label(&entry.item);
-    let role_color = match kind {
-        "user_message" => theme::active().accent,
-        "assistant_message" => theme::active().success,
-        "reasoning" => theme::active().warning,
-        "tool_call" => theme::active().attention,
-        "error" => theme::active().danger,
-        "notification" => theme::active().heading,
-        _ => theme::active().muted,
-    };
-    let is_tool = kind == "tool_call";
+    let role_color = entry_role_color(kind);
     if compact_key_event {
         let text = item_text(&entry.item);
         let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
         let body = truncate_chars(&compact, 240);
-        let header = if body.is_empty() {
+        let header_text = if body.is_empty() {
             format!("{selection_marker}[{role}]")
         } else {
             format!("{selection_marker}[{role}] {body}")
         };
-        lines.push(Line::from(Span::styled(
-            fit_text(&header, width.max(1)),
+        header.push(Line::from(Span::styled(
+            fit_text(&header_text, width.max(1)),
             Style::default().fg(role_color).add_modifier(Modifier::BOLD),
         )));
-        line_meta.resize(lines.len(), Some(LineTarget::Entry { index, is_tool }));
-        lines.push(Line::from(""));
-        line_meta.push(None);
-        return;
+        return (header, None);
     }
     match kind {
         "user_message" | "assistant_message" => {
@@ -451,43 +736,29 @@ fn push_entry_lines(
                     turn_meta,
                     show_fork,
                 );
-                lines.push(line);
-                if let Some(cols) = badge_cols {
-                    fork_badge_cols.insert(index, cols);
-                }
+                header.push(line);
+                (header, badge_cols)
             } else {
                 let show_rewind = selected && can_rewind && entry.message_id().is_some();
                 let badge = show_rewind.then_some(REWIND_BADGE);
-                lines.push(role_header_line_with_badge(
+                header.push(role_header_line_with_badge(
                     selection_marker,
                     role,
                     role_color,
                     width,
                     badge,
                 ));
-            }
-            let text = item_text(&entry.item);
-            if !text.trim().is_empty() {
-                let bar = if kind == "user_message" { "┃" } else { "│" };
-                let bar_style = Style::default().fg(role_color).add_modifier(Modifier::BOLD);
-                render_with_prefix(
-                    lines,
-                    markdown_cache,
-                    &text,
-                    width,
-                    &format!("{bar} "),
-                    bar_style,
-                );
+                (header, None)
             }
         }
         "tool_call" => {
             let marker = if expanded { "▾" } else { "▸" };
             let summary = tool_summary(&entry.item);
-            let header = format!(
+            let header_text = format!(
                 "{marker} [Tool] {summary} <Enter {}>",
                 if expanded { "折叠" } else { "展开" }
             );
-            let wrapped = wrap_limited(&header, width, 6);
+            let wrapped = wrap_limited(&header_text, width, 6);
             for (line_index, text) in wrapped.into_iter().enumerate() {
                 let style = if line_index == 0 {
                     Style::default().fg(role_color).add_modifier(Modifier::BOLD)
@@ -499,14 +770,82 @@ fn push_entry_lines(
                 } else {
                     " "
                 };
-                lines.push(Line::from(Span::styled(format!("{prefix}{text}"), style)));
+                header.push(Line::from(Span::styled(format!("{prefix}{text}"), style)));
             }
+            (header, None)
+        }
+        "reasoning" => {
+            let text = item_text(&entry.item);
+            let marker = if expanded { "▾" } else { "▸" };
+            let header_text = if expanded {
+                format!("{marker} [{role}] <Enter 折叠>")
+            } else {
+                let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                let summary = truncate_chars(&compact, 220);
+                format!("{marker} [{role}] {summary} <Enter 展开>")
+            };
+            let wrapped = wrap_limited(&header_text, width, 8);
+            for (line_index, text) in wrapped.into_iter().enumerate() {
+                let prefix = if line_index == 0 {
+                    selection_marker
+                } else {
+                    " "
+                };
+                header.push(Line::from(Span::styled(
+                    format!("{prefix}{text}"),
+                    Style::default()
+                        .fg(role_color)
+                        .add_modifier(Modifier::ITALIC),
+                )));
+            }
+            (header, None)
+        }
+        _ => {
+            header.push(Line::from(Span::styled(
+                format!("{selection_marker}[{role}]"),
+                Style::default().fg(role_color).add_modifier(Modifier::BOLD),
+            )));
+            (header, None)
+        }
+    }
+}
+
+fn render_entry_body(
+    entry: &TimelineEntry,
+    expanded: bool,
+    width: usize,
+    compact_key_event: bool,
+    markdown_cache: &mut MarkdownCache,
+) -> Vec<Line<'static>> {
+    let mut body = Vec::new();
+    if compact_key_event {
+        return body;
+    }
+    let kind = item_type(&entry.item);
+    let role_color = entry_role_color(kind);
+    match kind {
+        "user_message" | "assistant_message" => {
+            let text = item_text(&entry.item);
+            if !text.trim().is_empty() {
+                let bar = if kind == "user_message" { "┃" } else { "│" };
+                let bar_style = Style::default().fg(role_color).add_modifier(Modifier::BOLD);
+                render_with_prefix(
+                    &mut body,
+                    markdown_cache,
+                    &text,
+                    width,
+                    &format!("{bar} "),
+                    bar_style,
+                );
+            }
+        }
+        "tool_call" => {
             if expanded {
                 let details = tool_detail_lines(&entry.item);
                 let mut emitted = 0usize;
                 for detail in details {
                     if emitted >= 80 {
-                        lines.push(Line::from(Span::styled(
+                        body.push(Line::from(Span::styled(
                             "     … (truncated)",
                             Style::default().fg(theme::active().dim),
                         )));
@@ -514,7 +853,7 @@ fn push_entry_lines(
                     }
                     let wrapped = wrap_limited(&detail, width.saturating_sub(6).max(1), 40);
                     for text in wrapped {
-                        lines.push(Line::from(Span::styled(
+                        body.push(Line::from(Span::styled(
                             format!("     {text}"),
                             Style::default().fg(theme::active().muted),
                         )));
@@ -524,36 +863,20 @@ fn push_entry_lines(
             }
         }
         "reasoning" => {
-            let text = item_text(&entry.item);
-            let marker = if expanded { "▾" } else { "▸" };
             if expanded {
-                let header = format!("{marker} [{role}] <Enter 折叠>");
-                let wrapped = wrap_limited(&header, width, 8);
-                for (line_index, text) in wrapped.into_iter().enumerate() {
-                    let prefix = if line_index == 0 {
-                        selection_marker
-                    } else {
-                        " "
-                    };
-                    lines.push(Line::from(Span::styled(
-                        format!("{prefix}{text}"),
-                        Style::default()
-                            .fg(role_color)
-                            .add_modifier(Modifier::ITALIC),
-                    )));
-                }
+                let text = item_text(&entry.item);
                 let body_width = width.saturating_sub(2).max(1);
                 let mut emitted = 0usize;
                 'lines: for source_line in text.split('\n') {
                     for chunk in wrap_text(source_line, body_width) {
                         if emitted >= 300 {
-                            lines.push(Line::from(Span::styled(
+                            body.push(Line::from(Span::styled(
                                 "  … (truncated)",
                                 Style::default().fg(theme::active().dim),
                             )));
                             break 'lines;
                         }
-                        lines.push(Line::from(Span::styled(
+                        body.push(Line::from(Span::styled(
                             format!("  {chunk}"),
                             Style::default()
                                 .fg(theme::active().muted)
@@ -562,37 +885,14 @@ fn push_entry_lines(
                         emitted += 1;
                     }
                 }
-            } else {
-                let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
-                let summary = truncate_chars(&compact, 220);
-                let header = format!("{marker} [{role}] {summary} <Enter 展开>");
-                let wrapped = wrap_limited(&header, width, 8);
-                for (line_index, text) in wrapped.into_iter().enumerate() {
-                    let prefix = if line_index == 0 {
-                        selection_marker
-                    } else {
-                        " "
-                    };
-                    lines.push(Line::from(Span::styled(
-                        format!("{prefix}{text}"),
-                        Style::default()
-                            .fg(role_color)
-                            .add_modifier(Modifier::ITALIC),
-                    )));
-                }
             }
         }
         _ => {
-            let header = format!("[{role}]");
-            lines.push(Line::from(Span::styled(
-                format!("{selection_marker}{header}"),
-                Style::default().fg(role_color).add_modifier(Modifier::BOLD),
-            )));
             let text = item_text(&entry.item);
             if !text.trim().is_empty() {
                 let wrapped = wrap_limited(&text, width.saturating_sub(2).max(1), 300);
                 for line in wrapped {
-                    lines.push(Line::from(Span::styled(
+                    body.push(Line::from(Span::styled(
                         format!("  {line}"),
                         Style::default().fg(theme::active().fg),
                     )));
@@ -600,9 +900,359 @@ fn push_entry_lines(
             }
         }
     }
-    line_meta.resize(lines.len(), Some(LineTarget::Entry { index, is_tool }));
-    lines.push(Line::from(""));
-    line_meta.push(None);
+    body
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_entry_block(
+    old: Option<EntryRenderBlock>,
+    index: usize,
+    entry: &TimelineEntry,
+    entry_version: u64,
+    selected: bool,
+    expanded: bool,
+    width: usize,
+    compact_key_event: bool,
+    can_rewind: bool,
+    can_fork: bool,
+    turn_meta: Option<&TurnEndMeta>,
+    markdown_cache: &mut MarkdownCache,
+) -> EntryRenderBlock {
+    let header_key = EntryHeaderKey {
+        entry_version,
+        width,
+        compact_key_event,
+        selected,
+        expanded,
+        can_rewind,
+        can_fork,
+        turn_meta_hash: hash_opt_turn_meta(turn_meta),
+    };
+    let body_key = EntryBodyKey {
+        entry_version,
+        width,
+        compact_key_event,
+        expanded,
+    };
+    let is_tool = entry.item_type() == "tool_call";
+    let (header, fork_badge, body) = match old {
+        Some(old) => {
+            let (header, fork_badge) = if old.header_key == header_key {
+                (old.header, old.fork_badge)
+            } else {
+                render_entry_header(
+                    entry,
+                    selected,
+                    expanded,
+                    width,
+                    compact_key_event,
+                    can_rewind,
+                    can_fork,
+                    turn_meta,
+                )
+            };
+            let body = if old.body_key == body_key {
+                old.body
+            } else {
+                render_entry_body(entry, expanded, width, compact_key_event, markdown_cache)
+            };
+            (header, fork_badge, body)
+        }
+        None => {
+            let (header, fork_badge) = render_entry_header(
+                entry,
+                selected,
+                expanded,
+                width,
+                compact_key_event,
+                can_rewind,
+                can_fork,
+                turn_meta,
+            );
+            let body = render_entry_body(entry, expanded, width, compact_key_event, markdown_cache);
+            (header, fork_badge, body)
+        }
+    };
+    EntryRenderBlock {
+        index,
+        is_tool,
+        header_key,
+        body_key,
+        header,
+        body,
+        fork_badge,
+    }
+}
+
+enum OldBlocks {
+    Ordered(std::vec::IntoIter<TimelineBlock>),
+    Map(HashMap<BlockIdentity, TimelineBlock>),
+}
+
+impl OldBlocks {
+    fn take(&mut self, identity: BlockIdentity) -> Option<TimelineBlock> {
+        match self {
+            Self::Ordered(iter) => iter.next(),
+            Self::Map(map) => map.remove(&identity),
+        }
+    }
+}
+
+fn same_block_layout(
+    rows: &[Row],
+    entries: &[TimelineEntry],
+    expanded_state: &std::collections::HashSet<String>,
+    old_blocks: &[TimelineBlock],
+) -> bool {
+    let mut index = 0usize;
+    let mut matches = |identity: BlockIdentity, blocks: &[TimelineBlock]| -> bool {
+        let Some(block) = blocks.get(index) else {
+            return false;
+        };
+        index += 1;
+        block.identity() == identity
+    };
+    for row in rows {
+        match row {
+            Row::Item(entry_index) => {
+                if !matches(BlockIdentity::Entry(*entry_index), old_blocks) {
+                    return false;
+                }
+            }
+            Row::Collapsed { range, .. } => {
+                if !matches(
+                    BlockIdentity::Collapsed {
+                        start: range.start,
+                        end: range.end,
+                    },
+                    old_blocks,
+                ) {
+                    return false;
+                }
+                let key = collapsed_segment_key(entries, range.start);
+                if expanded_state.contains(&key) {
+                    for entry_index in range.clone() {
+                        if !matches(BlockIdentity::Entry(entry_index), old_blocks) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    index == old_blocks.len()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_lines_cache(
+    previous: Option<TimelineLinesCache>,
+    rows: &[Row],
+    entries: &[TimelineEntry],
+    entries_revision: u64,
+    timeline: Option<&Timeline>,
+    mode: TimelineMode,
+    width: usize,
+    running: bool,
+    expanded_state: &std::collections::HashSet<String>,
+    selected_entry: Option<usize>,
+    selected_collapsed: Option<usize>,
+    can_rewind: bool,
+    can_fork: bool,
+    auto_expand_reasoning: bool,
+    tool_call_detail_level: crate::settings::ToolCallDetailLevel,
+) -> TimelineLinesCache {
+    let layout = TimelineLayoutKey {
+        entries_revision,
+        entries_len: entries.len(),
+        width,
+        mode,
+        running,
+        expanded: expanded_state.clone(),
+        selected_entry,
+        selected_collapsed,
+        can_rewind,
+        can_fork,
+        auto_expand_reasoning,
+        tool_call_detail_level,
+    };
+    let (previous_generation, mut markdown_cache, old_blocks, old_turn_metas, old_turn_meta_valid) =
+        match previous {
+            Some(mut cache) => {
+                let generation = cache.generation;
+                let markdown_cache = std::mem::take(&mut cache.markdown_cache);
+                let turn_meta_valid = cache.turn_meta_revision == entries_revision
+                    && cache.turn_meta_running == running;
+                (
+                    generation,
+                    markdown_cache,
+                    cache.blocks,
+                    cache.turn_metas,
+                    turn_meta_valid,
+                )
+            }
+            None => (0, MarkdownCache::default(), Vec::new(), Vec::new(), false),
+        };
+    let turn_metas = if old_turn_meta_valid {
+        old_turn_metas
+    } else {
+        assistant_turn_end_meta(entries, running)
+    };
+    let old_layout_same = previous_generation != 0
+        && !old_blocks.is_empty()
+        && same_block_layout(rows, entries, expanded_state, &old_blocks);
+    let mut old_source = if old_layout_same {
+        OldBlocks::Ordered(old_blocks.into_iter())
+    } else {
+        let mut map = HashMap::with_capacity(old_blocks.len());
+        for block in old_blocks {
+            map.insert(block.identity(), block);
+        }
+        OldBlocks::Map(map)
+    };
+    let mut blocks = Vec::with_capacity(rows.len().max(1));
+    let entry_version = |index: usize| -> u64 {
+        timeline
+            .map(|timeline| timeline.entry_version_at(index))
+            .unwrap_or(0)
+    };
+    for row in rows {
+        match row {
+            Row::Item(index) => {
+                let index = *index;
+                let entry = &entries[index];
+                let selected = selected_entry == Some(index) && selected_collapsed.is_none();
+                let expanded = entry_is_expanded(
+                    entry,
+                    auto_expand_reasoning,
+                    tool_call_detail_level,
+                    expanded_state,
+                );
+                let compact = mode == TimelineMode::Conversation
+                    && item_category(item_type(&entry.item)) == ItemCategory::KeyEvent;
+                let old = match old_source.take(BlockIdentity::Entry(index)) {
+                    Some(TimelineBlock::Entry(block)) => Some(block),
+                    _ => None,
+                };
+                let block = build_entry_block(
+                    old,
+                    index,
+                    entry,
+                    entry_version(index),
+                    selected,
+                    expanded,
+                    width,
+                    compact,
+                    can_rewind,
+                    can_fork,
+                    turn_metas.get(index).and_then(Option::as_ref),
+                    &mut markdown_cache,
+                );
+                blocks.push(TimelineBlock::Entry(block));
+            }
+            Row::Collapsed { range, summary } => {
+                let range = range.clone();
+                let key = collapsed_segment_key(entries, range.start);
+                let segment_expanded = expanded_state.contains(&key);
+                let selected = if segment_expanded {
+                    selected_collapsed == Some(range.start)
+                } else {
+                    selected_collapsed == Some(range.start)
+                        || selected_entry.is_some_and(|index| range.contains(&index))
+                };
+                let collapsed_key = CollapsedKey {
+                    start: range.start,
+                    end: range.end,
+                    summary_hash: hash_summary(summary),
+                    width,
+                    selected,
+                    expanded: segment_expanded,
+                };
+                let old = match old_source.take(BlockIdentity::Collapsed {
+                    start: range.start,
+                    end: range.end,
+                }) {
+                    Some(TimelineBlock::Collapsed(block)) if block.key == collapsed_key => {
+                        Some(block)
+                    }
+                    _ => None,
+                };
+                let block = match old {
+                    Some(block) => block,
+                    None => {
+                        let marker = if selected { "▌" } else { " " };
+                        let arrow = if segment_expanded { "▾" } else { "▸" };
+                        let action = if segment_expanded { "收起" } else { "展开" };
+                        let header = format!("{marker}{arrow} {summary}  <Enter {action}>");
+                        let style =
+                            Style::default()
+                                .fg(theme::active().muted)
+                                .add_modifier(if selected {
+                                    Modifier::BOLD
+                                } else {
+                                    Modifier::empty()
+                                });
+                        let mut lines = vec![Line::from(Span::styled(
+                            fit_text(&header, width.max(1)),
+                            style,
+                        ))];
+                        if !segment_expanded {
+                            lines.push(Line::from(""));
+                        }
+                        CollapsedRenderBlock {
+                            key: collapsed_key,
+                            lines,
+                        }
+                    }
+                };
+                blocks.push(TimelineBlock::Collapsed(block));
+                if segment_expanded {
+                    for index in range {
+                        let entry = &entries[index];
+                        let child_selected =
+                            selected_entry == Some(index) && selected_collapsed.is_none();
+                        let child_expanded = entry_is_expanded(
+                            entry,
+                            auto_expand_reasoning,
+                            tool_call_detail_level,
+                            expanded_state,
+                        );
+                        let old = match old_source.take(BlockIdentity::Entry(index)) {
+                            Some(TimelineBlock::Entry(block)) => Some(block),
+                            _ => None,
+                        };
+                        let block = build_entry_block(
+                            old,
+                            index,
+                            entry,
+                            entry_version(index),
+                            child_selected,
+                            child_expanded,
+                            width,
+                            false,
+                            can_rewind,
+                            can_fork,
+                            turn_metas.get(index).and_then(Option::as_ref),
+                            &mut markdown_cache,
+                        );
+                        blocks.push(TimelineBlock::Entry(block));
+                    }
+                }
+            }
+        }
+    }
+    let generation = previous_generation.wrapping_add(1).max(1);
+    let mut cache = TimelineLinesCache {
+        generation,
+        markdown_cache,
+        layout,
+        turn_meta_revision: entries_revision,
+        turn_meta_running: running,
+        turn_metas,
+        blocks,
+        offsets: Vec::new(),
+    };
+    cache.finish_offsets();
+    cache
 }
 
 /// Top-right agent id action label. Shows the full id when there is room for
@@ -884,171 +1534,65 @@ pub fn render_timeline(
     }
 
     let pending_anchor = view.pending_scroll_entry.take();
-    let cache_key = TimelineLinesKey {
-        entries_revision: timeline.map(|timeline| timeline.revision).unwrap_or(0),
-        entries_len: entries.len(),
-        width,
-        mode,
-        running,
-        expanded: view.expanded.clone(),
-        selected_entry: view.selected_entry,
-        selected_collapsed: view.selected_collapsed,
-        can_rewind,
-        can_fork,
-        auto_expand_reasoning,
-        tool_call_detail_level,
-    };
-    let cache_hit = view
-        .lines_cache
-        .as_ref()
-        .is_some_and(|cache| cache.key == cache_key);
+    let entries_revision = timeline.map(|timeline| timeline.revision).unwrap_or(0);
+    let cache_hit = view.lines_cache.as_ref().is_some_and(|cache| {
+        let layout = &cache.layout;
+        layout.entries_revision == entries_revision
+            && layout.entries_len == entries.len()
+            && layout.width == width
+            && layout.mode == mode
+            && layout.running == running
+            && layout.expanded == view.expanded
+            && layout.selected_entry == view.selected_entry
+            && layout.selected_collapsed == view.selected_collapsed
+            && layout.can_rewind == can_rewind
+            && layout.can_fork == can_fork
+            && layout.auto_expand_reasoning == auto_expand_reasoning
+            && layout.tool_call_detail_level == tool_call_detail_level
+    });
     if !cache_hit {
         let previous_cache = view.lines_cache.take();
-        let generation = previous_cache
-            .as_ref()
-            .map(|cache| cache.generation + 1)
-            .unwrap_or(1);
-        let mut markdown_cache = previous_cache
-            .map(|cache| cache.markdown_cache)
-            .unwrap_or_default();
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        let mut line_meta: Vec<Option<LineTarget>> = Vec::new();
-        let mut fork_badge_cols: HashMap<usize, (usize, usize)> = HashMap::new();
-        let turn_metas = assistant_turn_end_meta(entries, running);
-        {
+        let new_cache = {
             let rows = view.projection.rows(entries, mode, running);
-            for row in rows {
-                match row {
-                    Row::Item(index) => {
-                        let index = *index;
-                        let entry = &entries[index];
-                        let selected =
-                            view.selected_entry == Some(index) && view.selected_collapsed.is_none();
-                        let expanded = entry_is_expanded(
-                            entry,
-                            auto_expand_reasoning,
-                            tool_call_detail_level,
-                            &view.expanded,
-                        );
-                        let compact = mode == TimelineMode::Conversation
-                            && item_category(item_type(&entry.item)) == ItemCategory::KeyEvent;
-                        push_entry_lines(
-                            &mut lines,
-                            &mut line_meta,
-                            index,
-                            entry,
-                            selected,
-                            expanded,
-                            width,
-                            compact,
-                            can_rewind,
-                            can_fork,
-                            turn_metas.get(index).and_then(Option::as_ref),
-                            &mut fork_badge_cols,
-                            &mut markdown_cache,
-                        );
-                    }
-                    Row::Collapsed { range, summary } => {
-                        let range = range.clone();
-                        let key = collapsed_segment_key(entries, range.start);
-                        let expanded = view.expanded.contains(&key);
-                        let selected = if expanded {
-                            view.selected_collapsed == Some(range.start)
-                        } else {
-                            view.selected_collapsed == Some(range.start)
-                                || view.selected_entry.is_some_and(|i| range.contains(&i))
-                        };
-                        let marker = if selected { "▌" } else { " " };
-                        let arrow = if expanded { "▾" } else { "▸" };
-                        let action = if expanded { "收起" } else { "展开" };
-                        let header = format!("{marker}{arrow} {summary}  <Enter {action}>");
-                        let style =
-                            Style::default()
-                                .fg(theme::active().muted)
-                                .add_modifier(if selected {
-                                    Modifier::BOLD
-                                } else {
-                                    Modifier::empty()
-                                });
-                        lines.push(Line::from(Span::styled(
-                            fit_text(&header, width.max(1)),
-                            style,
-                        )));
-                        line_meta.push(Some(LineTarget::Collapsed {
-                            start: range.start,
-                            end: range.end,
-                        }));
-                        if expanded {
-                            for index in range {
-                                let entry = &entries[index];
-                                let child_selected = view.selected_entry == Some(index)
-                                    && view.selected_collapsed.is_none();
-                                let child_expanded = entry_is_expanded(
-                                    entry,
-                                    auto_expand_reasoning,
-                                    tool_call_detail_level,
-                                    &view.expanded,
-                                );
-                                push_entry_lines(
-                                    &mut lines,
-                                    &mut line_meta,
-                                    index,
-                                    entry,
-                                    child_selected,
-                                    child_expanded,
-                                    width,
-                                    false,
-                                    can_rewind,
-                                    can_fork,
-                                    turn_metas.get(index).and_then(Option::as_ref),
-                                    &mut fork_badge_cols,
-                                    &mut markdown_cache,
-                                );
-                            }
-                        } else {
-                            lines.push(Line::from(""));
-                            line_meta.push(None);
-                        }
-                    }
-                }
-            }
-        }
-        view.lines_cache = Some(TimelineLinesCache {
-            key: cache_key,
-            generation,
-            lines,
-            line_meta,
-            fork_badge_cols,
-            markdown_cache,
-        });
+            sync_lines_cache(
+                previous_cache,
+                rows,
+                entries,
+                entries_revision,
+                timeline,
+                mode,
+                width,
+                running,
+                &view.expanded,
+                view.selected_entry,
+                view.selected_collapsed,
+                can_rewind,
+                can_fork,
+                auto_expand_reasoning,
+                tool_call_detail_level,
+            )
+        };
+        view.lines_cache = Some(new_cache);
     }
 
     let (total, scroll, top_entry) = {
         let cache = view.lines_cache.as_ref().expect("lines cache populated");
-        let total = cache.lines.len();
+        let total = cache.total_lines();
         let scroll = if view.follow {
             total.saturating_sub(height)
         } else {
             let mut scroll = view.scroll;
             if let Some(anchor) = pending_anchor
-                && let Some(line_index) = cache.line_meta.iter().position(|meta| match meta {
-                    Some(LineTarget::Entry { index, .. }) => *index == anchor,
-                    Some(LineTarget::Collapsed { start, end }) => *start <= anchor && anchor < *end,
-                    None => false,
-                })
+                && let Some(line_index) = cache.find_anchor_line(anchor)
             {
                 scroll = line_index;
             }
             scroll.min(total.saturating_sub(height))
         };
-        let top_entry = cache
-            .line_meta
-            .get(scroll..total)
-            .and_then(|rest| rest.iter().flatten().next().copied())
-            .map(|target| match target {
-                LineTarget::Entry { index, .. } => index,
-                LineTarget::Collapsed { start, .. } => start,
-            });
+        let top_entry = cache.first_target_from(scroll).map(|target| match target {
+            LineTarget::Entry { index, .. } => index,
+            LineTarget::Collapsed { start, .. } => start,
+        });
         (total, scroll, top_entry)
     };
     view.height = height;
@@ -1059,8 +1603,7 @@ pub fn render_timeline(
     let cache = view.lines_cache.as_ref().expect("lines cache populated");
     let start = scroll.min(total);
     let end = (start + height).min(total);
-    let meta_slice = &cache.line_meta[start..end];
-    let mut visible: Vec<Line<'static>> = cache.lines[start..end].to_vec();
+    let (mut visible, meta_slice) = cache.visible_lines(start, end);
 
     // Locate the inline `[z 回退]` button on the currently selected rewindable
     // user message header row, if it is within the visible viewport.
@@ -1071,12 +1614,7 @@ pub fn render_timeline(
         && let Some(entry) = entries.get(selected_idx)
         && item_type(&entry.item) == "user_message"
         && entry.message_id().is_some()
-        && let Some(first_line_idx) = cache.line_meta.iter().position(|meta| {
-            matches!(
-                meta,
-                Some(LineTarget::Entry { index, is_tool: false }) if *index == selected_idx
-            )
-        })
+        && let Some(first_line_idx) = cache.first_line_for_entry(selected_idx)
         && first_line_idx >= start
         && first_line_idx < end
     {
@@ -1102,13 +1640,7 @@ pub fn render_timeline(
     if can_fork
         && view.selected_collapsed.is_none()
         && let Some(selected_idx) = view.selected_entry
-        && let Some((col, badge_w)) = cache.fork_badge_cols.get(&selected_idx).copied()
-        && let Some(first_line_idx) = cache.line_meta.iter().position(|meta| {
-            matches!(
-                meta,
-                Some(LineTarget::Entry { index, is_tool: false }) if *index == selected_idx
-            )
-        })
+        && let Some((first_line_idx, (col, badge_w))) = cache.fork_badge_for(selected_idx)
         && first_line_idx >= start
         && first_line_idx < end
         && col + badge_w <= width
