@@ -3696,6 +3696,258 @@
     }
 
     #[test]
+    fn sidebar_workspace_button_returns_to_default_panel_highlights_hovers_and_truncates_narrow() {
+        use crate::state::SidebarPanelKind;
+        use crossterm::event::{
+            KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        };
+
+        fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }
+        }
+        fn left_click(column: u16, row: u16) -> MouseEvent {
+            mouse(MouseEventKind::Down(MouseButton::Left), column, row)
+        }
+        fn moved(column: u16, row: u16) -> MouseEvent {
+            mouse(MouseEventKind::Moved, column, row)
+        }
+        fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+            KeyEvent::new(code, modifiers)
+        }
+        fn draw_buffer(state: &mut AppState, width: u16, height: u16) -> ratatui::buffer::Buffer {
+            let backend = TestBackend::new(width, height);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, state)).unwrap();
+            terminal.backend().buffer().clone()
+        }
+        fn compact_text(state: &mut AppState) -> String {
+            render_text(state, 120, 36)
+                .chars()
+                .filter(|ch| !ch.is_whitespace())
+                .collect()
+        }
+
+        let mut state = sample_state();
+        render(&mut state, 120, 36);
+        let sidebar = state.layout.sidebar.expect("sidebar rect");
+        let ws = state
+            .layout
+            .sidebar_workspaces
+            .expect("workspaces menu button");
+        let tasks = state.layout.sidebar_tasks.expect("tasks menu button");
+        let search = state.layout.sidebar_search.expect("search menu button");
+        let history = state.layout.sidebar_history.expect("history menu button");
+        let schedules = state
+            .layout
+            .sidebar_schedules
+            .expect("schedules menu button");
+        let bot = state.layout.sidebar_bot.expect("bot menu button");
+        assert_eq!(ws.x, sidebar.x + 1, "workspace button is leftmost");
+        assert_eq!(ws.width, 6, "工作区 renders in full");
+        assert!(
+            ws.x < tasks.x
+                && tasks.x < search.x
+                && search.x < history.x
+                && history.x < schedules.x
+                && schedules.x < bot.x,
+            "top menu order: {ws:?} {tasks:?} {search:?} {history:?} {schedules:?} {bot:?}"
+        );
+        assert_eq!(ws.y, tasks.y);
+        assert_eq!(tasks.y, search.y);
+        assert_eq!(search.y, history.y);
+        assert_eq!(history.y, schedules.y);
+        assert_eq!(schedules.y, bot.y);
+        let text = compact_text(&mut state);
+        assert!(text.contains("工作区"), "{text}");
+
+        // The default Workspace view highlights the 工作区 button.
+        let buffer = draw_buffer(&mut state, 120, 36);
+        assert_eq!(buffer[(ws.x, ws.y)].bg, Color::Cyan);
+        assert_eq!(buffer[(ws.x, ws.y)].fg, Color::Black);
+        assert_ne!(buffer[(tasks.x, tasks.y)].bg, Color::Cyan);
+
+        // Hovering 工作区 shows its W shortcut badge.
+        input::handle_mouse(&mut state, moved(ws.x + 1, ws.y));
+        assert_eq!(state.hover_target, Some(ClickKind::SidebarWorkspaces));
+        assert_eq!(ClickKind::SidebarWorkspaces.shortcut_hint(), Some("W"));
+        let text = compact_text(&mut state);
+        assert!(text.contains("[W]"), "workspace hover badge missing: {text}");
+        input::handle_mouse(&mut state, moved(0, 35));
+
+        // Clicking another panel highlights it; clicking 工作区 returns and
+        // highlights Workspaces again for every mutually-exclusive panel.
+        for name in ["tasks", "history", "schedules", "bot"] {
+            render(&mut state, 120, 36);
+            let panel_btn = match name {
+                "tasks" => state.layout.sidebar_tasks,
+                "history" => state.layout.sidebar_history,
+                "schedules" => state.layout.sidebar_schedules,
+                _ => state.layout.sidebar_bot,
+            }
+            .expect("panel menu button");
+            input::handle_mouse(
+                &mut state,
+                left_click(panel_btn.x + 1, panel_btn.y),
+            );
+            assert_ne!(
+                state.active_sidebar_panel(),
+                SidebarPanelKind::Workspaces,
+                "clicking {name} should switch panel"
+            );
+            state.hover_pos = None;
+            state.hover_target = None;
+            let buffer = draw_buffer(&mut state, 120, 36);
+            let active = match name {
+                "tasks" => state.layout.sidebar_tasks.unwrap(),
+                "history" => state.layout.sidebar_history.unwrap(),
+                "schedules" => state.layout.sidebar_schedules.unwrap(),
+                _ => state.layout.sidebar_bot.unwrap(),
+            };
+            assert_eq!(
+                buffer[(active.x, active.y)].bg,
+                Color::Cyan,
+                "{name} button should be highlighted"
+            );
+            let ws = state.layout.sidebar_workspaces.unwrap();
+            assert_ne!(
+                buffer[(ws.x, ws.y)].bg,
+                Color::Cyan,
+                "workspace button should not stay highlighted in {name}"
+            );
+            input::handle_mouse(&mut state, left_click(ws.x + 1, ws.y));
+            assert_eq!(
+                state.active_sidebar_panel(),
+                SidebarPanelKind::Workspaces,
+                "clicking 工作区 should return from {name}"
+            );
+            assert_eq!(state.focus, Focus::Sidebar);
+            assert_eq!(state.mode, InputMode::Normal);
+            state.hover_pos = None;
+            state.hover_target = None;
+            let buffer = draw_buffer(&mut state, 120, 36);
+            let ws = state.layout.sidebar_workspaces.unwrap();
+            assert_eq!(buffer[(ws.x, ws.y)].bg, Color::Cyan);
+        }
+
+        // Search still opens Command Center; closing it leaves the Workspace view intact.
+        render(&mut state, 120, 36);
+        let search = state.layout.sidebar_search.unwrap();
+        input::handle_mouse(&mut state, left_click(search.x + 1, search.y));
+        assert!(matches!(state.modal, Some(Modal::CommandCenter(_))));
+        input::handle_key(&mut state, key(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(state.modal.is_none());
+        assert_eq!(
+            state.active_sidebar_panel(),
+            SidebarPanelKind::Workspaces
+        );
+
+        // Settings entry remains rendered and clickable after switching back.
+        render(&mut state, 120, 36);
+        let settings = state
+            .layout
+            .sidebar_settings
+            .expect("sidebar settings button");
+        input::handle_mouse(&mut state, left_click(settings.x + 1, settings.y));
+        assert!(matches!(state.modal, Some(Modal::Settings(_))));
+        input::handle_key(&mut state, key(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(state.modal.is_none());
+        assert_eq!(
+            state.active_sidebar_panel(),
+            SidebarPanelKind::Workspaces
+        );
+
+        // W returns to Workspaces from every panel even when Sidebar focus is
+        // owned by that panel's handler.
+        for (code, modifiers) in [
+            (KeyCode::Char('K'), KeyModifiers::NONE),
+            (KeyCode::Char('h'), KeyModifiers::CONTROL),
+            (KeyCode::Char('S'), KeyModifiers::NONE),
+            (KeyCode::Char('B'), KeyModifiers::NONE),
+        ] {
+            state.focus = Focus::Timeline;
+            state.mode = InputMode::Normal;
+            input::handle_key(&mut state, key(code, modifiers));
+            assert_ne!(
+                state.active_sidebar_panel(),
+                SidebarPanelKind::Workspaces,
+                "{code:?} should open a panel"
+            );
+            let actions =
+                input::handle_key(&mut state, key(KeyCode::Char('W'), KeyModifiers::NONE));
+            assert!(actions.is_empty());
+            assert_eq!(
+                state.active_sidebar_panel(),
+                SidebarPanelKind::Workspaces,
+                "W should restore Workspaces from {code:?}"
+            );
+            assert!(state.sidebar_visible);
+            assert_eq!(state.focus, Focus::Sidebar);
+            assert_eq!(state.mode, InputMode::Normal);
+        }
+
+        // Standard narrow terminal keeps all six menu buttons usable and on one row.
+        render(&mut state, 80, 24);
+        let ws80 = state.layout.sidebar_workspaces.expect("80x24 workspaces");
+        let tasks80 = state.layout.sidebar_tasks.expect("80x24 tasks");
+        let search80 = state.layout.sidebar_search.expect("80x24 search");
+        let history80 = state.layout.sidebar_history.expect("80x24 history");
+        let schedules80 = state
+            .layout
+            .sidebar_schedules
+            .expect("80x24 schedules");
+        let bot80 = state.layout.sidebar_bot.expect("80x24 bot");
+        assert!(
+            ws80.x < tasks80.x
+                && tasks80.x < search80.x
+                && search80.x < history80.x
+                && history80.x < schedules80.x
+                && schedules80.x < bot80.x
+        );
+        assert!(ws80.y == tasks80.y && tasks80.y == bot80.y);
+
+        // Ultra-narrow sidebar truncates trailing menus without losing 工作区.
+        render(&mut state, 42, 16);
+        let narrow_sidebar = state.layout.sidebar.expect("narrow sidebar");
+        let ws_narrow = state
+            .layout
+            .sidebar_workspaces
+            .expect("narrow workspaces button");
+        let tasks_narrow = state.layout.sidebar_tasks.expect("narrow tasks button");
+        assert_eq!(ws_narrow.x, narrow_sidebar.x + 1);
+        assert_eq!(ws_narrow.width, 6);
+        assert_eq!(tasks_narrow.x, ws_narrow.x + ws_narrow.width);
+        assert_eq!(tasks_narrow.width, 4);
+        assert!(
+            tasks_narrow.x + tasks_narrow.width
+                <= narrow_sidebar.x + narrow_sidebar.width
+        );
+        assert!(state.layout.sidebar_search.is_none());
+        assert!(state.layout.sidebar_history.is_none());
+        assert!(state.layout.sidebar_schedules.is_none());
+        assert!(state.layout.sidebar_bot.is_none());
+        input::handle_mouse(
+            &mut state,
+            left_click(tasks_narrow.x + 1, tasks_narrow.y),
+        );
+        assert!(state.is_task_board_open());
+        render(&mut state, 42, 16);
+        let ws_narrow = state
+            .layout
+            .sidebar_workspaces
+            .expect("narrow task-board workspaces button");
+        input::handle_mouse(&mut state, left_click(ws_narrow.x + 1, ws_narrow.y));
+        assert_eq!(
+            state.active_sidebar_panel(),
+            SidebarPanelKind::Workspaces
+        );
+    }
+
+    #[test]
     fn history_modal_renders_search_groups_and_archive_controls() {
         use chrono::{Duration, Local};
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};

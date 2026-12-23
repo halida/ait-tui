@@ -24,6 +24,7 @@ pub struct SidebarRenderResult {
     pub schedule_run_rows: Vec<(u16, usize)>,
     pub task_search: Option<Rect>,
     pub task_rows: Vec<(u16, String)>,
+    pub workspaces_button: Option<Rect>,
     pub tasks_button: Option<Rect>,
     pub search_button: Option<Rect>,
     pub history_button: Option<Rect>,
@@ -121,6 +122,7 @@ pub(crate) type SidebarMenuButtons = (
     Option<Rect>,
     Option<Rect>,
     Option<Rect>,
+    Option<Rect>,
 );
 
 pub(crate) fn render_top_menu(
@@ -146,6 +148,10 @@ pub(crate) fn render_top_menu(
         }
         style
     };
+    let workspaces_style = button_style(
+        active_panel == SidebarPanelKind::Workspaces,
+        &ClickKind::SidebarWorkspaces,
+    );
     let tasks_style = button_style(
         active_panel == SidebarPanelKind::TaskBoard,
         &ClickKind::SidebarTasks,
@@ -163,12 +169,29 @@ pub(crate) fn render_top_menu(
         active_panel == SidebarPanelKind::BotDirectory,
         &ClickKind::SidebarBot,
     );
-    let compact_menu = (inner.width as usize) < 33;
-    let (tasks_label, search_label, history_label, schedules_label, bot_label) = if compact_menu {
-        ("任务", "搜索", "历史", "计划", "Bot")
+    // Wide labels include one-space padding around each item plus one separator
+    // column between items: 工作区(8) + 4*任务/搜索/历史/计划(6) + Bot(5) + 5 gaps = 42.
+    let compact_menu = (inner.width as usize) < 42;
+    let (
+        workspaces_label,
+        tasks_label,
+        search_label,
+        history_label,
+        schedules_label,
+        bot_label,
+    ) = if compact_menu {
+        ("工作区", "任务", "搜索", "历史", "计划", "Bot")
     } else {
-        (" 任务 ", " 搜索 ", " 历史 ", " 计划 ", " Bot ")
+        (
+            " 工作区 ",
+            " 任务 ",
+            " 搜索 ",
+            " 历史 ",
+            " 计划 ",
+            " Bot ",
+        )
     };
+    let workspaces_width = workspaces_label.chars().map(char_width).sum::<usize>();
     let tasks_width = tasks_label.chars().map(char_width).sum::<usize>();
     let search_width = search_label.chars().map(char_width).sum::<usize>();
     let history_width = history_label.chars().map(char_width).sum::<usize>();
@@ -177,6 +200,8 @@ pub(crate) fn render_top_menu(
     let menu_gap = usize::from(!compact_menu);
     let separator = if compact_menu { "" } else { " " };
     let menu_line = Line::from(vec![
+        Span::styled(workspaces_label, workspaces_style),
+        Span::raw(separator),
         Span::styled(tasks_label, tasks_style),
         Span::raw(separator),
         Span::styled(search_label, search_style),
@@ -196,6 +221,7 @@ pub(crate) fn render_top_menu(
             height: 1,
         },
     );
+    let mut workspaces_button = None;
     let mut tasks_button = None;
     let mut search_button = None;
     let mut history_button = None;
@@ -215,6 +241,7 @@ pub(crate) fn render_top_menu(
             x = x.saturating_add(label_width + menu_gap);
             Some(rect)
         };
+        workspaces_button = allocate(workspaces_width);
         tasks_button = allocate(tasks_width);
         search_button = allocate(search_width);
         history_button = allocate(history_width);
@@ -222,6 +249,7 @@ pub(crate) fn render_top_menu(
         bot_button = allocate(bot_width);
     }
     (
+        workspaces_button,
         tasks_button,
         search_button,
         history_button,
@@ -302,11 +330,18 @@ pub fn render_sidebar(
         };
     }
 
-    // Fixed top menu row: clicking opens Tasks / Search / History / Schedules / global Bot directly.
-    let (tasks_button, search_button, history_button, schedules_button, bot_button) =
-        render_top_menu(frame, inner, state);
+    // Fixed top menu row: clicking opens Workspaces / Tasks / Search / History / Schedules / global Bot directly.
+    let (
+        workspaces_button,
+        tasks_button,
+        search_button,
+        history_button,
+        schedules_button,
+        bot_button,
+    ) = render_top_menu(frame, inner, state);
     let mut result = SidebarRenderResult {
         header,
+        workspaces_button,
         tasks_button,
         search_button,
         history_button,
@@ -426,10 +461,17 @@ fn render_bot_directory_sidebar(
         };
     }
 
-    let (tasks_button, search_button, history_button, schedules_button, bot_button) =
-        render_top_menu(frame, inner, state);
+    let (
+        workspaces_button,
+        tasks_button,
+        search_button,
+        history_button,
+        schedules_button,
+        bot_button,
+    ) = render_top_menu(frame, inner, state);
     let mut result = SidebarRenderResult {
         header,
+        workspaces_button,
         tasks_button,
         search_button,
         history_button,

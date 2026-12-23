@@ -504,6 +504,15 @@ impl AppState {
         }
     }
 
+    /// Return to the default Workspace list panel from any left sidebar panel.
+    pub fn open_workspaces_panel(&mut self) -> Vec<Action> {
+        self.sidebar_visible = true;
+        self.focus = Focus::Sidebar;
+        self.mode = InputMode::Normal;
+        self.sidebar_panel = SidebarPanel::Workspaces;
+        Vec::new()
+    }
+
     pub fn is_bot_directory_open(&self) -> bool {
         matches!(self.sidebar_panel, SidebarPanel::BotDirectory(_))
     }

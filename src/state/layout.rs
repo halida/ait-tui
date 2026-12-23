@@ -52,6 +52,7 @@ pub struct ModalLayout {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(dead_code)]
 pub enum ClickKind {
+    SidebarWorkspaces,
     SidebarTasks,
     SidebarSearch,
     SidebarHistory,
@@ -185,6 +186,7 @@ impl ClickKind {
     /// `None` when the item is mouse-only or the shortcut depends on typing.
     pub fn shortcut_hint(&self) -> Option<&'static str> {
         Some(match self {
+            ClickKind::SidebarWorkspaces => "W",
             ClickKind::SidebarTasks => "K",
             ClickKind::SidebarSearch => "/",
             ClickKind::SidebarHistory => "Ctrl+H",
@@ -388,7 +390,8 @@ pub struct UiLayout {
     pub status_usage_badge: Option<Rect>,
     pub sidebar: Option<Rect>,
     pub sidebar_header: Option<Rect>,
-    /// Sidebar top menu buttons: click opens Tasks / Search / History / Schedules / global Bot.
+    /// Sidebar top menu buttons: click opens Workspaces / Tasks / Search / History / Schedules / global Bot.
+    pub sidebar_workspaces: Option<Rect>,
     pub sidebar_tasks: Option<Rect>,
     pub sidebar_search: Option<Rect>,
     pub sidebar_history: Option<Rect>,

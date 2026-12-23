@@ -380,6 +380,12 @@ fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
 
 fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
     match kind {
+        ClickKind::SidebarWorkspaces => {
+            state.modal = None;
+            state.focus = Focus::Sidebar;
+            state.mode = InputMode::Normal;
+            state.open_workspaces_panel()
+        }
         ClickKind::SidebarSearch => {
             state.modal = None;
             state.focus = Focus::Sidebar;

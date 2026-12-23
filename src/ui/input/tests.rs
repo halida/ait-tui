@@ -3091,3 +3091,43 @@
             "Bot 协议暂不支持文件附件，请在输入框使用 @ 引用工作区文件"
         );
     }
+
+    #[test]
+    fn workspace_shortcut_is_normal_only_and_does_not_conflict_with_insert_or_modal() {
+        let mut state = AppState::new("ws://example.invalid".to_owned());
+        state.sidebar_panel = SidebarPanel::TaskBoard(Box::default());
+        state.mode = InputMode::Insert;
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('W'), KeyModifiers::SHIFT),
+        );
+        assert!(actions.is_empty());
+        assert_eq!(state.composer.text(), "W");
+        assert!(state.is_task_board_open());
+
+        // Modal (Settings) keeps W ignored instead of switching sidebar panels.
+        state.mode = InputMode::Normal;
+        let _ = state.open_settings_modal();
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('W'), KeyModifiers::SHIFT),
+        );
+        assert!(actions.is_empty());
+        assert!(matches!(state.modal, Some(Modal::Settings(_))));
+        assert!(state.is_task_board_open());
+
+        // Normal W returns to the Workspace list from any panel/focus and
+        // reveals the sidebar even if it was hidden.
+        state.modal = None;
+        state.focus = Focus::Timeline;
+        state.sidebar_visible = false;
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('W'), KeyModifiers::SHIFT),
+        );
+        assert!(actions.is_empty());
+        assert_eq!(state.active_sidebar_panel(), SidebarPanelKind::Workspaces);
+        assert!(state.sidebar_visible);
+        assert_eq!(state.focus, Focus::Sidebar);
+        assert_eq!(state.mode, InputMode::Normal);
+    }

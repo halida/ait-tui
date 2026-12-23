@@ -116,6 +116,12 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
     match state.mode {
         InputMode::Insert => handle_insert_key(state, key, ctrl, shift, alt),
         InputMode::Normal => {
+            // Dedicated shortcut for the Workspace menu button: always return to
+            // the default Workspace list from any left sidebar panel, regardless
+            // of whether that panel currently owns Sidebar focus.
+            if key.code == KeyCode::Char('W') && !ctrl && !alt {
+                return state.open_workspaces_panel();
+            }
             if state.sidebar_visible && state.focus == Focus::Sidebar {
                 if state.is_task_board_open() {
                     return handle_task_board_key(state, key, ctrl, alt);

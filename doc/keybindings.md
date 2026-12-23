@@ -45,7 +45,7 @@
   5. Tab 栏 `+`（新建 Agent）；Tab 关闭 `×`（统一关闭入口：根 Agent 归档；子 Agent 与 Bot Tab 仅关闭视图）；Tab 项（切到该 Tab 并聚焦内容区，含 Bot Tab）。
   6. Bot 会话框右上角 `[任务]` 与 `[设置]` 按钮（仅 Bot Chat 视图且主机支持时显示，分别打开 Bot Tickets 与 Bot 设置/Setup）。
   6.1 普通 Agent 会话框右上角 `[<agent id>]` 按钮：显示当前 Agent 的 ID（窄终端截断显示），hover 高亮并显示 `[Ctrl+Y]` 徽标，点击（或 Normal 下 `Ctrl+Y`）通过 OSC 52 复制完整 Agent ID 到剪贴板并在状态栏提示；Bot/文件 Tab 不显示。
-  7. 侧栏顶部菜单按钮（任务 / 搜索 / 历史 / 计划 / Bot）与左栏面板行（History 搜索/行、Schedules 行/运行记录、Task Board 搜索行/任务行；点击 Task Board 任务行直接打开对应 Agent Tab）。
+  7. 侧栏顶部菜单按钮（工作区 / 任务 / 搜索 / 历史 / 计划 / Bot；点击工作区始终回到默认 Workspace 列表，其余打开任务看板/Command Center 或在左栏切换面板）与左栏面板行（History 搜索/行、Schedules 行/运行记录、Task Board 搜索行/任务行；点击 Task Board 任务行直接打开对应 Agent Tab）。
   8. 对话文字中的文件链接（Timeline 与 Bot Chat 消息内的相对/绝对路径、`file://`、Markdown 链接目标、行内代码路径，支持 `:行号`/`:行号:列`/`:起-止`/`#L行号`）：链接文字蓝色下划线、hover 高亮，点击后在当前工作区打开或聚焦对应文件预览 Tab 并跳转到指定行（绝对路径仅允许当前工作区 cwd 之内，越界或无工作区目录时在状态栏提示，不切 Tab）。
   9. 侧边栏头（切换分组模式）、分组行（折叠/展开）、Workspace 行（选中）。
   10. 时间线：工具调用行切换折叠，其他行选中。
@@ -53,7 +53,7 @@
 
 左键落到非输入区域时会把 `mode` 复位为 `Normal`，保证从 Insert 误点后回到导航态。
 
-- **悬停快捷键提示**：鼠标停在可点击目标上时，在目标下方（底部空间不足时移到上方，位置始终限制在终端内）显示浮动徽标 `[<键>]`；映射由 `ClickKind::shortcut_hint()` 集中提供（如 `任务 → K`、`搜索 → /`、`历史 → Ctrl+H`、`计划 → S`、`Bot → B`、`Model → m`、`上下文 → C`、`关闭 Tab → Ctrl+W`、审批 → `y`/`d`/`p`/`Enter` 等），不显示 `j/k`、`h/l` 这类上下左右导航键及无键盘对应的纯鼠标目标，移开鼠标即消失。
+- **悬停快捷键提示**：鼠标停在可点击目标上时，在目标下方（底部空间不足时移到上方，位置始终限制在终端内）显示浮动徽标 `[<键>]`；映射由 `ClickKind::shortcut_hint()` 集中提供（如 `工作区 → W`、`任务 → K`、`搜索 → /`、`历史 → Ctrl+H`、`计划 → S`、`Bot → B`、`Model → m`、`上下文 → C`、`关闭 Tab → Ctrl+W`、审批 → `y`/`d`/`p`/`Enter` 等），不显示 `j/k`、`h/l` 这类上下左右导航键及无键盘对应的纯鼠标目标，移开鼠标即消失。
 
 ## 3. 按键表（现状）
 
@@ -71,7 +71,7 @@
 
 ### 3.1.1 左侧栏顶部菜单行
 
-左侧 Sidebar 顶部固定一行菜单：`任务`、`搜索`、`历史`、`计划`、`Bot`（同一行，青色高亮，当前激活的左栏面板按钮反色高亮，侧栏较窄时自动切换为紧凑间距且不占额外空格），鼠标点击分别打开或切换左侧 Task Board 任务看板、打开 Command Center 弹窗，或在左侧栏切换 History、Schedules、全局 Bot 目录（再次点击或按 `Esc` / `K` 恢复 Workspace 列表，右侧 Timeline/Composer 始终保持可见可交互）；在 Bot Tab 打开时同样可点击切换。`任务` 菜单固定在 `搜索` 左边，菜单行不随列表滚动，Task Board 与 History / Schedules / Bot 目录互斥。
+左侧 Sidebar 顶部固定一行菜单：`工作区`、`任务`、`搜索`、`历史`、`计划`、`Bot`（同一行，青色高亮，当前激活的左栏面板按钮反色高亮；默认 Workspace 列表时 `工作区` 高亮，进入 Task Board / History / Schedules / Bot 目录时分别高亮对应按钮；侧栏较窄时自动切换为紧凑间距且不占额外空格，极窄宽度按顺序截断右侧菜单但保留全部菜单项的单行与前部热区）。鼠标点击 `工作区` 始终回到默认 Workspace 列表（清除当前左栏面板并聚焦侧栏），点击 `任务` 打开或切换左侧 Task Board 任务看板、点击 `搜索` 打开 Command Center 弹窗，或在左侧栏切换 History、Schedules、全局 Bot 目录（再次点击或按 `Esc` / `K` 恢复 Workspace 列表，右侧 Timeline/Composer 始终保持可见可交互）；在 Bot Tab 打开时同样可点击切换。`任务` 菜单固定在 `工作区` 与 `搜索` 之间，菜单行不随列表滚动，Task Board 与 History / Schedules / Bot 目录互斥。
 
 ### 3.2 Normal 模式
 
@@ -86,8 +86,9 @@
 | `n` | 打开新建 Agent 弹窗 |
 | `N` | 打开新建 Workspace 弹窗（Directory / Worktree） |
 | `b` | 打开并跳转当前 Workspace 的 Bot Tab（追加在 Tab 栏末尾；重复按保持已有聊天/滚动/草稿并跳回；不覆盖 Tab 栏与侧边栏） |
-| `B` | 在左侧栏切换全局 Bot 目录（替换 Workspace 列表，不覆盖右侧 Timeline/Composer；跨本机与在线主机列出所有 Workspace Bot）；`j/k`、`PgUp/PgDn`、`g/G`、滚轮浏览，`Enter`/点击在右侧打开对应 Workspace 的 Bot Tab，`r` 刷新，`B`/`Esc` 返回 Workspace 列表 |
-| `K` | 在左侧栏打开/切换任务看板（Task Board；替换 Workspace 列表，不覆盖右侧 Timeline/Composer；`K`/`Esc` 或再次点击 `任务` 返回 Workspace 列表；列表选择与动作键见 3.23，也可从 Command Center「打开任务看板（Task Board）」执行） |
+| `W` | 回到默认 Workspace 工作区列表（关闭左栏 Task Board / History / Schedules / Bot 目录，展开并聚焦侧栏，模式回 Normal；等同于点击侧栏顶部 `工作区` 菜单；与各面板 `Esc`/再次点击返回一致，且不与 Insert 输入或弹窗冲突） |
+| `B` | 在左侧栏切换全局 Bot 目录（替换 Workspace 列表，不覆盖右侧 Timeline/Composer；跨本机与在线主机列出所有 Workspace Bot）；`j/k`、`PgUp/PgDn`、`g/G`、滚轮浏览，`Enter`/点击在右侧打开对应 Workspace 的 Bot Tab，`r` 刷新，`B`/`Esc`/`W` 返回 Workspace 列表 |
+| `K` | 在左侧栏打开/切换任务看板（Task Board；替换 Workspace 列表，不覆盖右侧 Timeline/Composer；`K`/`Esc`/`W` 或再次点击 `任务` 返回 Workspace 列表；列表选择与动作键见 3.23，也可从 Command Center「打开任务看板（Task Board）」执行） |
 | `A` | 打开归档当前 Workspace 的确认弹窗（需已选中真实 Workspace） |
 | `x` | 取消当前运行中的 Agent |
 | `y` / `d` | 有待审批权限时：普通权限同意/拒绝（按权限 `actions` 选动作，回退仅 `behavior`）；Question 表单类权限 `y` 打开答题弹窗、`d` 不直接拒绝并提示在弹窗内作答/忽略；无待审批且当前 Tab（Agent 或 Bot Chat）等待用户确认（非 running/initializing/error/failed/closed）时：直接快速回复 `yes, continue` / `no, deny`，无需按 `i` 进入输入且不改动草稿；Insert、Modal、Bot 子视图不触发 |
@@ -98,7 +99,7 @@
 | `o` | 打开在线服务弹窗（浏览器登录 / 账号与在线主机 / 退出登录） |
 | `u` | 打开 Usage 弹窗（额度窗口 / 余额 / Token 用量历史） |
 | `D` | 打开当前 Workspace 的只读 Git Changes / Diff 查看器（分支/ahead/behind/dirty 摘要、文件列表、Unified Diff、比较模式切换与刷新） |
-| `S` | 在左侧栏打开/切换 Schedules 计划面板（替换 Workspace 列表而不覆盖右侧 Timeline/Composer；跨主机计划列表 / 详情与运行记录 / 暂停恢复、立即运行、删除、新建与编辑） |
+| `S` | 在左侧栏打开/切换 Schedules 计划面板（替换 Workspace 列表而不覆盖右侧 Timeline/Composer；跨主机计划列表 / 详情与运行记录 / 暂停恢复、立即运行、删除、新建与编辑；`S`/`Esc`/`W` 返回 Workspace 列表） |
 | `f` | 打开 Share File 弹窗（生成本地传输命令，把本地文件传到本机附加到当前对话）；Bot Tab 下不打开弹窗，状态栏提示协议暂不支持附件并改用 `@` 引用工作区文件 |
 | `s` | 切换侧边栏分组（Status / Project / Host）；Host 模式按主机分组显示全部主机（本机 + 已登录在线服务）的 Workspace |
 | `m` / `t` / `M` | 打开当前 Agent 的 Model / Thinking / Mode 选择器；Bot Chat 下 `m` 打开 Bot 模型编辑，Thinking 通过点击 Composer 底栏 `Thinking` 控件切换（`bot.update.request`，由 `BotExecution.thinking` 生效；底栏在模型有 thinking 选项时显示 `Thinking: default ▾`），`M` 提示 `Bot 权限由 Bot 设置管理，不支持切换 provider Mode`；Bot Chat 下 Normal `t`/`T` 保留 Bot Tickets |
@@ -404,7 +405,7 @@ Normal 下按 `S` 或点击侧栏顶部 `计划` 菜单在左侧栏打开（替�
 
 ### 3.15 左侧栏面板 — History（历史）
 
-按 `Ctrl+H`（Normal 且无弹窗时，可全局切换）或点击侧栏顶部菜单 `历史` 在左侧栏切换打开（替换 Workspace 列表而不覆盖右侧 Timeline/Composer，再次点击、`Ctrl+H` 或按 `Esc` 返回 Workspace 列表），对应 ait 桌面/移动端的「历史」页面。查询 `agent.history.get.request`（跨本机与在线主机，每主机独立分页，`sort: [{key: "updated_at", direction: "desc"}]`、`page.limit: 200`；主机支持 `agent.subagents.list.request` 时附带 `includeObserved: true`）。列表包含已归档会话，按最近活动倒序并按「今天 / 昨天 / 本周 / 本月 / 更早」分组；每条两行：状态符号 + 标题 + `[已归档]` / `[待处理 N]` 徽标，以及 Workspace · 项目 · 主机 · 分支 · 最近活动。所有目标主机都支持 `agent.history.get.request` 时才提供搜索框（与 ait 的 `agentHistorySearch` 门禁一致），搜索词交给 daemon 做容错匹配，结果仍按时间倒序与日期分组；不满足时点击 `/` 给出提示。`Enter` 或点击行在右侧打开选中会话并聚焦 Timeline（左栏保留历史列表，子 Agent 复用子 Agent Tab 逻辑）；已归档会话需按 `u` 经 `agent.refresh.request` 取消归档后在右侧打开（与 ait 归档会话页的「取消归档」一致）；`a` 归档选中会话，运行中的会话在左栏内弹出确认（与 ait 长按归档确认一致）。主机断开时清理该主机条目；`r` 重新加载全部目标主机。
+按 `Ctrl+H`（Normal 且无弹窗时，可全局切换）或点击侧栏顶部菜单 `历史` 在左侧栏切换打开（替换 Workspace 列表而不覆盖右侧 Timeline/Composer，再次点击、`Ctrl+H`/`W` 或按 `Esc` 返回 Workspace 列表），对应 ait 桌面/移动端的「历史」页面。查询 `agent.history.get.request`（跨本机与在线主机，每主机独立分页，`sort: [{key: "updated_at", direction: "desc"}]`、`page.limit: 200`；主机支持 `agent.subagents.list.request` 时附带 `includeObserved: true`）。列表包含已归档会话，按最近活动倒序并按「今天 / 昨天 / 本周 / 本月 / 更早」分组；每条两行：状态符号 + 标题 + `[已归档]` / `[待处理 N]` 徽标，以及 Workspace · 项目 · 主机 · 分支 · 最近活动。所有目标主机都支持 `agent.history.get.request` 时才提供搜索框（与 ait 的 `agentHistorySearch` 门禁一致），搜索词交给 daemon 做容错匹配，结果仍按时间倒序与日期分组；不满足时点击 `/` 给出提示。`Enter` 或点击行在右侧打开选中会话并聚焦 Timeline（左栏保留历史列表，子 Agent 复用子 Agent Tab 逻辑）；已归档会话需按 `u` 经 `agent.refresh.request` 取消归档后在右侧打开（与 ait 归档会话页的「取消归档」一致）；`a` 归档选中会话，运行中的会话在左栏内弹出确认（与 ait 长按归档确认一致）。主机断开时清理该主机条目；`r` 重新加载全部目标主机。
 
 | 按键 | 动作 |
 |---|---|
@@ -586,7 +587,7 @@ Normal 下选中带 `messageId` 的 Assistant 消息按 `F` 或点击标题行�
 
 1. **先定层级**：全局动作放进 `handle_key` 顶部 `Ctrl+<key>` 分支；模式内动作放进对应 `handle_*_key`；不要跨层重复绑定同一组合键。
 2. **Ctrl 留给全局与文本编辑**：新全局键统一用 `Ctrl+<小写字母>`，在 Modal 打开时也生效；若像 `Ctrl+W` 这样会破坏/归档上下文的动作，必须加 `state.modal.is_none()` 保护。
-3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u f F S n N A x y d D p P r s m t g k j h l R H L M G v b B K c C z` 以及 `? / [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode；`n`/`N`：新建 Agent/Workspace；`p`/`P`：下一待审批/权限详情），新键优先复用这组语义。
+3. **字母键不与文本/焦点冲突**：Normal 下的单字母键只能在 Insert 与 Modal 之外生效；必须避开已占用集合 `q i a o u f F S n N A x y d D p P r s m t g k j h l R H L M G v b B K W c C z` 以及 `? / [ ]` 和数字 `1-9`。大小写成对时表示同类变体（现有 `m`/`t`/`M`：Model/Thinking/Mode；`n`/`N`：新建 Agent/Workspace；`p`/`P`：下一待审批/权限详情），新键优先复用这组语义。
 4. **破坏性操作需显式键且不复用 Enter**：取消、归档、拒绝用专门字母（`x`、`d`、`Ctrl+W`），并且未选中对象时走 `status_message` 提示而不是 panic。
 5. **列表交互统一**：上下选择 `j/k` 或 `↑/↓`，确认 `Enter`，多焦点切换 `Tab/Shift+Tab`；主界面 `Tab` 固定用于 Sidebar↔Timeline 焦点切换，Modal 内才用于字段切换。
 6. **文本输入只走 Composer**：所有输入框统一调用 `Composer::apply_edit_key`，不要另写编辑逻辑；输入态 `Esc` 必须能退回 Normal。

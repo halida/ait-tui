@@ -71,8 +71,19 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         } else {
             28
         };
+        // Keep the compact top menu (25 inner cells incl. 工作区) clickable on
+        // narrow terminals (27 cells with borders), while preserving at least
+        // 20 columns for the right pane and 28%/36% width on regular sizes.
+        let body_width = body_area.width as usize;
+        let pct_width = (body_width * sidebar_pct as usize + 50) / 100;
+        let max_for_right_min = body_width.saturating_sub(20);
+        let sidebar_width = if body_width >= 47 {
+            pct_width.max(27).min(max_for_right_min)
+        } else {
+            pct_width.min(max_for_right_min)
+        } as u16;
         let [left, right] =
-            Layout::horizontal([Constraint::Percentage(sidebar_pct), Constraint::Min(20)])
+            Layout::horizontal([Constraint::Length(sidebar_width), Constraint::Min(20)])
                 .areas(body_area);
         (Some(left), right)
     } else {
@@ -89,6 +100,11 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         let workspaces_panel = state.active_sidebar_panel() == SidebarPanelKind::Workspaces;
         {
             let hit_map = &mut state.layout.hit_map;
+            hit_map.push_opt(
+                HitLayer::Overlay,
+                sidebar_result.workspaces_button,
+                ClickKind::SidebarWorkspaces,
+            );
             hit_map.push_opt(HitLayer::Overlay, sidebar_result.tasks_button, ClickKind::SidebarTasks);
             hit_map.push_opt(HitLayer::Overlay, sidebar_result.search_button, ClickKind::SidebarSearch);
             hit_map.push_opt(
@@ -172,6 +188,7 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         }
         state.layout.sidebar = Some(sidebar_area);
         state.layout.sidebar_header = Some(sidebar_result.header);
+        state.layout.sidebar_workspaces = sidebar_result.workspaces_button;
         state.layout.sidebar_tasks = sidebar_result.tasks_button;
         state.layout.sidebar_search = sidebar_result.search_button;
         state.layout.sidebar_history = sidebar_result.history_button;

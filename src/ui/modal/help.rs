@@ -35,6 +35,7 @@ pub(super) fn help_left_sections() -> &'static [HelpSection] {
                 ("q", "退出（Normal 模式）"),
                 ("o/u/D/f", "在线服务 / 用量 / Git Diff / 分享文件"),
                 ("S/B/b/K", "计划面板 / 全局 Bot 目录 / 当前 Bot Tab / 任务看板"),
+                ("W", "回到默认 Workspace 工作区列表（关闭左栏面板）"),
                 ("N / A", "新建 Workspace / 归档当前 Workspace"),
                 (
                     "n / R",
@@ -87,8 +88,8 @@ pub(super) fn help_left_sections() -> &'static [HelpSection] {
                 ("R", "重命名当前 Workspace（选中工作区）"),
                 ("s", "切换分组 Status / Project / Host"),
                 (
-                    "顶部菜单 任务/搜索/历史/计划/Bot",
-                    "点击打开任务看板·Command Center / 左栏切换面板",
+                    "顶部菜单 工作区/任务/搜索/历史/计划/Bot",
+                    "点击工作区回到默认列表；其余打开任务看板·Command Center / 左栏切换面板",
                 ),
                 (
                     "B",
@@ -109,7 +110,7 @@ pub(super) fn help_left_sections() -> &'static [HelpSection] {
                 ),
                 ("Tab / Shift+Tab", "循环主机过滤"),
                 ("+ / =", "按主机 cursor 加载更多"),
-                ("Esc / q", "关闭面板恢复 Workspace 列表"),
+                ("Esc / q / W", "关闭面板恢复 Workspace 列表"),
                 (
                     "点击 / 滚轮",
                     "点击搜索框·行打开 / 左栏滚轮移动选择",
@@ -131,8 +132,8 @@ pub(super) fn help_left_sections() -> &'static [HelpSection] {
                     "主机过滤 / 已结束再加载 10 条",
                 ),
                 (
-                    "Esc / q / S",
-                    "关闭面板 / 返回列表 / 取消表单·删除确认",
+                    "Esc / q / S / W",
+                    "关闭面板 / 返回列表 / 取消表单·删除确认 / 回到工作区列表",
                 ),
                 (
                     "表单 Tab / Shift+Tab",
@@ -155,7 +156,7 @@ pub(super) fn help_left_sections() -> &'static [HelpSection] {
         HelpSection {
             title: "左侧栏面板：任务看板（Task Board）",
             entries: &[
-                ("K", "打开 / 切换任务看板（左栏；K/Esc 返回）"),
+                ("K / W", "打开 / 切换任务看板（左栏；K/Esc 或 W 回到工作区）"),
                 ("j/k · ↑/↓ · PgUp/PgDn", "选择任务 / 翻页（g/G 首尾）"),
                 ("Enter / o / 点击行", "直接跳转对应 Agent Tab（无详情页）"),
                 ("x / Space / a", "停止 / 清除 attention / 归档确认"),
