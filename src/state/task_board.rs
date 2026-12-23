@@ -105,7 +105,17 @@ impl AppState {
         self.focus = Focus::Sidebar;
         self.mode = InputMode::Normal;
         if !self.is_task_board_open() {
-            self.sidebar_panel = SidebarPanel::TaskBoard(Box::default());
+            let sort = if self.settings.general.task_board_sort == "oldest" {
+                TaskSort::Oldest
+            } else {
+                TaskSort::Recent
+            };
+            let show_children = self.settings.general.task_board_show_children;
+            self.sidebar_panel = SidebarPanel::TaskBoard(Box::new(TaskBoardModal {
+                sort,
+                show_children,
+                ..Default::default()
+            }));
         }
         Vec::new()
     }
@@ -238,10 +248,19 @@ impl AppState {
     }
 
     pub fn task_board_toggle_children(&mut self) {
-        if let Some(panel) = self.task_board_panel_mut() {
+        let show_children = if let Some(panel) = self.task_board_panel_mut() {
             panel.show_children = !panel.show_children;
             panel.error = None;
-        }
+            Some(panel.show_children)
+        } else {
+            None
+        };
+        let Some(show_children) = show_children else {
+            return;
+        };
+        self.update_user_settings(|settings| {
+            settings.general.task_board_show_children = show_children;
+        });
         let len = self.task_board_visible_keys().len();
         if let Some(panel) = self.task_board_panel_mut() {
             panel.selected = panel.selected.min(len.saturating_sub(1));
@@ -249,14 +268,21 @@ impl AppState {
     }
 
     pub fn task_board_toggle_sort(&mut self) {
-        let label = if let Some(panel) = self.task_board_panel_mut() {
+        let (sort, label) = if let Some(panel) = self.task_board_panel_mut() {
             panel.sort = panel.sort.toggle();
             panel.selected = 0;
             panel.error = None;
-            panel.sort.label()
+            (panel.sort, panel.sort.label())
         } else {
             return;
         };
+        let value = match sort {
+            TaskSort::Recent => "recent",
+            TaskSort::Oldest => "oldest",
+        };
+        self.update_user_settings(|settings| {
+            settings.general.task_board_sort = value.to_owned();
+        });
         self.status_message = format!("任务排序：{label}");
     }
 

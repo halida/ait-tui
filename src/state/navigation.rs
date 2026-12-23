@@ -132,7 +132,15 @@ impl AppState {
     }
 
     pub fn toggle_sidebar_group_mode(&mut self) {
-        self.sidebar_group_mode = self.sidebar_group_mode.toggle();
+        let next = self.sidebar_group_mode.toggle();
+        let mode = match next {
+            SidebarGroupMode::Status => "status",
+            SidebarGroupMode::Project => "project",
+            SidebarGroupMode::Host => "host",
+        };
+        self.update_user_settings(|settings| {
+            settings.general.sidebar_group_mode = mode.to_owned();
+        });
         self.status_message = format!("Sidebar grouped by {}", self.sidebar_group_mode.label());
     }
 
@@ -1178,7 +1186,13 @@ impl AppState {
     /// Toggle 全部/对话 view. When not following the bottom, remember the
     /// original entry currently at the top so the next render keeps position.
     pub fn toggle_timeline_mode(&mut self) {
-        self.timeline_mode = self.timeline_mode.toggle();
+        let mode = match self.timeline_mode.toggle() {
+            TimelineMode::All => "all",
+            TimelineMode::Conversation => "conversation",
+        };
+        self.update_user_settings(|settings| {
+            settings.general.default_timeline_mode = mode.to_owned();
+        });
         if let Some(agent_id) = self.selected_agent.clone() {
             let view = self.view_mut(&agent_id);
             if !view.follow {

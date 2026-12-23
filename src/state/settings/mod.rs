@@ -523,7 +523,12 @@ mod tests {
         assert!(!sections.contains(&SettingsSectionId::Notifications));
         assert!(sections.iter().all(|section| !section.is_host()));
         for section in sections {
-            assert!(state.settings_rows_for_section(section).is_empty());
+            if section_uses_behavior(section) {
+                assert!(
+                    !state.settings_rows_for_section(section).is_empty(),
+                    "behavior-owned visible section {section:?} should declare rows"
+                );
+            }
             let actions = state.apply_setting_change(SettingChange {
                 item_id: SettingItemId::from("test.item"),
                 section,

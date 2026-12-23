@@ -1064,15 +1064,22 @@ impl AppState {
     }
 
     pub fn send_current_composer(&mut self) -> Vec<Action> {
-        self.send_composer_with_behavior(None)
+        let behavior = (self.current_agent_running() && !self.is_bot_tab_active())
+            .then(|| self.settings.general.send_behavior.as_str().to_owned());
+        self.send_composer_with_behavior(behavior)
     }
 
-    /// Ctrl+J: queue the draft behind the active turn when the agent is running.
+    /// Ctrl+J: queue behind the active turn; when the saved default behavior
+    /// is `queue`, reverse the shortcut to steer immediately instead.
     pub fn queue_current_composer(&mut self) -> Vec<Action> {
-        let behavior = self
-            .current_agent_running()
-            .then_some("queue")
-            .map(str::to_owned);
+        let behavior = self.current_agent_running().then(|| {
+            if self.settings.general.send_behavior == crate::settings::SendBehavior::Queue {
+                "steer"
+            } else {
+                "queue"
+            }
+            .to_owned()
+        });
         self.send_composer_with_behavior(behavior)
     }
 

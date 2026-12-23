@@ -1003,9 +1003,9 @@
                     if method == "agent.message.send.request"
                         && params["agentId"] == "agent-1"
                         && params["text"] == "follow up after this turn"
-                        && params.get("activeTurnBehavior").is_none()
+                        && params["activeTurnBehavior"] == "steer"
             ),
-            "Ctrl+Enter 不再暂存，应按普通发送处理: {actions:?}"
+            "Ctrl+Enter 在运行中应按默认 steer 发送: {actions:?}"
         );
         assert_eq!(state.status_message, "Sending message…");
         assert!(state.composer.is_empty());

@@ -59,6 +59,9 @@ pub fn status_badge_spans(
     state: &AppState,
     show_period: bool,
 ) -> Option<(Vec<Span<'static>>, usize)> {
+    if !state.settings.usage.show_status_badge {
+        return None;
+    }
     if !state.connection.is_connected() || !state.supports_usage_list() {
         return None;
     }

@@ -163,9 +163,17 @@ impl AppState {
     }
 
     pub fn toggle_usage_display(&mut self) {
-        if matches!(self.modal, Some(Modal::Usage(_))) {
-            self.usage.display_as = self.usage.display_as.toggled();
+        if !matches!(self.modal, Some(Modal::Usage(_))) {
+            return;
         }
+        let next = self.usage.display_as.toggled();
+        let value = match next {
+            UsageDisplayAs::Used => "used",
+            UsageDisplayAs::Remaining => "remaining",
+        };
+        self.update_user_settings(|settings| {
+            settings.usage.display_as = value.to_owned();
+        });
     }
 
     pub fn usage_items(&self) -> Vec<UsagePin> {
@@ -232,7 +240,10 @@ impl AppState {
         } else {
             pins.push(selected);
         }
-        self.usage.pins = Some(pins);
+        let new_pins = Some(pins);
+        self.update_user_settings(|settings| {
+            settings.usage.pins = new_pins.clone();
+        });
         if let Some(Modal::Usage(modal)) = &mut self.modal {
             modal.follow_selection = true;
         }
