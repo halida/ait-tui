@@ -1506,8 +1506,11 @@
         });
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         let _ = crate::ui::input::handle_key(&mut state, key(KeyCode::Char(',')));
-        // `G` jumps to About in the nav pane.
-        let _ = crate::ui::input::handle_key(&mut state, key(KeyCode::Char('G')));
+        // `g` then seven `j` reach About in the app group (notifications precede Online; host sections follow About).
+        let _ = crate::ui::input::handle_key(&mut state, key(KeyCode::Char('g')));
+        for _ in 0..7 {
+            let _ = crate::ui::input::handle_key(&mut state, key(KeyCode::Char('j')));
+        }
         assert!(matches!(
             &state.modal,
             Some(Modal::Settings(modal)) if modal.section == crate::settings::SettingsSectionId::About

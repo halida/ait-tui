@@ -79,6 +79,15 @@ pub enum RequestKind {
         seq: u64,
     },
     GitDiffStatus,
+    HostEventsSubscribe,
+    HostConfigGet,
+    HostConfigSet {
+        seq: u64,
+    },
+    HostConfigReload,
+    HostStatusGet,
+    HostDiagnostics,
+    HostRestart,
 }
 
 impl RequestKind {
@@ -118,6 +127,13 @@ impl RequestKind {
                     .to_owned(),
             },
             crate::rewind::AGENT_REWIND_METHOD => Self::Rewind { agent_id },
+            crate::state::settings::host::DAEMON_CONFIG_GET => Self::HostConfigGet,
+            crate::state::settings::host::DAEMON_CONFIG_RELOAD => Self::HostConfigReload,
+            crate::state::settings::host::DAEMON_GET_STATUS => Self::HostStatusGet,
+            crate::state::settings::host::DIAGNOSTICS_REQUEST => Self::HostDiagnostics,
+            crate::state::settings::host::SERVER_RESTART => Self::HostRestart,
+            crate::state::settings::host::SESSION_EVENTS_SUBSCRIBE
+            | crate::state::settings::host::SERVER_STATUS_SUBSCRIBE => Self::HostEventsSubscribe,
             _ => Self::Generic,
         }
     }
@@ -459,7 +475,14 @@ impl AppState {
                     modal.bump_revision();
                 }
             }
-            RequestKind::Generic => {}
+            RequestKind::Generic
+            | RequestKind::HostEventsSubscribe
+            | RequestKind::HostConfigGet
+            | RequestKind::HostConfigSet { .. }
+            | RequestKind::HostConfigReload
+            | RequestKind::HostStatusGet
+            | RequestKind::HostDiagnostics
+            | RequestKind::HostRestart => {}
         }
 
         if method.starts_with("provider.") {
@@ -532,6 +555,18 @@ impl AppState {
         ) {
             self.handle_task_board_rpc_error(&method, error);
         }
+        let host_settings_error = crate::state::settings::host::is_host_config_method(&method);
+        if host_settings_error {
+            actions.extend(crate::state::settings::host::handle_rpc_error(
+                self,
+                &method,
+                error,
+                code,
+                message,
+                &pending.host_id,
+                &pending.kind,
+            ));
+        }
         if method == usage::USAGE_LIST_METHOD {
             self.usage.list_loading = false;
             self.usage.list_refreshing = false;
@@ -562,7 +597,7 @@ impl AppState {
                 "Attachment upload failed ({error}); draft restored"
             ));
         }
-        if !matches!(pending.kind, RequestKind::BotSessionSnapshot { .. }) {
+        if !matches!(pending.kind, RequestKind::BotSessionSnapshot { .. }) && !host_settings_error {
             if matches!(pending.kind, RequestKind::NewAgentCreate { .. }) {
                 self.status_message = format!("Create agent failed: {error}");
             } else {
@@ -817,7 +852,7 @@ impl AppState {
                         host_state.timeline_subscription_agent = None;
                     }
                     self.bump_directory_rev();
-                    let actions = vec![
+                    let mut actions = vec![
                         self.issue_host_rpc(
                             &host_id,
                             "workspace.list.request",
@@ -831,6 +866,9 @@ impl AppState {
                             RequestKind::Generic,
                         ),
                     ];
+                    actions.extend(crate::state::settings::host::on_host_connected(
+                        self, &host_id,
+                    ));
                     return actions;
                 }
                 self.url = url;
@@ -938,6 +976,9 @@ impl AppState {
                     actions.push(self.fetch_timeline_action(agent_id.clone()));
                     actions.push(self.subscribe_timeline_action(agent_id));
                 }
+                actions.extend(crate::state::settings::host::on_host_connected(
+                    self, LOCAL_HOST_ID,
+                ));
                 actions
             }
             ClientEvent::Disconnected { host_id, reason } => {
@@ -949,6 +990,7 @@ impl AppState {
                 for pending in pending {
                     let _ = self.fail_pending_request(pending, &disconnected_message);
                 }
+                crate::state::settings::host::on_host_disconnected(self, &host_id);
                 self.clear_bot_catalog_cache_for_host(&disconnected_host);
                 self.clear_autocomplete_cache_for_host(&host_id);
                 self.clear_queued_state_for_host(&disconnected_host);
@@ -1079,6 +1121,11 @@ impl AppState {
     ) -> Vec<Action> {
         if self.is_local_duplicate_host(host_id) {
             return Vec::new();
+        }
+        if crate::state::settings::host::is_host_config_method(method) {
+            return crate::state::settings::host::handle_rpc_result(
+                self, method, &result, host_id, context,
+            );
         }
         match method {
             crate::fork::AGENT_FORK_CONTEXT_METHOD => {
@@ -2048,6 +2095,9 @@ impl AppState {
             return actions;
         }
         match method {
+            crate::state::settings::host::DAEMON_CONFIG_CHANGED_EVENT => {
+                crate::state::settings::host::handle_config_changed_event(self, host_id, params)
+            }
             crate::file_tab::FS_FILE_UPDATE_EVENT => self.handle_file_update_event(host_id, params),
             "workspace.update" => {
                 let kind = params

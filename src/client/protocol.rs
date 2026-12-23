@@ -80,6 +80,15 @@ pub const CAPABILITIES: &[&str] = &[
     crate::bot::BOT_TICKET_GET_METHOD,
     crate::bot::BOT_TICKET_UPDATE_METHOD,
     crate::bot::BOT_TICKET_ANSWER_METHOD,
+    // P1 host settings (daemon config / diagnostics / lifecycle) and realtime
+    // `status.daemon_config_changed` session event subscription.
+    "daemon.config.get.request",
+    "daemon.config.set.request",
+    "daemon.config.reload.request",
+    "daemon.get_status.request",
+    "diagnostics.request",
+    "server.restart.request",
+    "session.events.set_subscription.request",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1601,6 +1610,13 @@ mod tests {
         assert!(caps.iter().any(|c| c == "schedule.list.request"));
         assert!(caps.iter().any(|c| c == "schedule.create.request"));
         assert!(caps.iter().any(|c| c == "agent.subagents.list.request"));
+        assert!(caps.iter().any(|c| c == "daemon.config.get.request"));
+        assert!(caps.iter().any(|c| c == "daemon.config.set.request"));
+        assert!(caps.iter().any(|c| c == "daemon.config.reload.request"));
+        assert!(caps.iter().any(|c| c == "daemon.get_status.request"));
+        assert!(caps.iter().any(|c| c == "diagnostics.request"));
+        assert!(caps.iter().any(|c| c == "server.restart.request"));
+        assert!(caps.iter().any(|c| c == "session.events.set_subscription.request"));
         assert!(caps.len() <= 512);
         assert_eq!(
             value["required_capabilities"],

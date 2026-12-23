@@ -703,7 +703,19 @@ pub(crate) fn help_right_sections() -> &'static [HelpSection] {
                 ),
                 (
                     "确认条：Enter/y · Esc/n",
-                    "确认破坏性动作（重置本地设置、退出登录）/ 取消",
+                    "确认破坏性动作（重置本地设置、退出在线登录、重启主机守护进程）/ 取消",
+                ),
+                (
+                    "r · H",
+                    "刷新当前主机配置/状态或重试失败项 · 切换设置页主机（HostPicker；也可点击主机选择行）",
+                ),
+                (
+                    "主机设置：Space/Enter · ←/→ · 文本",
+                    "Host 分组（概览/智能体/工作区）热生效保存；旧 daemon 缺能力灰显提示升级 aitd；失败自动回滚",
+                ),
+                (
+                    "诊断报告：Ctrl+Y · e · r · Esc",
+                    "复制报告（OSC 52）· 导出 /tmp/opencode 或 $TMPDIR · 重试 · 返回",
                 ),
                 (
                     "外观：主题 · 语法 · 提示",
@@ -713,7 +725,6 @@ pub(crate) fn help_right_sections() -> &'static [HelpSection] {
                     "编辑器：Markdown · Git Diff",
                     "Markdown 默认预览（渲染/源码，新开文件 Tab 生效）；Git Diff 默认比较模式/忽略空白/软换行（下次按 D 生效）",
                 ),
-                ("r · H", "刷新/重试错误 · 切换主机（主机设置 P1）"),
                 (
                     "通知（P1）",
                     "启用终端通知（默认关闭）/ 方式 BEL·OSC 9·OSC 777·both / 待审批·出错·回合完成事件 / 发送测试（3 秒防抖；tmux 需 allow-passthrough）",

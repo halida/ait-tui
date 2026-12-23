@@ -84,16 +84,7 @@ pub(super) fn render_nav_pane(
             section: None,
             host_picker: false,
         });
-        let host_label = state
-            .hosts
-            .first()
-            .map(|host| match host.version.as_deref() {
-                Some(version) if !version.is_empty() => {
-                    format!("{} (v{})", host.label, version)
-                }
-                _ => host.label.clone(),
-            })
-            .unwrap_or_else(|| "Local".to_owned());
+        let host_label = crate::state::host::host_picker_label(state);
         let picker_text = format!("[◈ {host_label} ▾]");
         let picker_hovered = state.is_hovered(&ClickKind::SettingsHostPicker);
         let mut picker_line = Line::from(Span::styled(

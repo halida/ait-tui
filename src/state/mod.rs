@@ -341,6 +341,8 @@ pub struct AppState {
     pub open_subagent_tabs: HashSet<String>,
     /// Per-host capabilities / features / directory-loaded flags / subscriptions.
     pub host_registry: HostRegistry,
+    /// P1 host settings cache (selected host, daemon config/status/diagnostics).
+    pub host_settings: crate::state::settings::host::HostSettingsState,
     pub online: OnlineSnapshot,
     pub online_active: bool,
     pub online_saved: crate::online::SavedEntry,
@@ -437,6 +439,7 @@ impl AppState {
             workspace_tab_order: HashMap::new(),
             open_subagent_tabs: HashSet::new(),
             host_registry: HostRegistry::default(),
+            host_settings: crate::state::settings::host::HostSettingsState::default(),
             online: OnlineSnapshot::default(),
             online_active: false,
             online_saved: crate::online::SavedEntry::default(),

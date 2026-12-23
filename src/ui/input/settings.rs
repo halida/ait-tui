@@ -77,7 +77,12 @@ pub(crate) fn handle_settings_key(
     }
     let catalog = SettingsCatalog::from_state(state);
     let mut apply = |state: &mut AppState, change: SettingChange| state.apply_setting_change(change);
-    handle_settings_key_inner(state, key, ctrl, alt, &catalog, &mut apply)
+    let mut actions = handle_settings_key_inner(state, key, ctrl, alt, &catalog, &mut apply);
+    if matches!(state.modal, Some(Modal::Settings(_))) {
+        crate::state::host::sync_modal_state(state);
+        actions.extend(crate::state::host::ensure_section_loaded(state));
+    }
+    actions
 }
 
 pub(crate) fn handle_settings_key_inner(
@@ -113,7 +118,9 @@ pub(crate) fn handle_settings_key_inner(
     } else if matches!(key.code, KeyCode::Char('r')) && !ctrl && !alt {
         actions.extend(retry_or_refresh(state, &mut modal, catalog, apply));
     } else if matches!(key.code, KeyCode::Char('H')) && !ctrl && !alt {
-        // Host picker cycling is mounted by the P1 host-settings worker.
+        actions.extend(crate::state::host::cycle_selected_host(
+            state, &mut modal,
+        ));
     } else {
         match key.code {
             KeyCode::Esc => {
@@ -376,6 +383,9 @@ fn activate_current_row(
     };
     if row.saving || !row.enabled {
         return Vec::new();
+    }
+    if row.id.as_str() == crate::state::host::ID_DIAGNOSTICS_RUN {
+        return crate::state::host::start_diagnostics(state, modal);
     }
     match row.control.clone() {
         SettingControl::Switch { value } => apply_change(
@@ -743,6 +753,29 @@ fn handle_subview_key(
             loading,
             error,
         } => {
+            if ctrl && matches!(key.code, KeyCode::Char('y' | 'Y')) {
+                if body.trim().is_empty() {
+                    state.status_message = "暂无诊断报告可复制".to_owned();
+                    return Vec::new();
+                }
+                return vec![Action::CopyText { text: body }];
+            }
+            if !ctrl
+                && !alt
+                && matches!(key.code, KeyCode::Char('e'))
+            {
+                return crate::state::host::export_report_text(
+                    state, &title, &body,
+                );
+            }
+            if !ctrl
+                && !alt
+                && matches!(key.code, KeyCode::Char('r'))
+            {
+                return crate::state::host::retry_diagnostics_report(
+                    state, modal,
+                );
+            }
             if key.code == KeyCode::Esc {
                 modal.close_subview();
                 return Vec::new();
@@ -1062,7 +1095,12 @@ pub(crate) fn handle_settings_click(state: &mut AppState, pos: Position) -> Vec<
     }
     let catalog = SettingsCatalog::from_state(state);
     let mut apply = |state: &mut AppState, change: SettingChange| state.apply_setting_change(change);
-    handle_settings_click_inner(state, pos, &catalog, &mut apply)
+    let mut actions = handle_settings_click_inner(state, pos, &catalog, &mut apply);
+    if matches!(state.modal, Some(Modal::Settings(_))) {
+        crate::state::host::sync_modal_state(state);
+        actions.extend(crate::state::host::ensure_section_loaded(state));
+    }
+    actions
 }
 
 pub(crate) fn handle_settings_click_inner(
@@ -1121,7 +1159,11 @@ pub(crate) fn handle_settings_click_inner(
                         }
                     }
                 }
-                ClickKind::SettingsHostPicker => {}
+                ClickKind::SettingsHostPicker => {
+                    actions.extend(crate::state::host::cycle_selected_host(
+                        state, &mut modal,
+                    ));
+                }
                 ClickKind::SettingsItem(index) => {
                     if modal.search_active || !modal.search.text().trim().is_empty() {
                         let results_len = catalog.search_rows(modal.search.text()).len();
@@ -1244,6 +1286,24 @@ fn retry_or_refresh(
     catalog: &SettingsCatalog,
     apply: &mut Apply<'_>,
 ) -> Vec<Action> {
+    let selected_id = catalog
+        .rows_for(modal.section)
+        .get(modal.detail_selected)
+        .map(|row| row.id.clone());
+    if matches!(modal.subview, SettingsSubView::ReportView { .. }) {
+        return crate::state::host::retry_diagnostics_report(state, modal);
+    }
+    if modal.section.is_host()
+        || selected_id
+            .as_ref()
+            .is_some_and(|id| id.as_str().starts_with("diagnostics.host"))
+    {
+        return crate::state::host::retry_or_refresh(
+            state,
+            modal,
+            selected_id.as_ref().map(|id| id.as_str()),
+        );
+    }
     modal.load_error = None;
     modal.loading = false;
     modal.refreshing = false;

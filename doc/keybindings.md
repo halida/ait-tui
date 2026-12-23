@@ -610,8 +610,7 @@ Normal 下选中带 `messageId` 的 Assistant 消息按 `F` 或点击标题行�
 
 ### 3.26 Modal — 设置（Settings，`,` / `Ctrl+,`）
 
-入口：Normal 下按 `,`；支持 CSI-u 键盘协议的终端全局 `Ctrl+,`（Ins/文本编辑态让位）；Command Center「打开设置（Settings）」；鼠标点击左侧栏底部边框 `[ , 设置 ]`（不增加行数，不挤占顶部菜单按钮）。布局：终端宽 `≥ 76` 列且高 `≥ 18` 行为居中双栏（左栏应用分组导航，右栏设置详情），否则自动降级单栏 `Nav ↔ Detail` 堆栈。打开/关闭不改变 `InputMode`、原焦点与草稿；所有本地修改立即生效并原子写入 `~/.config/ait-tui/settings.json`（损坏 JSON 与非法字段宽容回退默认并提示，未知字段保留，零敏感凭证）。可见分组：通用、外观、编辑器与查看器、通知（P1）、在线服务、快捷键、诊断、关于（主机设置属于 P1，尚未挂载）。
-「外观」主题相关：配色主题在 `default`（默认深色）/ `light`（浅色终端）/ `ansi`（终端 16 色）/ `high-contrast`（高对比度）间切换，`NO_COLOR` 环境变量非空时最高优先级强制无色降级且该行只读；代码高亮主题为 `two-face` 内置 `Base16OceanDark` / `Base16OceanLight` / `InspiredGitHub` / `OneHalfDark` / `MonokaiExtended` / `SolarizedDark` / `SolarizedLight`；鼠标悬停快捷键提示开关控制 `[<键>]` 浮动徽标（悬停高亮保留）。主题/语法主题切换立即重绘并失效 Markdown / Timeline / 文件预览渲染缓存。「编辑器与查看器」支持 Markdown 默认预览模式（`rendered` / `source`，新开文件 Tab 生效）与 Git Diff 默认比较模式（`uncommitted` / `base` / `all`）、忽略空白、软换行（下次 `D` 打开生效）。「通知」（P1）：`启用终端通知`（默认关闭）、`通知方式`（`bell` 终端铃声 / `osc9` OSC 9 弹窗 / `osc777` OSC 777 / `both` 铃声+OSC 9）、`待审批权限`/`Agent 运行出错`/`Agent 回合完成`（后两项默认开启、回合完成默认关闭）、`[发送测试]`（启用后可点，按当前方式发送测试提醒；tmux 下 OSC 需 `set -g allow-passthrough on`）；修改立即生效并持久化；开启后对新待审批权限 / 状态新转入 `error` / 非选中后台回合完成按 3 秒冷却防抖去重发送。
+入口：Normal 下按 `,`；支持 CSI-u 键盘协议的终端全局 `Ctrl+,`（Ins/文本编辑态让位）；Command Center「打开设置（Settings）」；鼠标点击左侧栏底部边框 `[ , 设置 ]`（不增加行数，不挤占顶部菜单按钮）。布局：终端宽 `≥ 76` 列且高 `≥ 18` 行为居中双栏（左栏应用分组导航，右栏设置详情），否则自动降级单栏 `Nav ↔ Detail` 堆栈。打开/关闭不改变 `InputMode`、原焦点与草稿；所有本地修改立即生效并原子写入 `~/.config/ait-tui/settings.json`（损坏 JSON 与非法字段宽容回退默认并提示，未知字段保留，零敏感凭证）。可见分组：通用、外观、编辑器与查看器、通知（P1）、在线服务、快捷键、诊断、关于；P1 在左栏下方挂载「主机」区（默认当前 Workspace 所属主机，否则本机 `Local`）与 HostPicker（`[◈ 主机 (v版本) ▾]`，`H` 或点击循环本机与在线主机，仅一台主机时只读），包含「概览」「智能体」「工作区」：通过 `daemon.config.get/set.request`（最小字段 patch + 乐观更新 + 失败自动回滚）、`daemon.config.reload.request`、`daemon.get_status.request`、`server.restart.request`（二次确认 + 管理员权限）、`diagnostics.request`（拼合本机环境的诊断报告）按目标主机能力门禁；旧 daemon 缺能力灰显并提示升级 aitd，`backgroundAgentNotifications`/`promptSuggestions`/`gitWorktreeSubcommand` 缺失时隐藏（`hideWhenAbsent`），`mcp.acceptPeers` 缺失按关闭处理；握手后按能力订阅 `server.status.subscribe` 与 `session.events.set_subscription.request` 的 `status.daemon_config_changed` 实时同步缓存基线且不覆盖编辑中草稿。
 
 | 按键 / 鼠标 | 动作 |
 |---|---|
@@ -628,10 +627,14 @@ Normal 下选中带 `messageId` 的 Assistant 消息按 `F` 或点击标题行�
 | 选择子层：`↑`/`↓`、输入过滤、`Enter`、`Esc` | 实时预览选项（`↑/↓` / `PgUp/PgDn`）、输入过滤、`Enter`/点击确认、`Esc` 还原上次值 |
 | 单行文本：`Enter` / `Esc`、粘贴 | 行内编辑（Composer 编辑键与粘贴，换行/控制字符剥离）；`Enter` 保存、`Esc` 放弃还原 |
 | 多行文本：`Ctrl+S`、`Enter`、`PgUp/PgDn`、`Esc` | 保存 / 换行 / 滚动 / 取消（多行粘贴，最长 32 KiB） |
-| 确认条：`Enter` / `y`、`Esc` / `n`、点击 | 确认破坏性动作（重置所有本地设置、退出在线登录）或取消；等待态锁定防重复提交 |
-| `r` | 刷新当前主机配置 / 重试失败项；本地写盘失败时重试写盘并在底部红色条提示（仅本次会话生效） |
+| 确认条：`Enter` / `y`、`Esc` / `n`、点击 | 确认破坏性动作（重置所有本地设置、退出在线登录、重启主机守护进程）或取消；等待态锁定防重复提交 |
+| `H` / 点击 HostPicker 行 | 切换设置页目标主机（循环本机 + 在线主机），刷新该主机配置与概览状态；仅 1 台主机时只读 |
+| 主机概览 | 只读展示主机身份/连接方式/daemon 版本/`server_id` 与 `daemon.get_status`（PID/启动时间/监听/Provider 可用性）；`Enter`/点击 `[重载配置]` 调 `daemon.config.reload` 并展示 applied/restartRequired/override 路径；`Enter`/点击 `[重启守护进程]` 先弹确认条（管理员权限门禁） |
+| 主机智能体 / 工作区 | `daemon.config` 开关（MCP 注入、acceptPeers、后台通知、提示建议）与 `←`/`→`/`Enter`/`Space` 切换、追加系统提示词 `Enter` 打开多行编辑（`Ctrl+S` 保存 / `Esc` 取消）、Git 工作树子命令单行编辑（`Enter` 校验保存，正则不合法阻止保存并显示错误）；行保存中显示 `保存中…` 锁定，失败自动回滚并显示 `[r 重试]`；字段缺失按 `hideWhenAbsent` 隐藏 |
+| 诊断报告子层 | 在「诊断」点击/`Enter` `[运行诊断]` 打开可滚动报告视图（本机环境 + 主机 `diagnostics.request`）：`Ctrl+Y` 复制、`e` 导出到 `/tmp/opencode` 或 `$TMPDIR`、`r` 重试失败、`↑/↓`/`PgUp/PgDn`/`g/G` 滚动、`Esc` 返回；行级按钮亦可复制/导出最近报告 |
+| `r` | 刷新当前主机配置 / 概览状态，或重试失败项（行错误重放原目标值、报告重试、本地写盘失败重试）；本地写盘失败在底部红色条提示（仅本次会话生效） |
 | 搜索态：`↑` / `↓`、`Enter`、`Esc` | 在跨分组扁平结果间移动、跳转对应分组并聚焦该项、清空并退出搜索 |
-| 鼠标 | 点击搜索框聚焦搜索；点击左栏分组切换（窄屏直接进详情）；点击右栏设置项选中并触发切换/编辑；点击选择子项/确认条按钮；滚动滚轮按悬停区域分别滚动左栏/右栏/搜索/子层（3 行/格）；点击弹窗外关闭（子编辑/选择子层/确认条打开时不误关） |
+| 鼠标 | 点击搜索框聚焦搜索；点击左栏分组切换（窄屏直接进详情）；点击 HostPicker 循环切换主机；点击右栏设置项选中并触发切换/编辑；点击选择子项/确认条/错误条 `[r 重试]`；滚动滚轮按悬停区域分别滚动左栏/右栏/搜索/子层（3 行/格）；点击弹窗外关闭（子编辑/选择子层/确认条打开时不误关） |
 
 ## 4. 新增/修改按键的规范
 

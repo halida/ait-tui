@@ -13,6 +13,7 @@
 #![allow(dead_code)]
 
 pub mod behavior;
+pub mod host;
 pub mod viewer;
 
 use std::cmp::Ordering;
@@ -191,6 +192,9 @@ impl SettingsModal {
             self.select_previewed = false;
             self.multiline_follow_cursor = true;
             self.confirm_target = None;
+            self.loading = false;
+            self.refreshing = false;
+            self.load_error = None;
         }
         changed
     }
@@ -326,8 +330,8 @@ impl SettingsModal {
     }
 }
 
-/// Visible application sections (the P1 Host group stays hidden until the
-/// host-settings worker mounts it; terminal notifications are enabled in P1).
+/// Visible application sections plus the P1 host group (notifications and
+/// host settings are enabled in P1).
 pub const P0_SECTIONS: [SettingsSectionId; 8] = [
     SettingsSectionId::General,
     SettingsSectionId::Appearance,
@@ -337,6 +341,14 @@ pub const P0_SECTIONS: [SettingsSectionId; 8] = [
     SettingsSectionId::Shortcuts,
     SettingsSectionId::Diagnostics,
     SettingsSectionId::About,
+];
+
+/// P1 host sections owned by `state::settings::host` (Worker G). Other
+/// reserved host sections remain hidden until their worker mounts them.
+pub const HOST_SECTIONS: [SettingsSectionId; 3] = [
+    SettingsSectionId::HostOverview,
+    SettingsSectionId::HostAgents,
+    SettingsSectionId::HostWorkspaces,
 ];
 
 /// Whether a section is owned by `state::settings::behavior` (vs `viewer`).
@@ -406,12 +418,20 @@ impl AppState {
     }
 
     pub fn settings_visible_sections(&self) -> Vec<SettingsSectionId> {
-        P0_SECTIONS.to_vec()
+        let mut sections = P0_SECTIONS.to_vec();
+        sections.extend(HOST_SECTIONS);
+        sections
     }
 
     pub fn settings_rows_for_section(&self, section: SettingsSectionId) -> Vec<SettingRowSpec> {
         if section == SettingsSectionId::Notifications {
             notifications::section_rows(self, section)
+        } else if section.is_host() {
+            host::section_rows(self, section)
+        } else if section == SettingsSectionId::Diagnostics {
+            let mut rows = behavior::section_rows(self, section);
+            rows.extend(host::diagnostics_rows(self));
+            rows
         } else if section_uses_behavior(section) {
             behavior::section_rows(self, section)
         } else {
@@ -431,6 +451,10 @@ impl AppState {
     pub fn apply_setting_change(&mut self, change: SettingChange) -> Vec<Action> {
         if change.section == SettingsSectionId::Notifications {
             notifications::apply_change(self, change)
+        } else if change.section.is_host()
+            || change.item_id.as_str().starts_with("diagnostics.host")
+        {
+            host::apply_change(self, change)
         } else if section_uses_behavior(change.section) {
             behavior::apply_change(self, change)
         } else {
@@ -521,12 +545,14 @@ mod tests {
     }
 
     #[test]
-    fn visible_sections_include_notifications_and_exclude_host_sections() {
+    fn visible_sections_include_notifications_and_host_group() {
         let mut state = AppState::new("ws://example.invalid".to_owned());
         let sections = state.settings_visible_sections();
-        assert_eq!(sections, P0_SECTIONS.to_vec());
+        let mut expected = P0_SECTIONS.to_vec();
+        expected.extend(HOST_SECTIONS);
+        assert_eq!(sections, expected);
         assert!(sections.contains(&SettingsSectionId::Notifications));
-        assert!(sections.iter().all(|section| !section.is_host()));
+        assert!(sections.iter().any(|section| section.is_host()));
         for section in sections {
             if section_uses_behavior(section) {
                 assert!(
@@ -541,7 +567,8 @@ mod tests {
             });
             assert!(actions.is_empty());
         }
-        assert!(state.settings_rows_for_section(SettingsSectionId::HostOverview).is_empty());
+        assert!(!state.settings_rows_for_section(SettingsSectionId::HostOverview).is_empty());
+        assert!(!state.settings_rows_for_section(SettingsSectionId::HostAgents).is_empty());
     }
 
     #[test]
