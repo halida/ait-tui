@@ -136,6 +136,12 @@ impl MarkdownCache {
         lines
     }
 
+    /// Record reuse of already-parsed Markdown lines retained by a higher
+    /// level render-block cache (without reparsing or cloning from here).
+    pub fn record_reuse(&mut self) {
+        self.hits += 1;
+    }
+
     #[cfg(test)]
     pub fn hits(&self) -> u64 {
         self.hits

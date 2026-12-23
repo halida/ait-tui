@@ -1,10 +1,11 @@
-//! Repeatable release-mode performance probes for timeline rendering and
-//! event handling. Run with:
-//! `cargo test --release --locked --test-threads=1 -- --ignored --nocapture perf_`
+//! Repeatable release-mode synthetic render probes. Run with:
+//! `cargo test --release --locked -- --ignored --nocapture --test-threads=1 perf_`
 //!
 //! Every scenario builds the same synthetic long-history timeline, then
-//! measures wall time for state updates plus `ui::draw` into a TestBackend.
-//! Results are printed as `PERF <name> ...` lines for before/after comparison.
+//! measures in-process wall time for state updates plus `ui::draw` into a
+//! TestBackend. These are synthetic render/layout throughput numbers, not
+//! end-to-end terminal input latency, real daemon event rates or screen
+//! display latency. Results are printed as `PERF <name> ...` lines.
 
 use std::time::Instant;
 
@@ -309,9 +310,12 @@ fn perf_background_event() {
     }
 }
 
+/// Synthetic in-process cost of dispatching one key via `ui::input::handle_key`
+/// plus a full `ui::draw` into `TestBackend`. Does not exercise the terminal
+/// input loop, scheduling or real end-to-end input latency.
 #[test]
 #[ignore]
-fn perf_keyboard_response() {
+fn perf_key_dispatch_and_draw() {
     for (width, height) in [(80u16, 24u16), (160, 48)] {
         let iters = 120;
         let mut state = build_state(LONG_HISTORY_ENTRIES);
@@ -327,16 +331,16 @@ fn perf_keyboard_response() {
             let _ = actions;
             render_into(&mut terminal, &mut state);
         }
-        let name = format!("keyboard_response_{width}x{height}");
+        let name = format!("key_dispatch_and_draw_render_{width}x{height}");
         report(&name, iters, start.elapsed(), &state);
     }
 }
 
-/// Old event-loop behavior: apply one delta and draw immediately, repeated
-/// for a burst of queued server deltas.
+/// Synthetic emulation of the old loop: apply one delta and draw immediately
+/// for every synthetic queued server delta. Not an end-to-end measurement.
 #[test]
 #[ignore]
-fn perf_old_event_loop_delta_burst() {
+fn perf_synthetic_old_loop_delta_burst_emulation() {
     for (width, height) in [(80u16, 24u16)] {
         let iters = 200;
         let mut state = build_state(LONG_HISTORY_ENTRIES);
@@ -349,7 +353,7 @@ fn perf_old_event_loop_delta_burst() {
             let _ = state.on_client_event(event);
             render_into(&mut terminal, &mut state);
         }
-        let name = format!("old_event_loop_burst_{width}x{height}");
+        let name = format!("synthetic_old_loop_delta_burst_{width}x{height}");
         report(&name, iters, start.elapsed(), &state);
     }
 }
@@ -375,13 +379,14 @@ fn perf_conversation_mode_streaming() {
     report(&name, iters, start.elapsed(), &state);
 }
 
-/// Batched event-loop behavior for a queued streaming delta burst: bounded
-/// FIFO batches drained with `EventBatchBudget`, redraws coalesced by
-/// `RedrawScheduler`. Mirrors the production scheduling logic without a
-/// real terminal/event stream.
+/// Synthetic queue-throughput probe: drains a prebuilt VecDeque of streaming
+/// deltas with production `EventBatchBudget` and `RedrawScheduler` primitives,
+/// drawing into TestBackend. This is a synthetic render-throughput metric,
+/// not end-to-end interactive speedup (no terminal input, daemon or real-time
+/// event arrival is involved).
 #[test]
 #[ignore]
-fn perf_batched_event_loop_delta_burst() {
+fn perf_synthetic_batched_queue_throughput() {
     use crate::{
         CLIENT_EVENT_BATCH_BUDGET, CLIENT_EVENT_BATCH_MAX, EventBatchBudget, RedrawScheduler,
         STREAM_DRAW_COALESCE,
@@ -433,7 +438,7 @@ fn perf_batched_event_loop_delta_burst() {
     let elapsed = start.elapsed();
     let (hits, misses) = markdown_stats(&state);
     println!(
-        "PERF batched_event_loop_burst_{width}x{height} iters={processed} total_ms={:.2} per_op_us={:.1} draws={draws} generation={:?} md_hits={hits} md_misses={misses}",
+        "PERF synthetic_batched_queue_throughput_{width}x{height} iters={processed} total_ms={:.2} per_op_us={:.1} draws={draws} generation={:?} md_hits={hits} md_misses={misses}",
         elapsed.as_secs_f64() * 1e3,
         elapsed.as_secs_f64() * 1e6 / processed as f64,
         line_cache_generation(&state),
@@ -445,11 +450,12 @@ fn perf_batched_event_loop_delta_burst() {
     );
 }
 
-/// Background timeline deltas for a non-selected agent are applied to state
-/// but request no repaint; only the final once-off draw happens.
+/// Synthetic probe: background timeline deltas for a non-selected agent are
+/// applied to state without requesting a repaint. Measures in-process queue
+/// drain only, not end-to-end event latency.
 #[test]
 #[ignore]
-fn perf_background_burst_selective_redraw() {
+fn perf_synthetic_background_selective_redraw() {
     use crate::client_event_may_change_ui;
     use std::collections::VecDeque;
 
@@ -479,7 +485,7 @@ fn perf_background_burst_selective_redraw() {
     }
     let elapsed = start.elapsed();
     println!(
-        "PERF background_event_selective_{width}x{height} iters={iters} total_ms={:.2} per_op_us={:.1} draws={draws}",
+        "PERF synthetic_background_selective_{width}x{height} iters={iters} total_ms={:.2} per_op_us={:.1} draws={draws}",
         elapsed.as_secs_f64() * 1e3,
         elapsed.as_secs_f64() * 1e6 / iters as f64,
     );

@@ -1588,4 +1588,6 @@ impl FocusLabel for AppState {
 }
 
 #[cfg(test)]
+mod cache_tests;
+#[cfg(test)]
 mod tests;

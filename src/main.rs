@@ -10,18 +10,19 @@ mod git_diff;
 mod history;
 mod notify;
 mod online;
+#[cfg(test)]
+mod perf_tests;
 mod question;
 mod rewind;
 mod schedules;
 mod settings;
-#[cfg(test)]
-mod perf_tests;
 mod state;
 mod task_board;
 mod ui;
 mod usage;
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -40,7 +41,6 @@ use crossterm::terminal::{
 use futures_util::{FutureExt, StreamExt};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
-use tokio::time::interval;
 
 use client::{ClientCommand, ClientEvent, LOCAL_HOST_ID, Logger};
 use config::{Cli, resolve_config};
@@ -341,6 +341,11 @@ const CLIENT_EVENT_BATCH_BUDGET: Duration = Duration::from_millis(4);
 /// Minimum interval between coalesced streaming redraws. Keyboard/mouse and
 /// other interactive state changes still request an immediate repaint.
 const STREAM_DRAW_COALESCE: Duration = Duration::from_millis(16);
+/// Background poll/animation tick interval.
+const TICK_INTERVAL: Duration = Duration::from_millis(120);
+/// After this many consecutive terminal input events, the next wait gives
+/// other ready sources (deadline/online/server channel) priority once.
+const MAX_CONSECUTIVE_INPUT: usize = 8;
 
 /// Bounded queue-drain budget for server events. Events are taken FIFO from
 /// the channel and any left over stay queued for the next iteration.
@@ -434,6 +439,69 @@ async fn wait_until(deadline: Option<Instant>) {
     }
 }
 
+/// Tracks consecutive terminal input handling so sustained input cannot
+/// starve server events, online updates or due draw/tick deadlines.
+#[derive(Debug, Default)]
+struct InputFairness {
+    streak: usize,
+}
+
+impl InputFairness {
+    fn input_first(&self) -> bool {
+        self.streak < MAX_CONSECUTIVE_INPUT
+    }
+
+    fn on_input(&mut self) {
+        self.streak = self.streak.saturating_add(1);
+    }
+
+    fn on_other(&mut self) {
+        self.streak = 0;
+    }
+}
+
+enum Wake<T> {
+    Input(Option<T>),
+    Deadline,
+    Online(Result<(), ()>),
+    Client(Option<ClientEvent>),
+}
+
+/// Bounded-fair wait over terminal input, timer deadlines, online watch and
+/// the server event channel. `biased` only chooses within the current mode;
+/// alternating to `!input_first` gives other ready branches priority after a
+/// bounded input streak while still falling back to input if nothing else is
+/// ready.
+async fn fair_select<T, F, O>(
+    input: F,
+    deadline: Instant,
+    online: O,
+    rx: &mut tokio::sync::mpsc::Receiver<ClientEvent>,
+    input_first: bool,
+) -> Wake<T>
+where
+    F: Future<Output = Option<T>>,
+    O: Future<Output = Result<(), ()>>,
+{
+    if input_first {
+        tokio::select! {
+            biased;
+            event = input => Wake::Input(event),
+            _ = wait_until(Some(deadline)) => Wake::Deadline,
+            result = online => Wake::Online(result),
+            maybe = rx.recv() => Wake::Client(maybe),
+        }
+    } else {
+        tokio::select! {
+            biased;
+            _ = wait_until(Some(deadline)) => Wake::Deadline,
+            result = online => Wake::Online(result),
+            maybe = rx.recv() => Wake::Client(maybe),
+            event = input => Wake::Input(event),
+        }
+    }
+}
+
 /// A pure timeline delta for a non-selected agent cannot change the visible
 /// UI; skipping its redraw request avoids background traffic repainting the
 /// active tab. Every other event is treated as potentially visible.
@@ -470,8 +538,7 @@ async fn tui_loop(
     logger: &Logger,
 ) -> Result<()> {
     let mut events: Option<EventStream> = Some(EventStream::new());
-    let mut tick = interval(Duration::from_millis(120));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut next_tick = Instant::now();
     // Auto-resume a persisted online session so re-entering the TUI stays
     // signed in; absent/expired sessions simply start signed out.
     let mut online_account: Option<online::Account> =
@@ -487,6 +554,7 @@ async fn tui_loop(
     let mut online_rx: Option<tokio::sync::watch::Receiver<online::Snapshot>> = None;
     let mut online_snapshot: Option<online::Snapshot> = None;
     let mut redraw = RedrawScheduler::new(Instant::now());
+    let mut fairness = InputFairness::default();
     let mut pending_event: Option<Event> = None;
     let mut pending_editor: Option<ExternalEditorRequest> = None;
 
@@ -540,6 +608,58 @@ async fn tui_loop(
             redraw.request(Instant::now(), true, STREAM_DRAW_COALESCE);
         }
         let now = Instant::now();
+        if now >= next_tick {
+            state.animation_tick = state.animation_tick.wrapping_add(1);
+            let share_changed = state.poll_share_file();
+            let question_changed = state.poll_question_timeout();
+            let permission_changed = state.poll_permission_detail_timeout();
+            let poll_changed = share_changed || question_changed || permission_changed;
+            let mut actions = state.poll_bot();
+            actions.extend(state.poll_usage());
+            actions.extend(state.poll_command_center());
+            actions.extend(state.poll_composer_autocomplete());
+            actions.extend(state.poll_notifications());
+            let has_actions = !actions.is_empty();
+            let mut online_changed = false;
+            let quit = run_actions(
+                actions,
+                state,
+                client,
+                &remotes,
+                &mut online_account,
+                &mut online_changed,
+                &mut pending_editor,
+            )
+            .await;
+            if online_changed {
+                sync_online_state(
+                    &online_account,
+                    state,
+                    &mut remotes,
+                    &mut synced_login_url,
+                    ev_tx,
+                    logger,
+                );
+                subscribe_online_account(&online_account, &mut online_rx, &mut online_snapshot);
+            }
+            if tick_needs_redraw(
+                state.has_active_animation(),
+                poll_changed,
+                has_actions,
+                online_changed,
+            ) {
+                redraw.request(Instant::now(), true, STREAM_DRAW_COALESCE);
+            }
+            if quit {
+                state.should_quit = true;
+            }
+            let mut scheduled = now + TICK_INTERVAL;
+            let finished = Instant::now();
+            if scheduled <= finished {
+                scheduled = finished + TICK_INTERVAL;
+            }
+            next_tick = scheduled;
+        }
         if redraw.take_due(now) {
             let hover_before = state.hover_target.clone();
             terminal.draw(|frame| ui::draw(frame, state))?;
@@ -555,30 +675,42 @@ async fn tui_loop(
         }
 
         let event = if let Some(event) = pending_event.take() {
+            fairness.on_input();
             event
         } else {
             let event_stream = events.as_mut().expect("event stream active");
-            let deadline = redraw.deadline();
-            tokio::select! {
-                biased;
-                maybe_event = event_stream.next() => {
-                    let Some(Ok(event)) = maybe_event else { break; };
-                    event
-                }
-                _ = wait_until(deadline) => {
-                    continue;
-                }
-                maybe_online = async {
+            let deadline = redraw
+                .deadline()
+                .map_or(next_tick, |draw_deadline| draw_deadline.min(next_tick));
+            let wake = fair_select(
+                event_stream.next(),
+                deadline,
+                async {
                     match online_rx.as_mut() {
                         Some(rx) => rx.changed().await.map_err(|_| ()),
                         None => std::future::pending().await,
                     }
-                } => {
+                },
+                rx,
+                fairness.input_first(),
+            )
+            .await;
+            match wake {
+                Wake::Input(Some(Ok(event))) => {
+                    fairness.on_input();
+                    event
+                }
+                Wake::Input(_) => break,
+                Wake::Deadline => {
+                    fairness.on_other();
+                    continue;
+                }
+                Wake::Online(maybe_online) => {
+                    fairness.on_other();
                     match maybe_online {
                         Ok(()) => {
-                            let snapshot = online_rx
-                                .as_mut()
-                                .map(|rx| rx.borrow_and_update().clone());
+                            let snapshot =
+                                online_rx.as_mut().map(|rx| rx.borrow_and_update().clone());
                             if let Some(snapshot) = snapshot
                                 && online_snapshot.as_ref() != Some(&snapshot)
                             {
@@ -600,8 +732,11 @@ async fn tui_loop(
                     }
                     continue;
                 }
-                maybe_client = rx.recv() => {
-                    let Some(first_event) = maybe_client else { break 'main; };
+                Wake::Client(maybe_client) => {
+                    fairness.on_other();
+                    let Some(first_event) = maybe_client else {
+                        break 'main;
+                    };
                     let mut batch = EventBatchBudget::new(
                         CLIENT_EVENT_BATCH_MAX,
                         CLIENT_EVENT_BATCH_BUDGET,
@@ -674,56 +809,6 @@ async fn tui_loop(
                     }
                     if channel_closed {
                         break 'main;
-                    }
-                    continue;
-                }
-                _ = tick.tick() => {
-                    state.animation_tick = state.animation_tick.wrapping_add(1);
-                    let share_changed = state.poll_share_file();
-                    let question_changed = state.poll_question_timeout();
-                    let permission_changed = state.poll_permission_detail_timeout();
-                    let poll_changed = share_changed || question_changed || permission_changed;
-                    let mut actions = state.poll_bot();
-                    actions.extend(state.poll_usage());
-                    actions.extend(state.poll_command_center());
-                    actions.extend(state.poll_composer_autocomplete());
-                    actions.extend(state.poll_notifications());
-                    let has_actions = !actions.is_empty();
-                    let mut online_changed = false;
-                    let quit = run_actions(
-                        actions,
-                        state,
-                        client,
-                        &remotes,
-                        &mut online_account,
-                        &mut online_changed,
-                        &mut pending_editor,
-                    ).await;
-                    if online_changed {
-                        sync_online_state(
-                            &online_account,
-                            state,
-                            &mut remotes,
-                            &mut synced_login_url,
-                            ev_tx,
-                            logger,
-                        );
-                        subscribe_online_account(
-                            &online_account,
-                            &mut online_rx,
-                            &mut online_snapshot,
-                        );
-                    }
-                    if tick_needs_redraw(
-                        state.has_active_animation(),
-                        poll_changed,
-                        has_actions,
-                        online_changed,
-                    ) {
-                        redraw.request(Instant::now(), true, STREAM_DRAW_COALESCE);
-                    }
-                    if quit {
-                        state.should_quit = true;
                     }
                     continue;
                 }
@@ -1231,6 +1316,134 @@ mod tests {
         by_time.record();
         assert!(by_time.can_take(t0 + Duration::from_millis(3)));
         assert!(!by_time.can_take(t0 + Duration::from_millis(4)));
+    }
+
+    fn dummy_client_event() -> ClientEvent {
+        ClientEvent::Connecting {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            url: "ws://test".to_owned(),
+            attempt: 1,
+        }
+    }
+
+    #[tokio::test]
+    async fn fair_select_deadline_fires_under_continuous_server_channel() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<ClientEvent>(1);
+        let feeder = tokio::spawn(async move {
+            loop {
+                if tx.send(dummy_client_event()).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let start = Instant::now();
+        let deadline = start + TICK_INTERVAL;
+        let mut client_events = 0usize;
+        let mut deadline_hit = false;
+        while start.elapsed() < Duration::from_secs(2) {
+            let input = std::future::pending::<Option<Result<Event, std::io::Error>>>();
+            let online = std::future::pending::<Result<(), ()>>();
+            match fair_select(input, deadline, online, &mut rx, true).await {
+                Wake::Client(Some(_)) => client_events += 1,
+                Wake::Deadline => {
+                    deadline_hit = true;
+                    break;
+                }
+                Wake::Input(_) | Wake::Online(_) | Wake::Client(None) => break,
+            }
+        }
+        feeder.abort();
+        assert!(
+            client_events > 0,
+            "continuous server events should be processed before the deadline"
+        );
+        assert!(
+            deadline_hit,
+            "timer deadline must fire even when the server channel is always ready"
+        );
+        assert!(
+            start.elapsed() >= TICK_INTERVAL,
+            "deadline must not fire before it is due"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "deadline was starved by the server stream"
+        );
+    }
+
+    #[tokio::test]
+    async fn fair_select_bounds_input_and_tick_under_both_continuous_streams() {
+        let (server_tx, mut rx) = tokio::sync::mpsc::channel::<ClientEvent>(4);
+        let server_feeder = tokio::spawn(async move {
+            loop {
+                if server_tx.send(dummy_client_event()).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let (input_tx, mut input_rx) =
+            tokio::sync::mpsc::channel::<Result<Event, std::io::Error>>(4);
+        let input_feeder = tokio::spawn(async move {
+            loop {
+                if input_tx.send(Ok(Event::Resize(80, 24))).await.is_err() {
+                    break;
+                }
+            }
+        });
+        let start = Instant::now();
+        let deadline = start + TICK_INTERVAL;
+        let mut fairness = InputFairness::default();
+        let mut input_events = 0usize;
+        let mut server_events = 0usize;
+        let mut current_input_streak = 0usize;
+        let mut max_input_streak = 0usize;
+        let mut deadline_hit = false;
+        while start.elapsed() < Duration::from_secs(2) {
+            let input = input_rx.recv();
+            let online = std::future::pending::<Result<(), ()>>();
+            match fair_select(input, deadline, online, &mut rx, fairness.input_first()).await {
+                Wake::Input(Some(_)) => {
+                    fairness.on_input();
+                    input_events += 1;
+                    current_input_streak += 1;
+                    max_input_streak = max_input_streak.max(current_input_streak);
+                }
+                Wake::Client(Some(_)) => {
+                    fairness.on_other();
+                    server_events += 1;
+                    current_input_streak = 0;
+                }
+                Wake::Deadline => {
+                    fairness.on_other();
+                    deadline_hit = true;
+                    break;
+                }
+                Wake::Input(None) | Wake::Client(None) | Wake::Online(_) => break,
+            }
+        }
+        input_feeder.abort();
+        server_feeder.abort();
+        assert!(input_events > 0, "input should still be processed");
+        assert!(
+            server_events > 0,
+            "server events must not be starved by continuous input"
+        );
+        assert!(
+            max_input_streak <= MAX_CONSECUTIVE_INPUT,
+            "input streak exceeded bound: {max_input_streak}"
+        );
+        assert!(
+            deadline_hit,
+            "tick/draw deadline must fire under continuous input and server streams"
+        );
+        assert!(
+            start.elapsed() >= TICK_INTERVAL,
+            "deadline must not fire before it is due"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "deadline was starved by input + server streams"
+        );
     }
 
     #[test]

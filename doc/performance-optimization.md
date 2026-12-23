@@ -1,6 +1,6 @@
 # ait-tui 性能优化实现与实测
 
-日期：2026-12-23。分支：`perf/acceleration`。结论：低风险实现有界服务端事件批处理与绘制合流，并将时间线整表重建改为按 entry 渲染块局部更新；在 2000 条长历史 synthetic 时间线上，连续 delta / 选择移动的“状态更新 + 绘制”耗时下降 7–36 倍，突发 200 条 delta 的绘制次数从 200 次合并为 2 次。空闲无变化时不重绘的既有行为保持不变。
+日期：2026-12-23。分支：`perf/acceleration`。结论：实现有界服务端事件批处理、有界公平调度与绘制合流，并将时间线整表重建改为按 entry 渲染块局部更新；在 2000 条长历史 synthetic 内存渲染测试中，连续 delta / 选择移动的“状态更新 + TestBackend 绘制”耗时下降 7–36 倍，synthetic 队列突发 200 条 delta 的模拟绘制次数从 200 次合并为 2 次。上述数字是进程内渲染/布局吞吐指标，不是端到端交互延迟或屏幕显示延迟；空闲无变化时不重绘的既有行为保持不变。
 
 ## 实现范围
 
@@ -8,9 +8,9 @@
 
 - 服务端事件 FIFO 批量处理：每轮最多 64 条或 4ms（`CLIENT_EVENT_BATCH_MAX` / `CLIENT_EVENT_BATCH_BUDGET`），超限事件留在 channel 下一轮处理，不丢弃、不重排；channel 断开仍退出循环。
 - 绘制合流：流式事件触发的重绘延迟到距上次绘制至少 16ms（`STREAM_DRAW_COALESCE`）；键盘、鼠标点击/悬停变化、paste、resize、tick 动画和 online 变化仍请求立即重绘。状态立即更新，不等待绘制。
-- 输入优先：主 `select!` 使用 `biased;` 把终端输入放在首位；批处理循环受条数与时间预算约束，避免输入饥饿。
+- 有界公平调度：tick 改为显式 `next_tick` 期限，循环顶部一旦到期优先执行；等待事件使用 `fair_select` 的真实 tokio `select!`，连续终端输入达到 8 条（`MAX_CONSECUTIVE_INPUT`）后下一次等待切换为 deadline/online/server 优先顺序，随后恢复输入优先。因此持续服务端流不会饿死到期 tick/draw 期限，持续终端输入也不会饿死 tick/draw 期限、在线更新或服务端事件；若其他分支都未就绪，仍会立即处理输入。批处理循环受条数与时间预算约束。
 - 后台事件标脏过滤：仅针对非当前选中 Agent 的纯 timeline delta（`agent_stream` 的 `timeline` 事件、`agent.timeline.append/replacement`）跳过重绘请求；状态仍完整应用，其他事件/RPC 结果/在线状态变化保持原有重绘行为。
-- 复用既有 120ms tick 的 `tick_needs_redraw` 门禁与 `has_active_animation`，空闲仍不产生无效重绘。
+- 复用既有 120ms tick 的 `tick_needs_redraw` 门禁与 `has_active_animation`；tick 采用到期跳帧（Skip）语义并保证在持续队列流/输入流下执行，空闲仍不产生无效重绘。
 
 ### 2. 时间线局部块缓存（`src/ui/timeline.rs`、`src/state/timeline.rs`）
 
@@ -32,27 +32,30 @@
 
 - 构建与测试：`ait-helper/scripts/remote-build.sh` 委托 amd 编译/检查，`cargo test --release --locked` 的 ignored perf 测试二进制拉回本机（T14）运行；固定 synthetic 数据集与终端尺寸，`TestBackend` 测量。
 - 数据：2000 条混合历史（user/assistant 各带 Markdown、reasoning、tool_call、todo；其中 800 条消息走 Markdown 渲染），分别测 80×24 与 160×48。每项为 120 次（滚动 240 次，冷启动 5 次）状态更新 + `ui::draw` 的中位数（3 轮运行）。
-- 命令：
+- 命令（`--test-threads` 是 libtest 参数，必须放在 `--` 之后）：
   ```bash
-  cargo test --release --locked --test-threads=1 -- --ignored --nocapture perf_
+  cargo test --release --locked -- --ignored --nocapture --test-threads=1 perf_
   ```
-- 局限：测量的是绘制完成耗时，不等于屏幕实际显示延迟；未包含真实 daemon 网络事件速率与真实终端写回；批处理场景用 `VecDeque` 模拟队列但直接调用生产 `EventBatchBudget` / `RedrawScheduler`。
+- **指标性质（重要）**：
+  - 全部数字都是进程内 synthetic 渲染/布局吞吐：包含脚本列出的状态变更 + `ui::draw` 写入 `TestBackend`，不是端到端用户感知延迟、真实终端输入循环、真实 daemon 网络事件速率或屏幕实际显示延迟。
+  - “按键处理+整帧绘制”仅调用 `ui::input::handle_key` 后调用 `ui::draw`，不经过真实终端事件循环/调度；不能称为真实输入延迟。
+  - 200 条 delta 突发是 synthetic 队列吞吐：用预填 `VecDeque` + 生产 `EventBatchBudget` / `RedrawScheduler` 模拟，旧循环逐条绘制也是 synthetic 模拟；不是端到端交互提速。真实 `tokio::select!` 调度的公平性由 `src/main.rs` 的 async channel 回归测试单独验证，而非由该吞吐数字代表。
 
 ## 优化前后指标（release，中位数 µs/op）
 
 | 场景 | 优化前 | 优化后 | 变化 |
 |---|---:|---:|---:|
-| 连续 delta 80×24 | 8362.8 | 558.2 | **15.0× 加速** |
-| 连续 delta 160×48 | 6192.0 | 703.9 | **8.8× 加速** |
-| 选择移动 80×24 | 8264.6 | 232.1 | **35.6× 加速** |
-| 选择移动 160×48 | 6127.1 | 389.7 | **15.7× 加速** |
-| 对话折叠模式 delta 160×48 | 5080.0 | 693.3 | **7.3× 加速** |
-| 滚动 80×24 | 76.7 | 78.3 | 基本持平（-2%） |
-| 键盘响应 80×24 | 75.0 | 75.5 | 基本持平 |
-| 后台事件（仅绘制）80×24 | 73.1 | 75.3 | 基本持平；主循环对非选中 Agent timeline delta 跳过重绘 |
-| 2000 条冷启动布局 80×24 | 7611.2 | 7979.4 | 基本持平（初始仍需一次全量布局） |
-| 200 条连续 delta 突发（旧逻辑逐条绘制） | 8196.4 µs/条 ×200，200 次绘制 | 新批处理 11.4 µs/条，2 次绘制 | 总计约 **700×** 加速 |
-| 200 条后台 timeline delta | 逐条绘制约 73 µs/条 | 选择性标脏 1.7 µs/条，0 次绘制 | 约 **43×** 加速 |
+| 连续 delta 80×24 | 9075.8 | 637.2 | **14.2× 加速** |
+| 连续 delta 160×48 | 6807.7 | 821.8 | **8.3× 加速** |
+| 选择移动 80×24 | 9097.1 | 277.7 | **32.8× 加速** |
+| 选择移动 160×48 | 6678.2 | 487.2 | **13.7× 加速** |
+| 对话折叠模式 delta 160×48 | 5942.7 | 764.5 | **7.8× 加速** |
+| 滚动 80×24 | 82.8 | 77.2 | 基本持平 |
+| 按键处理+整帧绘制（synthetic，仅 handle_key+draw）80×24 | 84.0 | 76.0 | 基本持平 |
+| 后台事件（synthetic state+draw 单帧）80×24 | 80.5 | 79.7 | 基本持平；主循环对非选中 Agent timeline delta 跳过重绘 |
+| 2000 条冷启动布局 80×24 | 8827.1 | 9502.9 | 约 8% 波动内基本持平（初始仍需一次全量布局） |
+| 200 条连续 delta 突发（synthetic 队列吞吐；旧逻辑逐条模拟绘制） | 8996.0 µs/条 ×200，200 次模拟绘制 | 新批处理 13.4 µs/条，2 次模拟绘制 | 合成吞吐约 670×（非端到端交互提速） |
+| 200 条后台 timeline delta（synthetic 队列标脏） | 逐条绘制约 80.5 µs/条 | 选择性标脏 1.5 µs/条，0 次绘制 | 约 **54×** 合成队列吞吐（非端到端） |
 
 补充缓存计数：
 
@@ -65,7 +68,7 @@
 ## 已知限制
 
 - 冷启动长历史仍需一次性构建全部行块与 Markdown（~8ms/2000 条），未做虚拟化/后台预布局。
-- 连续 delta 仍为 O(历史条数) 扫描（重复检测、块键比较、turn 元信息重算）；实测尾部更新约 0.56ms/80×24 帧，在 16ms 合流窗口下 CPU 占比有限，若后续历史更长可再做增量 turn/索引。
+- 连续 delta 仍为 O(历史条数) 扫描（重复检测、块键比较、turn 元信息重算）；实测尾部更新约 0.64ms/80×24 帧，在 16ms 合流窗口下 CPU 占比有限，若后续历史更长可再做增量 turn/索引。
 - 宽度或主题切换仍全量重建（语义要求），但不会误触发在普通选择/流式帧。
 - 日志文件（`--log-file`）仍按事件同步写入；本次未测到其阻塞，保留原行为。
 - 后台无变化重绘过滤只覆盖纯 timeline delta；其余后台 RPC/事件与 120ms 轮询仍保持原有标脏策略。
@@ -73,8 +76,10 @@
 
 ## 回归与测试
 
-- 新增 `src/perf_tests.rs` 可重复 release 性能测试（10 项，默认 ignored）。
-- 新增测试覆盖：事件批处理时间/条数预算、绘制调度合流与输入优先、后台 timeline 标脏过滤、`append_live` 重复/乱序/工具生命周期/2000 条截断/epoch 替换的 revision 与版本一致性、160 条历史下选择移动不重解析 Markdown、流式 delta 只重解析尾部、重复 delta 不失效缓存、宽度切换全量重建。
+- 新增 `src/perf_tests.rs` 可重复 release synthetic 性能测试（10 项，默认 ignored）。
+- 新增真实 tokio channel/select 调度回归（`src/main.rs`）：持续服务端通道流下 deadline/tick 期限仍触发；终端输入与服务端通道同时持续就绪时，连续输入步长有界、服务端事件仍被处理且 deadline 到期触发。
+- 新增缓存等价回归（`src/ui/cache_tests.rs`）：每次增量更新后渲染的完整 buffer（字符、前景/背景色、修饰符）与清空 `lines_cache` + `projection` 后冷重建的 buffer 逐单元一致；覆盖初始渲染、选择移动、展开工具、对话折叠与段展开选择、工具生命周期更新、分页历史插入、宽度切换、主题切换及主题后选择、epoch 替换，以及 1999→2000→2001 条触发 2000 条截断淘汰路径。
+- 其余新增测试覆盖：事件批处理时间/条数预算、绘制调度合流与输入优先、后台 timeline 标脏过滤、`append_live` 重复/乱序/工具生命周期/2000 条截断/epoch 替换的 revision 与版本一致性、160 条历史下选择移动不重解析 Markdown、流式 delta 只重解析尾部、重复 delta 不失效缓存。
 - 既有测试继续覆盖：分页/epoch、工具更新、折叠与滚动锚点、主题/宽度切换、文件链接命中、fork/rewind 徽标与点击。
-- 通过：`rustfmt --edition 2024 --check src/perf_tests.rs`、`cargo test --locked`（645 passed，10 ignored perf tests）、`cargo clippy --locked --all-targets -- -D warnings`。
-- 格式说明：新增代码按 rustfmt 1.11 风格编写；`cargo fmt --all -- --check` 在当前 `master` 基线即失败（历史文件如 `src/ui/tests.rs` 整文件缩进、多处换行与 rustfmt 1.11 不一致），本次未提交全仓格式化以免混入无关改动。
+- 通过：`cargo test --locked`（649 passed，10 ignored perf tests）、`cargo clippy --locked --all-targets -- -D warnings`；新增文件 `src/perf_tests.rs`、`src/ui/cache_tests.rs` 通过 `rustfmt --edition 2024 --check`。
+- 格式说明：新增/修改 hunks 按 rustfmt 1.11 风格对齐（包括 `main.rs` 模块声明顺序）；`cargo fmt --all -- --check` 在当前 `master` 基线即失败（历史文件如 `src/ui/tests.rs` 整文件缩进、多处换行与 rustfmt 1.11 不一致），保留基线历史格式问题，未提交全仓格式化以免混入无关改动。

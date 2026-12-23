@@ -952,6 +952,16 @@ fn build_entry_block(
                 )
             };
             let body = if old.body_key == body_key {
+                let has_markdown_body =
+                    matches!(entry.item_type(), "user_message" | "assistant_message")
+                        && entry
+                            .item
+                            .get("text")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|text| !text.trim().is_empty());
+                if has_markdown_body {
+                    markdown_cache.record_reuse();
+                }
                 old.body
             } else {
                 render_entry_body(entry, expanded, width, compact_key_event, markdown_cache)
