@@ -564,8 +564,24 @@ fn rpc_agent_create_routes_generic_new_agent_and_fork_origins_without_crosstalk(
     // User switches back to "a1" while the new Agent is starting, then forks "a1".
     let _ = state.select_agent("a1".to_owned());
     let _ = state.open_fork_modal();
-    assert!(matches!(state.modal, Some(Modal::Fork(_))));
-    let context_actions = state.submit_fork_modal();
+    assert!(matches!(
+        &state.modal,
+        Some(Modal::NewAgent(modal)) if modal.fork.is_some()
+    ));
+    let context_actions = state.submit_new_agent_modal();
+    assert!(matches!(
+        context_actions.as_slice(),
+        [Action::Rpc(RpcRequest { method, .. })] if method == AGENT_FORK_CONTEXT_METHOD
+    ));
+    assert!(state.modal.is_none());
+    assert!(state.pending_fork.is_some());
+    let fork_placeholder_id = state
+        .selected_agent
+        .clone()
+        .expect("fork placeholder tab selected immediately");
+    assert!(is_pending_agent_tab_id(&fork_placeholder_id));
+    assert_ne!(fork_placeholder_id, placeholder_id);
+    assert_eq!(state.pending_new_agents.len(), 2);
     let fork_create = deliver_result(
         &mut state,
         "fork-context",
@@ -581,14 +597,12 @@ fn rpc_agent_create_routes_generic_new_agent_and_fork_origins_without_crosstalk(
         .rpc_request_id()
         .expect("fork create request id")
         .to_owned();
-    assert!(matches!(
-        &state.modal,
-        Some(Modal::Fork(modal))
-            if modal.pending && modal.stage == ForkStage::CreatingAgent
+    assert!(state.pending_fork.as_ref().is_some_and(
+        |pending| pending.stage == ForkStage::CreatingAgent
     ));
 
-    // Generic response arrives while the Fork modal is pending: it must stay
-    // generic, clean up the placeholder, and never steal focus from "a1".
+    // Generic response arrives while the fork flow is pending: it must stay
+    // generic, clean up only its own placeholder, and keep the fork placeholder.
     state.on_client_event(ClientEvent::RpcResult {
         host_id: LOCAL_HOST_ID.to_owned(),
         method: AGENT_CREATE_METHOD.to_owned(),
@@ -597,15 +611,19 @@ fn rpc_agent_create_routes_generic_new_agent_and_fork_origins_without_crosstalk(
     });
     assert!(state.status_message.contains("Created agent"));
     assert!(state.agent_by_id("new-agent").is_some());
-    assert!(state.pending_new_agents.is_empty());
-    assert_eq!(state.selected_agent.as_deref(), Some("a1"));
+    assert_eq!(state.pending_new_agents.len(), 1);
+    assert!(state.pending_new_agents.contains_key(&fork_placeholder_id));
+    assert_eq!(
+        state.selected_agent.as_deref(),
+        Some(fork_placeholder_id.as_str())
+    );
     assert!(state.current_fork_context().is_none());
-    assert!(matches!(
-        &state.modal,
-        Some(Modal::Fork(modal)) if modal.pending && modal.stage == ForkStage::CreatingAgent
+    assert!(state.pending_fork.as_ref().is_some_and(
+        |pending| pending.stage == ForkStage::CreatingAgent
     ));
 
-    // Fork response closes the modal and attaches the pending fork context.
+    // Fork response binds the fork placeholder, clears the flow and attaches
+    // the pending fork context.
     state.on_client_event(ClientEvent::RpcResult {
         host_id: fork_host,
         method: fork_method,
@@ -613,6 +631,8 @@ fn rpc_agent_create_routes_generic_new_agent_and_fork_origins_without_crosstalk(
         result: created_agent_result("fork-agent", "Forked Agent"),
     });
     assert!(state.modal.is_none());
+    assert!(state.pending_fork.is_none());
+    assert!(state.pending_new_agents.is_empty());
     assert_eq!(state.selected_agent.as_deref(), Some("fork-agent"));
     assert!(state.agent_by_id("fork-agent").is_some());
     assert_eq!(
@@ -758,15 +778,12 @@ fn rpc_error_clears_pending_confirmation_modals_and_allows_retry() {
     let mut state = guard_state();
     attach_fork_target(&mut state);
     let _ = state.open_fork_modal();
-    let actions = state.submit_fork_modal();
+    let actions = state.submit_new_agent_modal();
     assert!(matches!(
         actions.as_slice(),
         [Action::Rpc(RpcRequest { method, .. })] if method == AGENT_FORK_CONTEXT_METHOD
     ));
-    assert!(matches!(
-        &state.modal,
-        Some(Modal::Fork(modal)) if modal.pending
-    ));
+    assert!(state.pending_fork.is_some());
     state.on_client_event(ClientEvent::RpcError {
         host_id: LOCAL_HOST_ID.to_owned(),
         method: AGENT_FORK_CONTEXT_METHOD.to_owned(),
@@ -774,14 +791,16 @@ fn rpc_error_clears_pending_confirmation_modals_and_allows_retry() {
         code: "busy".to_owned(),
         message: "nope".to_owned(),
     });
+    assert!(state.pending_fork.is_none());
+    assert!(state.status_message.contains("failed"));
+    assert!(state.pending_new_agents.is_empty());
+    let _ = state.select_agent("a1".to_owned());
+    let _ = state.open_fork_modal();
     assert!(matches!(
         &state.modal,
-        Some(Modal::Fork(modal))
-            if !modal.pending
-                && modal.stage == ForkStage::Confirm
-                && modal.error.as_deref().is_some_and(|e| e.contains("failed"))
+        Some(Modal::NewAgent(modal)) if modal.fork.is_some()
     ));
-    assert!(!state.submit_fork_modal().is_empty());
+    assert!(!state.submit_new_agent_modal().is_empty());
 }
 
 #[test]
@@ -835,15 +854,19 @@ fn request_send_failure_and_disconnect_unblock_pending_modals() {
     let mut state = guard_state();
     attach_fork_target(&mut state);
     let _ = state.open_fork_modal();
-    let actions = state.submit_fork_modal();
+    let actions = state.submit_new_agent_modal();
     let request_id = actions[0].rpc_request_id().expect("request id").to_owned();
     state.on_request_send_failed(&request_id);
+    assert!(state.pending_fork.is_none());
+    assert!(state.status_message.contains("not connected"));
+    assert!(state.pending_new_agents.is_empty());
+    let _ = state.select_agent("a1".to_owned());
+    let _ = state.open_fork_modal();
     assert!(matches!(
         &state.modal,
-        Some(Modal::Fork(modal))
-            if !modal.pending && modal.stage == ForkStage::Confirm && modal.error.is_some()
+        Some(Modal::NewAgent(modal)) if modal.fork.is_some()
     ));
-    assert!(!state.submit_fork_modal().is_empty());
+    assert!(!state.submit_new_agent_modal().is_empty());
 
     // Local Disconnected clears connection state and pending Fork; bot loading is reset.
     let mut state = guard_state();
@@ -860,7 +883,8 @@ fn request_send_failure_and_disconnect_unblock_pending_modals() {
     );
     attach_fork_target(&mut state);
     let _ = state.open_fork_modal();
-    let _ = state.submit_fork_modal();
+    let _ = state.submit_new_agent_modal();
+    assert!(state.pending_fork.is_some());
     state.on_client_event(ClientEvent::Disconnected {
         host_id: LOCAL_HOST_ID.to_owned(),
         reason: "Lost connection".to_owned(),
@@ -869,13 +893,15 @@ fn request_send_failure_and_disconnect_unblock_pending_modals() {
         state.connection,
         ConnectionStatus::Disconnected { .. }
     ));
-    assert!(matches!(
-        &state.modal,
-        Some(Modal::Fork(modal)) if !modal.pending && modal.error.is_some()
-    ));
+    assert!(state.pending_fork.is_none());
+    assert!(
+        state
+            .status_message
+            .to_lowercase()
+            .contains("disconnected")
+    );
     let bot = state.bot_tabs.get("w1").expect("bot tab remains");
     assert!(!bot.loading && !bot.pending);
-    assert!(!state.submit_fork_modal().is_empty());
 
     // Remote Disconnected clears pending Fork bound to that host.
     let mut state = guard_state();
@@ -889,22 +915,19 @@ fn request_send_failure_and_disconnect_unblock_pending_modals() {
     state.agents[0].host_id = "node-remote".to_owned();
     attach_fork_target(&mut state);
     let _ = state.open_fork_modal();
-    let _ = state.submit_fork_modal();
-    assert!(matches!(
-        &state.modal,
-        Some(Modal::Fork(modal)) if modal.pending
-    ));
+    let _ = state.submit_new_agent_modal();
+    assert!(state.pending_fork.is_some());
     state.on_client_event(ClientEvent::Disconnected {
         host_id: "node-remote".to_owned(),
         reason: "network".to_owned(),
     });
-    assert!(matches!(
-        &state.modal,
-        Some(Modal::Fork(modal))
-            if !modal.pending
-                && modal.stage == ForkStage::Confirm
-                && modal.error.as_deref().is_some_and(|e| e.contains("Host disconnected"))
-    ));
+    assert!(state.pending_fork.is_none());
+    assert!(
+        state
+            .status_message
+            .to_lowercase()
+            .contains("disconnected")
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1530,25 +1553,32 @@ fn rewind_modal_hover_is_recognized_and_blocks_background_hover() {
 }
 
 #[test]
-fn fork_modal_hover_is_recognized_and_blocks_background_hover() {
+fn fork_new_agent_modal_hover_is_recognized_and_blocks_background_hover() {
     let mut state = guard_state();
     attach_fork_target(&mut state);
     let baseline = render_guard(&mut state, 120, 36);
     let (bg_x, bg_y) = find_text(&baseline, 120, 36, "local-repo").expect("sidebar workspace text");
     let _ = state.open_fork_modal();
-    assert!(matches!(state.modal, Some(Modal::Fork(_))));
-    let buffer = render_guard(&mut state, 120, 36);
-    let (confirm_x, confirm_y) =
-        find_text(&buffer, 120, 36, "[确认分叉 (Enter/y)]").expect("fork confirm button");
-    move_hover_to(&mut state, confirm_x + 1, confirm_y);
-    assert_eq!(state.hover_target, Some(ClickKind::ForkConfirm));
-    assert!(state.is_hovered(&ClickKind::ForkConfirm));
-    let (cancel_x, cancel_y) =
-        find_text(&buffer, 120, 36, "[取消 (Esc)]").expect("fork cancel button");
-    move_hover_to(&mut state, cancel_x + 1, cancel_y);
-    assert_eq!(state.hover_target, Some(ClickKind::ForkCancel));
-    assert!(state.is_hovered(&ClickKind::ForkCancel));
-    assert_background_hover_blocked(&mut state, bg_x + 1, bg_y, &ClickKind::ForkCancel);
+    assert!(matches!(
+        &state.modal,
+        Some(Modal::NewAgent(modal)) if modal.fork.is_some()
+    ));
+    let _ = render_guard(&mut state, 120, 36);
+    let modal_layout = state.layout.modal.clone().expect("new agent modal layout");
+    let (row_y, index) = modal_layout
+        .provider_rows
+        .first()
+        .copied()
+        .expect("target agent row");
+    move_hover_to(&mut state, modal_layout.rect.x + 2, row_y);
+    assert_eq!(state.hover_target, Some(ClickKind::NewAgentProviderRow(index)));
+    assert!(state.is_hovered(&ClickKind::NewAgentProviderRow(index)));
+    assert_background_hover_blocked(
+        &mut state,
+        bg_x + 1,
+        bg_y,
+        &ClickKind::NewAgentProviderRow(index),
+    );
 }
 
 #[test]
@@ -2138,7 +2168,7 @@ fn unified_failure_cleanup_clears_target_state_without_touching_other_host() {
     let (mut state, remote_id) = failure_cleanup_state_with_remote_pending();
     attach_fork_target(&mut state);
     let _ = state.open_fork_modal();
-    let actions = state.submit_fork_modal();
+    let actions = state.submit_new_agent_modal();
     let fork_id = actions[0]
         .rpc_request_id()
         .expect("fork request id")
@@ -2147,11 +2177,13 @@ fn unified_failure_cleanup_clears_target_state_without_touching_other_host() {
         host_id: LOCAL_HOST_ID.to_owned(),
         reason: "lost".to_owned(),
     });
-    assert!(matches!(
-        &state.modal,
-        Some(Modal::Fork(modal))
-            if !modal.pending && modal.error.as_deref().is_some_and(|e| e.contains("Host disconnected"))
-    ));
+    assert!(state.pending_fork.is_none());
+    assert!(
+        state
+            .status_message
+            .to_lowercase()
+            .contains("disconnected")
+    );
     assert!(!state.pending_requests.contains_key(&fork_id));
     assert!(state.pending_requests.contains_key(&remote_id));
     assert!(state.bot_tabs["w-remote"].loading);

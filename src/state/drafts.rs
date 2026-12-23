@@ -524,6 +524,10 @@ impl AppState {
     }
 
     pub fn open_fork_modal(&mut self) -> Vec<Action> {
+        if self.pending_fork.is_some() {
+            self.status_message = "正在分叉创建 Agent，请稍候…".to_owned();
+            return Vec::new();
+        }
         let Some(agent) = self.current_agent().cloned() else {
             self.status_message = "No agent selected".to_owned();
             return Vec::new();
@@ -548,6 +552,10 @@ impl AppState {
     }
 
     pub fn open_fork_modal_for_entry(&mut self, index: usize) -> Vec<Action> {
+        if self.pending_fork.is_some() {
+            self.status_message = "正在分叉创建 Agent，请稍候…".to_owned();
+            return Vec::new();
+        }
         let Some(agent) = self.current_agent().cloned() else {
             self.status_message = "No agent selected".to_owned();
             return Vec::new();
@@ -583,89 +591,290 @@ impl AppState {
         };
         let host_id = self.host_for_agent(&agent.id);
         let preview = crate::fork::compact_preview(&timeline::item_text(&entry.item), 120);
-        self.modal = Some(Modal::Fork(crate::fork::ForkModal::new(
-            &agent, host_id, message_id, preview,
-        )));
-        Vec::new()
+        let workspace_id = agent
+            .workspace_id
+            .clone()
+            .or_else(|| self.selected_workspace.clone())
+            .unwrap_or_else(|| self.agent_workspace_id(&agent));
+        let mut fork_agents: Vec<crate::fork::ForkTargetAgent> = self
+            .agents_in_workspace(&workspace_id)
+            .into_iter()
+            .filter(|other| {
+                other.archived_at.is_none()
+                    && !other.bot_dispatched
+                    && !is_bot_tab_id(&other.id)
+                    && !is_file_tab_id(&other.id)
+                    && !other.provider.trim().is_empty()
+                    && !other.cwd.trim().is_empty()
+            })
+            .map(crate::fork::ForkTargetAgent::from_agent)
+            .collect();
+        if let Some(pos) = fork_agents.iter().position(|target| target.id == agent.id) {
+            let source = fork_agents.remove(pos);
+            fork_agents.insert(0, source);
+        } else {
+            fork_agents.insert(0, crate::fork::ForkTargetAgent::from_agent(&agent));
+        }
+        let draft = crate::fork::ForkDraft::new(
+            &agent,
+            host_id.clone(),
+            message_id,
+            preview,
+        );
+        let cache = self.fork_models_cache_for_host(&host_id);
+        let can_models = self.supports_method_for_host(&host_id, "provider.models.list.request");
+        let mut modal = NewAgentModal {
+            fork: Some(draft),
+            fork_agents,
+            fork_agent_idx: 0,
+            focus: ModalFocus::Search,
+            ..Default::default()
+        };
+        let selected = modal.select_fork_agent(0, &cache);
+        if !can_models {
+            modal.selector.models_loading = false;
+        }
+        self.modal = Some(Modal::NewAgent(modal));
+        if !can_models {
+            return Vec::new();
+        }
+        selected
+            .map(|(provider, cwd)| vec![self.fork_fetch_models_action(&host_id, &provider, &cwd)])
+            .unwrap_or_default()
     }
 
-    pub fn submit_fork_modal(&mut self) -> Vec<Action> {
-        let Some(Modal::Fork(modal)) = &self.modal else {
+    fn fork_models_cache_for_host(&self, host_id: &str) -> HashMap<String, Vec<ModelInfo>> {
+        let mut cache = HashMap::new();
+        let cache_key = self.bot_catalog_cache_key(host_id);
+        if let Some(models) = self.bot_catalog_cache.models.get(&cache_key) {
+            cache.extend(models.iter().map(|(key, value)| (key.clone(), value.clone())));
+        }
+        if effective_host_id(host_id) == LOCAL_HOST_ID {
+            cache.extend(
+                self.provider_models_cache
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone())),
+            );
+        }
+        cache
+    }
+
+    fn fork_fetch_models_action(&mut self, host_id: &str, provider: &str, cwd: &str) -> Action {
+        let mut params = json!({ "provider": provider });
+        if !cwd.trim().is_empty() {
+            params["cwd"] = json!(cwd);
+        }
+        self.issue_host_rpc(
+            host_id,
+            "provider.models.list.request",
+            params,
+            RequestKind::ForkModels {
+                provider: provider.to_owned(),
+            },
+        )
+    }
+
+    fn after_fork_agent_change(
+        &mut self,
+        host_id: &str,
+        selected: Option<(String, String)>,
+    ) -> Vec<Action> {
+        let Some((provider, cwd)) = selected else {
             return Vec::new();
         };
-        if modal.pending {
+        if !self.supports_method_for_host(host_id, "provider.models.list.request") {
+            if let Some(Modal::NewAgent(modal)) = &mut self.modal {
+                modal.selector.models_loading = false;
+            }
             return Vec::new();
         }
-        let host_id = modal.host_id.clone();
-        if modal.attachment.is_some() {
-            let params = crate::fork::build_fork_create_params(modal);
-            if let Some(Modal::Fork(modal)) = &mut self.modal {
-                modal.pending = true;
-                modal.stage = crate::fork::ForkStage::CreatingAgent;
-                modal.error = None;
+        vec![self.fork_fetch_models_action(host_id, &provider, &cwd)]
+    }
+
+    pub(crate) fn new_agent_fork_move_agent(
+        &mut self,
+        delta: isize,
+        page: bool,
+    ) -> Vec<Action> {
+        let host_id = match &self.modal {
+            Some(Modal::NewAgent(modal)) if modal.fork.is_some() => {
+                modal.fork.as_ref().map(|fork| fork.host_id.clone())
             }
-            self.status_message = crate::fork::ForkStage::CreatingAgent.label().to_owned();
-            return vec![self.issue_host_rpc(
-                &host_id,
-                crate::fork::AGENT_CREATE_METHOD,
-                params,
-                RequestKind::ForkCreate,
-            )];
+            _ => None,
+        };
+        let Some(host_id) = host_id else {
+            return Vec::new();
+        };
+        let cache = self.fork_models_cache_for_host(&host_id);
+        let selected = match &mut self.modal {
+            Some(Modal::NewAgent(modal)) if modal.fork.is_some() => {
+                let len = modal.fork_agents.len();
+                if len == 0 {
+                    return Vec::new();
+                }
+                let current = modal.fork_agent_idx.min(len - 1) as isize;
+                let next = if page {
+                    (current + delta).clamp(0, len as isize - 1)
+                } else {
+                    (current + delta).rem_euclid(len as isize)
+                } as usize;
+                modal.focus = ModalFocus::Provider;
+                modal.select_fork_agent(next, &cache)
+            }
+            _ => None,
+        };
+        self.after_fork_agent_change(&host_id, selected)
+    }
+
+    pub(crate) fn new_agent_fork_select_agent(&mut self, index: usize) -> Vec<Action> {
+        let host_id = match &self.modal {
+            Some(Modal::NewAgent(modal)) if modal.fork.is_some() => {
+                modal.fork.as_ref().map(|fork| fork.host_id.clone())
+            }
+            _ => None,
+        };
+        let Some(host_id) = host_id else {
+            return Vec::new();
+        };
+        let cache = self.fork_models_cache_for_host(&host_id);
+        let selected = match &mut self.modal {
+            Some(Modal::NewAgent(modal)) if modal.fork.is_some() => {
+                let selected = modal.select_fork_agent(index, &cache);
+                if selected.is_some() {
+                    modal.focus = ModalFocus::Provider;
+                }
+                selected
+            }
+            _ => None,
+        };
+        self.after_fork_agent_change(&host_id, selected)
+    }
+
+    pub(crate) fn submit_fork_new_agent_modal(&mut self) -> Vec<Action> {
+        let Some(Modal::NewAgent(modal)) = &self.modal else {
+            return Vec::new();
+        };
+        let Some(draft) = modal.fork.clone() else {
+            return Vec::new();
+        };
+        let Some(target) = modal.selected_fork_agent().cloned() else {
+            if let Some(Modal::NewAgent(modal)) = &mut self.modal {
+                modal.error = Some("请选择目标 Agent".to_owned());
+            }
+            self.status_message = "请选择目标 Agent".to_owned();
+            return Vec::new();
+        };
+        let model = modal
+            .selected_model()
+            .map(|model| model.id.clone())
+            .or_else(|| {
+                let desired = modal.desired_model.trim();
+                (!desired.is_empty()).then(|| desired.to_owned())
+            });
+        let models = modal.models.clone();
+        let validation_error = if target.provider.trim().is_empty() {
+            Some("目标 Agent 缺少 provider".to_owned())
+        } else if target.cwd.trim().is_empty() {
+            Some("目标 Agent 缺少工作目录".to_owned())
+        } else if let Some(model_id) = model.as_deref()
+            && !models.is_empty()
+            && !models.iter().any(|item| item.id == model_id)
+        {
+            Some(format!("所选模型不可用：{model_id}"))
+        } else {
+            None
+        };
+        if let Some(error) = validation_error {
+            if let Some(Modal::NewAgent(modal)) = &mut self.modal {
+                modal.error = Some(error.clone());
+            }
+            self.status_message = error;
+            return Vec::new();
         }
-        let agent_id = modal.agent_id.clone();
-        let boundary_message_id = modal.boundary_message_id.clone();
-        if let Some(Modal::Fork(modal)) = &mut self.modal {
-            modal.pending = true;
-            modal.stage = crate::fork::ForkStage::RequestingContext;
-            modal.error = None;
+        if self.pending_fork.is_some() {
+            let error = "已有分叉任务进行中，请稍候".to_owned();
+            if let Some(Modal::NewAgent(modal)) = &mut self.modal {
+                modal.error = Some(error.clone());
+            }
+            self.status_message = error;
+            return Vec::new();
         }
+        let host_id = draft.host_id.clone();
+        if !self.host_supports_method(&host_id, crate::fork::AGENT_FORK_CONTEXT_METHOD) {
+            let error = "当前 Agent 或主机不支持 Fork 消息".to_owned();
+            if let Some(Modal::NewAgent(modal)) = &mut self.modal {
+                modal.error = Some(error.clone());
+            }
+            self.status_message = error;
+            return Vec::new();
+        }
+        let mut pending = crate::fork::PendingFork::new(draft.clone(), &target, model);
+        if pending.workspace_id.is_none() {
+            pending.workspace_id = self.selected_workspace.clone();
+        }
+        let placeholder = PendingNewAgent {
+            tab_id: pending.tab_id.clone(),
+            host_id: effective_host_id(&pending.draft.host_id).to_owned(),
+            workspace_id: pending.workspace_id.clone(),
+            provider: pending.provider.clone(),
+            model: pending.model.clone(),
+            cwd: pending.cwd.clone(),
+        };
+        let params = crate::fork::build_fork_context_params(
+            &draft.source_agent_id,
+            &draft.boundary_message_id,
+        );
+        self.last_agent_selection = Some((target.provider.clone(), pending.model.clone()));
+        self.modal = None;
+        self.mode = InputMode::Normal;
+        let pending_tab_id = self.add_pending_new_agent(placeholder);
+        let mut actions = self.select_agent(pending_tab_id);
+        self.focus = Focus::Timeline;
+        self.pending_fork = Some(pending);
         self.status_message = crate::fork::ForkStage::RequestingContext.label().to_owned();
-        let params = crate::fork::build_fork_context_params(&agent_id, &boundary_message_id);
-        vec![self.issue_host_rpc(
+        actions.push(self.issue_host_rpc(
             &host_id,
             crate::fork::AGENT_FORK_CONTEXT_METHOD,
             params,
             RequestKind::ForkContext,
-        )]
+        ));
+        actions
     }
 
     pub(crate) fn handle_fork_context_result(&mut self, _host_id: &str, result: &Value) -> Vec<Action> {
-        let Some(Modal::Fork(modal)) = &self.modal else {
+        let Some(pending) = self.pending_fork.as_ref() else {
             return Vec::new();
         };
-        if !modal.pending || modal.stage != crate::fork::ForkStage::RequestingContext {
+        if pending.stage != crate::fork::ForkStage::RequestingContext {
             return Vec::new();
         }
         match crate::fork::parse_fork_context_response(result) {
             Err(error) => {
-                if let Some(Modal::Fork(modal)) = &mut self.modal {
-                    modal.pending = false;
-                    modal.stage = crate::fork::ForkStage::Confirm;
-                    modal.error = Some(error.clone());
-                    modal.idempotency_key = uuid::Uuid::new_v4().to_string();
-                }
+                let tab_id = self.pending_fork.take().map(|pending| pending.tab_id);
+                let actions = tab_id
+                    .map(|tab_id| self.remove_pending_agent_tab(&tab_id, true))
+                    .unwrap_or_default();
                 self.status_message = error;
-                Vec::new()
+                actions
             }
             Ok(payload) => {
-                let params = match &mut self.modal {
-                    Some(Modal::Fork(modal)) => {
-                        modal.attachment = Some(payload.attachment);
-                        modal.item_count = payload.item_count;
-                        modal.stage = crate::fork::ForkStage::CreatingAgent;
-                        modal.error = None;
-                        (
-                            modal.host_id.clone(),
-                            crate::fork::build_fork_create_params(modal),
-                        )
-                    }
-                    _ => return Vec::new(),
+                let (host_id, params) = {
+                    let Some(pending) = self.pending_fork.as_mut() else {
+                        return Vec::new();
+                    };
+                    pending.attachment = Some(payload.attachment);
+                    pending.item_count = payload.item_count;
+                    pending.stage = crate::fork::ForkStage::CreatingAgent;
+                    (
+                        pending.draft.host_id.clone(),
+                        crate::fork::build_fork_create_params(pending),
+                    )
                 };
                 self.status_message = crate::fork::ForkStage::CreatingAgent.label().to_owned();
                 vec![self.issue_host_rpc(
-                    &params.0,
+                    &host_id,
                     crate::fork::AGENT_CREATE_METHOD,
-                    params.1,
+                    params,
                     RequestKind::ForkCreate,
                 )]
             }
@@ -673,78 +882,75 @@ impl AppState {
     }
 
     pub(crate) fn handle_fork_create_result(&mut self, host_id: &str, result: &Value) -> Vec<Action> {
-        let Some(Modal::Fork(modal)) = &self.modal else {
+        let Some(pending) = self.pending_fork.clone() else {
             return Vec::new();
         };
-        let modal = modal.clone();
         match crate::fork::parse_create_agent_response(result) {
             Err(error) => {
-                if let Some(Modal::Fork(modal)) = &mut self.modal {
-                    modal.pending = false;
-                    modal.stage = crate::fork::ForkStage::Confirm;
-                    modal.error = Some(error.clone());
-                    modal.idempotency_key = uuid::Uuid::new_v4().to_string();
-                }
+                self.pending_fork = None;
+                let actions = self.remove_pending_agent_tab(&pending.tab_id, true);
                 self.status_message = error;
-                Vec::new()
+                actions
             }
             Ok(created) => {
-                let mut agent = created.agent.unwrap_or_else(|| AgentSnapshot {
-                    id: created.agent_id.clone(),
-                    provider: modal.provider.clone(),
-                    cwd: modal.cwd.clone(),
-                    workspace_id: modal.workspace_id.clone(),
-                    model: modal.model.clone(),
-                    thinking: modal.thinking_option_id.clone(),
-                    mode: modal.mode_id.clone(),
-                    mode_id: modal.mode_id.clone(),
-                    status: "idle".to_owned(),
-                    title: Some(modal.new_title.clone()),
-                    host_id: modal.host_id.clone(),
-                    ..Default::default()
-                });
-                if agent.host_id.is_empty() {
-                    agent.host_id = if modal.host_id.is_empty() {
-                        host_id.to_owned()
-                    } else {
-                        modal.host_id.clone()
-                    };
-                }
-                if agent.workspace_id.is_none() {
-                    agent.workspace_id = modal.workspace_id.clone();
-                }
-                if agent.title.is_none() {
-                    agent.title = Some(modal.new_title.clone());
-                }
-                let agent_id = agent.id.clone();
-                let Some(attachment) = modal.attachment.clone() else {
-                    let error = "分叉失败：缺少对话上下文附件".to_owned();
-                    if let Some(Modal::Fork(modal)) = &mut self.modal {
-                        modal.pending = false;
-                        modal.stage = crate::fork::ForkStage::Confirm;
-                        modal.error = Some(error.clone());
-                        modal.idempotency_key = uuid::Uuid::new_v4().to_string();
-                    }
-                    self.status_message = error;
-                    return Vec::new();
+                let Some(attachment) = pending.attachment.clone() else {
+                    self.pending_fork = None;
+                    let actions = self.remove_pending_agent_tab(&pending.tab_id, true);
+                    self.status_message = "分叉失败：缺少对话上下文附件".to_owned();
+                    return actions;
                 };
-                self.upsert_agent(agent);
+                let agent_id = created.agent_id.clone();
+                let actions = self.handle_new_agent_create_result(host_id, result, &pending.tab_id);
+                if let Some(agent) = self.agents.iter_mut().find(|agent| agent.id == agent_id) {
+                    if agent.provider.trim().is_empty() {
+                        agent.provider = pending.provider.clone();
+                    }
+                    if agent.model.is_none() {
+                        agent.model = pending.model.clone();
+                    }
+                    if agent.cwd.trim().is_empty() {
+                        agent.cwd = pending.cwd.clone();
+                    }
+                    if agent.workspace_id.is_none() {
+                        agent.workspace_id = pending.workspace_id.clone();
+                    }
+                    if agent.mode_id.is_none() {
+                        agent.mode_id = pending.mode_id.clone();
+                    }
+                    if agent.mode.is_none() {
+                        agent.mode = pending.mode_id.clone();
+                    }
+                    if agent.thinking.is_none() {
+                        agent.thinking = pending.thinking_option_id.clone();
+                    }
+                    let title_missing = agent
+                        .title
+                        .as_deref()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .is_empty()
+                        || agent
+                            .title
+                            .as_deref()
+                            .is_some_and(|title| title.starts_with("启动中"));
+                    if title_missing {
+                        agent.title = Some(pending.draft.new_title.clone());
+                    }
+                }
                 self.pending_fork_contexts.insert(
                     agent_id.clone(),
                     crate::fork::PendingForkContext {
                         attachment,
-                        item_count: modal.item_count,
-                        source_agent_id: modal.agent_id.clone(),
+                        item_count: pending.item_count,
+                        source_agent_id: pending.draft.source_agent_id.clone(),
                     },
                 );
-                self.modal = None;
+                self.pending_fork = None;
                 self.mode = InputMode::Normal;
                 self.status_message = format!(
                     "已分叉到新 Tab（{} 条上下文将在下一条消息附带）",
-                    modal.item_count
+                    pending.item_count
                 );
-                let actions = self.select_agent(agent_id);
-                self.focus = Focus::Timeline;
                 actions
             }
         }

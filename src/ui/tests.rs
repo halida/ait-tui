@@ -7802,9 +7802,10 @@
         assert!(state.modal.is_none());
     }
     #[test]
-    fn timeline_shows_turn_end_time_fork_modal_and_sends_create_flow() {
+    fn timeline_end_time_and_fork_opens_new_agent_modal_with_workspace_agent_selection() {
+        use crate::client::protocol::{ModelInfo, SelectOption};
         use crate::fork::{AGENT_CREATE_METHOD, AGENT_FORK_CONTEXT_METHOD};
-        use crate::state::{Action, TimelineView};
+        use crate::state::{Action, ModalFocus, TimelineView};
         use chrono::TimeZone;
         use crossterm::event::{
             KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -7828,6 +7829,40 @@
         let mut state = sample_state();
         state.focus = Focus::Timeline;
         state.agents[0].status = "idle".to_owned();
+        state.agents[1] = AgentSnapshot {
+            id: "agent-guru".to_owned(),
+            provider: "codex".to_owned(),
+            cwd: "/tmp/ait".to_owned(),
+            workspace_id: Some("wks_1".to_owned()),
+            model: Some("gpt-guru".to_owned()),
+            thinking: Some("low".to_owned()),
+            mode: Some("Auto".to_owned()),
+            mode_id: Some("auto".to_owned()),
+            status: "idle".to_owned(),
+            title: Some("guru".to_owned()),
+            ..Default::default()
+        };
+        state.provider_models_cache.insert(
+            "codex".to_owned(),
+            vec![
+                ModelInfo {
+                    id: "gpt-5".to_owned(),
+                    label: "GPT-5".to_owned(),
+                    thinking_options: vec![SelectOption {
+                        id: "high".to_owned(),
+                        label: "High".to_owned(),
+                    }],
+                },
+                ModelInfo {
+                    id: "gpt-guru".to_owned(),
+                    label: "GPT Guru".to_owned(),
+                    thinking_options: vec![SelectOption {
+                        id: "low".to_owned(),
+                        label: "Low".to_owned(),
+                    }],
+                },
+            ],
+        );
         state.timelines.insert(
             "agent-1".to_owned(),
             Timeline {
@@ -7868,7 +7903,13 @@
         assert!(state.layout.timeline_fork_button.is_none());
 
         // With capability: selected assistant header shows end time + clickable fork badge.
-        state.host_registry.set_capabilities(LOCAL_HOST_ID, vec![AGENT_FORK_CONTEXT_METHOD.to_owned()]);
+        state.host_registry.set_capabilities(
+            LOCAL_HOST_ID,
+            vec![
+                AGENT_FORK_CONTEXT_METHOD.to_owned(),
+                "provider.models.list.request".to_owned(),
+            ],
+        );
         let text = render_text(&mut state, 120, 36);
         assert!(text.contains("7s · 10:00"), "end time missing:\n{text}");
         let (btn_rect, btn_idx) = state
@@ -7882,7 +7923,7 @@
         );
         assert_eq!(state.hover_target, Some(ClickKind::TimelineFork(1)));
 
-        // Clicking the badge opens the Fork confirm modal.
+        // Clicking the badge opens the reused New Agent modal in fork mode.
         let _ = input::handle_mouse(
             &mut state,
             mouse(
@@ -7891,33 +7932,58 @@
                 btn_rect.y,
             ),
         );
-        assert!(matches!(state.modal, Some(Modal::Fork(_))));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::NewAgent(modal)) if modal.fork.is_some()
+        ));
         let modal_text = render_text(&mut state, 120, 36);
-        assert!(modal_text.contains("(Fork)"), "{modal_text}");
-        assert!(modal_text.contains("Fork ·"), "{modal_text}");
-        assert!(squash(&modal_text).contains(&squash("修复完成")), "{modal_text}");
+        let squashed = squash(&modal_text);
+        assert!(squashed.contains(&squash("New Agent · Fork")), "{modal_text}");
+        assert!(squashed.contains(&squash("分叉来源")), "{modal_text}");
+        assert!(squashed.contains(&squash("目标 Agent")), "{modal_text}");
+        assert!(squashed.contains(&squash("修复完成")), "{modal_text}");
 
         // Esc cancels before submitting; Normal F opens it again.
         input::handle_key(&mut state, key(KeyCode::Esc));
         assert!(state.modal.is_none());
         input::handle_key(&mut state, key(KeyCode::Char('F')));
-        assert!(matches!(state.modal, Some(Modal::Fork(_))));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::NewAgent(modal)) if modal.fork.is_some()
+        ));
 
-        // Clicking confirm sends fork_context, enters pending and locks input/outside click.
-        render(&mut state, 120, 36);
-        let confirm_rect = state
-            .layout
-            .modal
-            .as_ref()
-            .and_then(|modal| modal.fork_confirm)
-            .expect("fork confirm rect");
-        let actions = input::handle_mouse(
+        // Tab from Search -> target Ait Agent list; j selects workspace Agent guru.
+        input::handle_key(&mut state, key(KeyCode::Tab));
+        match &state.modal {
+            Some(Modal::NewAgent(modal)) => {
+                assert_eq!(modal.focus, ModalFocus::Provider);
+                assert_eq!(modal.fork_agent_idx, 0);
+            }
+            other => panic!("expected new agent modal, got {other:?}"),
+        }
+        let actions = input::handle_key(&mut state, key(KeyCode::Char('j')));
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "provider.models.list.request" && params["provider"] == "codex"
+        ), "{actions:?}");
+        match &state.modal {
+            Some(Modal::NewAgent(modal)) => {
+                assert_eq!(modal.fork_agent_idx, 1);
+                assert_eq!(
+                    modal.selected_fork_agent().map(|a| a.display_name()),
+                    Some("guru".to_owned())
+                );
+                assert_eq!(modal.desired_model, "gpt-guru");
+            }
+            other => panic!("expected new agent modal, got {other:?}"),
+        }
+
+        // Ctrl+S submits: modal closes immediately and fork_context is requested
+        // before agent.create; selected guru config drives the created Agent.
+        let actions = input::handle_key(
             &mut state,
-            mouse(
-                MouseEventKind::Down(MouseButton::Left),
-                confirm_rect.x + 1,
-                confirm_rect.y,
-            ),
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
         );
         assert!(matches!(
             actions.as_slice(),
@@ -7925,23 +7991,15 @@
                 if method == AGENT_FORK_CONTEXT_METHOD
                     && params["agentId"] == "agent-1"
                     && params["boundaryMessageId"] == "msg-a1"
+        ), "{actions:?}");
+        assert!(state.modal.is_none());
+        assert!(matches!(
+            &state.pending_fork,
+            Some(pending) if pending.provider == "codex"
+                && pending.model.as_deref() == Some("gpt-guru")
+                && pending.mode_id.as_deref() == Some("auto")
         ));
-        let pending_text = render_text(&mut state, 120, 36);
-        assert!(
-            squash(&pending_text).contains(&squash("正在获取分叉上下文")),
-            "{pending_text}"
-        );
-        input::handle_key(&mut state, key(KeyCode::Esc));
-        assert!(matches!(state.modal, Some(Modal::Fork(_))));
-        input::handle_key(&mut state, key(KeyCode::Enter));
-        assert!(matches!(state.modal, Some(Modal::Fork(_))));
-        let _ = input::handle_mouse(
-            &mut state,
-            mouse(MouseEventKind::Down(MouseButton::Left), 0, 0),
-        );
-        assert!(matches!(state.modal, Some(Modal::Fork(_))));
 
-        // Context response triggers agent.create; pending modal shows creating stage.
         let attachment = json!({
             "type": "text",
             "mimeType": "text/plain",
@@ -7961,13 +8019,14 @@
         );
         assert!(matches!(
             actions.as_slice(),
-            [Action::Rpc(RpcRequest { method, .. })] if method == AGENT_CREATE_METHOD
-        ));
-        let creating_text = render_text(&mut state, 120, 36);
-        assert!(
-            squash(&creating_text).contains(&squash("正在创建分叉 Agent")),
-            "{creating_text}"
-        );
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == AGENT_CREATE_METHOD
+                    && params["config"]["provider"] == "codex"
+                    && params["config"]["model"] == "gpt-guru"
+                    && params["config"]["modeId"] == "auto"
+                    && params["config"]["thinkingOptionId"] == "low"
+                    && params["config"]["title"] == "Fork · fix-login-bug"
+        ), "{actions:?}");
 
         // Create success selects the new Agent Tab and shows the pending context indicator.
         let actions = state.on_rpc_result(
@@ -7979,6 +8038,7 @@
                     "provider": "codex",
                     "cwd": "/tmp/ait",
                     "workspaceId": "wks_1",
+                    "model": "gpt-guru",
                     "status": "idle",
                     "title": "Fork · fix-login-bug"
                 },
@@ -7986,6 +8046,7 @@
             }),
         );
         assert!(state.modal.is_none());
+        assert!(state.pending_fork.is_none());
         assert_eq!(state.selected_agent.as_deref(), Some("agent-fork"));
         assert!(actions.iter().any(|action| matches!(
             action,

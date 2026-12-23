@@ -3,7 +3,6 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
-use serde_json::Value;
 
 use crate::online::Phase as OnlinePhase;
 use crate::state::{
@@ -189,10 +188,6 @@ fn register_modal_hits(
             push(hit_map, ClickKind::RewindBack, layout.rewind_back);
             push(hit_map, ClickKind::RewindCancel, layout.rewind_cancel);
         }
-        Modal::Fork(_) => {
-            push(hit_map, ClickKind::ForkConfirm, layout.fork_confirm);
-            push(hit_map, ClickKind::ForkCancel, layout.fork_cancel);
-        }
         Modal::GitDiff(_) => {
             push(hit_map, ClickKind::GitDiffMode, layout.git_diff_mode_btn);
             push(
@@ -284,7 +279,6 @@ fn render_modal_inner(
         Modal::Question(_) => None,
         Modal::PermissionDetail(_) => None,
         Modal::Rewind(modal) => Some(render_rewind(frame, area, modal, state.hover_target.as_ref())),
-        Modal::Fork(modal) => Some(render_fork(frame, area, modal, state.hover_target.as_ref())),
         Modal::GitDiff(_) => None,
     }
 }

@@ -75,10 +75,6 @@ pub(super) fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, 
         return handle_rewind_key(state, key);
     }
 
-    if matches!(state.modal, Some(Modal::Fork(_))) {
-        return handle_fork_key(state, key);
-    }
-
     if matches!(state.modal, Some(Modal::ShareFile(_))) {
         return handle_share_file_key(state, key);
     }
@@ -203,7 +199,11 @@ pub(super) fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, 
                 KeyCode::PageDown => state.new_agent_move_model_page(PAGE_STEP),
                 KeyCode::Enter => {
                     if let Some(Modal::NewAgent(modal)) = &mut state.modal {
-                        modal.focus = ModalFocus::Prompt;
+                        modal.focus = if modal.fork.is_some() {
+                            ModalFocus::Search
+                        } else {
+                            ModalFocus::Prompt
+                        };
                     }
                 }
                 _ => {}
@@ -682,21 +682,6 @@ pub(super) fn handle_rewind_key(state: &mut AppState, key: KeyEvent) -> Vec<Acti
             KeyCode::Enter | KeyCode::Char('y' | 'Y') => state.submit_rewind_modal(),
             _ => Vec::new(),
         },
-    }
-}
-
-pub(super) fn handle_fork_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
-    let pending = matches!(&state.modal, Some(Modal::Fork(modal)) if modal.pending);
-    if pending {
-        return Vec::new();
-    }
-    match key.code {
-        KeyCode::Esc => {
-            state.modal = None;
-            Vec::new()
-        }
-        KeyCode::Enter | KeyCode::Char('y' | 'Y') => state.submit_fork_modal(),
-        _ => Vec::new(),
     }
 }
 

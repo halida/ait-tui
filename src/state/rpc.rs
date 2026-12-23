@@ -21,6 +21,9 @@ pub enum RequestKind {
     NewAgentCreate {
         tab_id: String,
     },
+    ForkModels {
+        provider: String,
+    },
     ResolvePermission {
         agent_id: String,
         permission_id: String,
@@ -313,14 +316,19 @@ impl AppState {
 
         match &pending.kind {
             RequestKind::ForkContext | RequestKind::ForkCreate => {
-                if let Some(Modal::Fork(modal)) = &mut self.modal
-                    && modal.pending
-                    && effective_host_id(&modal.host_id) == host
+                if let Some(pending) = self.pending_fork.take() {
+                    actions.extend(self.remove_pending_agent_tab(&pending.tab_id, true));
+                }
+                self.status_message = error.to_owned();
+            }
+            RequestKind::ForkModels { provider } => {
+                if let Some(Modal::NewAgent(modal)) = &mut self.modal
+                    && let Some(fork) = &modal.fork
+                    && effective_host_id(&fork.host_id) == host
+                    && modal.desired_provider == provider.as_str()
                 {
-                    modal.pending = false;
-                    modal.stage = crate::fork::ForkStage::Confirm;
-                    modal.error = Some(error.to_owned());
-                    modal.idempotency_key = uuid::Uuid::new_v4().to_string();
+                    modal.models_loading = false;
+                    modal.models_error = Some(error.to_owned());
                 }
             }
             RequestKind::Rewind { .. } => {
@@ -444,6 +452,7 @@ impl AppState {
         if method.starts_with("provider.") {
             if effective_host_id(&pending.host_id) == LOCAL_HOST_ID
                 && let Some(Modal::NewAgent(modal)) = &mut self.modal
+                && modal.fork.is_none()
             {
                 modal.providers_loading = false;
                 modal.models_loading = false;
@@ -452,6 +461,15 @@ impl AppState {
                 } else if modal.models.is_empty() {
                     modal.models_error = Some(error.to_owned());
                 }
+            }
+            if let Some(Modal::NewAgent(modal)) = &mut self.modal
+                && let Some(fork) = &modal.fork
+                && effective_host_id(&fork.host_id) == effective_host_id(&pending.host_id)
+                && method == "provider.models.list.request"
+                && modal.models_loading
+            {
+                modal.models_loading = false;
+                modal.models_error = Some(error.to_owned());
             }
             self.handle_schedule_provider_error(&pending.host_id, error);
             self.handle_bot_provider_error(&pending.host_id, &method, error);
@@ -1240,7 +1258,10 @@ impl AppState {
                     self.provider_list_cache = Some(parsed.providers.clone());
                 }
                 let mut actions: Vec<Action> = Vec::new();
-                if local && let Some(Modal::NewAgent(modal)) = &mut self.modal {
+                if local
+                    && let Some(Modal::NewAgent(modal)) = &mut self.modal
+                    && modal.fork.is_none()
+                {
                     modal.set_providers(parsed.providers.clone(), &self.provider_models_cache);
                     // Background-refresh models for every available provider
                     // so global search and the model list stay fresh; cached
@@ -1316,7 +1337,38 @@ impl AppState {
                 self.apply_bot_models_result(host_id, &parsed);
                 let bot_agent_actions = self.apply_bot_agent_config_models(host_id, &parsed);
                 match &mut self.modal {
-                    Some(Modal::NewAgent(modal)) if local => {
+                    Some(Modal::NewAgent(modal)) if modal.fork.is_some() => {
+                        let fork_host = modal
+                            .fork
+                            .as_ref()
+                            .map(|fork| effective_host_id(&fork.host_id).to_owned())
+                            .unwrap_or_else(|| LOCAL_HOST_ID.to_owned());
+                        let is_current = match modal.selected_provider() {
+                            Some(provider) => provider.provider == parsed.provider,
+                            None => modal.desired_provider == parsed.provider,
+                        };
+                        if fork_host == effective_host_id(host_id) && is_current {
+                            modal.models_loading = false;
+                            if let Some(error) = parsed.error {
+                                if modal.models.is_empty() {
+                                    modal.models_error = Some(error);
+                                    modal.model_idx = 0;
+                                }
+                            } else {
+                                modal.models_error = None;
+                                modal.models = parsed.models;
+                                modal.model_idx = modal
+                                    .models
+                                    .iter()
+                                    .position(|m| m.id == modal.desired_model)
+                                    .unwrap_or(0);
+                                if let Some(model) = modal.models.get(modal.model_idx) {
+                                    modal.desired_model = model.id.clone();
+                                }
+                            }
+                        }
+                    }
+                    Some(Modal::NewAgent(modal)) if local && modal.fork.is_none() => {
                         let is_current = match modal.selected_provider() {
                             Some(provider) => provider.provider == parsed.provider,
                             None => modal.desired_provider == parsed.provider,
@@ -1646,12 +1698,9 @@ impl AppState {
             "agent.create.request" => {
                 let fork_create = match context {
                     Some(ctx) => ctx.kind == RequestKind::ForkCreate,
-                    None => matches!(
-                        &self.modal,
-                        Some(Modal::Fork(modal))
-                            if modal.pending
-                                && modal.stage == crate::fork::ForkStage::CreatingAgent
-                    ),
+                    None => self.pending_fork.as_ref().is_some_and(|pending| {
+                        pending.stage == crate::fork::ForkStage::CreatingAgent
+                    }),
                 };
                 if fork_create {
                     return self.handle_fork_create_result(host_id, &result);

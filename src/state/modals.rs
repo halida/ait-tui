@@ -16,6 +16,11 @@ pub struct NewAgentModal {
     pub focus: ModalFocus,
     pub prompt: Composer,
     pub error: Option<String>,
+    /// Present when this modal is opened for Fork (F / `[F 分叉]`).
+    pub fork: Option<crate::fork::ForkDraft>,
+    /// Selectable target workspace Ait Agents in fork mode.
+    pub fork_agents: Vec<crate::fork::ForkTargetAgent>,
+    pub fork_agent_idx: usize,
 }
 
 impl Deref for NewAgentModal {
@@ -83,6 +88,17 @@ impl NewAgentModal {
     }
 
     pub fn cycle_focus(&mut self, backward: bool) {
+        if self.fork.is_some() {
+            self.focus = match (self.focus, backward) {
+                (ModalFocus::Provider, false) => ModalFocus::Model,
+                (ModalFocus::Model, false) => ModalFocus::Search,
+                (ModalFocus::Search, false) | (ModalFocus::Prompt, false) => ModalFocus::Provider,
+                (ModalFocus::Provider, true) => ModalFocus::Search,
+                (ModalFocus::Search, true) => ModalFocus::Model,
+                (ModalFocus::Model, true) | (ModalFocus::Prompt, true) => ModalFocus::Provider,
+            };
+            return;
+        }
         self.focus = match (self.focus, backward) {
             (ModalFocus::Provider, false) => ModalFocus::Model,
             (ModalFocus::Model, false) => ModalFocus::Search,
@@ -95,12 +111,57 @@ impl NewAgentModal {
         };
     }
 
+    pub fn selected_fork_agent(&self) -> Option<&crate::fork::ForkTargetAgent> {
+        self.fork_agents.get(self.fork_agent_idx)
+    }
+
+    /// Switch the fork target Ait Agent and reconfigure the shared model
+    /// selector for its provider/model, loading cached provider models.
+    pub fn select_fork_agent(
+        &mut self,
+        index: usize,
+        cache: &HashMap<String, Vec<ModelInfo>>,
+    ) -> Option<(String, String)> {
+        self.fork.as_ref()?;
+        let agent = self.fork_agents.get(index)?.clone();
+        self.fork_agent_idx = index;
+        self.selector.providers = vec![ProviderInfo {
+            provider: agent.provider.clone(),
+            available: true,
+            error: None,
+        }];
+        self.selector.provider_idx = 0;
+        self.selector.providers_loading = false;
+        self.selector.desired_provider = agent.provider.clone();
+        self.selector.models = cache.get(&agent.provider).cloned().unwrap_or_default();
+        self.selector.model_idx = agent
+            .model
+            .as_deref()
+            .and_then(|id| self.selector.models.iter().position(|model| model.id == id))
+            .unwrap_or(0);
+        self.selector.desired_model = self
+            .selector
+            .models
+            .get(self.selector.model_idx)
+            .map(|model| model.id.clone())
+            .or_else(|| agent.model.clone())
+            .unwrap_or_default();
+        self.selector.models_loading = self.selector.models.is_empty();
+        self.selector.clear_search();
+        self.models_error = None;
+        Some((agent.provider, agent.cwd))
+    }
+
     /// Apply a global search result: switch provider, select its cached model,
     /// and move focus to the Prompt field.
     pub fn choose_global_model(&mut self, provider: &str, model_id: &str, models: Vec<ModelInfo>) {
         if self.selector.choose_global_match(provider, model_id, models) {
             self.models_error = None;
-            self.focus = ModalFocus::Prompt;
+            self.focus = if self.fork.is_some() {
+                ModalFocus::Model
+            } else {
+                ModalFocus::Prompt
+            };
         }
     }
 
@@ -444,7 +505,6 @@ pub enum Modal {
     Question(Box<QuestionModal>),
     PermissionDetail(Box<PermissionDetailModal>),
     Rewind(crate::rewind::RewindModal),
-    Fork(crate::fork::ForkModal),
     GitDiff(Box<GitDiffModal>),
 }
 
@@ -1037,6 +1097,9 @@ impl AppState {
     }
 
     pub fn new_agent_move_provider(&mut self, delta: isize) -> Vec<Action> {
+        if matches!(&self.modal, Some(Modal::NewAgent(modal)) if modal.fork.is_some()) {
+            return self.new_agent_fork_move_agent(delta, false);
+        }
         let provider = match &mut self.modal {
             Some(Modal::NewAgent(modal)) => modal.move_provider(delta, &self.provider_models_cache),
             _ => None,
@@ -1047,6 +1110,9 @@ impl AppState {
     }
 
     pub fn new_agent_move_provider_page(&mut self, delta: isize) -> Vec<Action> {
+        if matches!(&self.modal, Some(Modal::NewAgent(modal)) if modal.fork.is_some()) {
+            return self.new_agent_fork_move_agent(delta, true);
+        }
         let provider = match &mut self.modal {
             Some(Modal::NewAgent(modal)) => {
                 modal.move_provider_page(delta, &self.provider_models_cache)
@@ -1065,6 +1131,9 @@ impl AppState {
     }
 
     pub fn new_agent_select_provider(&mut self, index: usize) -> Vec<Action> {
+        if matches!(&self.modal, Some(Modal::NewAgent(modal)) if modal.fork.is_some()) {
+            return self.new_agent_fork_select_agent(index);
+        }
         let provider = match &mut self.modal {
             Some(Modal::NewAgent(modal)) => {
                 modal.select_provider(index, &self.provider_models_cache)
@@ -1125,6 +1194,9 @@ impl AppState {
 
 impl AppState {
     pub fn submit_new_agent_modal(&mut self) -> Vec<Action> {
+        if matches!(&self.modal, Some(Modal::NewAgent(modal)) if modal.fork.is_some()) {
+            return self.submit_fork_new_agent_modal();
+        }
         let Some(Modal::NewAgent(modal)) = &self.modal else {
             return Vec::new();
         };

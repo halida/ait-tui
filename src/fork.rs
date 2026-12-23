@@ -8,7 +8,6 @@ pub const AGENT_CREATE_METHOD: &str = "agent.create.request";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ForkStage {
     #[default]
-    Confirm,
     RequestingContext,
     CreatingAgent,
 }
@@ -16,37 +15,25 @@ pub enum ForkStage {
 impl ForkStage {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Confirm => "",
             Self::RequestingContext => "正在获取分叉上下文…",
             Self::CreatingAgent => "正在创建分叉 Agent…",
         }
     }
 }
 
-/// Modal state for forking a conversation at an assistant message.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ForkModal {
-    pub agent_id: String,
+/// Fork metadata carried by `NewAgentModal` while the user chooses the target
+/// workspace Ait Agent and model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForkDraft {
+    pub source_agent_id: String,
     pub host_id: String,
     pub source_title: String,
-    pub provider: String,
-    pub model: Option<String>,
-    pub cwd: String,
-    pub workspace_id: Option<String>,
-    pub mode_id: Option<String>,
-    pub thinking_option_id: Option<String>,
     pub boundary_message_id: String,
     pub boundary_preview: String,
     pub new_title: String,
-    pub attachment: Option<Value>,
-    pub item_count: usize,
-    pub idempotency_key: String,
-    pub stage: ForkStage,
-    pub pending: bool,
-    pub error: Option<String>,
 }
 
-impl ForkModal {
+impl ForkDraft {
     pub fn new(
         agent: &AgentSnapshot,
         host_id: String,
@@ -55,29 +42,111 @@ impl ForkModal {
     ) -> Self {
         let source_title = agent.display_title().to_owned();
         Self {
-            agent_id: agent.id.clone(),
+            source_agent_id: agent.id.clone(),
             host_id,
             new_title: fork_title_for(&source_title),
             source_title,
+            boundary_message_id,
+            boundary_preview,
+        }
+    }
+}
+
+/// A workspace Ait Agent that can be selected as the target configuration for
+/// a forked New Agent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForkTargetAgent {
+    pub id: String,
+    pub title: String,
+    pub provider: String,
+    pub model: Option<String>,
+    pub cwd: String,
+    pub workspace_id: Option<String>,
+    pub mode_id: Option<String>,
+    pub thinking_option_id: Option<String>,
+}
+
+impl ForkTargetAgent {
+    pub fn from_agent(agent: &AgentSnapshot) -> Self {
+        Self {
+            id: agent.id.clone(),
+            title: agent.title.clone().unwrap_or_default(),
             provider: agent.provider.clone(),
             model: agent.model.clone(),
             cwd: agent.cwd.clone(),
             workspace_id: agent.workspace_id.clone(),
             mode_id: agent.mode_id.clone(),
             thinking_option_id: agent.thinking.clone(),
-            boundary_message_id,
-            boundary_preview,
-            attachment: None,
-            item_count: 0,
-            idempotency_key: uuid::Uuid::new_v4().to_string(),
-            stage: ForkStage::Confirm,
-            pending: false,
-            error: None,
         }
     }
 
-    pub fn submit_label(&self) -> &'static str {
-        "[确认分叉 (Enter/y)]"
+    pub fn display_name(&self) -> String {
+        let title = self.title.trim();
+        if title.is_empty() {
+            format!("agent-{}", self.id.chars().take(8).collect::<String>())
+        } else {
+            title.to_owned()
+        }
+    }
+
+    pub fn row_label(&self) -> String {
+        match self
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(model) => format!("{}  [{} · {}]", self.display_name(), self.provider, model),
+            None => format!("{}  [{}]", self.display_name(), self.provider),
+        }
+    }
+}
+
+/// In-flight fork flow after the New Agent modal closes: first fetch the
+/// context attachment, then create the forked Agent, then hold the attachment
+/// until the new Agent's next message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingFork {
+    pub draft: ForkDraft,
+    /// Placeholder tab id selected immediately after submit, bound to the real
+    /// Agent once `agent.create.request` succeeds.
+    pub tab_id: String,
+    pub provider: String,
+    pub model: Option<String>,
+    pub cwd: String,
+    pub workspace_id: Option<String>,
+    pub mode_id: Option<String>,
+    pub thinking_option_id: Option<String>,
+    pub idempotency_key: String,
+    pub attachment: Option<Value>,
+    pub item_count: usize,
+    pub stage: ForkStage,
+}
+
+impl PendingFork {
+    pub fn new(
+        draft: ForkDraft,
+        target: &ForkTargetAgent,
+        model: Option<String>,
+    ) -> Self {
+        Self {
+            draft,
+            tab_id: format!(
+                "{}{}",
+                crate::state::PENDING_AGENT_TAB_PREFIX,
+                uuid::Uuid::new_v4().simple()
+            ),
+            provider: target.provider.clone(),
+            model,
+            cwd: target.cwd.clone(),
+            workspace_id: target.workspace_id.clone(),
+            mode_id: target.mode_id.clone(),
+            thinking_option_id: target.thinking_option_id.clone(),
+            idempotency_key: uuid::Uuid::new_v4().to_string(),
+            attachment: None,
+            item_count: 0,
+            stage: ForkStage::RequestingContext,
+        }
     }
 }
 
@@ -101,7 +170,6 @@ pub struct ForkContextPayload {
 
 #[derive(Debug, Clone)]
 pub struct ForkCreatedAgent {
-    pub agent: Option<AgentSnapshot>,
     pub agent_id: String,
 }
 
@@ -112,12 +180,12 @@ pub fn build_fork_context_params(agent_id: &str, boundary_message_id: &str) -> V
     })
 }
 
-pub fn build_fork_create_params(modal: &ForkModal) -> Value {
+pub fn build_fork_create_params(pending: &PendingFork) -> Value {
     let mut config = json!({
-        "provider": modal.provider,
-        "cwd": modal.cwd,
+        "provider": pending.provider,
+        "cwd": pending.cwd,
     });
-    if let Some(model) = modal
+    if let Some(model) = pending
         .model
         .as_deref()
         .map(str::trim)
@@ -125,7 +193,7 @@ pub fn build_fork_create_params(modal: &ForkModal) -> Value {
     {
         config["model"] = Value::String(model.to_owned());
     }
-    if let Some(mode_id) = modal
+    if let Some(mode_id) = pending
         .mode_id
         .as_deref()
         .map(str::trim)
@@ -133,7 +201,7 @@ pub fn build_fork_create_params(modal: &ForkModal) -> Value {
     {
         config["modeId"] = Value::String(mode_id.to_owned());
     }
-    if let Some(thinking) = modal
+    if let Some(thinking) = pending
         .thinking_option_id
         .as_deref()
         .map(str::trim)
@@ -141,14 +209,14 @@ pub fn build_fork_create_params(modal: &ForkModal) -> Value {
     {
         config["thinkingOptionId"] = Value::String(thinking.to_owned());
     }
-    if !modal.new_title.trim().is_empty() {
-        config["title"] = Value::String(modal.new_title.clone());
+    if !pending.draft.new_title.trim().is_empty() {
+        config["title"] = Value::String(pending.draft.new_title.clone());
     }
     let mut params = json!({
         "config": config,
-        "idempotencyKey": modal.idempotency_key,
+        "idempotencyKey": pending.idempotency_key,
     });
-    if let Some(workspace_id) = modal
+    if let Some(workspace_id) = pending
         .workspace_id
         .as_deref()
         .map(str::trim)
@@ -250,7 +318,7 @@ pub fn parse_create_agent_response(result: &Value) -> Result<ForkCreatedAgent, S
         .map(str::to_owned)
         .or_else(|| agent.as_ref().map(|agent| agent.id.clone()))
         .ok_or_else(|| "创建分叉 Agent 响应缺少 agent".to_owned())?;
-    Ok(ForkCreatedAgent { agent, agent_id })
+    Ok(ForkCreatedAgent { agent_id })
 }
 
 pub fn fork_title_for(source_title: &str) -> String {
@@ -305,21 +373,35 @@ mod tests {
             "title": "Fix login"
         }))
         .expect("agent");
-        let modal = ForkModal::new(
-            &agent,
-            "local".to_owned(),
-            "msg-1".to_owned(),
-            "preview".to_owned(),
+        let target = ForkTargetAgent {
+            id: "a-guru".to_owned(),
+            title: "guru".to_owned(),
+            provider: "opencode".to_owned(),
+            model: Some("gemini-4-neon".to_owned()),
+            cwd: "/repo".to_owned(),
+            workspace_id: Some("ws-1".to_owned()),
+            mode_id: Some("build".to_owned()),
+            thinking_option_id: Some("high".to_owned()),
+        };
+        let pending = PendingFork::new(
+            ForkDraft::new(
+                &agent,
+                "local".to_owned(),
+                "msg-1".to_owned(),
+                "preview".to_owned(),
+            ),
+            &target,
+            Some("gpt-override".to_owned()),
         );
-        let params = build_fork_create_params(&modal);
-        assert_eq!(params["config"]["provider"], "claude");
+        let params = build_fork_create_params(&pending);
+        assert_eq!(params["config"]["provider"], "opencode");
         assert_eq!(params["config"]["cwd"], "/repo");
-        assert_eq!(params["config"]["model"], "sonnet");
-        assert_eq!(params["config"]["modeId"], "plan");
+        assert_eq!(params["config"]["model"], "gpt-override");
+        assert_eq!(params["config"]["modeId"], "build");
         assert_eq!(params["config"]["thinkingOptionId"], "high");
         assert_eq!(params["config"]["title"], "Fork · Fix login");
         assert_eq!(params["workspaceId"], "ws-1");
-        assert_eq!(params["idempotencyKey"], modal.idempotency_key);
+        assert_eq!(params["idempotencyKey"], pending.idempotency_key);
         assert!(params.get("initialPrompt").is_none());
         assert!(params.get("attachments").is_none());
     }
@@ -396,12 +478,10 @@ mod tests {
         }))
         .expect("created");
         assert_eq!(created.agent_id, "a2");
-        assert_eq!(created.agent.expect("agent").id, "a2");
 
         let id_only = parse_create_agent_response(&json!({"agentId": "a3", "error": null}))
             .expect("agent id only");
         assert_eq!(id_only.agent_id, "a3");
-        assert!(id_only.agent.is_none());
 
         let err = parse_create_agent_response(&json!({
             "agent": null,

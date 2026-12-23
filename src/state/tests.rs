@@ -4550,8 +4550,8 @@
     }
 
     #[test]
-    fn fork_state_flow_capabilities_requests_errors_create_and_first_message_attachment() {
-        use crate::client::protocol::{TimelineEntry, Workspace};
+    fn fork_via_new_agent_modal_selects_workspace_agent_and_model_creates_and_attaches_context() {
+        use crate::client::protocol::{AgentSnapshot, TimelineEntry, Workspace};
         use crate::fork::{
             AGENT_CREATE_METHOD, AGENT_FORK_CONTEXT_METHOD, ForkStage, PendingForkContext,
         };
@@ -4563,20 +4563,34 @@
             workspace_directory: "/repo".to_owned(),
             ..Default::default()
         });
-        let agent = AgentSnapshot {
-            id: "a1".to_owned(),
-            provider: "claude".to_owned(),
-            cwd: "/repo".to_owned(),
-            workspace_id: Some("ws-1".to_owned()),
-            model: Some("sonnet".to_owned()),
-            thinking: Some("high".to_owned()),
-            mode_id: Some("plan".to_owned()),
-            mode: Some("Plan".to_owned()),
-            status: "idle".to_owned(),
-            title: Some("Fix login".to_owned()),
-            ..Default::default()
-        };
-        state.agents = vec![agent.clone()];
+        state.agents = vec![
+            AgentSnapshot {
+                id: "a1".to_owned(),
+                provider: "claude".to_owned(),
+                cwd: "/repo".to_owned(),
+                workspace_id: Some("ws-1".to_owned()),
+                model: Some("sonnet".to_owned()),
+                thinking: Some("high".to_owned()),
+                mode_id: Some("plan".to_owned()),
+                mode: Some("Plan".to_owned()),
+                status: "idle".to_owned(),
+                title: Some("Fix login".to_owned()),
+                ..Default::default()
+            },
+            AgentSnapshot {
+                id: "a-guru".to_owned(),
+                provider: "opencode".to_owned(),
+                cwd: "/repo".to_owned(),
+                workspace_id: Some("ws-1".to_owned()),
+                model: Some("gemini-4-neon".to_owned()),
+                thinking: Some("medium".to_owned()),
+                mode_id: Some("build".to_owned()),
+                mode: Some("Build".to_owned()),
+                status: "idle".to_owned(),
+                title: Some("guru".to_owned()),
+                ..Default::default()
+            },
+        ];
         state.selected_workspace = Some("ws-1".to_owned());
         state.selected_agent = Some("a1".to_owned());
         state.timelines.insert(
@@ -4618,14 +4632,20 @@
         );
 
         // 1) Old daemon without agent.fork_context.request hides/rejects the action.
-        assert!(!state.can_fork_agent(&agent));
+        assert!(!state.can_fork_agent(&state.agents[0]));
         let _ = state.open_fork_modal();
         assert!(state.modal.is_none());
         assert!(state.status_message.contains("不支持 Fork"));
 
         // 2) Capability enabled: only assistant messages with messageId can be forked.
-        state.host_registry.set_capabilities(LOCAL_HOST_ID, vec![AGENT_FORK_CONTEXT_METHOD.to_owned()]);
-        assert!(state.can_fork_agent(&agent));
+        state.host_registry.set_capabilities(
+            LOCAL_HOST_ID,
+            vec![
+                AGENT_FORK_CONTEXT_METHOD.to_owned(),
+                "provider.models.list.request".to_owned(),
+            ],
+        );
+        assert!(state.can_fork_agent(&state.agents[0]));
         state.timeline_views.get_mut("a1").unwrap().selected_entry = Some(0);
         let _ = state.open_fork_modal();
         assert!(state.modal.is_none());
@@ -4635,35 +4655,113 @@
         assert!(state.modal.is_none());
         assert!(state.status_message.contains("Assistant"));
 
-        // 3) Valid assistant message opens the confirm modal.
+        // 3) Valid assistant message opens the reused New Agent modal in fork mode.
         state.timeline_views.get_mut("a1").unwrap().selected_entry = Some(2);
-        let _ = state.open_fork_modal();
-        let (idempotency_key, boundary_preview) = match &state.modal {
-            Some(Modal::Fork(modal)) => {
-                assert_eq!(modal.agent_id, "a1");
-                assert_eq!(modal.host_id, LOCAL_HOST_ID);
-                assert_eq!(modal.boundary_message_id, "msg-a1");
-                assert_eq!(modal.source_title, "Fix login");
-                assert_eq!(modal.provider, "claude");
-                assert_eq!(modal.model.as_deref(), Some("sonnet"));
-                assert_eq!(modal.workspace_id.as_deref(), Some("ws-1"));
-                assert_eq!(modal.mode_id.as_deref(), Some("plan"));
-                assert_eq!(modal.thinking_option_id.as_deref(), Some("high"));
-                assert_eq!(modal.new_title, "Fork · Fix login");
-                assert!(!modal.pending);
-                assert_eq!(modal.stage, ForkStage::Confirm);
-                (
-                    modal.idempotency_key.clone(),
-                    modal.boundary_preview.clone(),
-                )
+        let open_actions = state.open_fork_modal();
+        assert!(matches!(
+            open_actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "provider.models.list.request"
+                    && params["provider"] == "claude"
+                    && params["cwd"] == "/repo"
+        ), "{open_actions:?}");
+        match &state.modal {
+            Some(Modal::NewAgent(modal)) => {
+                assert_eq!(modal.focus, ModalFocus::Search);
+                let fork = modal.fork.as_ref().expect("fork draft");
+                assert_eq!(fork.source_agent_id, "a1");
+                assert_eq!(fork.host_id, LOCAL_HOST_ID);
+                assert_eq!(fork.boundary_message_id, "msg-a1");
+                assert_eq!(fork.source_title, "Fix login");
+                assert_eq!(fork.boundary_preview, "done analyzing login");
+                assert_eq!(fork.new_title, "Fork · Fix login");
+                assert_eq!(modal.fork_agents.len(), 2);
+                assert_eq!(modal.fork_agents[0].id, "a1");
+                assert_eq!(modal.fork_agents[1].id, "a-guru");
+                assert_eq!(modal.fork_agents[1].display_name(), "guru");
+                assert_eq!(modal.fork_agent_idx, 0);
+                assert_eq!(modal.desired_provider, "claude");
+                assert_eq!(modal.desired_model, "sonnet");
+                assert!(modal.models_loading);
             }
-            other => panic!("expected fork modal, got {other:?}"),
-        };
-        assert_eq!(boundary_preview, "done analyzing login");
-        let mut expected_key = idempotency_key.clone();
+            other => panic!("expected new agent modal, got {other:?}"),
+        }
 
-        // 4) Submit requests fork context, locks duplicate submits, and surfaces errors.
-        let actions = state.submit_fork_modal();
+        // Source provider model catalog arrives and is cached.
+        let actions = state.on_rpc_result(
+            "provider.models.list.request",
+            json!({
+                "provider": "claude",
+                "models": [{
+                    "id": "sonnet", "label": "Sonnet",
+                    "thinkingOptions": [{"id": "high", "label": "High"}]
+                }],
+                "error": null
+            }),
+        );
+        assert!(actions.is_empty());
+
+        // Selecting workspace Ait Agent "guru" switches provider/cwd/mode and
+        // requests that provider's model catalog.
+        let actions = state.new_agent_move_provider(1);
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "provider.models.list.request"
+                    && params["provider"] == "opencode"
+                    && params["cwd"] == "/repo"
+        ), "{actions:?}");
+        match &state.modal {
+            Some(Modal::NewAgent(modal)) => {
+                assert_eq!(modal.fork_agent_idx, 1);
+                assert_eq!(modal.selected_fork_agent().map(|a| a.id.as_str()), Some("a-guru"));
+                assert_eq!(modal.desired_provider, "opencode");
+                assert_eq!(modal.desired_model, "gemini-4-neon");
+                assert!(modal.models_loading);
+            }
+            other => panic!("expected new agent modal, got {other:?}"),
+        }
+        let actions = state.on_rpc_result(
+            "provider.models.list.request",
+            json!({
+                "provider": "opencode",
+                "models": [
+                    {
+                        "id": "gemini-4-neon", "label": "Gemini 4 Neon",
+                        "thinkingOptions": [{"id": "medium", "label": "Medium"}]
+                    },
+                    {
+                        "id": "gemini-pro", "label": "Gemini Pro",
+                        "thinkingOptions": [{"id": "high", "label": "High"}]
+                    }
+                ],
+                "error": null
+            }),
+        );
+        assert!(actions.is_empty());
+        if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+            modal.focus = ModalFocus::Search;
+            modal.clear_search();
+            for ch in "gemini-pro".chars() {
+                modal.push_search_char(ch);
+            }
+            assert_eq!(modal.global_matches(&state.provider_models_cache).len(), 1);
+        } else {
+            panic!("new agent modal disappeared");
+        }
+        assert!(state.choose_new_agent_search_match());
+        match &state.modal {
+            Some(Modal::NewAgent(modal)) => {
+                assert_eq!(modal.desired_model, "gemini-pro");
+                assert_eq!(modal.focus, ModalFocus::Model);
+            }
+            other => panic!("expected new agent modal, got {other:?}"),
+        }
+
+        // 4) Ctrl+S-style submit closes the modal immediately, selects the
+        // fork placeholder tab, and requests the fork context first; the Agent
+        // is created only after context succeeds.
+        let actions = state.submit_new_agent_modal();
         assert!(matches!(
             actions.as_slice(),
             [Action::Rpc(RpcRequest { host_id, method, params, .. })]
@@ -4671,38 +4769,32 @@
                     && method == AGENT_FORK_CONTEXT_METHOD
                     && params == &json!({"agentId": "a1", "boundaryMessageId": "msg-a1"})
         ));
-        assert!(matches!(
-            &state.modal,
-            Some(Modal::Fork(m)) if m.pending && m.stage == ForkStage::RequestingContext
-        ));
-        assert!(state.submit_fork_modal().is_empty());
-
-        // Context error unlocks the modal for retry.
-        let _ = state.on_rpc_result(
-            AGENT_FORK_CONTEXT_METHOD,
-            json!({"attachment": null, "error": "boundary not found"}),
-        );
-        assert!(matches!(
-            &state.modal,
-            Some(Modal::Fork(m)) if !m.pending
-                && m.stage == ForkStage::Confirm
-                && m.error.as_deref().is_some_and(|e| e.contains("boundary not found"))
-        ));
-        let retry_key = match &state.modal {
-            Some(Modal::Fork(modal)) => {
-                assert_ne!(modal.idempotency_key, expected_key);
-                modal.idempotency_key.clone()
+        assert!(state.modal.is_none());
+        let placeholder_id = state
+            .selected_agent
+            .clone()
+            .expect("fork placeholder tab selected immediately");
+        assert!(is_pending_agent_tab_id(&placeholder_id));
+        assert_eq!(state.pending_new_agents.len(), 1);
+        let expected_key = match state.pending_fork.as_ref() {
+            Some(pending) => {
+                assert_eq!(pending.stage, ForkStage::RequestingContext);
+                assert_eq!(pending.provider, "opencode");
+                assert_eq!(pending.model.as_deref(), Some("gemini-pro"));
+                assert_eq!(pending.cwd, "/repo");
+                assert_eq!(pending.workspace_id.as_deref(), Some("ws-1"));
+                assert_eq!(pending.mode_id.as_deref(), Some("build"));
+                assert_eq!(pending.thinking_option_id.as_deref(), Some("medium"));
+                pending.idempotency_key.clone()
             }
-            other => panic!("expected fork modal, got {other:?}"),
+            None => panic!("pending fork missing"),
         };
-        expected_key = retry_key;
-        let retry = state.submit_fork_modal();
-        assert!(matches!(
-            retry.as_slice(),
-            [Action::Rpc(RpcRequest { method, .. })] if method == AGENT_FORK_CONTEXT_METHOD
-        ));
+        // While a fork is in-flight, opening another fork is rejected.
+        assert!(state.open_fork_modal().is_empty());
+        assert!(state.status_message.contains("正在分叉"));
 
-        // 5) Context success immediately creates the fork Agent (no initial prompt).
+        // 5) Context success immediately issues agent.create.request with the
+        // selected workspace Agent config + model override.
         let attachment = json!({
             "type": "text",
             "mimeType": "text/plain",
@@ -4726,60 +4818,34 @@
             [Action::Rpc(RpcRequest { host_id, method, params, .. })]
                 if host_id == LOCAL_HOST_ID
                     && method == AGENT_CREATE_METHOD
-                    && params["config"]["provider"] == "claude"
+                    && params["config"]["provider"] == "opencode"
                     && params["config"]["cwd"] == "/repo"
-                    && params["config"]["model"] == "sonnet"
-                    && params["config"]["modeId"] == "plan"
-                    && params["config"]["thinkingOptionId"] == "high"
+                    && params["config"]["model"] == "gemini-pro"
+                    && params["config"]["modeId"] == "build"
+                    && params["config"]["thinkingOptionId"] == "medium"
                     && params["config"]["title"] == "Fork · Fix login"
                     && params["workspaceId"] == "ws-1"
                     && params["idempotencyKey"] == expected_key
                     && params.get("initialPrompt").is_none()
                     && params.get("attachments").is_none()
+        ), "{actions:?}");
+        assert!(state.pending_fork.as_ref().is_some_and(
+            |pending| pending.stage == ForkStage::CreatingAgent
         ));
-        assert!(matches!(
-            &state.modal,
-            Some(Modal::Fork(m)) if m.pending && m.stage == ForkStage::CreatingAgent
-        ));
+        assert_eq!(state.selected_agent.as_deref(), Some(placeholder_id.as_str()));
 
-        // Create error keeps the fetched attachment; retry goes straight to create.
-        let _ = state.on_rpc_result(
-            AGENT_CREATE_METHOD,
-            json!({"agent": null, "error": "provider busy"}),
-        );
-        assert!(matches!(
-            &state.modal,
-            Some(Modal::Fork(m)) if !m.pending
-                && m.stage == ForkStage::Confirm
-                && m.attachment.is_some()
-                && m.error.as_deref().is_some_and(|e| e.contains("provider busy"))
-        ));
-        let retry_key = match &state.modal {
-            Some(Modal::Fork(modal)) => {
-                assert_ne!(modal.idempotency_key, expected_key);
-                modal.idempotency_key.clone()
-            }
-            other => panic!("expected fork modal, got {other:?}"),
-        };
-        expected_key = retry_key;
-        let retry = state.submit_fork_modal();
-        assert!(matches!(
-            retry.as_slice(),
-            [Action::Rpc(RpcRequest { method, params, .. })]
-                if method == AGENT_CREATE_METHOD && params["idempotencyKey"] == expected_key
-        ));
-
-        // 6) Create success upserts/selects the new Agent Tab and holds the context attachment.
+        // 6) Create success binds the placeholder to the new Agent and holds
+        // the context attachment.
         let actions = state.on_rpc_result(
             AGENT_CREATE_METHOD,
             json!({
                 "agentId": "a2",
                 "agent": {
                     "id": "a2",
-                    "provider": "claude",
+                    "provider": "opencode",
                     "cwd": "/repo",
                     "workspaceId": "ws-1",
-                    "model": "sonnet",
+                    "model": "gemini-pro",
                     "status": "idle",
                     "title": "Fork · Fix login"
                 },
@@ -4787,6 +4853,8 @@
             }),
         );
         assert!(state.modal.is_none());
+        assert!(state.pending_fork.is_none());
+        assert!(state.pending_new_agents.is_empty());
         assert_eq!(state.selected_agent.as_deref(), Some("a2"));
         assert_eq!(state.selected_workspace.as_deref(), Some("ws-1"));
         assert!(state.agents.iter().any(|agent| agent.id == "a2"));
@@ -4834,6 +4902,182 @@
     }
 
     #[test]
+    fn fork_via_new_agent_modal_validation_errors_and_cache() {
+        use crate::client::protocol::{AgentSnapshot, ModelInfo, SelectOption, TimelineEntry, Workspace};
+        use crate::fork::{AGENT_CREATE_METHOD, AGENT_FORK_CONTEXT_METHOD};
+
+        let mut state = AppState::new("ws://127.0.0.1:7316/v1/ws".to_owned());
+        state.host_registry.set_capabilities(
+            LOCAL_HOST_ID,
+            vec![
+                AGENT_FORK_CONTEXT_METHOD.to_owned(),
+                "provider.models.list.request".to_owned(),
+            ],
+        );
+        state.workspaces.push(Workspace {
+            id: "ws-1".to_owned(),
+            workspace_directory: "/repo".to_owned(),
+            ..Default::default()
+        });
+        state.provider_models_cache.insert(
+            "claude".to_owned(),
+            vec![ModelInfo {
+                id: "sonnet".to_owned(),
+                label: "Sonnet".to_owned(),
+                thinking_options: vec![SelectOption {
+                    id: "high".to_owned(),
+                    label: "High".to_owned(),
+                }],
+            }],
+        );
+        state.agents = vec![AgentSnapshot {
+            id: "a1".to_owned(),
+            provider: "claude".to_owned(),
+            cwd: "/repo".to_owned(),
+            workspace_id: Some("ws-1".to_owned()),
+            model: Some("sonnet".to_owned()),
+            thinking: Some("high".to_owned()),
+            mode_id: Some("plan".to_owned()),
+            status: "idle".to_owned(),
+            title: Some("Fix login".to_owned()),
+            ..Default::default()
+        }];
+        state.selected_workspace = Some("ws-1".to_owned());
+        state.selected_agent = Some("a1".to_owned());
+        state.timelines.insert(
+            "a1".to_owned(),
+            Timeline {
+                entries: vec![TimelineEntry::from_item(
+                    "claude".to_owned(),
+                    json!({"type": "assistant_message", "text": "done", "messageId": "msg-a1"}),
+                    String::new(),
+                    None,
+                    1,
+                )],
+                ..Default::default()
+            },
+        );
+        state.timeline_views.insert(
+            "a1".to_owned(),
+            TimelineView {
+                selected_entry: Some(0),
+                ..Default::default()
+            },
+        );
+
+        // Cache hit shows models immediately while still refreshing in background.
+        let open_actions = state.open_fork_modal();
+        assert!(matches!(
+            open_actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == "provider.models.list.request"
+        ));
+        match &state.modal {
+            Some(Modal::NewAgent(modal)) => {
+                assert_eq!(modal.models.len(), 1);
+                assert!(!modal.models_loading);
+                assert_eq!(modal.models_error, None);
+            }
+            other => panic!("expected new agent modal, got {other:?}"),
+        }
+
+        // Invalid target Agent config blocks submit and keeps the modal open.
+        if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+            modal.fork_agents[0].provider.clear();
+        }
+        assert!(state.submit_new_agent_modal().is_empty());
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::NewAgent(modal))
+                if modal
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("缺少 provider"))
+        ));
+        assert!(state.pending_fork.is_none());
+
+        // Model catalog error surfaces inline.
+        let request_id = open_actions[0]
+            .rpc_request_id()
+            .expect("models request id")
+            .to_owned();
+        let _ = state.on_client_event(ClientEvent::RpcError {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: "provider.models.list.request".to_owned(),
+            request_id: Some(request_id),
+            code: "busy".to_owned(),
+            message: "models unavailable".to_owned(),
+        });
+        if let Some(Modal::NewAgent(modal)) = &state.modal {
+            assert!(!modal.models_loading);
+            assert!(
+                modal
+                    .models_error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("models unavailable"))
+            );
+        } else {
+            panic!("new agent modal disappeared");
+        }
+
+        // Restore valid target and retry.
+        if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+            modal.fork_agents[0].provider = "claude".to_owned();
+            modal.error = None;
+            modal.models_error = None;
+        }
+        let actions = state.submit_new_agent_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == AGENT_FORK_CONTEXT_METHOD
+        ));
+        assert!(state.pending_fork.is_some());
+        assert_eq!(state.pending_new_agents.len(), 1);
+        assert!(
+            state
+                .selected_agent
+                .as_deref()
+                .is_some_and(is_pending_agent_tab_id)
+        );
+
+        // Context error cleans up the placeholder and pending state, and reports the error.
+        let _ = state.on_rpc_result(
+            AGENT_FORK_CONTEXT_METHOD,
+            json!({"attachment": null, "error": "boundary not found"}),
+        );
+        assert!(state.pending_fork.is_none());
+        assert!(state.pending_new_agents.is_empty());
+        assert!(state.status_message.contains("boundary not found"));
+
+        // Fresh fork: context success then create error surfaces provider error.
+        let _ = state.open_fork_modal();
+        let actions = state.submit_new_agent_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == AGENT_FORK_CONTEXT_METHOD
+        ));
+        let actions = state.on_rpc_result(
+            AGENT_FORK_CONTEXT_METHOD,
+            json!({
+                "attachment": {"type":"text","mimeType":"text/plain","text":"ctx"},
+                "itemCount": 1,
+                "error": null
+            }),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == AGENT_CREATE_METHOD
+        ));
+        let _ = state.on_rpc_result(
+            AGENT_CREATE_METHOD,
+            json!({"agent": null, "error": "provider busy"}),
+        );
+        assert!(state.pending_fork.is_none());
+        assert!(state.pending_new_agents.is_empty());
+        assert!(state.status_message.contains("provider busy"));
+        assert!(state.pending_fork_contexts.is_empty());
+    }
+
+    #[test]
     fn fork_routes_remote_host_and_removing_agent_clears_pending_context() {
         use crate::client::protocol::TimelineEntry;
         use crate::fork::{AGENT_CREATE_METHOD, AGENT_FORK_CONTEXT_METHOD};
@@ -4871,7 +5115,11 @@
         );
         assert!(state.can_fork_agent(&state.agents[0]));
         let _ = state.open_fork_modal();
-        let actions = state.submit_fork_modal();
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::NewAgent(modal)) if modal.fork.is_some()
+        ));
+        let actions = state.submit_new_agent_modal();
         assert!(matches!(
             actions.as_slice(),
             [Action::Rpc(RpcRequest { host_id, method, .. })]

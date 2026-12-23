@@ -208,25 +208,29 @@ pub(super) fn help_left_sections() -> &'static [HelpSection] {
             ],
         },
         HelpSection {
-            title: "弹窗：新建 Agent（n）",
+            title: "弹窗：新建 Agent（n；分叉 F 复用）",
             entries: &[
                 (
                     "Tab / Shift+Tab",
-                    "焦点 Provider → Model → Search → Prompt",
+                    "焦点 Provider（分叉时为目标 Ait Agent）→ Model → Search → Prompt（分叉跳过 Prompt）",
                 ),
                 (
                     "↑/↓ · j/k · PgUp/PgDn",
-                    "选择 Provider / Model / 搜索结果",
+                    "选择 Provider / 目标 Ait Agent（分叉，默认源 Agent，可选 guru 等）/ Model / 搜索结果",
                 ),
                 (
                     "Search 打字 / 点击结果",
-                    "按模型名跨 Provider 全局搜索 / 选中并进 Prompt",
+                    "按模型名搜索当前 Provider 模型 / 选中；分叉按目标 Agent 的 provider 刷新并缓存模型",
                 ),
                 (
                     "Ctrl+S / Ctrl+Enter / Alt+Enter",
-                    "提交创建（立即进占位 Tab 等启动）",
+                    "提交（普通新建立即进占位 Tab 等启动；分叉先取上下文再创建）",
                 ),
-                ("Enter / Esc", "进下一焦点 / Prompt 换行 / 关闭"),
+                (
+                    "分叉 F / 点击 [F 分叉]",
+                    "打开新建 Agent 弹窗 Fork 模式（需 agent.fork_context.request）",
+                ),
+                ("Enter / Esc", "进下一焦点 / Prompt 换行 / 取消关闭"),
             ],
         },
         HelpSection {
@@ -301,7 +305,7 @@ pub(super) fn help_right_sections() -> &'static [HelpSection] {
                 ),
                 ("v / r / x", "全部·对话视图 / 刷新 / 取消运行"),
                 ("z / [z 回退]", "回退选中 user_message（Rewind，两步确认）"),
-                ("F / [F 分叉]", "分叉选中 assistant 消息到新 Tab（Fork 确认）"),
+                ("F / [F 分叉]", "打开新建 Agent 弹窗的 Fork 模式（选工作区 Ait Agent/Model）"),
                 (
                     "右上角 [Agent ID]",
                     "点击复制完整 Agent ID（窄终端截断显示，悬停 [Ctrl+Y]）",
@@ -601,20 +605,6 @@ pub(super) fn help_right_sections() -> &'static [HelpSection] {
                 ),
                 ("确认：Backspace / n / 点击返回", "返回模式选择"),
                 ("Esc / 点击取消或窗外", "关闭弹窗（非 pending）"),
-            ],
-        },
-        HelpSection {
-            title: "弹窗：Fork（F，分叉消息到新 Tab）",
-            entries: &[
-                (
-                    "Enter / y / 点击确认",
-                    "先取上下文再创建分叉 Agent（幂等，pending 锁定）",
-                ),
-                ("Esc / 点击取消或窗外", "取消并关闭弹窗（非 pending）"),
-                (
-                    "F / 点击 [F 分叉]",
-                    "打开 Fork 确认弹窗（需 agent.fork_context.request）",
-                ),
             ],
         },
         HelpSection {

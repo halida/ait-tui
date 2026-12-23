@@ -336,7 +336,6 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
             | Modal::ShareFile(_)
             | Modal::PermissionDetail(_)
             | Modal::Rewind(_)
-            | Modal::Fork(_)
             | Modal::GitDiff(_),
         )
         | None => {}

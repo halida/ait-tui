@@ -44,9 +44,6 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                 state.scroll_usage(-3);
                 return Vec::new();
             }
-            if matches!(state.modal, Some(Modal::Fork(_))) {
-                return Vec::new();
-            }
             if let Some(Modal::GitDiff(modal)) = &mut state.modal {
                 let on_files = state
                     .layout
@@ -172,9 +169,6 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             }
             if matches!(state.modal, Some(Modal::Usage(_))) {
                 state.scroll_usage(3);
-                return Vec::new();
-            }
-            if matches!(state.modal, Some(Modal::Fork(_))) {
                 return Vec::new();
             }
             if let Some(Modal::GitDiff(modal)) = &mut state.modal {
@@ -354,9 +348,6 @@ fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
             return Vec::new();
         }
         if matches!(&state.modal, Some(Modal::Rewind(modal)) if modal.pending) {
-            return Vec::new();
-        }
-        if matches!(&state.modal, Some(Modal::Fork(modal)) if modal.pending) {
             return Vec::new();
         }
         if !modal_layout.rect.contains(pos) {
@@ -818,13 +809,6 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
                 Some(target) => state.open_file_link(&target),
                 None => Vec::new(),
             }
-        }
-        ClickKind::ForkConfirm => state.submit_fork_modal(),
-        ClickKind::ForkCancel => {
-            if !matches!(&state.modal, Some(Modal::Fork(modal)) if modal.pending) {
-                state.modal = None;
-            }
-            Vec::new()
         }
         ClickKind::RewindOption(index) => {
             let selected = if let Some(Modal::Rewind(modal)) = &mut state.modal {

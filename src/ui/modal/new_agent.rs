@@ -6,15 +6,21 @@ pub(super) fn render_new_agent(
     modal: &NewAgentModal,
     state: &AppState,
 ) -> ModalLayout {
-    let rect = centered_rect(area, 76, 23);
+    let desired_height = if modal.fork.is_some() { 26 } else { 23 };
+    let rect = centered_rect(area, 76, desired_height);
     let mut layout = ModalLayout {
         rect,
         ..Default::default()
     };
     frame.render_widget(Clear, rect);
+    let title = if modal.fork.is_some() {
+        " New Agent · Fork "
+    } else {
+        " New Agent "
+    };
     let block = Block::bordered()
         .title(Span::styled(
-            " New Agent ",
+            title,
             Style::default()
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
@@ -35,90 +41,167 @@ pub(super) fn render_new_agent(
         fit_text(&format!("Workspace: {workspace_hint}"), width),
         Style::default().fg(Color::Gray),
     )));
+    if let Some(fork) = &modal.fork {
+        lines.push(Line::from(Span::styled(
+            fit_text(
+                &format!(
+                    "分叉来源: {} · 截至消息 “{}”",
+                    fork.source_title, fork.boundary_preview
+                ),
+                width,
+            ),
+            Style::default().fg(Color::White),
+        )));
+        lines.push(Line::from(Span::styled(
+            fit_text(&format!("新 Tab 标题: {}", fork.new_title), width),
+            Style::default().fg(Color::Cyan),
+        )));
+    }
 
-    // Provider section
-    let provider_label_style = if modal.focus == ModalFocus::Provider {
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(Color::Gray)
-    };
-    lines.push(Line::from(Span::styled(
-        format!(
-            "Provider [Tab]{}",
-            if modal.providers_loading {
-                " loading…"
-            } else {
-                ""
-            }
-        ),
-        provider_label_style,
-    )));
-    if modal.providers.is_empty() {
-        if !modal.desired_provider.is_empty() {
-            let provider = &modal.desired_provider;
-            lines.push(Line::from(Span::styled(
-                fit_text(&format!("  ❯ {provider} (默认，加载中…)"), width),
-                Style::default()
-                    .fg(Color::Green)
-                    .add_modifier(Modifier::BOLD),
-            )));
+    // Provider / target Agent section
+    if modal.fork.is_some() {
+        let provider_label_style = if modal.focus == ModalFocus::Provider {
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
         } else {
+            Style::default().fg(Color::Gray)
+        };
+        lines.push(Line::from(Span::styled(
+            "目标 Agent [Tab]",
+            provider_label_style,
+        )));
+        if modal.fork_agents.is_empty() {
             lines.push(Line::from(Span::styled(
-                "  (no providers loaded)",
+                "  (无可选 Agent)",
                 Style::default().fg(Color::DarkGray),
             )));
+        } else {
+            let window = 4usize;
+            let start = modal
+                .fork_agent_idx
+                .saturating_sub(window.saturating_sub(1))
+                .min(modal.fork_agents.len().saturating_sub(window));
+            for (index, agent) in modal
+                .fork_agents
+                .iter()
+                .enumerate()
+                .skip(start)
+                .take(window)
+            {
+                let selected = index == modal.fork_agent_idx;
+                let text = format!(
+                    "{} {}",
+                    if selected { "❯" } else { " " },
+                    agent.row_label()
+                );
+                let style = if selected {
+                    Style::default()
+                        .bg(if modal.focus == ModalFocus::Provider {
+                            Color::DarkGray
+                        } else {
+                            Color::Black
+                        })
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(Color::White)
+                };
+                let row_y = inner.y + lines.len() as u16;
+                if row_y < inner.y + inner.height {
+                    layout.provider_rows.push((row_y, index));
+                }
+                let mut line = Line::from(Span::styled(fit_text(&text, width), style));
+                if state.is_hovered(&ClickKind::NewAgentProviderRow(index)) {
+                    apply_line_hover_bg(&mut line, width, false);
+                }
+                lines.push(line);
+            }
         }
     } else {
-        let window = 4usize;
-        let start = modal
-            .provider_idx
-            .saturating_sub(window.saturating_sub(1))
-            .min(modal.providers.len().saturating_sub(window));
-        for (index, provider) in modal.providers.iter().enumerate().skip(start).take(window) {
-            let selected = index == modal.provider_idx;
-            let mark = if selected { "❯" } else { " " };
-            let status = if provider.available {
-                "available".to_owned()
+        let provider_label_style = if modal.focus == ModalFocus::Provider {
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(Color::Gray)
+        };
+        lines.push(Line::from(Span::styled(
+            format!(
+                "Provider [Tab]{}",
+                if modal.providers_loading {
+                    " loading…"
+                } else {
+                    ""
+                }
+            ),
+            provider_label_style,
+        )));
+        if modal.providers.is_empty() {
+            if !modal.desired_provider.is_empty() {
+                let provider = &modal.desired_provider;
+                lines.push(Line::from(Span::styled(
+                    fit_text(&format!("  ❯ {provider} (默认，加载中…)"), width),
+                    Style::default()
+                        .fg(Color::Green)
+                        .add_modifier(Modifier::BOLD),
+                )));
             } else {
-                format!(
-                    "unavailable{}",
-                    provider
-                        .error
-                        .as_deref()
-                        .map(|e| format!(": {e}"))
-                        .unwrap_or_default()
-                )
-            };
-            let text = format!("{mark} {} [{}]", provider.provider, status);
-            let style = if selected {
-                Style::default()
-                    .bg(if modal.focus == ModalFocus::Provider {
-                        Color::DarkGray
-                    } else {
-                        Color::Black
-                    })
-                    .fg(if provider.available {
-                        Color::Green
-                    } else {
-                        Color::Red
-                    })
-                    .add_modifier(Modifier::BOLD)
-            } else if provider.available {
-                Style::default().fg(Color::White)
-            } else {
-                Style::default().fg(Color::DarkGray)
-            };
-            let row_y = inner.y + lines.len() as u16;
-            if row_y < inner.y + inner.height {
-                layout.provider_rows.push((row_y, index));
+                lines.push(Line::from(Span::styled(
+                    "  (no providers loaded)",
+                    Style::default().fg(Color::DarkGray),
+                )));
             }
-            let mut line = Line::from(Span::styled(fit_text(&text, width), style));
-            if state.is_hovered(&ClickKind::NewAgentProviderRow(index)) {
-                apply_line_hover_bg(&mut line, width, false);
+        } else {
+            let window = 4usize;
+            let start = modal
+                .provider_idx
+                .saturating_sub(window.saturating_sub(1))
+                .min(modal.providers.len().saturating_sub(window));
+            for (index, provider) in modal.providers.iter().enumerate().skip(start).take(window) {
+                let selected = index == modal.provider_idx;
+                let mark = if selected { "❯" } else { " " };
+                let status = if provider.available {
+                    "available".to_owned()
+                } else {
+                    format!(
+                        "unavailable{}",
+                        provider
+                            .error
+                            .as_deref()
+                            .map(|e| format!(": {e}"))
+                            .unwrap_or_default()
+                    )
+                };
+                let text = format!("{mark} {} [{}]", provider.provider, status);
+                let style = if selected {
+                    Style::default()
+                        .bg(if modal.focus == ModalFocus::Provider {
+                            Color::DarkGray
+                        } else {
+                            Color::Black
+                        })
+                        .fg(if provider.available {
+                            Color::Green
+                        } else {
+                            Color::Red
+                        })
+                        .add_modifier(Modifier::BOLD)
+                } else if provider.available {
+                    Style::default().fg(Color::White)
+                } else {
+                    Style::default().fg(Color::DarkGray)
+                };
+                let row_y = inner.y + lines.len() as u16;
+                if row_y < inner.y + inner.height {
+                    layout.provider_rows.push((row_y, index));
+                }
+                let mut line = Line::from(Span::styled(fit_text(&text, width), style));
+                if state.is_hovered(&ClickKind::NewAgentProviderRow(index)) {
+                    apply_line_hover_bg(&mut line, width, false);
+                }
+                lines.push(line);
             }
-            lines.push(line);
         }
     }
 
@@ -131,14 +214,13 @@ pub(super) fn render_new_agent(
         Style::default().fg(Color::Gray)
     };
     let model_label = if modal.models_loading {
-        "Model loading…"
+        "Model loading…".to_owned()
+    } else if modal.fork.is_some() {
+        format!("Model ({})", modal.desired_provider)
     } else {
-        "Model"
+        "Model".to_owned()
     };
-    lines.push(Line::from(Span::styled(
-        model_label.to_owned(),
-        model_label_style,
-    )));
+    lines.push(Line::from(Span::styled(model_label, model_label_style)));
     // Global model search input (matches across every available provider).
     let search_row_y = inner.y + lines.len() as u16;
     if search_row_y < inner.y + inner.height {
@@ -162,7 +244,11 @@ pub(super) fn render_new_agent(
     let search_text = if modal.focus == ModalFocus::Search {
         format!("  ⌕ {}█", modal.search_filter)
     } else if modal.search_filter.is_empty() {
-        "  ⌕ Search models across all providers [Tab]".to_owned()
+        if modal.fork.is_some() {
+            format!("  ⌕ Search models for {} [Tab]", modal.desired_provider)
+        } else {
+            "  ⌕ Search models across all providers [Tab]".to_owned()
+        }
     } else {
         format!("  ⌕ {}", modal.search_filter)
     };
@@ -263,104 +349,111 @@ pub(super) fn render_new_agent(
         }
     }
 
-    // Prompt section
-    let prompt_start_y = inner.y + lines.len() as u16;
-    let prompt_hovered = state.is_hovered(&ClickKind::NewAgentPrompt);
-    let mut prompt_label_style = if modal.focus == ModalFocus::Prompt {
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD)
+    if modal.fork.is_some() {
+        lines.push(Line::from(Span::styled(
+            fit_text("分叉上下文将在新 Tab 的下一条消息附带；Ctrl+S 开始获取上下文并创建 Agent。", width),
+            Style::default().fg(Color::Gray),
+        )));
     } else {
-        Style::default().fg(Color::Gray)
-    };
-    if prompt_hovered {
-        prompt_label_style = prompt_label_style.add_modifier(Modifier::UNDERLINED);
-    }
-    lines.push(Line::from(Span::styled(
-        "Initial Prompt",
-        prompt_label_style,
-    )));
-    let prompt_text = modal.prompt.text();
-    let prompt_cursor = modal.prompt.cursor().min(prompt_text.len());
-    let cursor_line = prompt_text[..prompt_cursor].matches('\n').count();
-    let lines_of_prompt: Vec<&str> = prompt_text.split('\n').collect();
-    let available_prompt_lines = (inner.height as usize)
-        .saturating_sub(lines.len() + 2)
-        .clamp(1, 3);
-    let start_prompt = if lines_of_prompt.len() > available_prompt_lines {
-        cursor_line
-            .saturating_sub(available_prompt_lines - 1)
-            .min(lines_of_prompt.len() - available_prompt_lines)
-    } else {
-        0
-    };
-    let mut prompt_style = Style::default().fg(Color::DarkGray);
-    if prompt_hovered {
-        prompt_style = prompt_style.add_modifier(Modifier::UNDERLINED);
-    }
-    if prompt_text.is_empty() {
-        if modal.focus == ModalFocus::Prompt {
-            let base = Style::default().fg(Color::White).add_modifier(if prompt_hovered {
-                Modifier::UNDERLINED
-            } else {
-                Modifier::empty()
-            });
-            let prefix = "  › ";
-            let budget = width.saturating_sub(display_width(prefix)).max(1);
-            let mut spans = vec![Span::styled(prefix, base)];
-            spans.extend(cursor_line_spans("", 0, budget, base));
-            lines.push(Line::from(spans));
+        // Prompt section
+        let prompt_start_y = inner.y + lines.len() as u16;
+        let prompt_hovered = state.is_hovered(&ClickKind::NewAgentPrompt);
+        let mut prompt_label_style = if modal.focus == ModalFocus::Prompt {
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD)
         } else {
-            lines.push(Line::from(Span::styled(
-                "  › (optional prompt)",
-                prompt_style,
-            )));
+            Style::default().fg(Color::Gray)
+        };
+        if prompt_hovered {
+            prompt_label_style = prompt_label_style.add_modifier(Modifier::UNDERLINED);
         }
-    } else {
-        let mut line_start = 0usize;
-        for (index, line) in lines_of_prompt.iter().enumerate() {
-            if index >= start_prompt && index < start_prompt + available_prompt_lines {
-                let prefix = if index == 0 { "  › " } else { "    " };
-                let budget = width.saturating_sub(display_width(prefix)).max(1);
-                let mut style = Style::default().fg(Color::White);
-                if prompt_hovered {
-                    style = style.add_modifier(Modifier::UNDERLINED);
-                }
-                if modal.focus == ModalFocus::Prompt && index == cursor_line {
-                    let mut spans = vec![Span::styled(prefix, style)];
-                    spans.extend(cursor_line_spans(
-                        line,
-                        prompt_cursor.saturating_sub(line_start),
-                        budget,
-                        style,
-                    ));
-                    lines.push(Line::from(spans));
+        lines.push(Line::from(Span::styled(
+            "Initial Prompt",
+            prompt_label_style,
+        )));
+        let prompt_text = modal.prompt.text();
+        let prompt_cursor = modal.prompt.cursor().min(prompt_text.len());
+        let cursor_line = prompt_text[..prompt_cursor].matches('\n').count();
+        let lines_of_prompt: Vec<&str> = prompt_text.split('\n').collect();
+        let available_prompt_lines = (inner.height as usize)
+            .saturating_sub(lines.len() + 2)
+            .clamp(1, 3);
+        let start_prompt = if lines_of_prompt.len() > available_prompt_lines {
+            cursor_line
+                .saturating_sub(available_prompt_lines - 1)
+                .min(lines_of_prompt.len() - available_prompt_lines)
+        } else {
+            0
+        };
+        let mut prompt_style = Style::default().fg(Color::DarkGray);
+        if prompt_hovered {
+            prompt_style = prompt_style.add_modifier(Modifier::UNDERLINED);
+        }
+        if prompt_text.is_empty() {
+            if modal.focus == ModalFocus::Prompt {
+                let base = Style::default().fg(Color::White).add_modifier(if prompt_hovered {
+                    Modifier::UNDERLINED
                 } else {
-                    let mut chosen = String::new();
-                    let mut used = 0usize;
-                    for ch in line.chars() {
-                        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
-                        if used + w > budget {
-                            break;
-                        }
-                        chosen.push(ch);
-                        used += w;
-                    }
-                    lines.push(Line::from(Span::styled(format!("{prefix}{chosen}"), style)));
-                }
+                    Modifier::empty()
+                });
+                let prefix = "  › ";
+                let budget = width.saturating_sub(display_width(prefix)).max(1);
+                let mut spans = vec![Span::styled(prefix, base)];
+                spans.extend(cursor_line_spans("", 0, budget, base));
+                lines.push(Line::from(spans));
+            } else {
+                lines.push(Line::from(Span::styled(
+                    "  › (optional prompt)",
+                    prompt_style,
+                )));
             }
-            line_start += line.len() + 1;
+        } else {
+            let mut line_start = 0usize;
+            for (index, line) in lines_of_prompt.iter().enumerate() {
+                if index >= start_prompt && index < start_prompt + available_prompt_lines {
+                    let prefix = if index == 0 { "  › " } else { "    " };
+                    let budget = width.saturating_sub(display_width(prefix)).max(1);
+                    let mut style = Style::default().fg(Color::White);
+                    if prompt_hovered {
+                        style = style.add_modifier(Modifier::UNDERLINED);
+                    }
+                    if modal.focus == ModalFocus::Prompt && index == cursor_line {
+                        let mut spans = vec![Span::styled(prefix, style)];
+                        spans.extend(cursor_line_spans(
+                            line,
+                            prompt_cursor.saturating_sub(line_start),
+                            budget,
+                            style,
+                        ));
+                        lines.push(Line::from(spans));
+                    } else {
+                        let mut chosen = String::new();
+                        let mut used = 0usize;
+                        for ch in line.chars() {
+                            let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+                            if used + w > budget {
+                                break;
+                            }
+                            chosen.push(ch);
+                            used += w;
+                        }
+                        lines.push(Line::from(Span::styled(format!("{prefix}{chosen}"), style)));
+                    }
+                }
+                line_start += line.len() + 1;
+            }
         }
-    }
 
-    let prompt_end_y = (inner.y + lines.len() as u16).min(inner.y + inner.height);
-    if prompt_end_y > prompt_start_y {
-        layout.prompt_area = Some(Rect {
-            x: inner.x,
-            y: prompt_start_y,
-            width: inner.width,
-            height: prompt_end_y - prompt_start_y,
-        });
+        let prompt_end_y = (inner.y + lines.len() as u16).min(inner.y + inner.height);
+        if prompt_end_y > prompt_start_y {
+            layout.prompt_area = Some(Rect {
+                x: inner.x,
+                y: prompt_start_y,
+                width: inner.width,
+                height: prompt_end_y - prompt_start_y,
+            });
+        }
     }
 
     if let Some(error) = &modal.error {
@@ -369,14 +462,26 @@ pub(super) fn render_new_agent(
             Style::default().fg(Color::Red),
         )));
     }
-    let hint = match modal.focus {
-        ModalFocus::Provider | ModalFocus::Model => {
-            "Tab 切换  ↑/↓ j/k PgUp/PgDn 选择  Enter 下一步  Ctrl+S 创建  Esc 取消"
+    let hint = if modal.fork.is_some() {
+        match modal.focus {
+            ModalFocus::Provider | ModalFocus::Model => {
+                "Tab 切换  ↑/↓ j/k PgUp/PgDn 选择目标 Agent/Model  Enter 下一步  Ctrl+S 分叉  Esc 取消"
+            }
+            ModalFocus::Search => {
+                "输入模型名搜索 ↑/↓ PgUp/PgDn 选择  Enter 确认  Ctrl+S 分叉  Esc 取消"
+            }
+            ModalFocus::Prompt => "Tab 切换  Ctrl+S 分叉  Esc 取消",
         }
-        ModalFocus::Search => {
-            "输入模型名全局搜索 ↑/↓ PgUp/PgDn 选择  Enter 确认  Ctrl+S 创建  Esc 取消"
+    } else {
+        match modal.focus {
+            ModalFocus::Provider | ModalFocus::Model => {
+                "Tab 切换  ↑/↓ j/k PgUp/PgDn 选择  Enter 下一步  Ctrl+S 创建  Esc 取消"
+            }
+            ModalFocus::Search => {
+                "输入模型名全局搜索 ↑/↓ PgUp/PgDn 选择  Enter 确认  Ctrl+S 创建  Esc 取消"
+            }
+            ModalFocus::Prompt => "输入 Prompt（Enter 换行）  Tab 切换  Ctrl+S 创建  Esc 取消",
         }
-        ModalFocus::Prompt => "输入 Prompt（Enter 换行）  Tab 切换  Ctrl+S 创建  Esc 取消",
     };
     let max_lines = inner.height as usize;
     if lines.len() > max_lines {

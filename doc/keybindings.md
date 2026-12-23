@@ -113,7 +113,7 @@
 | `Tab` / `Shift+Tab` | 在 Sidebar 与 Timeline 之间切焦点 |
 | `[` / `]` | 选择上一条/下一条 Timeline / Bot Chat 可见逻辑条目（Bot Chat 含折叠段，自动滚动视口保持选中可见） |
 | `z` | 对当前选中的 `user_message` 打开 Rewind 回退弹窗（需主机支持 `agent.rewind.request` 且 Agent 具备 `supportsRewindConversation`/`Files`/`Both` 至少一项；也可点击选中用户消息标题行右侧 `[z 回退]` 按钮；旧 daemon 或无能力时隐藏入口） |
-| `F` | 对当前选中的 Assistant 消息（需带 `messageId`、所在主机握手支持 `agent.fork_context.request`）打开 Fork 分叉确认弹窗；也可点击选中 Assistant 消息标题行右侧 `[F 分叉]` 按钮；旧 daemon 或无能力时隐藏入口并提示 |
+| `F` | 对当前选中的 Assistant 消息（需带 `messageId`、所在主机握手支持 `agent.fork_context.request`）复用新建 Agent 弹窗的 Fork 模式（选当前工作区 Ait Agent 与 Model）；也可点击选中 Assistant 消息标题行右侧 `[F 分叉]` 按钮；旧 daemon 或无能力时隐藏入口并提示 |
 
 普通 Agent Timeline 中每条已完成的 Assistant 回合在标题行右侧显示本地结束时间 `HH:MM` 与耗时（如 `7s · 10:00`；耗时按 ait `deriveStreamTurnTiming` 语义从回合 `user_message` 到该回合最后一条时间戳计算，运行中的未完成回合不显示结束时间）。窄终端优先去掉耗时，再隐藏时间、最后隐藏 `[F 分叉]` 徽标，不挤占正文；缺少/非法时间戳时安全隐藏。
 
@@ -213,27 +213,27 @@
 | 已登录/等待回调：`x` / `Ctrl+X` | 取消登录或退出登录（清除本地登录状态） |
 | `PgDn` / `PgUp` | 向下/向上滚动在线服务内容（登录后主机列表/长 URL，10 行，首尾 clamp） |
 
-### 3.7 Modal — NewAgent（新建 Agent）
+### 3.7 Modal — NewAgent（新建 Agent；Fork 复用）
 
-打开时默认沿用上次选中的 Agent 的 provider/model（有模型缓存时立即带出），并默认聚焦 Search（全局模型搜索）；provider/model 列表仍在后台加载，加载完成前也可直接提交。
+打开时默认沿用上次选中的 Agent 的 provider/model（有模型缓存时立即带出），并默认聚焦 Search（模型搜索）；provider/model 列表仍在后台加载，加载完成前也可直接提交。Fork（`F` 或点击 `[F 分叉]`）复用本弹窗：标题变为 `New Agent · Fork`，顶部展示分叉来源/预览与新 Tab 标题；Provider 区改为当前工作区的 Ait Agent 目录（默认源 Agent，可选 `guru` 等，按工作区过滤排除归档/Bot/合成 Tab），选择后沿用其 `provider/cwd/modeId/thinkingOptionId/model/workspaceId` 并按其 provider 刷新模型目录（命中 `BotCatalogCache`/`provider_models_cache` 直接显示并后台刷新，可再覆盖 Model）；分叉模式隐藏 Prompt 区，`Ctrl+S` 提交后立即关闭弹窗，先发 `agent.fork_context.request` 取 `chat_history`，成功后再发 `agent.create.request`，新 Agent 的下一条消息附带该上下文；校验目标 Agent/provider 与模型不可用时在弹窗内报错。
 
 | 按键 | 动作 |
 |---|---|
-| `Esc` | 关闭弹窗 |
-| `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 提交创建（任意焦点下优先判断）；提交校验通过后立即关闭弹窗并创建/选中新 Agent 占位 Tab 等待启动完成，后台创建返回后自动绑定真实 Agent（若已切走则不抢焦点，失败则回收占位 Tab 并通过状态栏报错） |
-| `Tab` / `Shift+Tab` | 在 Provider → Model → Search → Prompt 间切换焦点 |
-| Provider 焦点：`↑` / `k`、`↓` / `j` | 切换 Provider 并拉取模型列表 |
-| Provider 焦点：`PgDn` / `PgUp` | 向下/向上翻页移动 Provider（10 项，首尾 clamp） |
-| Provider 焦点：`Enter` | 进入 Model 焦点 |
-| Model 焦点：`↑` / `k`、`↓` / `j` | 切换模型 |
+| `Esc` | 关闭弹窗（分叉为取消，不创建） |
+| `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 提交（任意焦点下优先判断）；普通新建校验通过后立即关闭弹窗并创建/选中新 Agent 占位 Tab 等待启动完成，后台创建返回后自动绑定真实 Agent（若已切走则不抢焦点，失败则回收占位 Tab 并通过状态栏报错）；Fork 提交后同样立即关闭弹窗并进入占位 Tab，先取分叉上下文再创建分叉 Agent（失败/断连回收占位 Tab 并通过状态栏报错） |
+| `Tab` / `Shift+Tab` | 普通新建：Provider → Model → Search → Prompt；Fork：目标 Ait Agent → Model → Search（跳过 Prompt） |
+| Provider/目标 Agent 焦点：`↑`/`k`、`↓`/`j`（Fork 列表同） | 普通新建切换 Provider 并拉取模型列表；Fork 切换工作区 Ait Agent 并按其 provider/cwd 拉取模型列表 |
+| Provider/目标 Agent 焦点：`PgDn` / `PgUp` | 向下/向上翻页移动（10 项，首尾 clamp；Fork 为 Ait Agent 列表） |
+| Provider/目标 Agent 焦点：`Enter` | 进入 Model 焦点 |
+| Model 焦点：`↑`/`k`、`↓`/`j` | 切换模型（分叉即在目标 Agent 默认模型上覆盖） |
 | Model 焦点：`PgDn` / `PgUp` | 向下/向上翻页移动 Model（10 项，首尾 clamp） |
-| Model 焦点：`Enter` | 进入 Prompt 焦点 |
-| Search 焦点：字符 / `Backspace` / 粘贴 | 按模型名（provider、id、label，忽略大小写）跨全部可用 provider 过滤全局模型列表 |
-| Search 焦点：`↑` / `↓`、滚轮 | 在全局匹配结果中移动选中（结果行显示 `[provider] model`） |
-| Search 焦点：`PgDn` / `PgUp` | 向下/向上翻页移动全局匹配结果（10 项，首尾 clamp） |
-| Search 焦点：`Enter` / 点击结果 | 选中该模型：自动切到对应 provider + model 并进入 Prompt 焦点 |
-| Prompt 焦点：`Enter` | 输入换行 |
-| Prompt 焦点：其他编辑键 | 走 `Composer::apply_edit_key` |
+| Model 焦点：`Enter` | 普通新建进入 Prompt 焦点；Fork 进入 Search 焦点 |
+| Search 焦点：字符 / `Backspace` / 粘贴 | 按模型名（provider、id、label，忽略大小写）过滤模型列表（普通新建跨全部可用 provider，Fork 限当前目标 Agent provider） |
+| Search 焦点：`↑` / `↓`、滚轮 | 在匹配结果中移动选中（结果行显示 `[provider] model`） |
+| Search 焦点：`PgDn` / `PgUp` | 向下/向上翻页移动匹配结果（10 项，首尾 clamp） |
+| Search 焦点：`Enter` / 点击结果 | 选中该模型：普通新建切到对应 provider + model 并进入 Prompt；Fork 保留目标 Agent 并回到 Model 焦点 |
+| Prompt 焦点（仅普通新建） | `Enter` 换行；其他编辑键走 `Composer::apply_edit_key` |
+| 鼠标 | 点击字段/搜索行/Provider(或目标 Agent)/Model 行；滚轮按所在区域移动选择；点击弹窗外关闭（分叉同取消） |
 
 ### 3.8 Modal — Rename Tab / Workspace（重命名当前对象）
 
@@ -572,16 +572,18 @@ Normal 下按 `K` 或点击侧栏顶部 `任务` 菜单在左侧栏打开/切换
 | 确认框：`Esc` / `n` | 取消归档并关闭确认框 |
 | 鼠标 | 侧栏内滚轮移动列表选中；hover 高亮任务行/搜索行；点击任务行直接打开对应 Agent Tab；点击搜索行聚焦搜索；点击 `任务` 菜单切换面板；点击右侧保留 Timeline/Composer 交互并切焦点 |
 
-### 3.24 Modal — Fork（分叉消息到新 Tab）
+### 3.24 Fork（F / `[F 分叉]`，复用新建 Agent 弹窗）
 
-Normal 下选中带 `messageId` 的 Assistant 消息按 `F` 或点击标题行右侧 `[F 分叉]` 打开（主机能力 `agent.fork_context.request` 门禁，旧 daemon 或无能力隐藏入口并提示）。弹窗显示源 Agent、沿用配置、新 Tab 标题、分叉位置预览与说明；确认后按主机路由发 `agent.fork_context.request`（`agentId` + `boundaryMessageId`），成功后立即发 `agent.create.request`（沿用源 Agent 的 provider/model/cwd/mode/thinking 与 workspaceId，带幂等键与固定标题，不启动初始回合）创建新 Agent；创建成功后在当前 Workspace 打开并选中新 Tab，把返回的 `chat_history` 附件挂到新 Agent 的下一条发送消息（`agent.message.send.request` 的 `attachments`，成功后清除），Composer 标题显示 `Fork 上下文: N 条`。错误、pending 与取消均在弹窗内处理，pending 期间锁定按键与点击，失败保留已获取上下文供重试。
+Normal 下选中带 `messageId` 的 Assistant 消息按 `F` 或点击标题行右侧 `[F 分叉]` 打开（主机能力 `agent.fork_context.request` 门禁，旧 daemon 或无能力隐藏入口并提示）。不再使用独立 Fork 确认弹窗：直接打开 `Modal::NewAgent` 的 Fork 模式（标题 `New Agent · Fork`），顶部带入分叉来源/预览与新 Tab 标题；Provider 区替换为当前工作区的 Ait Agent 目录（默认源 Agent，可选 `guru` 等），Model 区按目标 Ait Agent 的 provider/cwd 刷新（`provider.models.list.request`，复用 `BotCatalogCache`/`provider_models_cache`，可搜索与覆盖），交互、校验、`Ctrl+S` 提交立即关闭弹窗与普通新建一致，隐藏 Prompt 区。提交时若目标 Agent/provider 或模型不可用则在弹窗内报错；校验通过后关闭弹窗并按源 Agent 主机发 `agent.fork_context.request`（`agentId` + `boundaryMessageId`），成功后立即发 `agent.create.request`（带入所选目标 Ait Agent 的 `config.provider/cwd/modeId/thinkingOptionId`、覆盖后的 `config.model`、`workspaceId`、幂等键与 `title: Fork · <源标题>`，不启动初始回合）创建新 Agent；创建成功后在当前 Workspace 打开并选中新 Tab，把返回的 `chat_history` 附件挂到新 Agent 的下一条发送消息（`agent.message.send.request` 的 `attachments`，成功后清除），Composer 标题显示 `Fork 上下文: N 条`。上下文/创建 RPC 错误、发送失败与断连清空 in-flight 分叉状态并通过状态栏提示错误；已获取的附件仅在创建成功后挂载。
 
 | 按键 / 鼠标 | 动作 |
 |---|---|
-| `Enter` / `y` / 点击 `[确认分叉]` | 开始分叉（先取上下文，再创建新 Agent；pending 期间重复提交被忽略） |
-| `Esc` / 点击 `[取消]` 或弹窗外 | 取消并关闭弹窗（仅非 pending 时；回滚错误后取消也关闭） |
-| `F`（Normal 选中可分叉 Assistant 消息） / 点击 `[F 分叉]` | 打开 Fork 确认弹窗 |
-| pending | 显示 `正在获取分叉上下文…` / `正在创建分叉 Agent…`，忽略按键与弹窗外点击 |
+| `F`（Normal 选中可分叉 Assistant 消息） / 点击 `[F 分叉]` | 打开新建 Agent 弹窗 Fork 模式（需 `agent.fork_context.request`） |
+| `Tab` / `Shift+Tab` | 目标 Ait Agent → Model → Search 循环（跳过 Prompt） |
+| 目标 Agent / Model 列表 `↑/↓`、`j/k`、`PgUp/PgDn`、点击 | 选择目标 Ait Agent 或 Model（切换 Agent 刷新其 provider 模型目录） |
+| Search 输入 / `Backspace` / 粘贴 / `↑/↓` / `Enter` | 搜索当前目标 Agent provider 的模型并应用 |
+| `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 立即关闭弹窗并开始分叉（先取上下文再创建；pending 期间再次按 F 会提示正在分叉） |
+| `Esc` / 点击弹窗外 | 取消并关闭弹窗，不创建 Agent |
 
 
 ## 4. 新增/修改按键的规范

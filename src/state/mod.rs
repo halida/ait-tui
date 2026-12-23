@@ -360,6 +360,8 @@ pub struct AppState {
     pub draft_attachments: Vec<DraftAttachment>,
     /// Fork chat-history attachments waiting for the forked Agent's first message.
     pub pending_fork_contexts: HashMap<String, crate::fork::PendingForkContext>,
+    /// In-flight fork operation after the New Agent modal has been submitted.
+    pub pending_fork: Option<crate::fork::PendingFork>,
     /// A send blocked on file uploads; resolved by the upload results.
     pub pending_send: Option<PendingSend>,
     /// Outgoing RPCs keyed by request id, used to route responses and failures precisely.
@@ -444,6 +446,7 @@ impl AppState {
             help_page_rows: 0,
             draft_attachments: Vec::new(),
             pending_fork_contexts: HashMap::new(),
+            pending_fork: None,
             pending_send: None,
             pending_requests: HashMap::new(),
             git_diff_request_seq: 0,

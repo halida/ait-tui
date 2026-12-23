@@ -1367,7 +1367,6 @@ impl AppState {
             Some(Modal::RenameAgent(modal)) => modal.pending,
             Some(Modal::RenameWorkspace(modal)) => modal.pending,
             Some(Modal::Rewind(modal)) => modal.pending,
-            Some(Modal::Fork(modal)) => modal.pending,
             _ => false,
         }
     }

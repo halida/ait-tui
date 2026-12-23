@@ -33,9 +33,6 @@ pub struct ModalLayout {
     pub rewind_confirm: Option<Rect>,
     pub rewind_back: Option<Rect>,
     pub rewind_cancel: Option<Rect>,
-    /// Fork modal click regions.
-    pub fork_confirm: Option<Rect>,
-    pub fork_cancel: Option<Rect>,
     /// Git Changes / Diff modal click & scroll regions.
     pub git_diff_files_area: Option<Rect>,
     pub git_diff_content_area: Option<Rect>,
@@ -148,8 +145,6 @@ pub enum ClickKind {
     RewindConfirm,
     RewindBack,
     RewindCancel,
-    ForkConfirm,
-    ForkCancel,
     GitDiffFileRow(usize),
     GitDiffContent,
     GitDiffMode,
@@ -284,8 +279,6 @@ impl ClickKind {
             ClickKind::RewindConfirm => "Enter",
             ClickKind::RewindBack => "Backspace",
             ClickKind::RewindCancel => "Esc",
-            ClickKind::ForkConfirm => "Enter",
-            ClickKind::ForkCancel => "Esc",
             ClickKind::GitDiffFileRow(_) => "Enter",
             ClickKind::GitDiffContent => "Tab",
             ClickKind::GitDiffMode => "m",
