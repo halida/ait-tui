@@ -40,6 +40,10 @@ pub const CAPABILITIES: &[&str] = &[
     crate::bot::PROVIDER_FEATURES_LIST_METHOD,
     "provider.usage.list.request",
     "provider.usage.ledger.request",
+    // P1 host settings (Worker H): provider snapshot / refresh and diagnostic.
+    "provider.snapshot.get.request",
+    "provider.snapshot.refresh.request",
+    "provider.diagnostic.request",
     "directory.suggestions.request",
     "fs.explorer.request",
     "fs.file.subscribe.request",
@@ -1241,6 +1245,188 @@ impl ProvidersResult {
     }
 }
 
+/// One model entry inside a provider snapshot (`provider.snapshot.get` /
+/// `provider.snapshot.update` response entries).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProviderSnapshotModel {
+    pub id: String,
+    pub label: String,
+    pub is_default: bool,
+    pub is_selectable: bool,
+}
+
+impl ProviderSnapshotModel {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let id = val_str(value, "id")?;
+        let label = val_str(value, "label").unwrap_or_else(|| id.clone());
+        Some(Self {
+            id,
+            label,
+            is_default: val_bool(value, "isDefault"),
+            is_selectable: value
+                .get("isSelectable")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+        })
+    }
+
+    pub fn display(&self) -> String {
+        if self.label.trim().is_empty() || self.label == self.id {
+            self.id.clone()
+        } else {
+            self.label.clone()
+        }
+    }
+}
+
+/// One per-provider entry returned by `provider.snapshot.get.request` or
+/// pushed via `provider.snapshot.update`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProviderSnapshotEntry {
+    pub provider: String,
+    pub status: String,
+    pub enabled: bool,
+    pub label: Option<String>,
+    pub description: Option<String>,
+    pub source: Option<String>,
+    pub error: Option<String>,
+    pub models: Vec<ProviderSnapshotModel>,
+    pub supports_prompt_suggestions: Option<bool>,
+}
+
+impl ProviderSnapshotEntry {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let provider = val_str(value, "provider")?;
+        let models = value
+            .get("models")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(ProviderSnapshotModel::from_value)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Self {
+            provider,
+            status: val_str(value, "status").unwrap_or_else(|| "unavailable".to_owned()),
+            enabled: value
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            label: val_str(value, "label").filter(|text| !text.trim().is_empty()),
+            description: val_str(value, "description")
+                .filter(|text| !text.trim().is_empty()),
+            source: val_str(value, "source"),
+            error: val_str(value, "error").filter(|text| !text.trim().is_empty()),
+            models,
+            supports_prompt_suggestions: value
+                .get("supportsPromptSuggestions")
+                .and_then(Value::as_bool),
+        })
+    }
+
+    pub fn display_name(&self) -> &str {
+        self.label
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or(&self.provider)
+    }
+
+    pub fn selectable_models(&self) -> Vec<&ProviderSnapshotModel> {
+        self.models
+            .iter()
+            .filter(|model| model.is_selectable)
+            .collect()
+    }
+
+    pub fn default_model(&self) -> Option<&ProviderSnapshotModel> {
+        let selectable = self.selectable_models();
+        selectable
+            .iter()
+            .copied()
+            .find(|model| model.is_default)
+            .or_else(|| self.models.iter().find(|model| model.is_default))
+            .or_else(|| selectable.first().copied())
+    }
+}
+
+/// Parsed `provider.snapshot.get.response` / `provider.snapshot.update`
+/// payload. Accepts either the payload object itself or a response wrapper
+/// containing `payload`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProviderSnapshotResult {
+    pub entries: Vec<ProviderSnapshotEntry>,
+    pub revision: Option<u64>,
+    pub generation: Option<String>,
+    pub not_modified: bool,
+}
+
+fn provider_payload(value: &Value) -> &Value {
+    value
+        .get("payload")
+        .filter(|payload| payload.is_object())
+        .unwrap_or(value)
+}
+
+impl ProviderSnapshotResult {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let payload = provider_payload(value);
+        if !payload.is_object() {
+            return None;
+        }
+        let entries_value = payload.get("entries");
+        let entries = entries_value
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(ProviderSnapshotEntry::from_value)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let not_modified = val_bool(payload, "notModified");
+        if entries_value.is_none() && !not_modified {
+            return None;
+        }
+        Some(Self {
+            entries,
+            revision: payload.get("revision").and_then(Value::as_u64),
+            generation: val_str(payload, "generation"),
+            not_modified,
+        })
+    }
+}
+
+/// Parsed `provider.diagnostic.response` payload.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProviderDiagnosticResult {
+    pub provider: Option<String>,
+    pub diagnostic: String,
+}
+
+impl ProviderDiagnosticResult {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        if let Some(text) = value.as_str() {
+            return (!text.trim().is_empty()).then(|| Self {
+                provider: None,
+                diagnostic: text.to_owned(),
+            });
+        }
+        let payload = provider_payload(value);
+        let diagnostic = payload
+            .get("diagnostic")
+            .and_then(Value::as_str)
+            .or_else(|| value.get("diagnostic").and_then(Value::as_str))?
+            .to_owned();
+        Some(Self {
+            provider: val_str(payload, "provider")
+                .or_else(|| val_str(value, "provider")),
+            diagnostic,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModelInfo {
     pub id: String,
@@ -1617,6 +1803,9 @@ mod tests {
         assert!(caps.iter().any(|c| c == "diagnostics.request"));
         assert!(caps.iter().any(|c| c == "server.restart.request"));
         assert!(caps.iter().any(|c| c == "session.events.set_subscription.request"));
+        assert!(caps.iter().any(|c| c == "provider.snapshot.get.request"));
+        assert!(caps.iter().any(|c| c == "provider.snapshot.refresh.request"));
+        assert!(caps.iter().any(|c| c == "provider.diagnostic.request"));
         assert!(caps.len() <= 512);
         assert_eq!(
             value["required_capabilities"],
@@ -2216,4 +2405,64 @@ mod tests {
         .expect("edit");
         assert_eq!(edit.bar_summary(), "edit: src/main.rs");
     }
+
+    #[test]
+    fn provider_snapshot_and_diagnostic_payloads_parse_tolerantly() {
+        let snapshot = ProviderSnapshotResult::from_value(&json!({
+            "payload": {
+                "revision": 12,
+                "generation": "gen-9",
+                "entries": [
+                    {
+                        "provider": "codex",
+                        "label": "Codex",
+                        "status": "ready",
+                        "models": [
+                            {"id": "gpt-5", "label": "GPT-5", "isDefault": true},
+                            {"id": "hidden", "label": "Hidden", "isSelectable": false}
+                        ]
+                    },
+                    {
+                        "provider": "claude",
+                        "status": "error",
+                        "enabled": false,
+                        "error": "not logged in"
+                    }
+                ]
+            }
+        }))
+        .expect("snapshot");
+        assert_eq!(snapshot.revision, Some(12));
+        assert_eq!(snapshot.generation.as_deref(), Some("gen-9"));
+        assert!(!snapshot.not_modified);
+        assert_eq!(snapshot.entries.len(), 2);
+        let codex = &snapshot.entries[0];
+        assert!(codex.enabled, "enabled defaults to true when absent");
+        assert_eq!(codex.selectable_models().len(), 1);
+        assert_eq!(codex.default_model().unwrap().id, "gpt-5");
+        let claude = &snapshot.entries[1];
+        assert!(!claude.enabled);
+        assert_eq!(claude.error.as_deref(), Some("not logged in"));
+        assert!(claude.default_model().is_none());
+
+        let not_modified = ProviderSnapshotResult::from_value(&json!({"notModified": true}))
+            .expect("not modified");
+        assert!(not_modified.not_modified && not_modified.entries.is_empty());
+        assert!(ProviderSnapshotResult::from_value(&json!({"foo": 1})).is_none());
+
+        let diag = ProviderDiagnosticResult::from_value(&json!({
+            "payload": {"provider": "codex", "diagnostic": "all good"}
+        }))
+        .expect("diag");
+        assert_eq!(diag.provider.as_deref(), Some("codex"));
+        assert_eq!(diag.diagnostic, "all good");
+        assert_eq!(
+            ProviderDiagnosticResult::from_value(&json!("plain text"))
+                .unwrap()
+                .diagnostic,
+            "plain text"
+        );
+        assert!(ProviderDiagnosticResult::from_value(&json!({"diagnostic": 1})).is_none());
+    }
+
 }

@@ -88,6 +88,20 @@ pub enum RequestKind {
     HostStatusGet,
     HostDiagnostics,
     HostRestart,
+    SettingsProviderSnapshotGet,
+    SettingsProviderSnapshotRefresh,
+    SettingsProviderDiagnostic {
+        provider: String,
+    },
+    SettingsProviderCatalogList,
+    SettingsProviderCatalogModels {
+        provider: String,
+    },
+    SettingsHostUsageList,
+    SettingsHostUsageLedger {
+        range: crate::usage::UsageRange,
+        from: i64,
+    },
 }
 
 impl RequestKind {
@@ -134,8 +148,42 @@ impl RequestKind {
             crate::state::settings::host::SERVER_RESTART => Self::HostRestart,
             crate::state::settings::host::SESSION_EVENTS_SUBSCRIBE
             | crate::state::settings::host::SERVER_STATUS_SUBSCRIBE => Self::HostEventsSubscribe,
+            crate::state::settings::providers::PROVIDER_SNAPSHOT_GET => {
+                Self::SettingsProviderSnapshotGet
+            }
+            crate::state::settings::providers::PROVIDER_SNAPSHOT_REFRESH => {
+                Self::SettingsProviderSnapshotRefresh
+            }
+            crate::state::settings::providers::PROVIDER_DIAGNOSTIC => {
+                Self::SettingsProviderDiagnostic {
+                    provider: params
+                        .get("provider")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                }
+            }
             _ => Self::Generic,
         }
+    }
+}
+
+fn parse_server_features(server_info: &Value) -> Vec<String> {
+    match server_info.get("features") {
+        Some(Value::Array(items)) => items
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+        Some(Value::Object(map)) => map
+            .iter()
+            .filter_map(|(name, enabled)| match enabled.as_bool() {
+                Some(true) => Some(name.clone()),
+                Some(false) => Some(format!("{name}=false")),
+                None => None,
+            })
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -482,7 +530,14 @@ impl AppState {
             | RequestKind::HostConfigReload
             | RequestKind::HostStatusGet
             | RequestKind::HostDiagnostics
-            | RequestKind::HostRestart => {}
+            | RequestKind::HostRestart
+            | RequestKind::SettingsProviderSnapshotGet
+            | RequestKind::SettingsProviderSnapshotRefresh
+            | RequestKind::SettingsProviderDiagnostic { .. }
+            | RequestKind::SettingsProviderCatalogList
+            | RequestKind::SettingsProviderCatalogModels { .. }
+            | RequestKind::SettingsHostUsageList
+            | RequestKind::SettingsHostUsageLedger { .. } => {}
         }
 
         if method.starts_with("provider.") {
@@ -567,7 +622,39 @@ impl AppState {
                 &pending.kind,
             ));
         }
-        if method == usage::USAGE_LIST_METHOD {
+        let provider_settings_usage = crate::state::settings::providers::is_settings_usage_kind(
+            Some(&pending.kind),
+        );
+        let provider_catalog =
+            crate::state::settings::providers::is_settings_catalog_kind(&pending.kind);
+        let provider_settings_error = crate::state::settings::providers::is_provider_settings_result_method(&method)
+            || provider_settings_usage
+            || provider_catalog;
+        if crate::state::settings::providers::is_provider_settings_result_method(&method)
+            || provider_settings_usage
+        {
+            actions.extend(crate::state::settings::providers::handle_rpc_error(
+                self,
+                &method,
+                error,
+                code,
+                message,
+                &pending.host_id,
+                &pending.kind,
+            ));
+        }
+        if provider_catalog {
+            crate::state::settings::providers::handle_catalog_error(
+                self,
+                &pending.host_id,
+                &method,
+                &pending.kind,
+                error,
+                code,
+                message,
+            );
+        }
+        if method == usage::USAGE_LIST_METHOD && !provider_settings_usage {
             self.usage.list_loading = false;
             self.usage.list_refreshing = false;
             self.usage.list_inflight = false;
@@ -575,6 +662,7 @@ impl AppState {
         }
         let mut rerequest_ledger = false;
         if method == usage::USAGE_LEDGER_METHOD
+            && !provider_settings_usage
             && let Some(Modal::Usage(modal)) = &mut self.modal
         {
             let inflight = modal.ledger_inflight.take();
@@ -597,7 +685,10 @@ impl AppState {
                 "Attachment upload failed ({error}); draft restored"
             ));
         }
-        if !matches!(pending.kind, RequestKind::BotSessionSnapshot { .. }) && !host_settings_error {
+        if !matches!(pending.kind, RequestKind::BotSessionSnapshot { .. })
+            && !host_settings_error
+            && !provider_settings_error
+        {
             if matches!(pending.kind, RequestKind::NewAgentCreate { .. }) {
                 self.status_message = format!("Create agent failed: {error}");
             } else {
@@ -814,17 +905,7 @@ impl AppState {
                             version: remote_version,
                         });
                     }
-                    let remote_features = server_info
-                        .get("features")
-                        .and_then(Value::as_array)
-                        .map(|features| {
-                            features
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .map(str::to_owned)
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
+                    let remote_features = parse_server_features(&server_info);
                     self.host_registry.set_features(&host_id, remote_features);
                     self.clear_bot_catalog_cache_for_host(&host_id);
                     let implemented = server_info
@@ -872,17 +953,7 @@ impl AppState {
                     return actions;
                 }
                 self.url = url;
-                let local_features = server_info
-                    .get("features")
-                    .and_then(Value::as_array)
-                    .map(|features| {
-                        features
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let local_features = parse_server_features(&server_info);
                 self.host_registry
                     .set_features(LOCAL_HOST_ID, local_features);
                 let implemented = server_info
@@ -1127,6 +1198,11 @@ impl AppState {
                 self, method, &result, host_id, context,
             );
         }
+        if crate::state::settings::providers::is_provider_settings_result_method(method) {
+            return crate::state::settings::providers::handle_rpc_result(
+                self, method, &result, host_id, context,
+            );
+        }
         match method {
             crate::fork::AGENT_FORK_CONTEXT_METHOD => {
                 self.handle_fork_context_result(host_id, &result)
@@ -1368,6 +1444,18 @@ impl AppState {
                 actions.extend(self.apply_bot_provider_list(host_id, &parsed.providers));
                 actions.extend(self.apply_bot_agent_config_providers(host_id, &parsed.providers));
                 actions.extend(self.apply_schedule_provider_list(host_id, parsed.providers.clone()));
+                if matches!(
+                    context.map(|pending| &pending.kind),
+                    Some(RequestKind::SettingsProviderCatalogList)
+                ) {
+                    actions.extend(
+                        crate::state::settings::providers::on_catalog_providers_result(
+                            self,
+                            host_id,
+                            &parsed.providers,
+                        ),
+                    );
+                }
                 actions
             }
             "provider.models.list.request" => {
@@ -1414,6 +1502,14 @@ impl AppState {
                 );
                 self.apply_schedule_models_result(host_id, &parsed);
                 self.apply_bot_models_result(host_id, &parsed);
+                if matches!(
+                    context.map(|pending| &pending.kind),
+                    Some(RequestKind::SettingsProviderCatalogModels { .. })
+                ) {
+                    crate::state::settings::providers::on_catalog_models_result(
+                        self, host_id, &parsed,
+                    );
+                }
                 let bot_agent_actions = self.apply_bot_agent_config_models(host_id, &parsed);
                 match &mut self.modal {
                     Some(Modal::NewAgent(modal)) if modal.fork.is_some() => {
@@ -1950,6 +2046,13 @@ impl AppState {
                 }
             }
             usage::USAGE_LIST_METHOD => {
+                if crate::state::settings::providers::is_settings_usage_kind(
+                    context.map(|pending| &pending.kind),
+                ) {
+                    return crate::state::settings::providers::handle_rpc_result(
+                        self, method, &result, host_id, context,
+                    );
+                }
                 self.usage.list = Some(UsageListResult::from_value(&result));
                 self.usage.list_loading = false;
                 self.usage.list_refreshing = false;
@@ -1961,6 +2064,13 @@ impl AppState {
                 Vec::new()
             }
             usage::USAGE_LEDGER_METHOD => {
+                if crate::state::settings::providers::is_settings_usage_kind(
+                    context.map(|pending| &pending.kind),
+                ) {
+                    return crate::state::settings::providers::handle_rpc_result(
+                        self, method, &result, host_id, context,
+                    );
+                }
                 let parsed = UsageLedgerSummary::from_value(&result, 0);
                 let mut rerequest = false;
                 if let Some(Modal::Usage(modal)) = &mut self.modal {
@@ -2097,6 +2207,11 @@ impl AppState {
         match method {
             crate::state::settings::host::DAEMON_CONFIG_CHANGED_EVENT => {
                 crate::state::settings::host::handle_config_changed_event(self, host_id, params)
+            }
+            crate::state::settings::providers::PROVIDER_SNAPSHOT_UPDATE_EVENT => {
+                crate::state::settings::providers::handle_snapshot_update_event(
+                    self, host_id, params,
+                )
             }
             crate::file_tab::FS_FILE_UPDATE_EVENT => self.handle_file_update_event(host_id, params),
             "workspace.update" => {

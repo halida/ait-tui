@@ -321,7 +321,7 @@ fn host_info(state: &AppState, host_id: &str) -> Option<HostInfo> {
     host_infos(state).into_iter().find(|host| host.id == id)
 }
 
-fn host_label(state: &AppState, host_id: &str) -> String {
+pub(crate) fn host_label(state: &AppState, host_id: &str) -> String {
     host_info(state, host_id)
         .map(|host| host.label)
         .unwrap_or_else(|| effective_host_id(host_id).to_owned())
@@ -345,7 +345,7 @@ fn host_version(state: &AppState, host: &HostInfo) -> Option<String> {
     None
 }
 
-fn connection_kind_label(host_id: &str) -> &'static str {
+pub(crate) fn connection_kind_label(host_id: &str) -> &'static str {
     if effective_host_id(host_id) == LOCAL_HOST_ID {
         "本机直连"
     } else {
@@ -353,7 +353,7 @@ fn connection_kind_label(host_id: &str) -> &'static str {
     }
 }
 
-fn host_connected(state: &AppState, host_id: &str) -> bool {
+pub(crate) fn host_connected(state: &AppState, host_id: &str) -> bool {
     let id = effective_host_id(host_id);
     if id == LOCAL_HOST_ID {
         return state.connection.is_connected();
@@ -370,7 +370,7 @@ fn host_connected(state: &AppState, host_id: &str) -> bool {
     known && (cache_connected || state.host_registry.get(id).is_some())
 }
 
-fn connection_status_label(state: &AppState, host_id: &str) -> &'static str {
+pub(crate) fn connection_status_label(state: &AppState, host_id: &str) -> &'static str {
     let id = effective_host_id(host_id);
     if id == LOCAL_HOST_ID {
         return match state.connection {
@@ -410,7 +410,7 @@ pub fn host_picker_label(state: &AppState) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn make_row(
+pub(crate) fn make_row(
     id: &str,
     section: SettingsSectionId,
     group_title: &'static str,
@@ -436,7 +436,7 @@ fn make_row(
     }
 }
 
-fn with_cap_note(description: Option<String>, can_set: bool) -> Option<String> {
+pub(crate) fn with_cap_note(description: Option<String>, can_set: bool) -> Option<String> {
     if can_set {
         return description;
     }
@@ -447,7 +447,7 @@ fn with_cap_note(description: Option<String>, can_set: bool) -> Option<String> {
     })
 }
 
-fn unsupported_row(
+pub(crate) fn unsupported_row(
     id: &str,
     section: SettingsSectionId,
     capability: &str,
@@ -471,7 +471,7 @@ fn unsupported_row(
     )
 }
 
-fn offline_row(
+pub(crate) fn offline_row(
     id: &str,
     section: SettingsSectionId,
     host_label: &str,
@@ -493,7 +493,7 @@ fn offline_row(
     )
 }
 
-fn load_error_row(
+pub(crate) fn load_error_row(
     id: &str,
     section: SettingsSectionId,
     group_title: &'static str,
@@ -515,7 +515,7 @@ fn load_error_row(
     )
 }
 
-fn refresh_error_row(
+pub(crate) fn refresh_error_row(
     section: SettingsSectionId,
     group_title: &'static str,
     error: String,
@@ -543,7 +543,7 @@ fn ensure_placeholder_cache_mut<'a>(
     state.host_settings.cache_mut(host_id)
 }
 
-fn request_config_get_action(state: &mut AppState, host_id: &str) -> Option<Action> {
+pub(crate) fn request_config_get_action(state: &mut AppState, host_id: &str) -> Option<Action> {
     let host_id = effective_host_id(host_id).to_owned();
     if !host_connected(state, &host_id)
         || !state.supports_method_for_host(&host_id, DAEMON_CONFIG_GET)
@@ -812,10 +812,20 @@ fn update_report_view(
 
 /// Update the modal's host loading/error card from the selected host cache.
 pub fn sync_modal_state(state: &mut AppState) {
-    let is_host_section = matches!(
-        &state.modal,
-        Some(Modal::Settings(modal)) if modal.section.is_host()
-    );
+    let section = match &state.modal {
+        Some(Modal::Settings(modal)) => modal.section,
+        _ => return,
+    };
+    if matches!(
+        section,
+        SettingsSectionId::HostMetadata
+            | SettingsSectionId::HostProviders
+            | SettingsSectionId::HostUsage
+    ) {
+        crate::state::settings::providers::sync_modal_state(state);
+        return;
+    }
+    let is_host_section = section.is_host();
     if !is_host_section {
         return;
     }
@@ -869,6 +879,7 @@ pub fn on_host_connected(state: &mut AppState, host_id: &str) -> Vec<Action> {
         cache.diagnostics_loading = false;
         cache.saving.clear();
     }
+    crate::state::settings::providers::on_host_connected(state, &host_id);
     let mut actions = Vec::new();
     if state.supports_method_for_host(&host_id, SERVER_STATUS_SUBSCRIBE) {
         actions.push(state.issue_host_rpc(
@@ -916,6 +927,7 @@ pub fn on_host_disconnected(state: &mut AppState, host_id: &str) {
         .host_settings
         .pending_patches
         .retain(|_, pending| pending.host_id != host_id);
+    crate::state::settings::providers::on_host_disconnected(state, host_id);
     sync_modal_state(state);
 }
 
@@ -1611,7 +1623,7 @@ fn overview_rows(state: &AppState) -> Vec<SettingRowSpec> {
     rows
 }
 
-fn config_section_ready_rows(
+pub(crate) fn config_section_ready_rows(
     state: &AppState,
     section: SettingsSectionId,
     group_title: &'static str,
@@ -1677,13 +1689,16 @@ fn section_id_prefix(section: SettingsSectionId) -> &'static str {
     match section {
         SettingsSectionId::HostOverview => "host.overview",
         SettingsSectionId::HostAgents => "host.agents",
+        SettingsSectionId::HostMetadata => "host.metadata",
         SettingsSectionId::HostWorkspaces => "host.workspaces",
+        SettingsSectionId::HostProviders => "host.providers",
+        SettingsSectionId::HostUsage => "host.usage",
         _ => "host",
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn switch_row(
+pub(crate) fn switch_row(
     id: &str,
     section: SettingsSectionId,
     group_title: &'static str,
@@ -1999,7 +2014,7 @@ fn valid_worktree_subcommand(value: &str) -> bool {
     chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-'))
 }
 
-fn apply_patch_change(
+pub(crate) fn apply_patch_change(
     state: &mut AppState,
     host_id: &str,
     item_id: &str,
@@ -2293,6 +2308,14 @@ pub fn ensure_section_loaded(state: &mut AppState) -> Vec<Action> {
     };
     let host_id = selected_host_id(state);
     let mut actions = Vec::new();
+    if matches!(
+        section,
+        SettingsSectionId::HostMetadata
+            | SettingsSectionId::HostProviders
+            | SettingsSectionId::HostUsage
+    ) {
+        actions.extend(crate::state::settings::providers::ensure_section_loaded(state));
+    }
     if host_connected(state, &host_id) {
         if state.supports_method_for_host(&host_id, DAEMON_CONFIG_GET) {
             let need_config = state.host_settings.hosts.get(&host_id).is_none_or(|cache| {
@@ -2354,6 +2377,14 @@ pub fn retry_or_refresh(
     modal: &mut SettingsModal,
     row_id: Option<&str>,
 ) -> Vec<Action> {
+    if matches!(
+        modal.section,
+        SettingsSectionId::HostMetadata
+            | SettingsSectionId::HostProviders
+            | SettingsSectionId::HostUsage
+    ) {
+        return crate::state::settings::providers::retry_or_refresh(state, modal, row_id);
+    }
     if matches!(modal.subview, SettingsSubView::ReportView { .. }) {
         return retry_diagnostics_report(state, modal);
     }
@@ -2466,6 +2497,11 @@ pub fn start_diagnostics(state: &mut AppState, modal: &mut SettingsModal) -> Vec
 }
 
 pub fn retry_diagnostics_report(state: &mut AppState, modal: &mut SettingsModal) -> Vec<Action> {
+    if let SettingsSubView::ReportView { title, .. } = &modal.subview
+        && title.starts_with("Provider 诊断")
+    {
+        return crate::state::settings::providers::retry_provider_diagnostic_report(state, modal);
+    }
     let matches_report = matches!(
         &modal.subview,
         SettingsSubView::ReportView { title, .. } if title.starts_with("诊断报告")

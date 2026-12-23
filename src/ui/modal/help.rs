@@ -707,11 +707,15 @@ pub(crate) fn help_right_sections() -> &'static [HelpSection] {
                 ),
                 (
                     "r · H",
-                    "刷新当前主机配置/状态或重试失败项 · 切换设置页主机（HostPicker；也可点击主机选择行）",
+                    "刷新当前主机配置/状态、元数据配置与模型目录、Provider 快照（refresh 回退 get）、Usage 额度/历史或重试失败项 · 切换设置页主机（HostPicker；也可点击主机选择行）",
                 ),
                 (
                     "主机设置：Space/Enter · ←/→ · 文本",
-                    "Host 分组（概览/智能体/工作区）热生效保存；旧 daemon 缺能力灰显提示升级 aitd；失败自动回滚",
+                    "Host 分组（概览/智能体/元数据/工作区/提供方/使用情况）热生效保存；旧 daemon 缺能力灰显提示升级 aitd；失败自动回滚",
+                ),
+                (
+                    "元数据 / 提供方 / 使用情况",
+                    "元数据：模型选择模式（自动/手动）与首选模型跨 Provider 搜索（仅手动显示，模型目录 [刷新目录]）；提供方：按 需要处理/可用/未安装 分组，Space 切换启停（providerConfiguration=false 只读）、Enter 打开 Provider 诊断（Ctrl+Y 复制/e 导出/r 重试）；使用情况：按所选主机路由 provider.usage.list/ledger 摘要，←/→/Space 切 24h/7d/30d 并重查，[刷新额度]/[刷新历史]，本机可 [打开用量弹窗]",
                 ),
                 (
                     "诊断报告：Ctrl+Y · e · r · Esc",

@@ -3080,3 +3080,233 @@ fn settings_p0_blackbox_narrow_navigation_and_shortcuts_open_help() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+// ---------------------------------------------------------------------------
+// Settings P1 (host providers / metadata / usage) black-box regression
+// ---------------------------------------------------------------------------
+
+fn deliver_settings_rpc_forest(state: &mut AppState, actions: Vec<Action>) {
+    use std::collections::VecDeque;
+    let mut queue: VecDeque<Action> = actions.into();
+    let mut delivered = 0;
+    while let Some(action) = queue.pop_front() {
+        delivered += 1;
+        assert!(delivered < 64, "settings RPC delivery must converge");
+        let Action::Rpc(request) = action else {
+            continue;
+        };
+        let result = match request.method.as_str() {
+            "daemon.config.get.request" => json!({
+                "config": {
+                    "mcp": {"injectIntoAgents": true, "acceptPeers": false},
+                    "providers": {"codex": {"enabled": true}, "claude": {"enabled": false}},
+                    "metadataGeneration": {"providers": []},
+                    "autoArchiveAfterMerge": false,
+                    "gitWorktreeSubcommand": "worktree",
+                    "appendSystemPrompt": ""
+                }
+            }),
+            "daemon.get_status.request" => json!({
+                "serverId": "srv-local",
+                "version": "0.3.25",
+                "pid": 42,
+                "startedAt": "2026-12-23T00:00:00Z",
+                "listen": "127.0.0.1:6767",
+                "providers": [{"provider": "codex", "available": true}]
+            }),
+            "provider.snapshot.get.request" => json!({
+                "revision": 3,
+                "entries": [
+                    {
+                        "provider": "codex",
+                        "label": "Codex",
+                        "status": "ready",
+                        "enabled": true,
+                        "models": [
+                            {"id": "gpt-5", "label": "GPT-5", "isDefault": true},
+                            {"id": "o3", "label": "o3"}
+                        ]
+                    },
+                    {
+                        "provider": "claude",
+                        "status": "error",
+                        "enabled": true,
+                        "error": "not logged in"
+                    }
+                ]
+            }),
+            "provider.snapshot.refresh.request" => json!({"acknowledged": true}),
+            "provider.available.list.request" => json!({
+                "providers": [
+                    {"provider": "codex", "available": true},
+                    {"provider": "claude", "available": true}
+                ]
+            }),
+            "provider.models.list.request" => {
+                let provider = request.params["provider"].as_str().unwrap_or_default();
+                if provider == "codex" {
+                    json!({"provider": "codex", "models": [
+                        {"id": "gpt-5", "label": "GPT-5"},
+                        {"id": "o3", "label": "o3"}
+                    ]})
+                } else {
+                    json!({"provider": "claude", "models": [{"id": "sonnet", "label": "Sonnet"}]})
+                }
+            }
+            "provider.usage.list.request" => json!({
+                "fetchedAt": "2026-12-23T00:00:00Z",
+                "providers": [{
+                    "providerId": "claude",
+                    "displayName": "Claude Code",
+                    "status": "available",
+                    "windows": [{"id": "5h", "label": "5h", "usedPct": 42.0}]
+                }]
+            }),
+            "provider.usage.ledger.request" => json!({
+                "rows": [{
+                    "key": {"provider": "claude", "model": "sonnet", "day": "2026-12-23"},
+                    "calls": 2,
+                    "inputTokens": 900,
+                    "outputTokens": 100,
+                    "costReportedRequests": 2,
+                    "reportedCostUsd": 0.12
+                }]
+            }),
+            _ => continue,
+        };
+        let follow = state.on_client_event(ClientEvent::RpcResult {
+            host_id: request.host_id,
+            method: request.method,
+            request_id: request.request_id,
+            result,
+        });
+        queue.extend(follow);
+    }
+}
+
+#[test]
+fn settings_p1_host_providers_metadata_usage_blackbox() {
+    let mut state = guard_state();
+    let mut caps = state
+        .host_registry
+        .capabilities(LOCAL_HOST_ID)
+        .to_vec();
+    caps.extend([
+        "daemon.config.get.request",
+        "daemon.config.set.request",
+        "provider.snapshot.get.request",
+        "provider.snapshot.refresh.request",
+        "provider.diagnostic.request",
+        "provider.usage.list.request",
+        "provider.usage.ledger.request",
+    ]
+    .into_iter()
+    .map(str::to_owned));
+    state.host_registry.set_capabilities(LOCAL_HOST_ID, caps);
+    state.mode = InputMode::Normal;
+
+    // Open Settings and navigate to the P1 Host group (all host sections visible).
+    let _ = key_press(&mut state, KeyCode::Char(','), KeyModifiers::NONE);
+    assert!(matches!(state.modal, Some(Modal::Settings(_))));
+    let nav_sections: Vec<crate::settings::SettingsSectionId> = state.settings_visible_sections();
+    for section in [
+        crate::settings::SettingsSectionId::HostMetadata,
+        crate::settings::SettingsSectionId::HostProviders,
+        crate::settings::SettingsSectionId::HostUsage,
+    ] {
+        assert!(nav_sections.contains(&section), "missing P1 host section {section:?}");
+    }
+
+    // Jump to the Providers section (Host gets mounted after the app group).
+    let providers_idx = nav_sections
+        .iter()
+        .position(|section| *section == crate::settings::SettingsSectionId::HostProviders)
+        .unwrap();
+    let _ = key_press(&mut state, KeyCode::Char('g'), KeyModifiers::NONE);
+    for _ in 0..providers_idx {
+        let actions = key_press(&mut state, KeyCode::Char('j'), KeyModifiers::NONE);
+        deliver_settings_rpc_forest(&mut state, actions);
+    }
+    assert!(matches!(
+        &state.modal,
+        Some(Modal::Settings(modal))
+            if modal.section == crate::settings::SettingsSectionId::HostProviders
+    ));
+    deliver_settings_rpc_forest(&mut state, Vec::new());
+    let providers_text = frame_text(&render_guard(&mut state, 120, 36), 120, 36);
+    let providers_flat: String = providers_text.chars().filter(|ch| !ch.is_whitespace() && !matches!(ch, '│' | '┃' | '┏' | '┓' | '┗' | '┛' | '━' | '─')).collect();
+    assert!(providers_flat.contains("提供方"), "{providers_text}");
+    assert!(providers_flat.contains("Codex"), "{providers_text}");
+    assert!(providers_flat.contains("not") && providers_flat.contains("logged"), "{providers_text}");
+
+    // Refresh request in Providers uses provider.snapshot.refresh.request then re-gets snapshot.
+    let refresh_actions = key_press(&mut state, KeyCode::Char('r'), KeyModifiers::NONE);
+    let (_, method, _) = find_request(&refresh_actions, "provider.snapshot.refresh.request");
+    assert_eq!(method, "provider.snapshot.refresh.request");
+    deliver_settings_rpc_forest(&mut state, refresh_actions);
+    let refreshed_text = frame_text(&render_guard(&mut state, 120, 36), 120, 36);
+    assert!(refreshed_text.contains("Codex"));
+
+    // Metadata section loads the provider catalog/model list and supports selection rows.
+    let metadata_idx = nav_sections
+        .iter()
+        .position(|section| *section == crate::settings::SettingsSectionId::HostMetadata)
+        .unwrap();
+    let _ = key_press(&mut state, KeyCode::Char('g'), KeyModifiers::NONE);
+    for _ in 0..metadata_idx {
+        let actions = key_press(&mut state, KeyCode::Char('j'), KeyModifiers::NONE);
+        deliver_settings_rpc_forest(&mut state, actions);
+    }
+    assert!(matches!(
+        &state.modal,
+        Some(Modal::Settings(modal))
+            if modal.section == crate::settings::SettingsSectionId::HostMetadata
+    ));
+    let metadata_text = frame_text(&render_guard(&mut state, 120, 36), 120, 36);
+    let metadata_flat: String = metadata_text.chars().filter(|ch| !ch.is_whitespace() && !matches!(ch, '│' | '┃' | '┏' | '┓' | '┗' | '┛' | '━' | '─')).collect();
+    assert!(metadata_flat.contains("元数据"), "{metadata_text}");
+    assert!(metadata_flat.contains("模型选择模式"), "{metadata_text}");
+
+    // Usage section routes list+ledger to selected host and renders summaries.
+    let usage_idx = nav_sections
+        .iter()
+        .position(|section| *section == crate::settings::SettingsSectionId::HostUsage)
+        .unwrap();
+    let _ = key_press(&mut state, KeyCode::Char('g'), KeyModifiers::NONE);
+    for _ in 0..usage_idx {
+        let actions = key_press(&mut state, KeyCode::Char('j'), KeyModifiers::NONE);
+        deliver_settings_rpc_forest(&mut state, actions);
+    }
+    assert!(matches!(
+        &state.modal,
+        Some(Modal::Settings(modal))
+            if modal.section == crate::settings::SettingsSectionId::HostUsage
+    ));
+    let usage_text = frame_text(&render_guard(&mut state, 120, 36), 120, 36);
+    let usage_flat: String = usage_text.chars().filter(|ch| !ch.is_whitespace() && !matches!(ch, '│' | '┃' | '┏' | '┓' | '┗' | '┛' | '━' | '─')).collect();
+    assert!(usage_flat.contains("额度摘要"), "{usage_text}");
+    assert!(usage_flat.contains("42%"), "{usage_text}");
+    assert!(usage_flat.contains("Token"), "{usage_text}");
+
+    // Narrow rendering of every P1 host section stays panic-free and keeps content.
+    for section in [
+        crate::settings::SettingsSectionId::HostMetadata,
+        crate::settings::SettingsSectionId::HostProviders,
+        crate::settings::SettingsSectionId::HostUsage,
+    ] {
+        if let Some(Modal::Settings(modal)) = &mut state.modal {
+            modal.section = section;
+            modal.narrow_view = crate::state::SettingsNarrowView::Detail;
+        }
+        let narrow = frame_text(&render_guard(&mut state, 60, 20), 60, 20);
+        let narrow_flat: String = narrow
+            .chars()
+            .filter(|ch| !ch.is_whitespace() && !matches!(ch, '│' | '┃' | '┏' | '┓' | '┗' | '┛' | '━' | '─'))
+            .collect();
+        assert!(
+            narrow_flat.contains(section.label()),
+            "section {section:?} narrow render:\n{narrow}"
+        );
+    }
+}

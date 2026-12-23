@@ -14,6 +14,7 @@
 
 pub mod behavior;
 pub mod host;
+pub mod providers;
 pub mod viewer;
 
 use std::cmp::Ordering;
@@ -343,12 +344,15 @@ pub const P0_SECTIONS: [SettingsSectionId; 8] = [
     SettingsSectionId::About,
 ];
 
-/// P1 host sections owned by `state::settings::host` (Worker G). Other
-/// reserved host sections remain hidden until their worker mounts them.
-pub const HOST_SECTIONS: [SettingsSectionId; 3] = [
+/// P1 host sections mounted by `state::settings::host` (Worker G) and
+/// `state::settings::providers` (Worker H).
+pub const HOST_SECTIONS: [SettingsSectionId; 6] = [
     SettingsSectionId::HostOverview,
     SettingsSectionId::HostAgents,
+    SettingsSectionId::HostMetadata,
     SettingsSectionId::HostWorkspaces,
+    SettingsSectionId::HostProviders,
+    SettingsSectionId::HostUsage,
 ];
 
 /// Whether a section is owned by `state::settings::behavior` (vs `viewer`).
@@ -426,6 +430,13 @@ impl AppState {
     pub fn settings_rows_for_section(&self, section: SettingsSectionId) -> Vec<SettingRowSpec> {
         if section == SettingsSectionId::Notifications {
             notifications::section_rows(self, section)
+        } else if matches!(
+            section,
+            SettingsSectionId::HostMetadata
+                | SettingsSectionId::HostProviders
+                | SettingsSectionId::HostUsage
+        ) {
+            providers::section_rows(self, section)
         } else if section.is_host() {
             host::section_rows(self, section)
         } else if section == SettingsSectionId::Diagnostics {
@@ -451,6 +462,13 @@ impl AppState {
     pub fn apply_setting_change(&mut self, change: SettingChange) -> Vec<Action> {
         if change.section == SettingsSectionId::Notifications {
             notifications::apply_change(self, change)
+        } else if matches!(
+            change.section,
+            SettingsSectionId::HostMetadata
+                | SettingsSectionId::HostProviders
+                | SettingsSectionId::HostUsage
+        ) {
+            providers::apply_change(self, change)
         } else if change.section.is_host()
             || change.item_id.as_str().starts_with("diagnostics.host")
         {

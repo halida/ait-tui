@@ -381,6 +381,16 @@ fn activate_current_row(
     let Some(row) = rows.get(modal.detail_selected).cloned() else {
         return Vec::new();
     };
+    if !is_space
+        && row
+            .id
+            .as_str()
+            .starts_with(crate::state::providers::ID_PROVIDER_PREFIX)
+    {
+        return crate::state::providers::open_provider_diagnostic(
+            state, modal, row.id.as_str(),
+        );
+    }
     if row.saving || !row.enabled {
         return Vec::new();
     }
@@ -656,6 +666,22 @@ fn handle_subview_key(
                     return actions;
                 }
                 KeyCode::Enter => {
+                    if item_id.as_str() == crate::state::providers::ID_METADATA_MODEL {
+                        let chosen = options.get(selected).cloned();
+                        modal.close_subview();
+                        if let Some(option) = chosen {
+                            return apply_change(
+                                state,
+                                apply,
+                                SettingChange {
+                                    item_id,
+                                    section: modal.section,
+                                    value: SettingValue::Select(option.id),
+                                },
+                            );
+                        }
+                        return Vec::new();
+                    }
                     modal.close_subview();
                     return actions;
                 }
@@ -839,6 +865,10 @@ fn move_select_overlay(
     let Some(option) = options.get(original_index) else {
         return Vec::new();
     };
+    if item_id.as_str() == crate::state::providers::ID_METADATA_MODEL {
+        modal.select_previewed = false;
+        return Vec::new();
+    }
     modal.select_previewed = true;
     apply_change(
         state,
@@ -881,6 +911,10 @@ fn update_select_filter(
         && !filtered.is_empty()
         && let Some(option) = options.get(new_selected)
     {
+        if item_id.as_str() == crate::state::providers::ID_METADATA_MODEL {
+            modal.select_previewed = false;
+            return Vec::new();
+        }
         modal.select_previewed = true;
         return apply_change(
             state,
@@ -1231,6 +1265,22 @@ fn dispatch_subview_click(
                 return Vec::new();
             };
             let mut actions = Vec::new();
+            if item_id.as_str() == crate::state::providers::ID_METADATA_MODEL {
+                if let SettingsSubView::SelectOverlay { selected: slot, .. } = &mut modal.subview {
+                    *slot = original_index;
+                }
+                modal.close_subview();
+                actions.extend(apply_change(
+                    state,
+                    apply,
+                    SettingChange {
+                        item_id,
+                        section: modal.section,
+                        value: SettingValue::Select(option.id.clone()),
+                    },
+                ));
+                return actions;
+            }
             if original_index != selected {
                 if let SettingsSubView::SelectOverlay { selected: slot, .. } = &mut modal.subview {
                     *slot = original_index;
