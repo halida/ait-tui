@@ -6,7 +6,6 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 use unicode_width::UnicodeWidthChar;
 
 use crate::state::{AppState, ClickKind, Modal, ModalLayout, QuestionFocus, QuestionModal};
-use crate::ui::HOVER_BG;
 use crate::ui::composer::{cursor_line_spans, display_width};
 use crate::ui::sidebar::fit_text;
 
@@ -82,6 +81,7 @@ fn render_question_inner(
     modal: &mut QuestionModal,
     hover: Option<&ClickKind>,
 ) -> ModalLayout {
+    let theme = crate::ui::theme::active();
     let rect = centered_rect(area, 78, 26);
     let mut layout = ModalLayout {
         rect,
@@ -150,7 +150,7 @@ fn render_question_inner(
                     .fg(Color::Black)
                     .add_modifier(Modifier::BOLD)
             } else if hovered {
-                Style::default().bg(HOVER_BG).fg(Color::White)
+                Style::default().bg(theme.hover_bg).fg(theme.hover_fg)
             } else if answered {
                 Style::default().fg(Color::Green)
             } else {
@@ -252,7 +252,7 @@ fn render_question_inner(
                     .fg(Color::White)
                     .add_modifier(Modifier::BOLD)
             } else if is_hovered {
-                Style::default().bg(HOVER_BG).fg(Color::White)
+                Style::default().bg(theme.hover_bg).fg(theme.hover_fg)
             } else if is_selected {
                 Style::default().fg(Color::Cyan)
             } else {
@@ -280,7 +280,7 @@ fn render_question_inner(
                 if is_cursor {
                     desc_style = desc_style.bg(Color::Rgb(42, 52, 74)).fg(Color::Gray);
                 } else if is_hovered {
-                    desc_style = desc_style.bg(HOVER_BG).fg(Color::Gray);
+                    desc_style = desc_style.bg(theme.hover_bg).fg(theme.hover_fg);
                 }
                 for seg in wrap_text(desc, desc_w) {
                     body_lines.push(BodyLine {
@@ -328,7 +328,7 @@ fn render_question_inner(
                         .fg(Color::Yellow)
                         .add_modifier(Modifier::BOLD)
                 } else if is_hovered {
-                    Style::default().bg(HOVER_BG).fg(Color::Cyan)
+                    Style::default().bg(theme.hover_bg).fg(theme.hover_fg)
                 } else {
                     Style::default().fg(Color::Gray)
                 };
@@ -341,7 +341,7 @@ fn render_question_inner(
                     if is_cursor_other {
                         ph_style = ph_style.bg(Color::Rgb(42, 52, 74));
                     } else if is_hovered {
-                        ph_style = ph_style.bg(HOVER_BG);
+                        ph_style = ph_style.bg(theme.hover_bg).fg(theme.hover_fg);
                     }
                     spans.push(Span::styled(fit_text(placeholder, input_w), ph_style));
                 } else {
@@ -349,7 +349,7 @@ fn render_question_inner(
                     if is_cursor_other {
                         val_style = val_style.bg(Color::Rgb(42, 52, 74));
                     } else if is_hovered {
-                        val_style = val_style.bg(HOVER_BG);
+                        val_style = val_style.bg(theme.hover_bg).fg(theme.hover_fg);
                     }
                     spans.push(Span::styled(fit_text(text, input_w), val_style));
                 }
@@ -501,8 +501,8 @@ fn render_question_inner(
             Style::default().fg(Color::DarkGray)
         } else if hover == Some(&ClickKind::QuestionDismiss) {
             Style::default()
-                .bg(HOVER_BG)
-                .fg(Color::White)
+                .bg(theme.hover_bg)
+                .fg(theme.hover_fg)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(Color::Gray)
@@ -511,8 +511,8 @@ fn render_question_inner(
             Style::default().fg(Color::DarkGray)
         } else if hover == Some(&ClickKind::QuestionPrimary) {
             Style::default()
-                .bg(HOVER_BG)
-                .fg(Color::Cyan)
+                .bg(theme.hover_bg)
+                .fg(theme.hover_fg)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default()

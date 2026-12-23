@@ -241,13 +241,13 @@ fn render_summary_header(
         if hover == Some(&ClickKind::GitDiffMode) {
             mode_style = mode_style
                 .bg(theme::active().hover_bg)
-                .fg(theme::active().fg);
+                .fg(theme::active().hover_fg);
         }
         let mut refresh_style = Style::default().fg(theme::active().muted);
         if hover == Some(&ClickKind::GitDiffRefresh) {
             refresh_style = refresh_style
                 .bg(theme::active().hover_bg)
-                .fg(theme::active().fg);
+                .fg(theme::active().hover_fg);
         }
         frame.render_widget(
             Paragraph::new(Span::styled(mode_text, mode_style)),

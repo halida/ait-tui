@@ -8,6 +8,7 @@ pub(super) fn render_rewind(
 ) -> ModalLayout {
     use crate::rewind::RewindStep;
 
+    let theme = crate::ui::theme::active();
     let rect = centered_rect(area, 70, 17);
     let mut layout = ModalLayout {
         rect,
@@ -100,7 +101,10 @@ pub(super) fn render_rewind(
                 let cancel_w = display_width(cancel_label);
                 let mut cancel_style = Style::default().fg(Color::Gray);
                 if hover_target == Some(&ClickKind::RewindCancel) {
-                    cancel_style = cancel_style.bg(HOVER_BG).add_modifier(Modifier::UNDERLINED);
+                    cancel_style = cancel_style
+                        .bg(theme.hover_bg)
+                        .fg(theme.hover_fg)
+                        .add_modifier(Modifier::UNDERLINED);
                 }
                 layout.rewind_cancel = Some(Rect::new(inner.x, footer_y, cancel_w as u16, 1));
                 lines.push(Line::from(vec![
@@ -162,11 +166,17 @@ pub(super) fn render_rewind(
                 }
                 let mut back_style = Style::default().fg(Color::Cyan);
                 if hover_target == Some(&ClickKind::RewindBack) {
-                    back_style = back_style.bg(HOVER_BG).add_modifier(Modifier::UNDERLINED);
+                    back_style = back_style
+                        .bg(theme.hover_bg)
+                        .fg(theme.hover_fg)
+                        .add_modifier(Modifier::UNDERLINED);
                 }
                 let mut cancel_style = Style::default().fg(Color::Gray);
                 if hover_target == Some(&ClickKind::RewindCancel) {
-                    cancel_style = cancel_style.bg(HOVER_BG).add_modifier(Modifier::UNDERLINED);
+                    cancel_style = cancel_style
+                        .bg(theme.hover_bg)
+                        .fg(theme.hover_fg)
+                        .add_modifier(Modifier::UNDERLINED);
                 }
                 if btn_y < inner.y + inner.height {
                     let mut x = inner.x;

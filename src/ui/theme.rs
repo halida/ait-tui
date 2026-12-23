@@ -228,7 +228,7 @@ impl Theme {
                 notification: Color::LightYellow,
                 on_accent: Color::Black,
                 on_selected: Color::White,
-                hover_bg: Color::Rgb(70, 82, 120),
+                hover_bg: Color::Rgb(58, 72, 110),
                 hover_fg: Color::White,
                 selected_bg: Color::Rgb(28, 48, 88),
                 tab_inactive_bg: Color::Rgb(36, 40, 59),
@@ -277,7 +277,7 @@ impl Theme {
                 notification: Color::Rgb(150, 90, 0),
                 on_accent: Color::White,
                 on_selected: Color::Black,
-                hover_bg: Color::Rgb(200, 220, 245),
+                hover_bg: Color::Rgb(182, 204, 232),
                 hover_fg: Color::Black,
                 selected_bg: Color::Rgb(160, 184, 214),
                 tab_inactive_bg: Color::Rgb(228, 232, 240),
@@ -326,7 +326,7 @@ impl Theme {
                 notification: Color::LightYellow,
                 on_accent: Color::Black,
                 on_selected: Color::White,
-                hover_bg: Color::Blue,
+                hover_bg: Color::DarkGray,
                 hover_fg: Color::White,
                 selected_bg: Color::Blue,
                 tab_inactive_bg: Color::DarkGray,
@@ -375,7 +375,7 @@ impl Theme {
                 notification: Color::LightYellow,
                 on_accent: Color::Black,
                 on_selected: Color::White,
-                hover_bg: Color::Rgb(0, 80, 140),
+                hover_bg: Color::Rgb(0, 74, 134),
                 hover_fg: Color::White,
                 selected_bg: Color::Rgb(0, 60, 110),
                 tab_inactive_bg: Color::Rgb(45, 45, 60),
@@ -665,5 +665,38 @@ mod tests {
         assert_eq!(ansi.selected_bg, Color::Blue);
         assert_eq!(ansi.on_selected, Color::White);
         assert_ne!(ansi.selected_bg, ansi.hover_fg);
+    }
+
+    #[test]
+    fn hover_palette_is_deeper_and_keeps_text_readable() {
+        for (id, expected_hover) in [
+            (ThemeId::Default, Color::Rgb(58, 72, 110)),
+            (ThemeId::Light, Color::Rgb(182, 204, 232)),
+            (ThemeId::HighContrast, Color::Rgb(0, 74, 134)),
+        ] {
+            let theme = Theme::resolve(id, false);
+            assert_eq!(theme.hover_bg, expected_hover, "{id:?} hover token");
+            let text_ratio = contrast_ratio(theme.hover_bg, theme.hover_fg);
+            assert!(
+                text_ratio >= 7.0,
+                "{id:?} hover text contrast too low: {text_ratio:.2}"
+            );
+            let separation = contrast_ratio(theme.hover_bg, theme.selected_bg);
+            assert!(
+                separation >= 1.2,
+                "{id:?} hover background must stay distinct from selection: {separation:.2}"
+            );
+            assert!(
+                relative_luminance(theme.selected_bg) < relative_luminance(theme.hover_bg),
+                "{id:?} selection must stay stronger than hover"
+            );
+        }
+        let ansi = Theme::resolve(ThemeId::Ansi16, false);
+        assert_eq!(ansi.hover_bg, Color::DarkGray);
+        assert_eq!(ansi.hover_fg, Color::White);
+        assert_ne!(ansi.hover_bg, ansi.selected_bg);
+        let no_color = Theme::resolve(ThemeId::Default, true);
+        assert_eq!(no_color.hover_bg, Color::Reset);
+        assert_eq!(no_color.hover_fg, Color::Reset);
     }
 }

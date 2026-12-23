@@ -143,9 +143,7 @@ pub(crate) fn render_top_menu(
         let mut style = if active { active_style } else { menu_style };
         if state.is_hovered(click) {
             style.bg = Some(theme::active().hover_bg);
-            if active {
-                style.fg = Some(theme::active().fg);
-            }
+            style.fg = Some(theme::active().hover_fg);
         }
         style
     };
@@ -283,7 +281,7 @@ pub fn render_sidebar(
     if settings_hovered {
         settings_style = settings_style
             .bg(theme::active().hover_bg)
-            .fg(theme::active().fg)
+            .fg(theme::active().hover_fg)
             .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
     }
     let mut block = Block::bordered()

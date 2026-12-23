@@ -13,7 +13,7 @@ use crate::state::{
 };
 use crate::ui::composer::{cursor_line_spans, display_width};
 use crate::ui::sidebar::{AGENT_STATUS_LEGEND, fit_text};
-use crate::ui::{HOVER_BG, apply_line_hover_bg, apply_selected_line};
+use crate::ui::{apply_line_hover_bg, apply_selected_line};
 
 fn centered_rect(area: Rect, max_width: u16, max_height: u16) -> Rect {
     let width = area

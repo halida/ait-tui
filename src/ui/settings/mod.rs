@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 
@@ -950,33 +950,34 @@ fn render_subview(
                 let cancel = "[Esc/n 取消]";
                 let accept_hovered = state.is_hovered(&ClickKind::SettingsConfirmAccept);
                 let cancel_hovered = state.is_hovered(&ClickKind::SettingsConfirmCancel);
+                let theme = crate::ui::theme::active();
+                let accept_style = if accept_hovered {
+                    Style::default()
+                        .fg(theme.hover_fg)
+                        .bg(theme.hover_bg)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                        .fg(theme.success)
+                        .add_modifier(Modifier::BOLD)
+                };
+                let cancel_style = if cancel_hovered {
+                    Style::default()
+                        .fg(theme.hover_fg)
+                        .bg(theme.hover_bg)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                        .fg(theme.danger)
+                        .add_modifier(Modifier::BOLD)
+                };
                 let mut spans = vec![Span::raw(" ")];
                 let accept_x = inner.x + 1;
-                spans.push(Span::styled(
-                    accept.to_owned(),
-                    Style::default()
-                        .fg(theme::active().success)
-                        .add_modifier(Modifier::BOLD)
-                        .bg(if accept_hovered {
-                            crate::ui::theme::active().hover_bg
-                        } else {
-                            Color::Reset
-                        }),
-                ));
+                spans.push(Span::styled(accept.to_owned(), accept_style));
                 let accept_w = display_width(accept) as u16;
                 spans.push(Span::raw("  "));
                 let cancel_x = accept_x + accept_w + 2;
-                spans.push(Span::styled(
-                    cancel.to_owned(),
-                    Style::default()
-                        .fg(theme::active().danger)
-                        .add_modifier(Modifier::BOLD)
-                        .bg(if cancel_hovered {
-                            crate::ui::theme::active().hover_bg
-                        } else {
-                            Color::Reset
-                        }),
-                ));
+                spans.push(Span::styled(cancel.to_owned(), cancel_style));
                 let cancel_w = display_width(cancel) as u16;
                 lines.push(Line::from(spans));
                 let button_y = inner.y + lines.len().saturating_sub(1) as u16;

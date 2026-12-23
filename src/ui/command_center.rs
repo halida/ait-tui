@@ -90,15 +90,15 @@ pub fn render_command_center(frame: &mut Frame, area: Rect, state: &mut AppState
         height: 1,
     };
     layout.search_area = Some(search_area);
-    let mut scope_style = Style::default()
-        .fg(if scope == CommandCenterScope::Files {
-            Color::Yellow
-        } else {
-            Color::Cyan
-        })
-        .add_modifier(Modifier::BOLD);
+    let theme = crate::ui::theme::active();
+    let mut scope_style = Style::default().fg(if scope == CommandCenterScope::Files {
+        Color::Yellow
+    } else {
+        Color::Cyan
+    });
+    scope_style = scope_style.add_modifier(Modifier::BOLD);
     if state.is_hovered(&ClickKind::CommandCenterScope) {
-        scope_style = scope_style.bg(crate::ui::HOVER_BG);
+        scope_style = scope_style.bg(theme.hover_bg).fg(theme.hover_fg);
     }
 
     let show_scope_badge = width > scope_badge_w + 8;

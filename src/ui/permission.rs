@@ -9,7 +9,6 @@ use unicode_width::UnicodeWidthChar;
 use crate::state::{
     AppState, ClickKind, Modal, ModalLayout, PermissionActionEmphasis, PermissionDetailModal,
 };
-use crate::ui::HOVER_BG;
 use crate::ui::composer::display_width;
 use crate::ui::sidebar::fit_text;
 
@@ -408,6 +407,7 @@ fn wrap_action_buttons(
     max_width: usize,
 ) -> Vec<Vec<ActionButtonChip>> {
     let max_width = max_width.max(1);
+    let theme = crate::ui::theme::active();
     let mut rows: Vec<Vec<ActionButtonChip>> = Vec::new();
     let mut current_row: Vec<ActionButtonChip> = Vec::new();
     let mut row_w = 0usize;
@@ -450,8 +450,8 @@ fn wrap_action_buttons(
             }
         } else if hovered {
             Style::default()
-                .bg(HOVER_BG)
-                .fg(Color::White)
+                .bg(theme.hover_bg)
+                .fg(theme.hover_fg)
                 .add_modifier(Modifier::BOLD)
         } else {
             match action.emphasis() {
@@ -507,6 +507,7 @@ fn render_permission_detail_inner(
     current_pos: Option<(usize, usize)>,
     total_pending: usize,
 ) -> ModalLayout {
+    let theme = crate::ui::theme::active();
     let rect = centered_rect(area, 88, 32);
     let mut layout = ModalLayout {
         rect,
@@ -595,7 +596,8 @@ fn render_permission_detail_inner(
             let prev_x = inner.x + (left_used + pad) as u16;
             let mut prev_style = Style::default().fg(Color::Cyan);
             if hover == Some(&ClickKind::PermissionModalPrev) {
-                prev_style.bg = Some(HOVER_BG);
+                prev_style.bg = Some(theme.hover_bg);
+                prev_style.fg = Some(theme.hover_fg);
             }
             spans.push(Span::styled(prev_label, prev_style));
             layout.permission_prev =
@@ -605,7 +607,8 @@ fn render_permission_detail_inner(
             let next_x = prev_x + prev_width as u16 + 1;
             let mut next_style = Style::default().fg(Color::Cyan);
             if hover == Some(&ClickKind::PermissionModalNext) {
-                next_style.bg = Some(HOVER_BG);
+                next_style.bg = Some(theme.hover_bg);
+                next_style.fg = Some(theme.hover_fg);
             }
             spans.push(Span::styled(next_label, next_style));
             layout.permission_next =
@@ -702,7 +705,8 @@ fn render_permission_detail_inner(
             .fg(Color::Cyan)
             .add_modifier(Modifier::BOLD);
         if hover == Some(&ClickKind::PermissionModalPlanToggle) {
-            header_style.bg = Some(HOVER_BG);
+            header_style.bg = Some(theme.hover_bg);
+            header_style.fg = Some(theme.hover_fg);
         }
         body_lines.push(BodyLine {
             line: Line::from(Span::styled(header_str, header_style)),
@@ -818,7 +822,8 @@ fn render_permission_detail_inner(
                     .fg(Color::Cyan)
                     .add_modifier(Modifier::BOLD);
                 if hover == Some(&ClickKind::PermissionModalCheckStatus) {
-                    btn_style.bg = Some(HOVER_BG);
+                    btn_style.bg = Some(theme.hover_bg);
+                    btn_style.fg = Some(theme.hover_fg);
                 }
                 layout.permission_check_status = Some(Rect::new(
                     inner.x + used as u16,

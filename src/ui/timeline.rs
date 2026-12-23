@@ -113,7 +113,9 @@ pub(crate) fn with_bottom_titles<'a>(
     if queued {
         status_style = status_style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
         if status_hovered {
-            status_style = status_style.bg(theme::active().hover_bg);
+            status_style = status_style
+                .bg(theme::active().hover_bg)
+                .fg(theme::active().hover_fg);
         }
     }
     let bottom_y = area.y + area.height - 1;
@@ -1377,6 +1379,7 @@ pub(crate) fn render_conversation_frame(
                 .add_modifier(Modifier::BOLD);
             if action.hovered {
                 action_style.bg = Some(theme::active().hover_bg);
+                action_style.fg = Some(theme::active().hover_fg);
             }
             spans.push(Span::styled(action.label.clone(), action_style));
             if width > 0 {
@@ -1641,6 +1644,7 @@ pub fn render_timeline(
                 last_span.style = last_span
                     .style
                     .bg(theme::active().hover_bg)
+                    .fg(theme::active().hover_fg)
                     .add_modifier(Modifier::UNDERLINED);
             }
         }
@@ -1665,6 +1669,7 @@ pub fn render_timeline(
             last_span.style = last_span
                 .style
                 .bg(theme::active().hover_bg)
+                .fg(theme::active().hover_fg)
                 .add_modifier(Modifier::UNDERLINED);
         }
     }

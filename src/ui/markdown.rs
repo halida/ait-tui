@@ -65,6 +65,7 @@ pub(crate) fn style_file_links(
                 style.add_modifier |= Modifier::UNDERLINED;
                 if link_idx == hovered_local {
                     style.bg = Some(theme.hover_bg);
+                    style.fg = Some(theme.hover_fg);
                 }
             }
             if current_style == Some(style) {

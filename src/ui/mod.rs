@@ -438,30 +438,29 @@ fn hover_shortcut_rect(area: Rect, target: Rect, width: u16) -> Rect {
     Rect::new(x, y, width, 1)
 }
 
-/// Shared hover background for clickable rows and buttons.
-pub(crate) const HOVER_BG: Color = Color::Rgb(70, 82, 120);
-
-/// Paint the whole clickable row with the hover background. Existing span
-/// backgrounds (badges) are preserved when requested.
+/// Paint the whole clickable row with the semantic hover background and a
+/// readable foreground token. Existing span backgrounds/foregrounds (badges)
+/// are preserved when requested.
 pub(crate) fn apply_line_hover_bg(
     line: &mut Line<'static>,
     width: usize,
     preserve_existing_bg: bool,
 ) {
+    let theme = theme::active();
+    let fg = theme.hover_fg;
+    let bg = theme.hover_bg;
     let mut used = 0usize;
     for span in &mut line.spans {
         used += display_width(&span.content);
         if !preserve_existing_bg || span.style.bg.is_none() {
-            span.style.bg = Some(theme::active().hover_bg);
+            span.style.bg = Some(bg);
+            span.style.fg = Some(fg);
         }
     }
     if used < width {
         line.spans.push(Span::styled(
             " ".repeat(width - used),
-            Style {
-                bg: Some(theme::active().hover_bg),
-                ..Default::default()
-            },
+            Style::default().fg(fg).bg(bg),
         ));
     }
 }
@@ -720,6 +719,7 @@ fn render_header(frame: &mut Frame, area: Rect, state: &mut AppState) -> Option<
     };
     if pending > 0 && state.is_hovered(&ClickKind::PendingBadge) {
         badge_style.bg = Some(theme::active().hover_bg);
+        badge_style.fg = Some(theme::active().hover_fg);
     }
     let badge_text = if pending > 0 {
         format!("! {pending} Pending Approval")
@@ -929,9 +929,7 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
             };
             let hover_style = |mut style: Style| {
                 style.bg = Some(theme::active().hover_bg);
-                if *active {
-                    style.fg = Some(theme::active().fg);
-                }
+                style.fg = Some(theme::active().hover_fg);
                 style
             };
             let hover_tab = state.is_hovered(&ClickKind::TabSelect(agent_id.clone()));
@@ -1001,6 +999,7 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
             .add_modifier(Modifier::BOLD);
         if state.is_hovered(&ClickKind::TabNew) {
             btn_style.bg = Some(theme::active().hover_bg);
+            btn_style.fg = Some(theme::active().hover_fg);
         }
         spans.push(Span::styled(new_btn_label, btn_style));
     }
@@ -1207,10 +1206,12 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 .add_modifier(Modifier::BOLD);
             if state.is_hovered(&ClickKind::PermissionQuestionOpen) {
                 answer_style.bg = Some(theme::active().hover_bg);
+                answer_style.fg = Some(theme::active().hover_fg);
             }
             let mut next_style = plain_style;
             if state.is_hovered(&ClickKind::PermissionNext) {
                 next_style.bg = Some(theme::active().hover_bg);
+                next_style.fg = Some(theme::active().hover_fg);
             }
             let count_suffix = match current_pos {
                 Some((pos, count)) if count > 1 => {
@@ -1326,6 +1327,7 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
             .add_modifier(Modifier::BOLD);
         if state.is_hovered(&ClickKind::PermissionDetails) {
             summary_style.bg = Some(theme::active().hover_bg);
+            summary_style.fg = Some(theme::active().hover_fg);
         }
         let mut all_lines = Vec::with_capacity(summary_lines.len() + 1);
         for (idx, text) in summary_lines.iter().enumerate() {
@@ -1360,6 +1362,7 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
             let mut style = base;
             if state.is_hovered(&kind) {
                 style.bg = Some(theme::active().hover_bg);
+                style.fg = Some(theme::active().hover_fg);
             }
             style
         };
@@ -1478,6 +1481,7 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
             let mut style = Style::default().fg(theme::active().warning);
             if state.is_hovered(&ClickKind::PermissionNext) {
                 style.bg = Some(theme::active().hover_bg);
+                style.fg = Some(theme::active().hover_fg);
             }
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(

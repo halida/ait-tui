@@ -4605,7 +4605,7 @@
             let mut cells = Vec::new();
             for y in area.y..area.y + area.height {
                 for x in area.x..area.x + area.width {
-                    if buffer[(x, y)].bg == HOVER_BG {
+                    if buffer[(x, y)].bg == crate::ui::theme::Theme::default().hover_bg {
                         cells.push((x, y));
                     }
                 }
@@ -4696,7 +4696,7 @@
         input::handle_mouse(&mut state, moved(close.x, close.y));
         let buffer = frame_buffer(&mut state);
         assert_bg_only_in(&buffer, close, "×");
-        assert_ne!(buffer[(tab.x + 2, tab.y)].bg, HOVER_BG);
+        assert_ne!(buffer[(tab.x + 2, tab.y)].bg, crate::ui::theme::Theme::default().hover_bg);
 
         // Workspace row hover fills the whole row with the hover background.
         render(&mut state, 120, 36);
@@ -4712,7 +4712,7 @@
         input::handle_mouse(&mut state, moved(row_rect.x + 2, row_y));
         let buffer = frame_buffer(&mut state);
         assert_bg_only_in(&buffer, row_rect, "ait-docs");
-        assert_eq!(buffer[(row_rect.x, row_y)].bg, HOVER_BG);
+        assert_eq!(buffer[(row_rect.x, row_y)].bg, crate::ui::theme::Theme::default().hover_bg);
 
         // Composer control hover underlines the control label instead.
         let model_rect = state.layout.composer_model.expect("model control rect");
@@ -4911,7 +4911,7 @@
         terminal.draw(|frame| draw(frame, &mut state)).unwrap();
         let buffer = terminal.backend().buffer();
         assert!(
-            !buffer.content().iter().any(|cell| cell.bg == HOVER_BG),
+            !buffer.content().iter().any(|cell| cell.bg == crate::ui::theme::Theme::default().hover_bg),
             "plain message hover must not paint a hover background"
         );
 
@@ -4954,7 +4954,7 @@
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|frame| draw(frame, &mut state)).unwrap();
         let buffer = terminal.backend().buffer();
-        assert!(buffer.content().iter().any(|cell| cell.bg == HOVER_BG));
+        assert!(buffer.content().iter().any(|cell| cell.bg == crate::ui::theme::Theme::default().hover_bg));
 
         // Moving away clears hover without leaving stale background on cached lines.
         input::handle_mouse(&mut state, mouse(MouseEventKind::Moved, 0, 35));
@@ -4962,7 +4962,7 @@
         let mut terminal = Terminal::new(backend).unwrap();
         terminal.draw(|frame| draw(frame, &mut state)).unwrap();
         let buffer = terminal.backend().buffer();
-        assert!(!buffer.content().iter().any(|cell| cell.bg == HOVER_BG));
+        assert!(!buffer.content().iter().any(|cell| cell.bg == crate::ui::theme::Theme::default().hover_bg));
     }
 
     #[test]
@@ -5817,7 +5817,7 @@
             .collect();
         assert_eq!(rendered_btn_flat, "[设置]", "button rect mismatch: {rendered_btn:?}");
 
-        // Hover highlights the settings button with HOVER_BG.
+        // Hover highlights the settings button with crate::ui::theme::Theme::default().hover_bg.
         input::handle_mouse(
             &mut state,
             MouseEvent {
@@ -5831,7 +5831,7 @@
         terminal.draw(|frame| draw(frame, &mut state)).unwrap();
         assert_eq!(
             terminal.backend().buffer()[(btn_rect.x + 1, btn_rect.y)].bg,
-            HOVER_BG
+            crate::ui::theme::Theme::default().hover_bg
         );
 
         // Clicking the button (even from Insert mode) exits Insert and opens
@@ -7163,7 +7163,7 @@
         let hovered_buf = render_buffer(&mut state, 120, 36);
         assert_eq!(
             hovered_buf[(all_row.x + 2, all_row.y)].bg,
-            crate::ui::HOVER_BG
+            crate::ui::theme::Theme::default().hover_bg
         );
         assert!(buffer_text(&hovered_buf).contains("[w]"));
 
@@ -7905,7 +7905,7 @@
         terminal.draw(|frame| draw(frame, &mut state)).unwrap();
         assert_eq!(
             terminal.backend().buffer()[(btn_rect.x + 1, btn_rect.y)].bg,
-            HOVER_BG
+            crate::ui::theme::Theme::default().hover_bg
         );
 
         state.mode = InputMode::Insert;
@@ -9734,6 +9734,78 @@ fn modal_row_rect(modal: &crate::state::ModalLayout, y: u16) -> Rect {
                     span.style.fg == Some(Color::Reset) && span.style.bg == Some(Color::Reset)
                 }),
                 "NO_COLOR selected row must not emit colors"
+            );
+            let used: usize = line
+                .spans
+                .iter()
+                .map(|span| crate::ui::composer::display_width(&span.content))
+                .sum();
+            assert_eq!(used, 8);
+        });
+    }
+
+    #[test]
+    fn hover_line_uses_theme_tokens_and_no_color_stays_monochrome() {
+        for id in crate::ui::theme::ThemeId::ALL {
+            let theme = crate::ui::theme::Theme::resolve(id, false);
+            crate::ui::theme::with_active_theme(theme, || {
+                let mut line = Line::from(vec![
+                    Span::styled("title", Style::default().fg(Color::Gray)),
+                    Span::styled(" x", Style::default().fg(Color::Red)),
+                ]);
+                apply_line_hover_bg(&mut line, 12, false);
+                let used: usize = line
+                    .spans
+                    .iter()
+                    .map(|span| crate::ui::composer::display_width(&span.content))
+                    .sum();
+                assert_eq!(used, 12, "{id:?} hover row must fill width");
+                assert!(
+                    line.spans.iter().all(|span| {
+                        span.style.bg == Some(theme.hover_bg)
+                            && span.style.fg == Some(theme.hover_fg)
+                    }),
+                    "{id:?} hover row must use theme hover tokens"
+                );
+                assert_ne!(
+                    theme.hover_bg, theme.selected_bg,
+                    "{id:?} hover must stay distinct from selection"
+                );
+            });
+        }
+
+        let theme = crate::ui::theme::Theme::resolve(crate::ui::theme::ThemeId::Default, false);
+        crate::ui::theme::with_active_theme(theme, || {
+            let badge_bg = Color::Rgb(10, 20, 30);
+            let mut line = Line::from(vec![
+                Span::styled(
+                    "badge",
+                    Style::default().fg(Color::Yellow).bg(badge_bg),
+                ),
+                Span::styled(" text", Style::default().fg(Color::Gray)),
+            ]);
+            apply_line_hover_bg(&mut line, 12, true);
+            assert_eq!(line.spans[0].style.bg, Some(badge_bg));
+            assert_eq!(line.spans[0].style.fg, Some(Color::Yellow));
+            assert_eq!(line.spans[1].style.bg, Some(theme.hover_bg));
+            assert_eq!(line.spans[1].style.fg, Some(theme.hover_fg));
+            let padding = line.spans.last().expect("padding span");
+            assert_eq!(padding.style.bg, Some(theme.hover_bg));
+            assert_eq!(padding.style.fg, Some(theme.hover_fg));
+        });
+
+        let no_color = crate::ui::theme::Theme::resolve(crate::ui::theme::ThemeId::Default, true);
+        crate::ui::theme::with_active_theme(no_color, || {
+            let mut line = Line::from(Span::styled(
+                "title",
+                Style::default().fg(Color::DarkGray),
+            ));
+            apply_line_hover_bg(&mut line, 8, false);
+            assert!(
+                line.spans.iter().all(|span| {
+                    span.style.fg == Some(Color::Reset) && span.style.bg == Some(Color::Reset)
+                }),
+                "NO_COLOR hover row must not emit colors"
             );
             let used: usize = line
                 .spans
