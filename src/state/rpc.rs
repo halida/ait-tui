@@ -184,6 +184,12 @@ pub enum Action {
         path: PathBuf,
         line: Option<usize>,
     },
+    /// Emit a terminal-native notification (BEL / OSC 9 / OSC 777).
+    Notify {
+        method: crate::notify::NotifyMethod,
+        title: String,
+        body: String,
+    },
 }
 
 impl Action {

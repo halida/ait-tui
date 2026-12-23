@@ -24,7 +24,7 @@ use crate::command_center::score_search_fields;
 use crate::settings::{
     SelectOption, SettingChange, SettingItemId, SettingRowSpec, SettingsSectionId,
 };
-use crate::state::{Action, AppState};
+use crate::state::{Action, AppState, notifications};
 use crate::ui::composer::Composer;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -326,11 +326,13 @@ impl SettingsModal {
     }
 }
 
-/// P0 visible sections (the P1 Host group and Notifications stay hidden).
-pub const P0_SECTIONS: [SettingsSectionId; 7] = [
+/// Visible application sections (the P1 Host group stays hidden until the
+/// host-settings worker mounts it; terminal notifications are enabled in P1).
+pub const P0_SECTIONS: [SettingsSectionId; 8] = [
     SettingsSectionId::General,
     SettingsSectionId::Appearance,
     SettingsSectionId::Editor,
+    SettingsSectionId::Notifications,
     SettingsSectionId::OnlineService,
     SettingsSectionId::Shortcuts,
     SettingsSectionId::Diagnostics,
@@ -345,7 +347,6 @@ pub fn section_uses_behavior(section: SettingsSectionId) -> bool {
             | SettingsSectionId::OnlineService
             | SettingsSectionId::Diagnostics
             | SettingsSectionId::About
-            | SettingsSectionId::Notifications
             | SettingsSectionId::HostOverview
             | SettingsSectionId::HostAgents
             | SettingsSectionId::HostMetadata
@@ -409,7 +410,9 @@ impl AppState {
     }
 
     pub fn settings_rows_for_section(&self, section: SettingsSectionId) -> Vec<SettingRowSpec> {
-        if section_uses_behavior(section) {
+        if section == SettingsSectionId::Notifications {
+            notifications::section_rows(self, section)
+        } else if section_uses_behavior(section) {
             behavior::section_rows(self, section)
         } else {
             viewer::section_rows(self, section)
@@ -426,7 +429,9 @@ impl AppState {
 
     /// Apply one user-originated row change through the owning submodule.
     pub fn apply_setting_change(&mut self, change: SettingChange) -> Vec<Action> {
-        if section_uses_behavior(change.section) {
+        if change.section == SettingsSectionId::Notifications {
+            notifications::apply_change(self, change)
+        } else if section_uses_behavior(change.section) {
             behavior::apply_change(self, change)
         } else {
             viewer::apply_change(self, change)
@@ -516,11 +521,11 @@ mod tests {
     }
 
     #[test]
-    fn p0_visible_sections_exclude_p1_and_host_sections() {
+    fn visible_sections_include_notifications_and_exclude_host_sections() {
         let mut state = AppState::new("ws://example.invalid".to_owned());
         let sections = state.settings_visible_sections();
         assert_eq!(sections, P0_SECTIONS.to_vec());
-        assert!(!sections.contains(&SettingsSectionId::Notifications));
+        assert!(sections.contains(&SettingsSectionId::Notifications));
         assert!(sections.iter().all(|section| !section.is_host()));
         for section in sections {
             if section_uses_behavior(section) {

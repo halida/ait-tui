@@ -715,6 +715,10 @@ pub(crate) fn help_right_sections() -> &'static [HelpSection] {
                 ),
                 ("r · H", "刷新/重试错误 · 切换主机（主机设置 P1）"),
                 (
+                    "通知（P1）",
+                    "启用终端通知（默认关闭）/ 方式 BEL·OSC 9·OSC 777·both / 待审批·出错·回合完成事件 / 发送测试（3 秒防抖；tmux 需 allow-passthrough）",
+                ),
+                (
                     "鼠标",
                     "点击搜索框/分组/设置项/选项/确认按钮；点窗外关闭（编辑/确认态不误关）；滚轮按区域滚动",
                 ),

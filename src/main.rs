@@ -8,6 +8,7 @@ mod file_links;
 mod fork;
 mod git_diff;
 mod history;
+mod notify;
 mod online;
 mod question;
 mod rewind;
@@ -504,6 +505,7 @@ async fn tui_loop(
                     actions.extend(state.poll_usage());
                     actions.extend(state.poll_command_center());
                     actions.extend(state.poll_composer_autocomplete());
+                    actions.extend(state.poll_notifications());
                     let has_actions = !actions.is_empty();
                     let mut online_changed = false;
                     let quit = run_actions(
@@ -708,6 +710,15 @@ async fn run_actions(
     false
 }
 
+/// Emit one terminal notification. Best-effort: write failures never disturb
+/// the TUI event loop.
+fn write_terminal_notification(method: notify::NotifyMethod, title: &str, body: &str) {
+    let sequence = notify::encode_notification(method, title, body, notify::tmux_active());
+    let mut stdout = std::io::stdout();
+    let _ = stdout.write_all(sequence.as_bytes());
+    let _ = stdout.flush();
+}
+
 /// Copy through the terminal's OSC 52 clipboard channel, including through tmux when enabled.
 fn copy_to_clipboard_osc52(text: &str) {
     if text.is_empty() {
@@ -824,6 +835,14 @@ async fn dispatch_action(
         }
         Action::CopyText { text } => {
             copy_to_clipboard_osc52(&text);
+            false
+        }
+        Action::Notify {
+            method,
+            title,
+            body,
+        } => {
+            write_terminal_notification(method, &title, &body);
             false
         }
         Action::OpenExternalEditor { tab_id, path, line } => {

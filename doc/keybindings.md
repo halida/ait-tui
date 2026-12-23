@@ -610,8 +610,8 @@ Normal 下选中带 `messageId` 的 Assistant 消息按 `F` 或点击标题行�
 
 ### 3.26 Modal — 设置（Settings，`,` / `Ctrl+,`）
 
-入口：Normal 下按 `,`；支持 CSI-u 键盘协议的终端全局 `Ctrl+,`（Ins/文本编辑态让位）；Command Center「打开设置（Settings）」；鼠标点击左侧栏底部边框 `[ , 设置 ]`（不增加行数，不挤占顶部菜单按钮）。布局：终端宽 `≥ 76` 列且高 `≥ 18` 行为居中双栏（左栏应用分组导航，右栏设置详情），否则自动降级单栏 `Nav ↔ Detail` 堆栈。打开/关闭不改变 `InputMode`、原焦点与草稿；所有本地修改立即生效并原子写入 `~/.config/ait-tui/settings.json`（损坏 JSON 与非法字段宽容回退默认并提示，未知字段保留，零敏感凭证）。可见分组：通用、外观、编辑器与查看器、在线服务、快捷键、诊断、关于（主机设置与终端通知属于 P1 其余任务）。
-「外观」主题相关：配色主题在 `default`（默认深色）/ `light`（浅色终端）/ `ansi`（终端 16 色）/ `high-contrast`（高对比度）间切换，`NO_COLOR` 环境变量非空时最高优先级强制无色降级且该行只读；代码高亮主题为 `two-face` 内置 `Base16OceanDark` / `Base16OceanLight` / `InspiredGitHub` / `OneHalfDark` / `MonokaiExtended` / `SolarizedDark` / `SolarizedLight`；鼠标悬停快捷键提示开关控制 `[<键>]` 浮动徽标（悬停高亮保留）。主题/语法主题切换立即重绘并失效 Markdown / Timeline / 文件预览渲染缓存。「编辑器与查看器」支持 Markdown 默认预览模式（`rendered` / `source`，新开文件 Tab 生效）与 Git Diff 默认比较模式（`uncommitted` / `base` / `all`）、忽略空白、软换行（下次 `D` 打开生效）。
+入口：Normal 下按 `,`；支持 CSI-u 键盘协议的终端全局 `Ctrl+,`（Ins/文本编辑态让位）；Command Center「打开设置（Settings）」；鼠标点击左侧栏底部边框 `[ , 设置 ]`（不增加行数，不挤占顶部菜单按钮）。布局：终端宽 `≥ 76` 列且高 `≥ 18` 行为居中双栏（左栏应用分组导航，右栏设置详情），否则自动降级单栏 `Nav ↔ Detail` 堆栈。打开/关闭不改变 `InputMode`、原焦点与草稿；所有本地修改立即生效并原子写入 `~/.config/ait-tui/settings.json`（损坏 JSON 与非法字段宽容回退默认并提示，未知字段保留，零敏感凭证）。可见分组：通用、外观、编辑器与查看器、通知（P1）、在线服务、快捷键、诊断、关于（主机设置属于 P1，尚未挂载）。
+「外观」主题相关：配色主题在 `default`（默认深色）/ `light`（浅色终端）/ `ansi`（终端 16 色）/ `high-contrast`（高对比度）间切换，`NO_COLOR` 环境变量非空时最高优先级强制无色降级且该行只读；代码高亮主题为 `two-face` 内置 `Base16OceanDark` / `Base16OceanLight` / `InspiredGitHub` / `OneHalfDark` / `MonokaiExtended` / `SolarizedDark` / `SolarizedLight`；鼠标悬停快捷键提示开关控制 `[<键>]` 浮动徽标（悬停高亮保留）。主题/语法主题切换立即重绘并失效 Markdown / Timeline / 文件预览渲染缓存。「编辑器与查看器」支持 Markdown 默认预览模式（`rendered` / `source`，新开文件 Tab 生效）与 Git Diff 默认比较模式（`uncommitted` / `base` / `all`）、忽略空白、软换行（下次 `D` 打开生效）。「通知」（P1）：`启用终端通知`（默认关闭）、`通知方式`（`bell` 终端铃声 / `osc9` OSC 9 弹窗 / `osc777` OSC 777 / `both` 铃声+OSC 9）、`待审批权限`/`Agent 运行出错`/`Agent 回合完成`（后两项默认开启、回合完成默认关闭）、`[发送测试]`（启用后可点，按当前方式发送测试提醒；tmux 下 OSC 需 `set -g allow-passthrough on`）；修改立即生效并持久化；开启后对新待审批权限 / 状态新转入 `error` / 非选中后台回合完成按 3 秒冷却防抖去重发送。
 
 | 按键 / 鼠标 | 动作 |
 |---|---|
@@ -623,6 +623,7 @@ Normal 下选中带 `messageId` 的 Assistant 消息按 `F` 或点击标题行�
 | `Enter` / `l` / `→` | 左栏进入右栏详情；窄屏进入单栏详情页 |
 | `h` / `←`（非枚举切换） | 宽屏返回左栏分组导航 |
 | `Enter` / `Space` | 开关切换；动作立即执行（破坏性动作先弹确认条）；枚举 `≤ 3` 项直接循环，`> 3` 项打开内嵌选择子层；文本进入单行行内编辑；多行进入弹窗内多行编辑 |
+| 通知（P1）设置项 | 「通知」分组：`启用终端通知`（默认关闭）、`通知方式`（`bell` 终端铃声 / `osc9` OSC 9 弹窗 / `osc777` OSC 777 / `both` 铃声+OSC 9）、`待审批权限`/`Agent 运行出错`/`Agent 回合完成`（后两项默认开启、回合完成默认关闭）、`[发送测试]`（启用后可点，按当前方式发送测试提醒；tmux 下 OSC 需 `set -g allow-passthrough on`）；修改立即生效并持久化；开启后对新待审批权限 / 状态新转入 `error` / 非选中后台回合完成按 3 秒冷却防抖去重发送 |
 | `←` / `→`（枚举项） | 枚举 `≤ 3` 项直接切换上一项/下一项 |
 | 选择子层：`↑`/`↓`、输入过滤、`Enter`、`Esc` | 实时预览选项（`↑/↓` / `PgUp/PgDn`）、输入过滤、`Enter`/点击确认、`Esc` 还原上次值 |
 | 单行文本：`Enter` / `Esc`、粘贴 | 行内编辑（Composer 编辑键与粘贴，换行/控制字符剥离）；`Enter` 保存、`Esc` 放弃还原 |

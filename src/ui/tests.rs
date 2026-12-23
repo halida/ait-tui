@@ -1443,7 +1443,7 @@
                 assert!(flat.contains("应用") && flat.contains("通用"), "{width}x{height}\n{text}");
                 assert!(flat.contains("默认发送行为"), "{width}x{height}\n{text}");
             }
-            assert!(!flat.contains("通知"), "P0 must not show P1 notifications section");
+            assert!(flat.contains("通知"), "P1 notifications section should be visible");
 
             // Enter narrow detail / keep wide detail and cycle the first enum.
             let _ = crate::ui::input::handle_key(&mut state, key(KeyCode::Enter));
@@ -1519,9 +1519,9 @@
         assert!(about.contains("Remote"), "{about}");
         assert!(about.contains("版本不一致"), "{about}");
 
-        // `g` returns to General, then five `j` reach Diagnostics.
+        // `g` returns to General, then six `j` reach Diagnostics.
         let _ = crate::ui::input::handle_key(&mut state, key(KeyCode::Char('g')));
-        for _ in 0..5 {
+        for _ in 0..6 {
             let _ = crate::ui::input::handle_key(&mut state, key(KeyCode::Char('j')));
         }
         assert!(matches!(

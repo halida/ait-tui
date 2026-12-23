@@ -3059,7 +3059,7 @@ fn settings_p0_blackbox_narrow_navigation_and_shortcuts_open_help() {
 
     // Reopen, navigate to Shortcuts via j, jump to final action row and open Help.
     let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Char(',')));
-    for _ in 0..4 {
+    for _ in 0..5 {
         let _ = crate::ui::input::handle_key(&mut state, settings_key(KeyCode::Char('j')));
     }
     assert!(matches!(

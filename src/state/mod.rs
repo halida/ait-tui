@@ -13,6 +13,7 @@ mod hosts;
 mod layout;
 mod modals;
 mod navigation;
+mod notifications;
 mod online_usage;
 mod pending_agent;
 mod permission;
@@ -42,6 +43,7 @@ pub use hosts::*;
 pub use layout::*;
 pub use modals::*;
 pub use navigation::*;
+pub use notifications::NotificationRuntime;
 pub use online_usage::*;
 pub use pending_agent::*;
 pub use permission::*;
@@ -290,6 +292,8 @@ pub struct AppState {
     pub settings_path: Option<PathBuf>,
     /// Last local settings write error; memory changes stay active.
     pub settings_save_error: Option<String>,
+    /// Per-Agent notification detection baseline + global throttle timestamp.
+    pub notification_runtime: NotificationRuntime,
     /// Incremented whenever workspace / agent / host directory entries change.
     pub directory_rev: u64,
     collapsed_groups_rev: u64,
@@ -407,6 +411,7 @@ impl AppState {
             settings: crate::settings::UserSettings::default(),
             settings_path: None,
             settings_save_error: None,
+            notification_runtime: NotificationRuntime::default(),
             directory_rev: 0,
             collapsed_groups_rev: 0,
             sidebar_groups_cache: RefCell::new(None),
