@@ -52,7 +52,7 @@ fn mixed_entry(seq: u64, index: usize) -> TimelineEntry {
         1 | 5 | 9 => json!({
             "type": "assistant_message",
             "text": format!(
-                "## Answer {seq}\n\n- first item\n- second item\n\n```rust\nlet value = {seq};\n```"
+                "## Answer {seq}\n\n- first item\n- second item\n- see src/lib.rs:12\n\n```rust\nlet value = {seq};\n```"
             )
         }),
         2 | 6 => json!({"type": "reasoning", "text": format!("thinking through {seq}")}),
@@ -127,6 +127,32 @@ fn compact_timeline(count: usize) -> Timeline {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+struct InteractionSnapshot {
+    timeline: Option<ratatui::layout::Rect>,
+    timeline_rows: Vec<(u16, usize, bool)>,
+    timeline_collapsed_rows: Vec<(u16, usize, usize)>,
+    timeline_rewind_button: Option<(ratatui::layout::Rect, usize)>,
+    timeline_fork_button: Option<(ratatui::layout::Rect, usize)>,
+    file_links: Vec<(ratatui::layout::Rect, crate::file_links::FileLinkTarget)>,
+    agent_id_button: Option<ratatui::layout::Rect>,
+    hit_map: crate::state::HitMap,
+}
+
+fn interaction_snapshot(state: &AppState) -> InteractionSnapshot {
+    let layout = &state.layout;
+    InteractionSnapshot {
+        timeline: layout.timeline,
+        timeline_rows: layout.timeline_rows.clone(),
+        timeline_collapsed_rows: layout.timeline_collapsed_rows.clone(),
+        timeline_rewind_button: layout.timeline_rewind_button,
+        timeline_fork_button: layout.timeline_fork_button,
+        file_links: layout.file_links.clone(),
+        agent_id_button: layout.agent_id_button,
+        hit_map: layout.hit_map.clone(),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
 struct CellSnapshot {
     symbol: String,
     fg: Color,
@@ -156,6 +182,7 @@ fn render_snapshot(state: &mut AppState, width: u16, height: u16) -> Vec<CellSna
 /// caches and render again; the full buffers (symbols and styles) must match.
 fn assert_incremental_matches_cold(state: &mut AppState, width: u16, height: u16, context: &str) {
     let incremental = render_snapshot(state, width, height);
+    let incremental_interaction = interaction_snapshot(state);
     {
         let view = state
             .timeline_views
@@ -165,9 +192,14 @@ fn assert_incremental_matches_cold(state: &mut AppState, width: u16, height: u16
         view.projection = Default::default();
     }
     let cold = render_snapshot(state, width, height);
+    let cold_interaction = interaction_snapshot(state);
     assert_eq!(
         incremental, cold,
         "incremental cache render differs from cold rebuild: {context}"
+    );
+    assert_eq!(
+        incremental_interaction, cold_interaction,
+        "incremental cache click hit regions differ from cold rebuild: {context}"
     );
 }
 
@@ -260,6 +292,26 @@ fn timeline_block_cache_reuses_history_on_selection_and_streaming_delta() {
 fn incremental_timeline_cache_matches_cold_render_across_mutations() {
     let mut state = cache_state_with_timeline(mixed_timeline(160));
     assert_incremental_matches_cold(&mut state, 120, 36, "initial render");
+    let initial_interaction = interaction_snapshot(&state);
+    assert!(
+        !initial_interaction.file_links.is_empty(),
+        "fixture should expose clickable file-link hit regions"
+    );
+    assert!(
+        !initial_interaction.timeline_rows.is_empty(),
+        "fixture should expose clickable timeline row hit regions"
+    );
+    let (row_y, row_index, row_is_tool) = initial_interaction.timeline_rows[0];
+    assert!(
+        initial_interaction
+            .hit_map
+            .target_rect(&ClickKind::TimelineEntry {
+                index: row_index,
+                is_tool: row_is_tool
+            })
+            .is_some(),
+        "timeline row hit region missing at y={row_y}"
+    );
 
     state
         .timeline_views

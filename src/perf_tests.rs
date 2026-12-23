@@ -381,9 +381,10 @@ fn perf_conversation_mode_streaming() {
 
 /// Synthetic queue-throughput probe: drains a prebuilt VecDeque of streaming
 /// deltas with production `EventBatchBudget` and `RedrawScheduler` primitives,
-/// drawing into TestBackend. This is a synthetic render-throughput metric,
-/// not end-to-end interactive speedup (no terminal input, daemon or real-time
-/// event arrival is involved).
+/// drawing into TestBackend. Reports BOTH: (1) processing wall time excluding
+/// the 16ms coalesce wait (`processing_*`), and (2) simulated completion
+/// latency including that wait (`simulated_completion_*`, still synthetic).
+/// Neither is a real terminal/end-to-end interactive latency measurement.
 #[test]
 #[ignore]
 fn perf_synthetic_batched_queue_throughput() {
@@ -429,24 +430,48 @@ fn perf_synthetic_batched_queue_throughput() {
             draws += 1;
         }
     }
-    if let Some(deadline) = scheduler.deadline()
+    let queue_drained_at = Instant::now();
+    let scheduled_deadline = scheduler.deadline();
+    let final_draw_start =
+        scheduled_deadline.map_or(queue_drained_at, |deadline| deadline.max(queue_drained_at));
+    let final_draw_begin = Instant::now();
+    if let Some(deadline) = scheduled_deadline
         && scheduler.take_due(deadline)
     {
         render_into(&mut terminal, &mut state);
         draws += 1;
     }
-    let elapsed = start.elapsed();
+    let final_draw_duration = final_draw_begin.elapsed();
+    // Processing wall time includes all event application and draw work, but
+    // deliberately excludes the 16ms coalesce wait (the final draw is executed
+    // immediately at `final_draw_start` without sleeping).
+    let processing_elapsed = start.elapsed();
+    // Simulated completion adds the coalesce wait from queue drain to the
+    // scheduled final draw start, plus the final draw work. Still synthetic:
+    // no real terminal/daemon scheduling.
+    let simulated_completion =
+        final_draw_start.saturating_duration_since(start) + final_draw_duration;
+    let simulated_wait = final_draw_start.saturating_duration_since(queue_drained_at);
     let (hits, misses) = markdown_stats(&state);
     println!(
-        "PERF synthetic_batched_queue_throughput_{width}x{height} iters={processed} total_ms={:.2} per_op_us={:.1} draws={draws} generation={:?} md_hits={hits} md_misses={misses}",
-        elapsed.as_secs_f64() * 1e3,
-        elapsed.as_secs_f64() * 1e6 / processed as f64,
+        "PERF synthetic_batched_queue_throughput_{width}x{height} iters={processed} total_ms={:.2} per_op_us={:.1} processing_ms={:.2} processing_us_per_op={:.1} simulated_completion_ms={:.2} simulated_completion_us={:.1} simulated_wait_ms={:.2} draws={draws} generation={:?} md_hits={hits} md_misses={misses}",
+        processing_elapsed.as_secs_f64() * 1e3,
+        processing_elapsed.as_secs_f64() * 1e6 / processed as f64,
+        processing_elapsed.as_secs_f64() * 1e3,
+        processing_elapsed.as_secs_f64() * 1e6 / processed as f64,
+        simulated_completion.as_secs_f64() * 1e3,
+        simulated_completion.as_secs_f64() * 1e6,
+        simulated_wait.as_secs_f64() * 1e3,
         line_cache_generation(&state),
     );
     assert_eq!(processed, iters, "no server event may be dropped");
     assert!(
         draws < 10,
         "burst must coalesce into bounded draws, got {draws}"
+    );
+    assert!(
+        simulated_completion >= processing_elapsed || simulated_wait.is_zero(),
+        "simulated completion must not be shorter than processing work"
     );
 }
 

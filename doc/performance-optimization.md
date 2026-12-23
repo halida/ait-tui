@@ -40,6 +40,7 @@
   - 全部数字都是进程内 synthetic 渲染/布局吞吐：包含脚本列出的状态变更 + `ui::draw` 写入 `TestBackend`，不是端到端用户感知延迟、真实终端输入循环、真实 daemon 网络事件速率或屏幕实际显示延迟。
   - “按键处理+整帧绘制”仅调用 `ui::input::handle_key` 后调用 `ui::draw`，不经过真实终端事件循环/调度；不能称为真实输入延迟。
   - 200 条 delta 突发是 synthetic 队列吞吐：用预填 `VecDeque` + 生产 `EventBatchBudget` / `RedrawScheduler` 模拟，旧循环逐条绘制也是 synthetic 模拟；不是端到端交互提速。真实 `tokio::select!` 调度的公平性由 `src/main.rs` 的 async channel 回归测试单独验证，而非由该吞吐数字代表。
+  - 特别注意：`synthetic_batched_queue_throughput` 的 `processing_ms` / `processing_us_per_op` 不包含 16ms 合流等待——测试末尾为保证测完最终绘制，直接把未来 deadline 传给 `scheduler.take_due(deadline)` 立即绘制而不实际 sleep。因此“处理耗时比”只是不含等待的合成处理/绘制工作量比，**不能作为完成延迟**。同一测试另行输出 `simulated_completion_ms` / `simulated_completion_us`：把 final draw 的合流等待（`simulated_wait_ms`）和最终绘制工作计入，模拟从事件入队到最终帧绘制完成的延迟；它仍是合成 in-process 模型，不是端到端交互延迟。
 
 ## 优化前后指标（release，中位数 µs/op）
 
@@ -54,8 +55,10 @@
 | 按键处理+整帧绘制（synthetic，仅 handle_key+draw）80×24 | 84.0 | 76.0 | 基本持平 |
 | 后台事件（synthetic state+draw 单帧）80×24 | 80.5 | 79.7 | 基本持平；主循环对非选中 Agent timeline delta 跳过重绘 |
 | 2000 条冷启动布局 80×24 | 8827.1 | 9502.9 | 约 8% 波动内基本持平（初始仍需一次全量布局） |
-| 200 条连续 delta 突发（synthetic 队列吞吐；旧逻辑逐条模拟绘制） | 8996.0 µs/条 ×200，200 次模拟绘制 | 新批处理 13.4 µs/条，2 次模拟绘制 | 合成吞吐约 670×（非端到端交互提速） |
+| 200 条连续 delta 突发（synthetic 队列吞吐；旧逻辑逐条模拟绘制） | 8996.0 µs/条 ×200，200 次模拟绘制（总约 1.8 s） | processing：17.8 µs/条 ×200（总 3.55 ms），2 次模拟绘制；simulated completion：17.35 ms（含 13.80 ms 合流等待） | processing 比约 505×（不含等待，**不是完成延迟**）；simulated completion 比约 104×（仍为合成模型） |
 | 200 条后台 timeline delta（synthetic 队列标脏） | 逐条绘制约 80.5 µs/条 | 选择性标脏 1.5 µs/条，0 次绘制 | 约 **54×** 合成队列吞吐（非端到端） |
+
+> 口径提醒：上表 synthetic 突发行中 `processing` 未包含 16ms 合流等待，直接把未来 deadline 传给 `scheduler.take_due(deadline)` 立即执行最终绘制；该比值只代表不含等待的处理/绘制工作量，不代表完成延迟。`simulated completion` 才计入合流等待，用来估算“事件入队到最终帧绘制完成”的合成延迟，也不是真实终端/daemon 的端到端延迟。
 
 补充缓存计数：
 
@@ -78,7 +81,7 @@
 
 - 新增 `src/perf_tests.rs` 可重复 release synthetic 性能测试（10 项，默认 ignored）。
 - 新增真实 tokio channel/select 调度回归（`src/main.rs`）：持续服务端通道流下 deadline/tick 期限仍触发；终端输入与服务端通道同时持续就绪时，连续输入步长有界、服务端事件仍被处理且 deadline 到期触发。
-- 新增缓存等价回归（`src/ui/cache_tests.rs`）：每次增量更新后渲染的完整 buffer（字符、前景/背景色、修饰符）与清空 `lines_cache` + `projection` 后冷重建的 buffer 逐单元一致；覆盖初始渲染、选择移动、展开工具、对话折叠与段展开选择、工具生命周期更新、分页历史插入、宽度切换、主题切换及主题后选择、epoch 替换，以及 1999→2000→2001 条触发 2000 条截断淘汰路径。
+- 新增缓存等价回归（`src/ui/cache_tests.rs`）：每次增量更新后渲染的完整 buffer（字符、前景/背景色、修饰符）与清空 `lines_cache` + `projection` 后冷重建的 buffer 逐单元一致，同时逐项比较点击/悬停热区快照（`hit_map`、`timeline_rows`、`timeline_collapsed_rows`、`timeline_rewind_button`、`timeline_fork_button`、`file_links`、`agent_id_button`）并断言夹具确实存在文件链接与时间线行点击区域；覆盖初始渲染、选择移动、展开工具、对话折叠与段展开选择、工具生命周期更新、分页历史插入、宽度切换、主题切换及主题后选择、epoch 替换，以及 1999→2000→2001 条触发 2000 条截断淘汰路径。
 - 其余新增测试覆盖：事件批处理时间/条数预算、绘制调度合流与输入优先、后台 timeline 标脏过滤、`append_live` 重复/乱序/工具生命周期/2000 条截断/epoch 替换的 revision 与版本一致性、160 条历史下选择移动不重解析 Markdown、流式 delta 只重解析尾部、重复 delta 不失效缓存。
 - 既有测试继续覆盖：分页/epoch、工具更新、折叠与滚动锚点、主题/宽度切换、文件链接命中、fork/rewind 徽标与点击。
 - 通过：`cargo test --locked`（649 passed，10 ignored perf tests）、`cargo clippy --locked --all-targets -- -D warnings`；新增文件 `src/perf_tests.rs`、`src/ui/cache_tests.rs` 通过 `rustfmt --edition 2024 --check`。

@@ -298,7 +298,7 @@ impl ClickKind {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClickTarget {
     pub kind: ClickKind,
     pub rect: Rect,
@@ -315,7 +315,7 @@ pub enum HitLayer {
     Modal,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HitMap {
     entries: Vec<(HitLayer, ClickTarget)>,
 }
