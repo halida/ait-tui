@@ -305,7 +305,7 @@ Bot Chat 复用普通 Agent Tab 的 Normal/Insert 按键路径：全局与 Tab �
 | 设置 | `e` / `m` | 编辑模型 / 编辑记忆（`bot.memory.get.request` / `bot.memory.update.request`，带 revision 防冲突） |
 | 设置 | `w` / `Tab` / 鼠标点击通知唤醒范围行 | 在「仅自己的工作（默认）」(`own`) 与「此 Workspace 中的全部通知」(`all`) 间切换并仅以 `{ workspaceId, wakeScope }` 调用 `bot.update.request` 保存（需主机支持 `bot.notifications.list.request` 且 `bot.wake_scope` 存在；`Tab` 聚焦后可用 `↑`/`↓`/`←`/`→`/`Space`/`Enter` 切换、`Esc`/`Tab` 退出焦点；缺少 `wakeScope` 时隐藏，主机不支持时只读提示；保存失败自动恢复原设置并提示） |
 | 设置 | `a` / `[` `]` / `Enter` `E` / `x` `Delete` / `X` | Bot 可启动的 Agent（`agentConfigs`）：添加 / 切换选中 / 编辑 / 移除 / 清空旧授权（按 `bot.permissions.update.request` 提交，写入时自动清空旧 `modes`；亦支持鼠标点击行与 `[+ 添加 Agent]` / `[编辑]` / `[移除]` / `[清空旧授权]`） |
-| 设置 | `Space`、`R`、`d` | 暂停/恢复 / 重置对话确认 / 移除 Bot 确认 |
+| 设置 | `Space` / 点击 `[✓] 开启 Bot` 开关、`R`、`d` | 开启/关闭 Bot（`bot.pause.request` / `bot.resume.request`，暂停不放历史；`[✓] 开启 Bot` 开关可 hover 高亮 + `[Space]` 徽标并点击，提交中禁用/防重、失败保持原状态并内联报错；主机未声明 `bot.pause.request` + `bot.resume.request` 时只读不可点、`workspace 目录缺失` 时提示恢复目录）/ 重置对话确认 / 移除 Bot 确认 |
 | 设置 | `r`、`c`、`s`、`t` | 刷新 / 返回对话 / 重新加载 Channel 与记忆 / 打开任务（Tickets） |
 | 任务列表（Tickets） | `↑`/`↓` `j`/`k` `PgUp`/`PgDn` `g`/`G` | 移动选中任务（等待处理优先，其次进行中，最后已关闭） |
 | 任务列表（Tickets） | `Enter` / 点击任务行 | 打开选中任务详情（`bot.ticket.get.request`） |

@@ -7268,6 +7268,166 @@
     }
 
     #[test]
+    fn bot_pause_toggle_renders_clicks_gates_pending_and_keeps_state_on_error() {
+        use crate::bot::{
+            BOT_CORE_CAPABILITIES, BOT_PAUSE_METHOD, BOT_RESUME_METHOD, BotExecution,
+            BotStateKind, BotView,
+        };
+        use crate::client::protocol::Workspace;
+        use crate::state::{Action, BotModal, BotPane, ClickKind, RpcRequest, bot_tab_id};
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        let mouse = |kind: MouseEventKind, column: u16, row: u16| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        let state_for = |state_kind: BotStateKind, caps: Vec<String>| {
+            let mut state = AppState::new("ws://local".to_owned());
+            state.workspaces.push(Workspace {
+                id: "ws-1".to_owned(),
+                name: "alpha".to_owned(),
+                workspace_directory: "/tmp/alpha".to_owned(),
+                ..Default::default()
+            });
+            state.selected_workspace = Some("ws-1".to_owned());
+            state
+                .host_registry
+                .set_capabilities(LOCAL_HOST_ID, caps);
+            state.bot_tabs.insert(
+                "ws-1".to_owned(),
+                BotModal {
+                    host_id: "local".to_owned(),
+                    workspace_id: "ws-1".to_owned(),
+                    workspace_title: "alpha".to_owned(),
+                    supported: true,
+                    loaded: true,
+                    view: BotPane::Settings,
+                    bot: Some(BotView {
+                        workspace_id: "ws-1".to_owned(),
+                        execution: BotExecution {
+                            provider: "codex".to_owned(),
+                            model: Some("gpt-5".to_owned()),
+                            ..Default::default()
+                        },
+                        builtin_channel_id: "ch-1".to_owned(),
+                        state: state_kind,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            );
+            state.sync_synthetic_agents();
+            state.selected_agent = Some(bot_tab_id("ws-1"));
+            state
+        };
+        let caps: Vec<String> = BOT_CORE_CAPABILITIES
+            .iter()
+            .map(|method| (*method).to_owned())
+            .collect();
+        let squash = |text: &str| {
+            text.chars()
+                .filter(|ch| !ch.is_whitespace())
+                .collect::<String>()
+        };
+
+        // 1. Active Bot renders a checked switch, hover badge and click sends pause.
+        let mut state = state_for(BotStateKind::Active, caps.clone());
+        let text = render_text(&mut state, 120, 36);
+        assert!(squash(&text).contains("[✓]开启Bot"), "{text}");
+        assert!(squash(&text).contains("已启用"), "{text}");
+        let toggle = state.layout.bot_pause_toggle.expect("switch rect");
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Moved, toggle.x + 2, toggle.y),
+        );
+        assert_eq!(state.hover_target, Some(ClickKind::BotPauseToggle));
+        let hovered = render_text(&mut state, 120, 36);
+        assert!(squash(&hovered).contains("[Space]"), "{hovered}");
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), toggle.x + 2, toggle.y),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == BOT_PAUSE_METHOD
+        ));
+        assert!(state.active_bot().is_some_and(|modal| modal.pending));
+
+        // 2. Pending shows progress, disables the switch hit target and blocks repeats.
+        let pending_text = render_text(&mut state, 120, 36);
+        assert!(squash(&pending_text).contains("提交中…"), "{pending_text}");
+        assert!(state.layout.bot_pause_toggle.is_none());
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), toggle.x + 2, toggle.y),
+        );
+        assert!(actions.is_empty(), "pending switch must not refire: {actions:?}");
+        let key_actions = input::handle_key(
+            &mut state,
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Char(' '),
+                KeyModifiers::NONE,
+            ),
+        );
+        assert!(key_actions.is_empty(), "pending Space must not refire");
+
+        // 3. Failure keeps the checked switch and shows the RPC error inline.
+        state.on_client_event(crate::client::ClientEvent::RpcError {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: BOT_PAUSE_METHOD.to_owned(),
+            request_id: None,
+            code: "internal".to_owned(),
+            message: "pause failed".to_owned(),
+        });
+        let failed = render_text(&mut state, 120, 36);
+        let failed_flat = squash(&failed);
+        assert!(failed_flat.contains("[✓]开启Bot"), "{failed}");
+        assert!(failed_flat.contains("pausefailed"), "{failed}");
+        assert!(failed_flat.contains("bot.pause.requestfailed"), "{failed}");
+
+        // 4. Paused (directory_missing) shows the hint and clicking sends resume;
+        //    a failed resume keeps the switch off and reports why.
+        let mut state = state_for(
+            BotStateKind::Paused {
+                reason: "directory_missing".to_owned(),
+            },
+            caps,
+        );
+        let text = render_text(&mut state, 120, 36);
+        let flat = squash(&text);
+        assert!(flat.contains("[]开启Bot"), "{text}");
+        assert!(flat.contains("Workspace目录缺失"), "{text}");
+        let toggle = state.layout.bot_pause_toggle.expect("switch rect");
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), toggle.x + 2, toggle.y),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == BOT_RESUME_METHOD
+        ));
+        state.on_client_event(crate::client::ClientEvent::RpcError {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: BOT_RESUME_METHOD.to_owned(),
+            request_id: None,
+            code: "workspace_not_found".to_owned(),
+            message: "WorkspaceNotFound".to_owned(),
+        });
+        let failed = render_text(&mut state, 120, 36);
+        let failed_flat = squash(&failed);
+        assert!(failed_flat.contains("[]开启Bot"), "{failed}");
+        assert!(failed_flat.contains("WorkspaceNotFound"), "{failed}");
+
+        // 5. Hosts without pause/resume capabilities get a read-only row and no click target.
+        let mut legacy = state_for(BotStateKind::Active, vec!["bot.get.request".to_owned()]);
+        let text = render_text(&mut legacy, 120, 36);
+        assert!(squash(&text).contains("不支持开启/关闭Bot"), "{text}");
+        assert!(legacy.layout.bot_pause_toggle.is_none());
+    }
+
+    #[test]
     fn composer_context_usage_indicator_thresholds_breakpoints_hover_and_modal() {
         use crate::client::protocol::AgentUsage;
         use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};

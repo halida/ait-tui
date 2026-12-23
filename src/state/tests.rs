@@ -2459,6 +2459,109 @@
     }
 
     #[test]
+    fn bot_pause_toggle_gates_capability_pending_and_reverts_on_error() {
+        let mut state = bot_test_state();
+        state.open_bot_tab();
+        state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
+
+        // Old daemons without bot.pause/resume keep the current state and report why.
+        state
+            .host_registry
+            .set_capabilities(LOCAL_HOST_ID, vec![BOT_GET_METHOD.to_owned()]);
+        assert!(state.toggle_bot_pause().is_empty());
+        let modal = state.active_bot().expect("bot modal");
+        assert!(modal.bot.as_ref().is_some_and(|bot| bot.state.is_active()));
+        assert!(
+            modal.error.as_deref().is_some_and(|error| error.contains("不支持")),
+            "unexpected error: {:?}",
+            modal.error
+        );
+        assert!(!modal.pending);
+
+        // Pending blocks repeat toggles until the RPC settles.
+        state.host_registry.set_capabilities(
+            LOCAL_HOST_ID,
+            crate::bot::BOT_CORE_CAPABILITIES
+                .iter()
+                .map(|method| (*method).to_owned())
+                .collect(),
+        );
+        let actions = state.toggle_bot_pause();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == BOT_PAUSE_METHOD
+        ));
+        assert!(state.active_bot().is_some_and(|modal| modal.pending));
+        assert!(state.toggle_bot_pause().is_empty());
+
+        // Failure unlocks, keeps the Bot active (checked switch) and reports the error.
+        state.on_client_event(ClientEvent::RpcError {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: BOT_PAUSE_METHOD.to_owned(),
+            request_id: None,
+            code: "permission_denied".to_owned(),
+            message: "pause denied".to_owned(),
+        });
+        let modal = state.active_bot().expect("bot modal");
+        assert!(!modal.pending);
+        assert!(modal.bot.as_ref().is_some_and(|bot| bot.state.is_active()));
+        assert!(
+            modal
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("pause denied"))
+        );
+        assert!(
+            state.status_message.contains("pause denied"),
+            "missing status feedback: {}",
+            state.status_message
+        );
+
+        // Pause succeeds, then a failed resume (e.g. missing directory) stays paused.
+        let actions = state.toggle_bot_pause();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == BOT_PAUSE_METHOD
+        ));
+        state.on_rpc_result(
+            BOT_PAUSE_METHOD,
+            json!({"bot": {
+                "workspaceId": "w1",
+                "execution": {"provider": "codex", "model": "gpt-5"},
+                "builtinChannelId": "chan-1",
+                "state": {"kind": "paused", "reason": "directory_missing"},
+                "createdAt": "t"
+            }}),
+        );
+        let actions = state.toggle_bot_pause();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == BOT_RESUME_METHOD
+        ));
+        state.on_client_event(ClientEvent::RpcError {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: BOT_RESUME_METHOD.to_owned(),
+            request_id: None,
+            code: "workspace_not_found".to_owned(),
+            message: "WorkspaceNotFound".to_owned(),
+        });
+        let modal = state.active_bot().expect("bot modal");
+        assert!(!modal.pending);
+        assert!(
+            modal
+                .bot
+                .as_ref()
+                .is_some_and(|bot| bot.state.is_paused())
+        );
+        assert!(
+            modal
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("WorkspaceNotFound"))
+        );
+    }
+
+    #[test]
     fn bot_model_editor_updates_existing_bot_and_preserves_mode_for_same_provider() {
         let mut state = bot_test_state();
         let cache_key = state.bot_catalog_cache_key(LOCAL_HOST_ID);

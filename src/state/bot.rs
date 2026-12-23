@@ -294,6 +294,13 @@ impl AppState {
         self.bot_supports_notifications(host_id) && bot.wake_scope.is_some()
     }
 
+    /// Whether the host understands both `bot.pause.request` and `bot.resume.request`
+    /// for the Bot Settings enable switch (old daemons without them stay read-only).
+    pub fn bot_supports_pause_toggle(&self, host_id: &str) -> bool {
+        self.bot_host_supports(host_id, BOT_PAUSE_METHOD)
+            && self.bot_host_supports(host_id, BOT_RESUME_METHOD)
+    }
+
     pub fn open_bot_tab(&mut self) -> Vec<Action> {
         let Some(workspace) = self.current_workspace().cloned() else {
             self.status_message = "No workspace selected".to_owned();
@@ -1111,6 +1118,10 @@ impl AppState {
     }
 
     pub fn toggle_bot_pause(&mut self) -> Vec<Action> {
+        let Some(host_id) = self.active_bot().map(|modal| modal.host_id.clone()) else {
+            return Vec::new();
+        };
+        let supported = self.bot_supports_pause_toggle(&host_id);
         let Some(modal) = self.active_bot_mut() else {
             return Vec::new();
         };
@@ -1120,6 +1131,10 @@ impl AppState {
         let Some(bot) = &modal.bot else {
             return Vec::new();
         };
+        if !supported {
+            modal.error = Some("此主机不支持开启/关闭 Bot，请升级 aitd".to_owned());
+            return Vec::new();
+        }
         let method = if bot.state.is_active() {
             BOT_PAUSE_METHOD
         } else if bot.state.is_paused() {
@@ -1127,7 +1142,6 @@ impl AppState {
         } else {
             return Vec::new();
         };
-        let host_id = modal.host_id.clone();
         let workspace_id = modal.workspace_id.clone();
         modal.pending = true;
         modal.error = None;
@@ -1172,7 +1186,8 @@ impl AppState {
             return Vec::new();
         };
         if !bot.state.is_active() {
-            modal.error = Some("Bot 已暂停，按 Space 恢复".to_owned());
+            modal.error =
+                Some("Bot 已关闭（暂停）；请到 Bot 设置点击「开启 Bot」或按 Space 恢复".to_owned());
             return Vec::new();
         }
         if text.trim().is_empty() {

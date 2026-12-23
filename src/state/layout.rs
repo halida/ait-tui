@@ -61,6 +61,8 @@ pub enum ClickKind {
     BotSettingsButton,
     BotTicketsButton,
     BotSettingsTickets,
+    /// Bot Settings `[✓] 开启 Bot` switch (`toggle_bot_pause`).
+    BotPauseToggle,
     BotWakeScopeOption(BotWakeScope),
     BotSetupWakeScope(BotWakeScope),
     AgentIdCopy(String),
@@ -197,6 +199,7 @@ impl ClickKind {
             ClickKind::SidebarSettings => ",",
             ClickKind::BotSettingsButton => "s",
             ClickKind::BotTicketsButton | ClickKind::BotSettingsTickets => "t",
+            ClickKind::BotPauseToggle => "Space",
             ClickKind::BotWakeScopeOption(_) => "w",
             ClickKind::BotSetupWakeScope(_) => "Space",
             ClickKind::AgentIdCopy(_) => "Ctrl+Y",
@@ -437,6 +440,8 @@ pub struct UiLayout {
     pub bot_setup_wake_scope_rows: Vec<(Rect, BotWakeScope)>,
     /// Bot Settings wake-scope option rows (`Own` / `All`).
     pub bot_wake_scope_rows: Vec<(Rect, BotWakeScope)>,
+    /// Bot Settings `[✓] 开启 Bot` switch row.
+    pub bot_pause_toggle: Option<Rect>,
     pub timeline_rows: Vec<(u16, usize, bool)>,
     /// Visible collapsed process rows: `(y, range_start, range_end_exclusive)`.
     pub timeline_collapsed_rows: Vec<(u16, usize, usize)>,

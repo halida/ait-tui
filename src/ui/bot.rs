@@ -8,8 +8,9 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 use unicode_width::UnicodeWidthChar;
 
 use crate::bot::{
-    BOT_WAKE_SCOPE_HINT, BotAgentFeatureValue, BotPermissions, BotTicket, BotTicketSummary,
-    BotTurn, BotWakeScope, MAX_BOT_AGENT_CONFIGS, count_open_tickets, is_ticket_closed,
+    BOT_WAKE_SCOPE_HINT, BotAgentFeatureValue, BotPermissions, BotStateKind, BotTicket,
+    BotTicketSummary, BotTurn, BotWakeScope, MAX_BOT_AGENT_CONFIGS, count_open_tickets,
+    is_ticket_closed,
     ticket_pull_state_label, ticket_report_kind_label, ticket_report_source_label,
     ticket_status_label, ticket_status_symbol, ticket_waiting_label,
 };
@@ -75,11 +76,11 @@ fn hints_for(ctx: BotHintsContext<'_>) -> Vec<&'static str> {
         ],
         BotPane::Settings if ctx.wake_scope_editable => vec![
             "t 任务  e 改模型  w 唤醒范围  m 编辑记忆  a 添加Agent  [/] 选Agent  Enter/E 编  x 删",
-            "Space 暂停/恢复  Tab 聚焦唤醒范围  R 重置  d 移除  c 对话  r 刷新  PgUp/Dn  Esc 返回",
+            "Space/点击 开启/关闭 Bot  Tab 聚焦唤醒范围  R 重置  d 移除  c 对话  r 刷新  PgUp/Dn  Esc 返回",
         ],
         BotPane::Settings => vec![
             "t 任务  e 改模型  m 编辑记忆  a 添加Agent  [/] 选Agent  Enter/E 编  x 删",
-            "Space 暂停/恢复  R 重置对话  d 移除 Bot  c 对话  r 刷新  PgUp/Dn 翻页  Esc 返回",
+            "Space/点击 开启/关闭 Bot  R 重置对话  d 移除  c 对话  r 刷新  PgUp/Dn 翻页  Esc 返回",
         ],
         BotPane::Tickets => vec![
             "↑/↓ j/k PgUp/Dn 选择  Enter 查看详情  c 显示/隐藏已关闭  r 刷新  Esc 返回",
@@ -364,7 +365,7 @@ fn build_chat_lines(
         out.push(
             Line::from(Span::styled(
                 if bot.state.is_paused() {
-                    "  Bot 已暂停；按 Space 恢复后可继续对话"
+                    "  Bot 已关闭（暂停）；到 Bot 设置开启或按 Space 恢复后可继续对话"
                 } else {
                     "  Bot 当前不可用"
                 },
@@ -535,6 +536,7 @@ enum SettingsLineTag {
     Add,
     ClearLegacy,
     Tickets,
+    PauseToggle,
     WakeScopeOption(BotWakeScope),
 }
 
@@ -830,15 +832,27 @@ fn push_wake_scope_section(
     }
 }
 
-fn build_settings_lines(
-    modal: &crate::state::BotModal,
+struct BotSettingsCapabilities {
     supports_tickets: bool,
     supports_agent_configs: bool,
     can_edit_agent_configs: bool,
     can_edit_wake_scope: bool,
+    pause_supported: bool,
+}
+
+fn build_settings_lines(
+    modal: &crate::state::BotModal,
+    capabilities: BotSettingsCapabilities,
     hovered: Option<&ClickKind>,
     width: usize,
 ) -> SettingsLines {
+    let BotSettingsCapabilities {
+        supports_tickets,
+        supports_agent_configs,
+        can_edit_agent_configs,
+        can_edit_wake_scope,
+        pause_supported,
+    } = capabilities;
     let mut out = SettingsLines::new();
     if let Some(error) = modal.error.as_deref() {
         out.push_wrapped("! ", error, width, Style::default().fg(Color::Red));
@@ -852,15 +866,66 @@ fn build_settings_lines(
         return out;
     };
     out.push_section("Bot 状态");
-    let color = if bot.state.is_active() {
+    let active = bot.state.is_active();
+    let toggle_available = pause_supported && !modal.pending && (active || bot.state.is_paused());
+    let toggle_label = if active {
+        "[✓] 开启 Bot"
+    } else {
+        "[ ] 开启 Bot"
+    };
+    let toggle_color = if !pause_supported {
+        Color::DarkGray
+    } else if active {
         Color::Green
     } else {
         Color::Yellow
     };
-    out.push(Line::from(Span::styled(
-        format!("  {} {}", bot.state.symbol(), bot.state.label()),
-        Style::default().fg(color).add_modifier(Modifier::BOLD),
-    )));
+    let mut toggle_style = Style::default()
+        .fg(toggle_color)
+        .add_modifier(Modifier::BOLD);
+    if toggle_available && hovered == Some(&ClickKind::BotPauseToggle) {
+        toggle_style = toggle_style.add_modifier(Modifier::UNDERLINED);
+    }
+    let mut toggle_spans = vec![
+        Span::styled(format!("  {toggle_label}"), toggle_style),
+        Span::styled(
+            format!("  {} {}", bot.state.symbol(), bot.state.label()),
+            Style::default()
+                .fg(toggle_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if modal.pending {
+        toggle_spans.push(Span::styled(
+            "  提交中…",
+            Style::default().fg(Color::Yellow),
+        ));
+    }
+    let mut toggle_line = Line::from(toggle_spans);
+    if toggle_available && hovered == Some(&ClickKind::BotPauseToggle) {
+        apply_line_hover_bg(&mut toggle_line, width, false);
+    }
+    if toggle_available {
+        out.push_tagged(toggle_line, SettingsLineTag::PauseToggle);
+    } else {
+        out.push(toggle_line);
+    }
+    if !pause_supported {
+        out.push_wrapped(
+            "  ",
+            "（此主机不支持开启/关闭 Bot，请升级 aitd）",
+            width,
+            Style::default().fg(Color::DarkGray),
+        );
+    }
+    if matches!(&bot.state, BotStateKind::Paused { reason } if reason == "directory_missing") {
+        out.push_wrapped(
+            "  ",
+            "Workspace 目录缺失，Bot 无法开启；恢复目录后再试",
+            width,
+            Style::default().fg(Color::Yellow),
+        );
+    }
     out.push(Line::from(Span::styled(
         format!("  Provider · Model: {}", bot.execution.display()),
         Style::default().fg(Color::White),
@@ -2918,10 +2983,13 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
                 .map(|modal| {
                     build_settings_lines(
                         modal,
-                        supports_tickets,
-                        supports_agent_configs,
-                        can_edit_agent_configs,
-                        can_edit_wake_scope,
+                        BotSettingsCapabilities {
+                            supports_tickets,
+                            supports_agent_configs,
+                            can_edit_agent_configs,
+                            can_edit_wake_scope,
+                            pause_supported: state.bot_supports_pause_toggle(&modal.host_id),
+                        },
                         hovered.as_ref(),
                         width,
                     )
@@ -3021,6 +3089,14 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
                             HitLayer::Overlay,
                             row_rect,
                             ClickKind::BotSettingsTickets,
+                        );
+                    }
+                    SettingsLineTag::PauseToggle => {
+                        state.layout.bot_pause_toggle = Some(row_rect);
+                        state.layout.hit_map.push(
+                            HitLayer::Overlay,
+                            row_rect,
+                            ClickKind::BotPauseToggle,
                         );
                     }
                     SettingsLineTag::WakeScopeOption(scope) => {

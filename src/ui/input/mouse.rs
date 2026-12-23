@@ -498,6 +498,10 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.mode = InputMode::Normal;
             state.open_bot_settings()
         }
+        ClickKind::BotPauseToggle => {
+            state.mode = InputMode::Normal;
+            state.toggle_bot_pause()
+        }
         ClickKind::BotWakeScopeOption(scope) => {
             state.mode = InputMode::Normal;
             let can_edit = state.active_bot().is_some_and(|modal| {

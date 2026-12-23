@@ -431,8 +431,8 @@ pub(crate) fn help_right_sections() -> &'static [HelpSection] {
                     "切换 Agent 配置 / 编辑 / 移除 / 清空旧授权",
                 ),
                 (
-                    "设置 Space · R · d · r · c · s · t",
-                    "暂停·恢复 / 重置 / 移除 / 刷新 / 回对话 / 重载 / 任务",
+                    "设置 Space · 点击开关 · R · d · r · c · s · t",
+                    "开启·关闭 Bot（`[✓] 开启 Bot` 开关，暂停/恢复）· 重置 / 移除 / 刷新 / 回对话 / 重载 / 任务",
                 ),
                 (
                     "Setup·编辑模型 Tab/Shift+Tab · ↑/↓ · PgUp/PgDn",
