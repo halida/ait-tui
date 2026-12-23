@@ -201,67 +201,118 @@ pub(super) fn handle_bot_pane_key(state: &mut AppState, key: KeyEvent, ctrl: boo
     };
     match view {
         BotPane::Chat => Vec::new(),
-        BotPane::Settings => match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => {
-                state.open_bot_chat();
-                Vec::new()
+        BotPane::Settings => {
+            let (wake_scope_focused, can_edit_wake_scope, has_wake_scope) = state
+                .active_bot()
+                .map(|modal| {
+                    let has_scope = modal
+                        .bot
+                        .as_ref()
+                        .is_some_and(|bot| bot.wake_scope.is_some());
+                    let can_edit = modal.bot.as_ref().is_some_and(|bot| {
+                        !bot.state.is_retired()
+                            && state.bot_can_edit_wake_scope(&modal.host_id, bot)
+                    });
+                    (modal.wake_scope_focused && can_edit, can_edit, has_scope)
+                })
+                .unwrap_or((false, false, false));
+            if wake_scope_focused {
+                match key.code {
+                    KeyCode::Tab | KeyCode::BackTab | KeyCode::Esc => {
+                        if let Some(modal) = state.active_bot_mut() {
+                            modal.wake_scope_focused = false;
+                        }
+                        return Vec::new();
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        return state.set_bot_wake_scope(crate::bot::BotWakeScope::Own);
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        return state.set_bot_wake_scope(crate::bot::BotWakeScope::All);
+                    }
+                    KeyCode::Left
+                    | KeyCode::Right
+                    | KeyCode::Char(' ')
+                    | KeyCode::Enter
+                    | KeyCode::Char('w')
+                    | KeyCode::Char('W') => return state.toggle_bot_wake_scope(),
+                    _ => {}
+                }
             }
-            KeyCode::Down | KeyCode::Char('j') => {
-                state.bot_scroll(1);
-                Vec::new()
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => {
+                    state.open_bot_chat();
+                    Vec::new()
+                }
+                KeyCode::Tab | KeyCode::BackTab => {
+                    if can_edit_wake_scope {
+                        if let Some(modal) = state.active_bot_mut() {
+                            modal.wake_scope_focused = true;
+                            modal.scroll = 0;
+                        }
+                    } else if has_wake_scope {
+                        state.status_message = "此主机不支持修改通知唤醒范围".to_owned();
+                    }
+                    Vec::new()
+                }
+                KeyCode::Char('w') | KeyCode::Char('W') => state.toggle_bot_wake_scope(),
+                KeyCode::Down | KeyCode::Char('j') => {
+                    state.bot_scroll(1);
+                    Vec::new()
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    state.bot_scroll(-1);
+                    Vec::new()
+                }
+                KeyCode::PageDown => {
+                    state.bot_scroll(PAGE_STEP);
+                    Vec::new()
+                }
+                KeyCode::PageUp => {
+                    state.bot_scroll(-PAGE_STEP);
+                    Vec::new()
+                }
+                KeyCode::Home | KeyCode::Char('g') => {
+                    state.bot_scroll_home();
+                    Vec::new()
+                }
+                KeyCode::End | KeyCode::Char('G') => {
+                    state.bot_scroll_end();
+                    Vec::new()
+                }
+                KeyCode::Char('e') => state.open_bot_model_editor(),
+                KeyCode::Char('m') => state.open_bot_memory_edit(),
+                KeyCode::Char('a') => state.open_bot_agent_config_add(),
+                KeyCode::Char('[') => {
+                    state.bot_agent_config_move_selection(-1);
+                    Vec::new()
+                }
+                KeyCode::Char(']') => {
+                    state.bot_agent_config_move_selection(1);
+                    Vec::new()
+                }
+                KeyCode::Enter | KeyCode::Char('E') => state.open_bot_agent_config_edit(None),
+                KeyCode::Char('x') | KeyCode::Delete => state.remove_bot_agent_config(None),
+                KeyCode::Char('X') => state.clear_bot_legacy_modes(),
+                KeyCode::Char(' ') => state.toggle_bot_pause(),
+                KeyCode::Char('R') => {
+                    state.open_bot_confirm_reset();
+                    Vec::new()
+                }
+                KeyCode::Char('d') => {
+                    state.open_bot_confirm_remove();
+                    Vec::new()
+                }
+                KeyCode::Char('r') => state.refresh_bot_modal(),
+                KeyCode::Char('t') | KeyCode::Char('T') => state.open_bot_tickets(),
+                KeyCode::Char('s') => state.open_bot_settings(),
+                KeyCode::Char('c') => {
+                    state.open_bot_chat();
+                    Vec::new()
+                }
+                _ => Vec::new(),
             }
-            KeyCode::Up | KeyCode::Char('k') => {
-                state.bot_scroll(-1);
-                Vec::new()
-            }
-            KeyCode::PageDown => {
-                state.bot_scroll(PAGE_STEP);
-                Vec::new()
-            }
-            KeyCode::PageUp => {
-                state.bot_scroll(-PAGE_STEP);
-                Vec::new()
-            }
-            KeyCode::Home | KeyCode::Char('g') => {
-                state.bot_scroll_home();
-                Vec::new()
-            }
-            KeyCode::End | KeyCode::Char('G') => {
-                state.bot_scroll_end();
-                Vec::new()
-            }
-            KeyCode::Char('e') => state.open_bot_model_editor(),
-            KeyCode::Char('m') => state.open_bot_memory_edit(),
-            KeyCode::Char('a') => state.open_bot_agent_config_add(),
-            KeyCode::Char('[') => {
-                state.bot_agent_config_move_selection(-1);
-                Vec::new()
-            }
-            KeyCode::Char(']') => {
-                state.bot_agent_config_move_selection(1);
-                Vec::new()
-            }
-            KeyCode::Enter | KeyCode::Char('E') => state.open_bot_agent_config_edit(None),
-            KeyCode::Char('x') | KeyCode::Delete => state.remove_bot_agent_config(None),
-            KeyCode::Char('X') => state.clear_bot_legacy_modes(),
-            KeyCode::Char(' ') => state.toggle_bot_pause(),
-            KeyCode::Char('R') => {
-                state.open_bot_confirm_reset();
-                Vec::new()
-            }
-            KeyCode::Char('d') => {
-                state.open_bot_confirm_remove();
-                Vec::new()
-            }
-            KeyCode::Char('r') => state.refresh_bot_modal(),
-            KeyCode::Char('t') | KeyCode::Char('T') => state.open_bot_tickets(),
-            KeyCode::Char('s') => state.open_bot_settings(),
-            KeyCode::Char('c') => {
-                state.open_bot_chat();
-                Vec::new()
-            }
-            _ => Vec::new(),
-        },
+        }
         BotPane::Tickets => match key.code {
             KeyCode::Esc | KeyCode::Char('q') => {
                 state.close_bot_tickets();
@@ -541,6 +592,41 @@ pub(super) fn handle_bot_pane_key(state: &mut AppState, key: KeyEvent, ctrl: boo
                         Vec::new()
                     }
                     KeyCode::Char(ch) if !ctrl && !alt => {
+                        state.bot_editor_search_push(ch);
+                        Vec::new()
+                    }
+                    _ => Vec::new(),
+                };
+            }
+            if editor.map(|(_, field)| field) == Some(BotEditorField::WakeScope) {
+                return match key.code {
+                    KeyCode::Tab => {
+                        state.bot_editor_cycle_field(false);
+                        Vec::new()
+                    }
+                    KeyCode::BackTab => {
+                        state.bot_editor_cycle_field(true);
+                        Vec::new()
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        state.bot_editor_set_wake_scope(crate::bot::BotWakeScope::Own);
+                        Vec::new()
+                    }
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        state.bot_editor_set_wake_scope(crate::bot::BotWakeScope::All);
+                        Vec::new()
+                    }
+                    KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') => {
+                        state.bot_editor_toggle_wake_scope();
+                        Vec::new()
+                    }
+                    KeyCode::Enter => state.bot_editor_submit(),
+                    KeyCode::Char('/') if !ctrl && !alt => {
+                        state.bot_editor_focus_search();
+                        Vec::new()
+                    }
+                    KeyCode::Char(ch) if !ctrl && !alt => {
+                        state.bot_editor_focus_search();
                         state.bot_editor_search_push(ch);
                         Vec::new()
                     }

@@ -20,6 +20,7 @@ pub enum BotEditorField {
     Provider,
     Model,
     Search,
+    WakeScope,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -29,6 +30,7 @@ pub struct BotEditor {
     pub editing: bool,
     pub error: Option<String>,
     pub field: BotEditorField,
+    pub wake_scope: BotWakeScope,
 }
 
 impl Deref for BotEditor {
@@ -98,6 +100,12 @@ pub struct BotModal {
     pub editor: Option<BotEditor>,
     pub selected_agent_config: usize,
     pub agent_config_editor: Option<BotAgentConfigEditor>,
+    /// Optimistic target while `bot.update.request` for `wakeScope` is in flight.
+    pub wake_scope_pending: Option<BotWakeScope>,
+    /// Last error from saving `wakeScope` (reverts display to `bot.wake_scope`).
+    pub wake_scope_error: Option<String>,
+    /// Keyboard focus on the wake-scope control in `BotPane::Settings`.
+    pub wake_scope_focused: bool,
     pub channels: Vec<BotChannel>,
     /// `(text, revision)` loaded via `bot.memory.get.request`.
     pub memory: Option<(String, String)>,
@@ -269,6 +277,19 @@ impl AppState {
 
     pub(crate) fn bot_host_supports(&self, host_id: &str, method: &str) -> bool {
         self.supports_method_for_host(host_id, method)
+    }
+
+    /// Whether the host supports Bot notification wake scope (`bot.notifications.list.request`
+    /// alongside core Bot methods; mirrors `ait` `workspaceBotNotifications`).
+    pub fn bot_supports_notifications(&self, host_id: &str) -> bool {
+        self.supports_bot_for_host(host_id)
+            && self.bot_host_supports(host_id, BOT_NOTIFICATIONS_LIST_METHOD)
+    }
+
+    /// Whether the active Bot's wake scope can be edited (`host` supports notifications
+    /// AND `bot.get` returned `wakeScope`).
+    pub fn bot_can_edit_wake_scope(&self, host_id: &str, bot: &BotView) -> bool {
+        self.bot_supports_notifications(host_id) && bot.wake_scope.is_some()
     }
 
     pub fn open_bot_tab(&mut self) -> Vec<Action> {
@@ -771,6 +792,8 @@ impl AppState {
         }
         modal.view = BotPane::Settings;
         modal.error = None;
+        modal.wake_scope_error = None;
+        modal.wake_scope_focused = false;
         modal.previous_view = BotPane::Settings;
         let host_id = modal.host_id.clone();
         let workspace_id = modal.workspace_id.clone();
@@ -1226,18 +1249,139 @@ impl AppState {
     }
 
     pub fn bot_editor_cycle_field(&mut self, backwards: bool) {
+        let Some((host_id, editing)) = self.active_bot().and_then(|modal| {
+            modal
+                .editor
+                .as_ref()
+                .map(|editor| (modal.host_id.clone(), editor.editing))
+        }) else {
+            return;
+        };
+        let has_wake_scope = !editing && self.bot_supports_notifications(&host_id);
         if let Some(modal) = self.active_bot_mut()
             && let Some(editor) = &mut modal.editor
         {
-            editor.field = match (editor.field, backwards) {
-                (BotEditorField::Provider, false) => BotEditorField::Model,
-                (BotEditorField::Provider, true) => BotEditorField::Search,
-                (BotEditorField::Model, false) => BotEditorField::Search,
-                (BotEditorField::Model, true) => BotEditorField::Provider,
-                (BotEditorField::Search, false) => BotEditorField::Provider,
-                (BotEditorField::Search, true) => BotEditorField::Model,
+            editor.field = match (editor.field, backwards, has_wake_scope) {
+                (BotEditorField::Provider, false, _) => BotEditorField::Model,
+                (BotEditorField::Provider, true, true) => BotEditorField::WakeScope,
+                (BotEditorField::Provider, true, false) => BotEditorField::Search,
+                (BotEditorField::Model, false, _) => BotEditorField::Search,
+                (BotEditorField::Model, true, _) => BotEditorField::Provider,
+                (BotEditorField::Search, false, true) => BotEditorField::WakeScope,
+                (BotEditorField::Search, false, false) => BotEditorField::Provider,
+                (BotEditorField::Search, true, _) => BotEditorField::Model,
+                (BotEditorField::WakeScope, false, _) => BotEditorField::Provider,
+                (BotEditorField::WakeScope, true, _) => BotEditorField::Search,
             };
         }
+    }
+
+    pub fn bot_editor_set_wake_scope(&mut self, scope: BotWakeScope) {
+        let Some((host_id, editing)) = self.active_bot().and_then(|modal| {
+            modal
+                .editor
+                .as_ref()
+                .map(|editor| (modal.host_id.clone(), editor.editing))
+        }) else {
+            return;
+        };
+        if editing || !self.bot_supports_notifications(&host_id) {
+            return;
+        }
+        if let Some(modal) = self.active_bot_mut()
+            && !modal.pending
+            && let Some(editor) = &mut modal.editor
+        {
+            editor.field = BotEditorField::WakeScope;
+            editor.wake_scope = scope;
+            editor.error = None;
+        }
+    }
+
+    pub fn bot_editor_toggle_wake_scope(&mut self) {
+        let current = self
+            .active_bot()
+            .and_then(|modal| modal.editor.as_ref())
+            .map(|editor| editor.wake_scope);
+        if let Some(current) = current {
+            self.bot_editor_set_wake_scope(current.toggled());
+        }
+    }
+
+    /// Update the active Bot's notification wake scope via `bot.update.request`.
+    /// Only sends `{ workspaceId, wakeScope }` (omitting `execution`, per ait's
+    /// `BotNotificationSettings` and ADR-271) when gated by both capability
+    /// (`bot.notifications.list.request`) and `bot.wake_scope.is_some()`.
+    pub fn set_bot_wake_scope(&mut self, next: BotWakeScope) -> Vec<Action> {
+        let Some((host_id, workspace_id, pending, wake_pending, bot)) = self.active_bot().map(|m| {
+            (
+                m.host_id.clone(),
+                m.workspace_id.clone(),
+                m.pending,
+                m.wake_scope_pending,
+                m.bot.clone(),
+            )
+        }) else {
+            return Vec::new();
+        };
+        if pending || wake_pending.is_some() {
+            self.status_message = "正在保存通知唤醒范围，请稍候".to_owned();
+            return Vec::new();
+        }
+        let Some(bot) = bot else {
+            return Vec::new();
+        };
+        if bot.state.is_retired() {
+            if let Some(modal) = self.active_bot_mut() {
+                modal.wake_scope_error = Some("Bot 已移除，无法修改通知唤醒范围".to_owned());
+            }
+            return Vec::new();
+        }
+        if !self.bot_can_edit_wake_scope(&host_id, &bot) {
+            let reason = if bot.wake_scope.is_none() {
+                "此主机未返回通知唤醒范围设置".to_owned()
+            } else {
+                "此主机不支持修改通知唤醒范围".to_owned()
+            };
+            self.status_message = reason.clone();
+            if let Some(modal) = self.active_bot_mut() {
+                modal.wake_scope_error = Some(reason);
+            }
+            return Vec::new();
+        }
+        if bot.wake_scope.as_deref() == Some(next.as_str()) {
+            if let Some(modal) = self.active_bot_mut() {
+                modal.wake_scope_error = None;
+            }
+            return Vec::new();
+        }
+        if let Some(modal) = self.active_bot_mut() {
+            modal.wake_scope_pending = Some(next);
+            modal.wake_scope_error = None;
+        }
+        self.status_message = "正在保存通知唤醒范围…".to_owned();
+        let kind = RequestKind::BotWakeScopeUpdate {
+            workspace_id: workspace_id.clone(),
+        };
+        vec![self.bot_request_action_kind(
+            &host_id,
+            BOT_UPDATE_METHOD,
+            json!({
+                "workspaceId": workspace_id,
+                "wakeScope": next.as_str(),
+            }),
+            kind,
+        )]
+    }
+
+    pub fn toggle_bot_wake_scope(&mut self) -> Vec<Action> {
+        let current = self
+            .active_bot()
+            .and_then(|modal| modal.bot.as_ref())
+            .and_then(|bot| bot.wake_scope.as_deref())
+            .and_then(BotWakeScope::parse)
+            .unwrap_or(BotWakeScope::Own);
+        self.set_bot_wake_scope(current.toggled())
     }
 
     pub fn bot_editor_focus_search(&mut self) {
@@ -1538,6 +1682,7 @@ impl AppState {
         let provider_name = provider.provider.clone();
         let model = editor.selected_model().map(|model| model.id.clone());
         let editing = editor.editing;
+        let wake_scope = editor.wake_scope;
         let existing_mode = if editing {
             modal
                 .bot
@@ -1561,6 +1706,7 @@ impl AppState {
         };
         let host_id = modal.host_id.clone();
         let workspace_id = modal.workspace_id.clone();
+        let include_wake_scope = !editing && self.bot_supports_notifications(&host_id);
         if let Some(modal) = self.active_bot_mut() {
             modal.pending = true;
             modal.error = None;
@@ -1574,10 +1720,14 @@ impl AppState {
                 json!({ "workspaceId": workspace_id, "execution": execution.to_value() }),
             )
         } else {
-            (
-                BOT_SETUP_METHOD,
-                json!({ "workspaceId": workspace_id, "execution": execution.to_value() }),
-            )
+            let mut params = json!({
+                "workspaceId": workspace_id,
+                "execution": execution.to_value(),
+            });
+            if include_wake_scope {
+                params["wakeScope"] = json!(wake_scope.as_str());
+            }
+            (BOT_SETUP_METHOD, params)
         };
         self.status_message = if editing {
             "保存 Bot 设置…".to_owned()
@@ -2339,6 +2489,16 @@ impl AppState {
             }
             return self.handle_bot_ticket_rpc_error(&key, method, code, message, text);
         }
+        if context
+            .is_some_and(|ctx| matches!(ctx.kind, RequestKind::BotWakeScopeUpdate { .. }))
+        {
+            if let Some(modal) = self.bot_tabs.get_mut(&key) {
+                modal.wake_scope_pending = None;
+                modal.wake_scope_error = Some(format!("保存通知唤醒范围失败，已恢复原设置: {text}"));
+            }
+            self.status_message = format!("保存通知唤醒范围失败: {text}");
+            return Vec::new();
+        }
         let rejected_text = if method == BOT_MESSAGE_SEND_METHOD {
             self.bot_tabs
                 .get(&key)
@@ -2454,13 +2614,24 @@ impl AppState {
             BOT_SETUP_METHOD | BOT_UPDATE_METHOD => {
                 let bot = result.get("bot").and_then(BotView::from_value);
                 let setup = method == BOT_SETUP_METHOD;
-                let keeping_view = context.is_some_and(|ctx| {
+                let is_thinking_update = context.is_some_and(|ctx| {
                     matches!(ctx.kind, RequestKind::BotThinkingUpdate { .. })
                 });
+                let is_wake_scope_update = context.is_some_and(|ctx| {
+                    matches!(ctx.kind, RequestKind::BotWakeScopeUpdate { .. })
+                });
+                let keeping_view = is_thinking_update || is_wake_scope_update;
                 if let Some(modal) = self.bot_tabs.get_mut(&key) {
-                    modal.pending = false;
-                    modal.error = None;
-                    modal.editor = None;
+                    if is_wake_scope_update {
+                        modal.wake_scope_pending = None;
+                        modal.wake_scope_error = None;
+                    } else {
+                        modal.pending = false;
+                        modal.error = None;
+                        modal.editor = None;
+                        modal.wake_scope_pending = None;
+                        modal.wake_scope_error = None;
+                    }
                     if let Some(bot) = bot {
                         modal.bot = Some(bot);
                     }
@@ -2483,13 +2654,17 @@ impl AppState {
                 }
                 self.status_message = if setup {
                     "Bot 已创建".to_owned()
-                } else if keeping_view {
+                } else if is_thinking_update {
                     "Thinking 已更新".to_owned()
+                } else if is_wake_scope_update {
+                    "通知唤醒范围已更新".to_owned()
                 } else {
                     "Bot 设置已保存".to_owned()
                 };
                 if setup {
                     self.bot_after_loaded(&key)
+                } else if is_wake_scope_update {
+                    Vec::new()
                 } else {
                     self.bot_session_snapshot_action(&key).into_iter().collect()
                 }
@@ -2535,6 +2710,9 @@ impl AppState {
                     modal.channels.clear();
                     modal.memory = None;
                     modal.editor = None;
+                    modal.wake_scope_pending = None;
+                    modal.wake_scope_error = None;
+                    modal.wake_scope_focused = false;
                     modal.tickets = BotTicketsState::default();
                     modal.message_id = None;
                     modal.pending_send_text = None;

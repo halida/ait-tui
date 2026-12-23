@@ -502,6 +502,23 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.mode = InputMode::Normal;
             state.open_bot_settings()
         }
+        ClickKind::BotWakeScopeOption(scope) => {
+            state.mode = InputMode::Normal;
+            let can_edit = state.active_bot().is_some_and(|modal| {
+                modal.bot.as_ref().is_some_and(|bot| {
+                    !bot.state.is_retired() && state.bot_can_edit_wake_scope(&modal.host_id, bot)
+                })
+            });
+            if can_edit && let Some(modal) = state.active_bot_mut() {
+                modal.wake_scope_focused = true;
+            }
+            state.set_bot_wake_scope(scope)
+        }
+        ClickKind::BotSetupWakeScope(scope) => {
+            state.mode = InputMode::Normal;
+            state.bot_editor_set_wake_scope(scope);
+            Vec::new()
+        }
         ClickKind::AgentIdCopy(agent_id) => {
             state.mode = InputMode::Normal;
             state.copy_agent_id(&agent_id)

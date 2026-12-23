@@ -54,6 +54,9 @@ pub enum RequestKind {
     BotThinkingUpdate {
         workspace_id: String,
     },
+    BotWakeScopeUpdate {
+        workspace_id: String,
+    },
     FileExplorer {
         tab_id: String,
     },
@@ -372,7 +375,8 @@ impl AppState {
             RequestKind::BotDirectoryGet { .. }
             | RequestKind::BotTab { .. }
             | RequestKind::BotSessionSnapshot { .. }
-            | RequestKind::BotThinkingUpdate { .. } => {}
+            | RequestKind::BotThinkingUpdate { .. }
+            | RequestKind::BotWakeScopeUpdate { .. } => {}
             RequestKind::FileExplorer { tab_id } => {
                 if let Some(tab) = self.file_tabs.get_mut(tab_id)
                     && effective_host_id(&tab.host_id) == host

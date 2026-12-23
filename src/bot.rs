@@ -28,6 +28,7 @@ pub const BOT_TURN_CANCEL_METHOD: &str = "bot.turn.cancel.request";
 pub const BOT_MEMORY_GET_METHOD: &str = "bot.memory.get.request";
 pub const BOT_MEMORY_UPDATE_METHOD: &str = "bot.memory.update.request";
 pub const BOT_CHANNEL_LIST_METHOD: &str = "bot.channel.list.request";
+pub const BOT_NOTIFICATIONS_LIST_METHOD: &str = "bot.notifications.list.request";
 pub const BOT_TICKET_LIST_METHOD: &str = "bot.ticket.list.request";
 pub const BOT_TICKET_GET_METHOD: &str = "bot.ticket.get.request";
 pub const BOT_TICKET_UPDATE_METHOD: &str = "bot.ticket.update.request";
@@ -117,6 +118,54 @@ impl BotExecution {
         }
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BotWakeScope {
+    #[default]
+    Own,
+    All,
+}
+
+impl BotWakeScope {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "own" => Some(Self::Own),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Own => "own",
+            Self::All => "all",
+        }
+    }
+
+    pub fn toggled(self) -> Self {
+        match self {
+            Self::Own => Self::All,
+            Self::All => Self::Own,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Own => "仅自己的工作（默认）",
+            Self::All => "此 Workspace 中的全部通知",
+        }
+    }
+
+    pub fn display_label(raw: &str) -> &str {
+        match Self::parse(raw) {
+            Some(scope) => scope.label(),
+            None => raw,
+        }
+    }
+}
+
+pub const BOT_WAKE_SCOPE_HINT: &str =
+    "默认仅接收 Bot 启动的 Agent 和定时任务通知。全部通知会增加模型调用。";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BotStateKind {
@@ -1372,5 +1421,23 @@ mod tests {
         assert_eq!(after(52), 1);
         assert_eq!(after(101), 50);
         assert_eq!(after(151), 100);
+    }
+
+    #[test]
+    fn wake_scope_parses_toggles_and_formats_labels() {
+        assert_eq!(BotWakeScope::default(), BotWakeScope::Own);
+        assert_eq!(BotWakeScope::parse("own"), Some(BotWakeScope::Own));
+        assert_eq!(BotWakeScope::parse("all"), Some(BotWakeScope::All));
+        assert_eq!(BotWakeScope::parse("future"), None);
+        assert_eq!(BotWakeScope::Own.as_str(), "own");
+        assert_eq!(BotWakeScope::All.as_str(), "all");
+        assert_eq!(BotWakeScope::Own.toggled(), BotWakeScope::All);
+        assert_eq!(BotWakeScope::All.toggled(), BotWakeScope::Own);
+        assert_eq!(BotWakeScope::display_label("own"), "仅自己的工作（默认）");
+        assert_eq!(
+            BotWakeScope::display_label("all"),
+            "此 Workspace 中的全部通知"
+        );
+        assert_eq!(BotWakeScope::display_label("future_scope"), "future_scope");
     }
 }

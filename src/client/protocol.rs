@@ -75,6 +75,7 @@ pub const CAPABILITIES: &[&str] = &[
     crate::bot::BOT_MEMORY_UPDATE_METHOD,
     crate::bot::BOT_CHANNEL_LIST_METHOD,
     "bot.channel.status.request",
+    crate::bot::BOT_NOTIFICATIONS_LIST_METHOD,
     crate::bot::BOT_TICKET_LIST_METHOD,
     crate::bot::BOT_TICKET_GET_METHOD,
     crate::bot::BOT_TICKET_UPDATE_METHOD,

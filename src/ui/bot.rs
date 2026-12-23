@@ -8,10 +8,10 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 use unicode_width::UnicodeWidthChar;
 
 use crate::bot::{
-    BotAgentFeatureValue, BotPermissions, BotTicket, BotTicketSummary, BotTurn,
-    MAX_BOT_AGENT_CONFIGS, count_open_tickets, is_ticket_closed, ticket_pull_state_label,
-    ticket_report_kind_label, ticket_report_source_label, ticket_status_label,
-    ticket_status_symbol, ticket_waiting_label,
+    BOT_WAKE_SCOPE_HINT, BotAgentFeatureValue, BotPermissions, BotTicket, BotTicketSummary,
+    BotTurn, BotWakeScope, MAX_BOT_AGENT_CONFIGS, count_open_tickets, is_ticket_closed,
+    ticket_pull_state_label, ticket_report_kind_label, ticket_report_source_label,
+    ticket_status_label, ticket_status_symbol, ticket_waiting_label,
 };
 use crate::client::protocol::{ModelInfo, ProviderFeatureKind};
 use crate::state::timeline::{TimelineMode, TurnEndMeta, format_local_hhmm};
@@ -52,18 +52,31 @@ fn bot_title(view: BotPane, editing: bool, workspace: &str, detail_title: Option
     }
 }
 
-fn hints_for(
+struct BotHintsContext<'a> {
     view: BotPane,
     pending: bool,
-    ticket_input: Option<&BotTicketInputMode>,
+    ticket_input: Option<&'a BotTicketInputMode>,
     ticket_closed: bool,
     ticket_answerable: bool,
-) -> Vec<&'static str> {
-    match view {
+    wake_scope_focused: bool,
+    wake_scope_editable: bool,
+    setup_has_wake_scope: bool,
+}
+
+fn hints_for(ctx: BotHintsContext<'_>) -> Vec<&'static str> {
+    match ctx.view {
         // Chat renders through the shared Agent Tab layout (shared composer),
         // so it has no Bot-only hint block here.
         BotPane::Chat => Vec::new(),
-        BotPane::Settings if pending => vec!["正在提交，请稍候…"],
+        BotPane::Settings if ctx.pending => vec!["正在提交，请稍候…"],
+        BotPane::Settings if ctx.wake_scope_focused => vec![
+            "←/→ · ↑/↓ · Space/Enter 切换并保存通知唤醒范围  w 快速切换",
+            "Tab/Esc 退出焦点  r 刷新  c/q 返回对话",
+        ],
+        BotPane::Settings if ctx.wake_scope_editable => vec![
+            "t 任务  e 改模型  w 唤醒范围  m 编辑记忆  a 添加Agent  [/] 选Agent  Enter/E 编  x 删",
+            "Space 暂停/恢复  Tab 聚焦唤醒范围  R 重置  d 移除  c 对话  r 刷新  PgUp/Dn  Esc 返回",
+        ],
         BotPane::Settings => vec![
             "t 任务  e 改模型  m 编辑记忆  a 添加Agent  [/] 选Agent  Enter/E 编  x 删",
             "Space 暂停/恢复  R 重置对话  d 移除 Bot  c 对话  r 刷新  PgUp/Dn 翻页  Esc 返回",
@@ -71,8 +84,8 @@ fn hints_for(
         BotPane::Tickets => vec![
             "↑/↓ j/k PgUp/Dn 选择  Enter 查看详情  c 显示/隐藏已关闭  r 刷新  Esc 返回",
         ],
-        BotPane::TicketDetail if pending => vec!["正在提交任务操作，请稍候…"],
-        BotPane::TicketDetail => match ticket_input {
+        BotPane::TicketDetail if ctx.pending => vec!["正在提交任务操作，请稍候…"],
+        BotPane::TicketDetail => match ctx.ticket_input {
             Some(BotTicketInputMode::Answer) => {
                 vec!["Enter / Ctrl+S 发送回答  Esc 取消输入  支持粘贴与光标移动"]
             }
@@ -86,22 +99,26 @@ fn hints_for(
             Some(BotTicketInputMode::ConfirmClose { .. }) => {
                 vec!["Enter / y 确认操作  Esc / n 取消"]
             }
-            None if ticket_closed => vec![
+            None if ctx.ticket_closed => vec![
                 "o 重开任务  ↑/↓ j/k PgUp/Dn 滚动  r 刷新  Esc 返回列表",
             ],
-            None if ticket_answerable => vec![
+            None if ctx.ticket_answerable => vec![
                 "w 回答问题  d 标记完成  x 取消任务  f 标记失败  ↑/↓ PgUp/Dn 滚动  r 刷新  Esc 返回",
             ],
             None => vec![
                 "d 标记完成  x 取消任务  f 标记失败  ↑/↓ j/k PgUp/Dn 滚动  r 刷新  Esc 返回列表",
             ],
         },
-        BotPane::Setup if pending => vec!["正在保存 Bot，请稍候…"],
+        BotPane::Setup if ctx.pending => vec!["正在保存 Bot，请稍候…"],
+        BotPane::Setup if ctx.setup_has_wake_scope => vec![
+            "↑/↓ j/k PgUp/Dn 选择  Tab 切字段  ←/→·Space 切唤醒范围  / 搜索模型  Ctrl+U 清空",
+            "Enter 确认/保存  Ctrl+S 保存  Esc 返回",
+        ],
         BotPane::Setup => vec![
             "↑/↓ j/k PgUp/Dn 选择  Tab 切字段  / 搜索模型  Ctrl+U 清空搜索",
             "Enter 确认/保存  Ctrl+S 保存  Esc 返回",
         ],
-        BotPane::AgentConfigEdit if pending => vec!["正在保存 Bot 权限，请稍候…"],
+        BotPane::AgentConfigEdit if ctx.pending => vec!["正在保存 Bot 权限，请稍候…"],
         BotPane::AgentConfigEdit => vec![
             "↑/↓ j/k 选值  Tab 切字段  / 搜索模型  Ctrl+U 清空搜索  Space 切开关",
             "Enter 下一项/保存  Ctrl+S 保存  r 重试功能加载  Esc 返回设置",
@@ -518,6 +535,7 @@ enum SettingsLineTag {
     Add,
     ClearLegacy,
     Tickets,
+    WakeScopeOption(BotWakeScope),
 }
 
 struct SettingsLines {
@@ -710,11 +728,114 @@ fn push_launchable_agents(
     }
 }
 
+fn push_wake_scope_section(
+    out: &mut SettingsLines,
+    modal: &crate::state::BotModal,
+    raw_scope: &str,
+    can_edit: bool,
+    retired: bool,
+    hovered: Option<&ClickKind>,
+    width: usize,
+) {
+    out.push(Line::from(""));
+    out.push_section("通知");
+    if !can_edit {
+        out.push(Line::from(Span::styled(
+            fit_text(
+                &format!("  通知唤醒范围: {}", BotWakeScope::display_label(raw_scope)),
+                width,
+            ),
+            Style::default().fg(Color::Gray),
+        )));
+        let reason = if retired {
+            "  （Bot 已移除，无法修改通知唤醒范围）"
+        } else {
+            "  （此主机不支持修改通知唤醒范围）"
+        };
+        out.push(Line::from(Span::styled(
+            fit_text(reason, width),
+            Style::default().fg(Color::DarkGray),
+        )));
+        return;
+    }
+
+    let saving = modal.wake_scope_pending.is_some();
+    let focused = modal.wake_scope_focused;
+    let header_prefix = if focused { "❯ " } else { "  " };
+    let header_style = if focused {
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(Color::White)
+    };
+    let mut header_spans = vec![Span::styled(
+        format!("{header_prefix}通知唤醒范围"),
+        header_style,
+    )];
+    if saving {
+        header_spans.push(Span::styled("  保存中…", Style::default().fg(Color::Yellow)));
+    } else {
+        header_spans.push(Span::styled(
+            "  [w 切换 · Tab 聚焦]",
+            Style::default().fg(Color::DarkGray),
+        ));
+    }
+    out.push(Line::from(header_spans));
+
+    let effective = modal
+        .wake_scope_pending
+        .map(BotWakeScope::as_str)
+        .unwrap_or(raw_scope);
+    for scope in [BotWakeScope::Own, BotWakeScope::All] {
+        let selected = effective == scope.as_str();
+        let bullet = if selected { "●" } else { "○" };
+        let prefix = if focused && selected { "❯ " } else { "  " };
+        let text = fit_text(&format!("{prefix}{bullet} {}", scope.label()), width);
+        let style = if selected {
+            Style::default()
+                .fg(if saving { Color::Yellow } else { Color::Green })
+                .add_modifier(Modifier::BOLD)
+        } else if focused {
+            Style::default().fg(Color::White)
+        } else {
+            Style::default().fg(Color::Gray)
+        };
+        let mut line = Line::from(Span::styled(text, style));
+        if !saving && hovered == Some(&ClickKind::BotWakeScopeOption(scope)) {
+            apply_line_hover_bg(&mut line, width, false);
+        }
+        out.push_tagged(line, SettingsLineTag::WakeScopeOption(scope));
+    }
+    if BotWakeScope::parse(raw_scope).is_none() && modal.wake_scope_pending.is_none() {
+        out.push(Line::from(Span::styled(
+            fit_text(&format!("  当前值: {raw_scope}"), width),
+            Style::default().fg(Color::Gray),
+        )));
+    }
+    out.push_wrapped(
+        "  ",
+        BOT_WAKE_SCOPE_HINT,
+        width,
+        Style::default().fg(Color::DarkGray),
+    );
+    if saving {
+        out.push(Line::from(Span::styled(
+            "  正在保存通知唤醒范围…",
+            Style::default().fg(Color::Yellow),
+        )));
+    }
+    if let Some(error) = modal.wake_scope_error.as_deref() {
+        out.push_wrapped("! ", error, width, Style::default().fg(Color::Red));
+    }
+}
+
 fn build_settings_lines(
     modal: &crate::state::BotModal,
     supports_tickets: bool,
     supports_agent_configs: bool,
     can_edit_agent_configs: bool,
+    can_edit_wake_scope: bool,
     hovered: Option<&ClickKind>,
     width: usize,
 ) -> SettingsLines {
@@ -744,17 +865,6 @@ fn build_settings_lines(
         format!("  Provider · Model: {}", bot.execution.display()),
         Style::default().fg(Color::White),
     )));
-    if let Some(scope) = bot.wake_scope.as_deref() {
-        let label = match scope {
-            "own" => "仅 Bot 自己的工作",
-            "all" => "整个工作区",
-            other => other,
-        };
-        out.push(Line::from(Span::styled(
-            format!("  通知唤醒范围: {label}"),
-            Style::default().fg(Color::Gray),
-        )));
-    }
     if supports_tickets {
         let (open, waiting) = count_open_tickets(&modal.tickets.summaries);
         let summary = if waiting > 0 {
@@ -775,6 +885,35 @@ fn build_settings_lines(
             )),
             SettingsLineTag::Tickets,
         );
+    }
+    if let Some(scope) = bot.wake_scope.as_deref() {
+        if can_edit_wake_scope {
+            push_wake_scope_section(
+                &mut out,
+                modal,
+                scope,
+                true,
+                bot.state.is_retired(),
+                hovered,
+                width,
+            );
+        } else {
+            let reason = if bot.state.is_retired() {
+                "Bot 已移除，不可修改"
+            } else {
+                "此主机不支持修改"
+            };
+            out.push(Line::from(Span::styled(
+                fit_text(
+                    &format!(
+                        "  通知唤醒范围: {}（{reason}）",
+                        BotWakeScope::display_label(scope)
+                    ),
+                    width,
+                ),
+                Style::default().fg(Color::DarkGray),
+            )));
+        }
     }
     out.push(Line::from(""));
     out.push_section("权限");
@@ -867,6 +1006,7 @@ struct AgentConfigEditorLayout {
     search_rows: Vec<(usize, usize)>,
     provider_rows: Vec<(usize, usize)>,
     model_rows: Vec<(usize, usize)>,
+    wake_scope_rows: Vec<(usize, BotWakeScope)>,
 }
 
 fn build_agent_config_editor_lines(
@@ -1266,6 +1406,7 @@ fn build_agent_config_editor_lines(
 fn build_editor_lines(
     modal: &crate::state::BotModal,
     models_cache: &HashMap<String, Vec<ModelInfo>>,
+    supports_notifications: bool,
     hovered: Option<&ClickKind>,
     width: usize,
 ) -> (Vec<Line<'static>>, AgentConfigEditorLayout) {
@@ -1297,6 +1438,8 @@ fn build_editor_lines(
             Style::default().fg(Color::Gray)
         }
     };
+    let show_wake_scope = !editor.editing && supports_notifications;
+    let list_window = if show_wake_scope { 3usize } else { 4usize };
     lines.push(Line::from(Span::styled(
         format!(
             "Provider [Tab]{}",
@@ -1314,7 +1457,7 @@ fn build_editor_lines(
             Style::default().fg(Color::DarkGray),
         )));
     } else {
-        let window = 4usize;
+        let window = list_window;
         let start = editor
             .provider_idx
             .saturating_sub(window.saturating_sub(1))
@@ -1406,7 +1549,7 @@ fn build_editor_lines(
                 Style::default().fg(Color::DarkGray),
             )));
         } else {
-            let window = 4usize;
+            let window = list_window;
             let selected = editor.search_idx.min(matches.len() - 1);
             let start = selected
                 .saturating_sub(window.saturating_sub(1))
@@ -1446,7 +1589,7 @@ fn build_editor_lines(
             Style::default().fg(Color::DarkGray),
         )));
     } else {
-        let window = 4usize;
+        let window = list_window;
         let start = editor
             .model_idx
             .saturating_sub(window.saturating_sub(1))
@@ -1474,6 +1617,45 @@ fn build_editor_lines(
             }
             lines.push(line);
         }
+    }
+    if show_wake_scope {
+        lines.push(Line::from(Span::styled(
+            "通知唤醒范围 [Tab]",
+            label_style(editor.field == BotEditorField::WakeScope),
+        )));
+        for scope in [BotWakeScope::Own, BotWakeScope::All] {
+            let selected = editor.wake_scope == scope;
+            let focused = editor.field == BotEditorField::WakeScope;
+            let mark = if selected && focused { "❯" } else { " " };
+            let bullet = if selected { "●" } else { "○" };
+            let text = format!("{mark} {bullet} {}", scope.label());
+            let style = if selected {
+                Style::default()
+                    .bg(if focused {
+                        Color::DarkGray
+                    } else {
+                        Color::Black
+                    })
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::White)
+            };
+            let line_index = lines.len();
+            editor_layout.wake_scope_rows.push((line_index, scope));
+            let mut line = Line::from(Span::styled(fit_text(&text, width), style));
+            if hovered == Some(&ClickKind::BotSetupWakeScope(scope)) {
+                apply_line_hover_bg(&mut line, width, false);
+            }
+            lines.push(line);
+        }
+        push_wrapped_styled(
+            &mut lines,
+            "  ",
+            BOT_WAKE_SCOPE_HINT,
+            width,
+            Style::default().fg(Color::DarkGray),
+        );
     }
     if modal.pending {
         lines.push(Line::from(Span::styled(
@@ -2365,14 +2547,25 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
         .as_ref()
         .is_some_and(BotTicket::is_waiting_blocked)
         && state.bot_supports_ticket_answers(&modal.host_id);
+    let wake_scope_focused = view == BotPane::Settings && modal.wake_scope_focused;
+    let wake_scope_editable = view == BotPane::Settings
+        && modal
+            .bot
+            .as_ref()
+            .is_some_and(|bot| !bot.state.is_retired() && state.bot_can_edit_wake_scope(&modal.host_id, bot));
+    let setup_has_wake_scope =
+        view == BotPane::Setup && !editing && state.bot_supports_notifications(&modal.host_id);
     let title = bot_title(view, editing, &modal.workspace_title, detail_title.as_deref());
-    let hints = hints_for(
+    let hints = hints_for(BotHintsContext {
         view,
         pending,
-        ticket_input.as_ref(),
+        ticket_input: ticket_input.as_ref(),
         ticket_closed,
         ticket_answerable,
-    );
+        wake_scope_focused,
+        wake_scope_editable,
+        setup_has_wake_scope,
+    });
     frame.render_widget(Clear, area);
     let focused = state.focus == Focus::Timeline && state.mode != InputMode::Insert;
     let (border_type, border_style, title_style) = if view == BotPane::ConfirmRemove {
@@ -2436,7 +2629,14 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
                 .map(|modal| {
                     let host_id = modal.host_id.clone();
                     let cache = state.bot_catalog_models_for_host(&host_id);
-                    build_editor_lines(modal, &cache, hovered.as_ref(), width)
+                    let supports_notifications = state.bot_supports_notifications(&host_id);
+                    build_editor_lines(
+                        modal,
+                        &cache,
+                        supports_notifications,
+                        hovered.as_ref(),
+                        width,
+                    )
                 })
                 .unwrap_or_else(|| (Vec::new(), AgentConfigEditorLayout::default()));
             let max = content_area.height as usize;
@@ -2470,10 +2670,17 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
                 .filter(|(line, _)| *line < visible_count)
                 .map(|(line, index)| (row_rect(line), index))
                 .collect();
+            let wake_scope_rows: Vec<(Rect, BotWakeScope)> = built_layout
+                .wake_scope_rows
+                .into_iter()
+                .filter(|(line, _)| *line < visible_count)
+                .map(|(line, scope)| (row_rect(line), scope))
+                .collect();
             state.layout.bot_self_model_search_area = search_area;
             state.layout.bot_self_model_search_rows = search_rows.clone();
             state.layout.bot_self_model_provider_rows = provider_rows.clone();
             state.layout.bot_self_model_model_rows = model_rows.clone();
+            state.layout.bot_setup_wake_scope_rows = wake_scope_rows.clone();
             let hit_map = &mut state.layout.hit_map;
             hit_map.push_opt(HitLayer::Overlay, search_area, ClickKind::BotSelfModelSearchArea);
             for (rect, index) in search_rows {
@@ -2492,6 +2699,9 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
                     rect,
                     ClickKind::BotSelfModelModelRow(index),
                 );
+            }
+            for (rect, scope) in wake_scope_rows {
+                hit_map.push(HitLayer::Overlay, rect, ClickKind::BotSetupWakeScope(scope));
             }
             frame.render_widget(Paragraph::new(visible), content_area);
         }
@@ -2646,7 +2856,12 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
             frame.render_widget(Paragraph::new(visible), content_area);
         }
         BotPane::Settings => {
-            let (supports_tickets, supports_agent_configs, can_edit_agent_configs) = state
+            let (
+                supports_tickets,
+                supports_agent_configs,
+                can_edit_agent_configs,
+                can_edit_wake_scope,
+            ) = state
                 .active_bot()
                 .and_then(|modal| {
                     modal.bot.as_ref().map(|bot| {
@@ -2654,10 +2869,12 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
                             state.bot_supports_tickets(&modal.host_id),
                             state.bot_supports_agent_configs(&modal.host_id, bot),
                             state.bot_can_edit_agent_configs(&modal.host_id, bot),
+                            !bot.state.is_retired()
+                                && state.bot_can_edit_wake_scope(&modal.host_id, bot),
                         )
                     })
                 })
-                .unwrap_or((false, false, false));
+                .unwrap_or((false, false, false, false));
             let hovered = state.hover_target.clone();
             let built = state
                 .active_bot()
@@ -2667,6 +2884,7 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
                         supports_tickets,
                         supports_agent_configs,
                         can_edit_agent_configs,
+                        can_edit_wake_scope,
                         hovered.as_ref(),
                         width,
                     )
@@ -2766,6 +2984,14 @@ pub fn render_bot(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalL
                             HitLayer::Overlay,
                             row_rect,
                             ClickKind::BotSettingsTickets,
+                        );
+                    }
+                    SettingsLineTag::WakeScopeOption(scope) => {
+                        state.layout.bot_wake_scope_rows.push((row_rect, scope));
+                        state.layout.hit_map.push(
+                            HitLayer::Overlay,
+                            row_rect,
+                            ClickKind::BotWakeScopeOption(scope),
                         );
                     }
                 }

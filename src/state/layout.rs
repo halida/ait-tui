@@ -1,3 +1,5 @@
+use crate::bot::BotWakeScope;
+
 use super::*;
 
 #[derive(Debug, Clone, Default)]
@@ -62,6 +64,8 @@ pub enum ClickKind {
     BotSettingsButton,
     BotTicketsButton,
     BotSettingsTickets,
+    BotWakeScopeOption(BotWakeScope),
+    BotSetupWakeScope(BotWakeScope),
     AgentIdCopy(String),
     BotTicketRow(usize),
     BotTicketToggleClosed,
@@ -196,6 +200,8 @@ impl ClickKind {
             ClickKind::SidebarSettings => ",",
             ClickKind::BotSettingsButton => "s",
             ClickKind::BotTicketsButton | ClickKind::BotSettingsTickets => "t",
+            ClickKind::BotWakeScopeOption(_) => "w",
+            ClickKind::BotSetupWakeScope(_) => "Space",
             ClickKind::AgentIdCopy(_) => "Ctrl+Y",
             ClickKind::BotTicketRow(_) => "Enter",
             ClickKind::BotTicketAgent(_) => return None,
@@ -431,6 +437,10 @@ pub struct UiLayout {
     pub bot_self_model_search_rows: Vec<(Rect, usize)>,
     pub bot_self_model_provider_rows: Vec<(Rect, usize)>,
     pub bot_self_model_model_rows: Vec<(Rect, usize)>,
+    /// Bot Setup wake-scope option rows (`Own` / `All`).
+    pub bot_setup_wake_scope_rows: Vec<(Rect, BotWakeScope)>,
+    /// Bot Settings wake-scope option rows (`Own` / `All`).
+    pub bot_wake_scope_rows: Vec<(Rect, BotWakeScope)>,
     pub timeline_rows: Vec<(u16, usize, bool)>,
     /// Visible collapsed process rows: `(y, range_start, range_end_exclusive)`.
     pub timeline_collapsed_rows: Vec<(u16, usize, usize)>,

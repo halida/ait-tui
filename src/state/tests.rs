@@ -2691,6 +2691,203 @@
     }
 
     #[test]
+    fn bot_wake_scope_setup_and_settings_update_gate_payload_and_revert_on_error() {
+        use crate::bot::{BOT_NOTIFICATIONS_LIST_METHOD, BotWakeScope};
+
+        // 1. Setup on host WITHOUT bot.notifications.list.request omits wakeScope.
+        let mut unsupported_state = bot_test_state();
+        let cache_key = unsupported_state.bot_catalog_cache_key(LOCAL_HOST_ID);
+        unsupported_state.bot_catalog_cache.providers.insert(
+            cache_key.clone(),
+            vec![ProviderInfo {
+                provider: "codex".to_owned(),
+                available: true,
+                error: None,
+            }],
+        );
+        unsupported_state
+            .bot_catalog_cache
+            .models
+            .entry(cache_key)
+            .or_default()
+            .insert(
+                "codex".to_owned(),
+                vec![ModelInfo {
+                    id: "gpt-5".to_owned(),
+                    label: "GPT-5".to_owned(),
+                    thinking_options: vec![],
+                }],
+            );
+        unsupported_state.open_bot_tab();
+        unsupported_state.on_rpc_result(BOT_GET_METHOD, json!({"bot": null}));
+        assert!(!unsupported_state.bot_supports_notifications(LOCAL_HOST_ID));
+        let actions = unsupported_state.bot_editor_submit();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == BOT_SETUP_METHOD && params.get("wakeScope").is_none()
+        ));
+
+        // 2. Setup on host WITH bot.notifications.list.request includes wakeScope.
+        let mut state = bot_test_state();
+        state
+            .host_registry
+            .ensure(LOCAL_HOST_ID)
+            .capabilities
+            .push(BOT_NOTIFICATIONS_LIST_METHOD.to_owned());
+        let cache_key = state.bot_catalog_cache_key(LOCAL_HOST_ID);
+        state.bot_catalog_cache.providers.insert(
+            cache_key.clone(),
+            vec![ProviderInfo {
+                provider: "codex".to_owned(),
+                available: true,
+                error: None,
+            }],
+        );
+        state
+            .bot_catalog_cache
+            .models
+            .entry(cache_key)
+            .or_default()
+            .insert(
+                "codex".to_owned(),
+                vec![ModelInfo {
+                    id: "gpt-5".to_owned(),
+                    label: "GPT-5".to_owned(),
+                    thinking_options: vec![],
+                }],
+            );
+        state.open_bot_tab();
+        state.on_rpc_result(BOT_GET_METHOD, json!({"bot": null}));
+        assert!(state.bot_supports_notifications(LOCAL_HOST_ID));
+        state.bot_editor_set_wake_scope(BotWakeScope::All);
+        let actions = state.bot_editor_submit();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == BOT_SETUP_METHOD
+                    && params["workspaceId"] == "w1"
+                    && params["wakeScope"] == "all"
+        ));
+
+        // 3. Settings update sends ONLY { workspaceId, wakeScope } (omitting execution),
+        // blocks duplicate requests while pending, and reverts on failure.
+        state.on_rpc_result(BOT_SETUP_METHOD, json!({"bot": bot_view_json("active"), "created": true}));
+        state.open_bot_settings();
+        assert_eq!(
+            state
+                .active_bot()
+                .unwrap()
+                .bot
+                .as_ref()
+                .unwrap()
+                .wake_scope
+                .as_deref(),
+            Some("own")
+        );
+
+        // Selecting the already active option ("own") is a no-op.
+        assert!(state.set_bot_wake_scope(BotWakeScope::Own).is_empty());
+
+        // Switching to "all" emits bot.update.request without execution.
+        let actions = state.set_bot_wake_scope(BotWakeScope::All);
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == BOT_UPDATE_METHOD
+                    && params == &json!({"workspaceId": "w1", "wakeScope": "all"})
+                    && params.get("execution").is_none()
+        ));
+        assert_eq!(
+            state.active_bot().unwrap().wake_scope_pending,
+            Some(BotWakeScope::All)
+        );
+        // Concurrent toggle while pending is ignored.
+        assert!(state.set_bot_wake_scope(BotWakeScope::Own).is_empty());
+
+        // Failure reverts wake_scope_pending back to host value ("own") and records error.
+        let req_id = match &actions[0] {
+            Action::Rpc(req) => req.request_id.clone(),
+            _ => unreachable!(),
+        };
+        state.on_client_event(crate::client::ClientEvent::RpcError {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: BOT_UPDATE_METHOD.to_owned(),
+            request_id: Some(req_id),
+            code: "internal".to_owned(),
+            message: "disk full".to_owned(),
+        });
+        let modal = state.active_bot().unwrap();
+        assert_eq!(modal.wake_scope_pending, None);
+        assert_eq!(
+            modal.bot.as_ref().unwrap().wake_scope.as_deref(),
+            Some("own")
+        );
+        assert!(
+            modal
+                .wake_scope_error
+                .as_deref()
+                .is_some_and(|e| e.contains("disk full") && e.contains("已恢复原设置"))
+        );
+
+        // Retry succeeds and updates wake_scope while staying in Settings.
+        let actions = state.set_bot_wake_scope(BotWakeScope::All);
+        assert_eq!(actions.len(), 1);
+        let req_id = match &actions[0] {
+            Action::Rpc(req) => req.request_id.clone(),
+            _ => unreachable!(),
+        };
+        let mut updated = bot_view_json("active");
+        updated["wakeScope"] = json!("all");
+        state.on_client_event(crate::client::ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: BOT_UPDATE_METHOD.to_owned(),
+            request_id: req_id,
+            result: json!({"bot": updated}),
+        });
+        let modal = state.active_bot().unwrap();
+        assert_eq!(modal.view, BotPane::Settings);
+        assert_eq!(modal.wake_scope_pending, None);
+        assert_eq!(modal.wake_scope_error, None);
+        assert_eq!(
+            modal.bot.as_ref().unwrap().wake_scope.as_deref(),
+            Some("all")
+        );
+
+        // 4. Gating: missing wakeScope on bot or missing capability blocks updates.
+        if let Some(bot) = state.active_bot_mut().unwrap().bot.as_mut() {
+            bot.wake_scope = None;
+        }
+        assert!(state.toggle_bot_wake_scope().is_empty());
+        assert!(
+            state
+                .active_bot()
+                .unwrap()
+                .wake_scope_error
+                .as_deref()
+                .is_some_and(|e| e.contains("未返回通知唤醒范围"))
+        );
+
+        if let Some(bot) = state.active_bot_mut().unwrap().bot.as_mut() {
+            bot.wake_scope = Some("own".to_owned());
+        }
+        state
+            .host_registry
+            .ensure(LOCAL_HOST_ID)
+            .capabilities
+            .retain(|m| m != BOT_NOTIFICATIONS_LIST_METHOD);
+        assert!(state.set_bot_wake_scope(BotWakeScope::All).is_empty());
+        assert!(
+            state
+                .active_bot()
+                .unwrap()
+                .wake_scope_error
+                .as_deref()
+                .is_some_and(|e| e.contains("不支持修改通知唤醒范围"))
+        );
+    }
+
+    #[test]
     fn bot_directory_queries_all_hosts_lists_bots_and_opens_selected() {
         let mut state = bot_test_state();
         state.workspaces.push(Workspace {

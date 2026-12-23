@@ -664,6 +664,134 @@
     }
 
     #[test]
+    fn bot_wake_scope_keyboard_navigation_and_submission_in_setup_and_settings() {
+        use crate::bot::{BOT_NOTIFICATIONS_LIST_METHOD, BOT_SETUP_METHOD, BOT_UPDATE_METHOD, BotWakeScope};
+        use crate::state::{BotEditor, BotEditorField, BotPane};
+
+        // Setup: Tab includes WakeScope only when !editing && host supports notifications.
+        let mut state = bot_input_state();
+        state
+            .host_registry
+            .ensure(LOCAL_HOST_ID)
+            .capabilities
+            .push(BOT_NOTIFICATIONS_LIST_METHOD.to_owned());
+        let key = state.bot_catalog_cache_key(LOCAL_HOST_ID);
+        state.bot_catalog_cache.providers.insert(
+            key.clone(),
+            vec![crate::client::protocol::ProviderInfo {
+                provider: "codex".to_owned(),
+                available: true,
+                error: None,
+            }],
+        );
+        state.bot_catalog_cache.models.entry(key).or_default().insert(
+            "codex".to_owned(),
+            vec![crate::client::protocol::ModelInfo {
+                id: "gpt-5".to_owned(),
+                label: "GPT-5".to_owned(),
+                thinking_options: vec![],
+            }],
+        );
+        if let Some(modal) = state.active_bot_mut() {
+            modal.view = BotPane::Setup;
+            modal.editor = Some(BotEditor {
+                selector: crate::state::ModelSelectorState {
+                    providers: vec![crate::client::protocol::ProviderInfo {
+                        provider: "codex".to_owned(),
+                        available: true,
+                        error: None,
+                    }],
+                    models: vec![crate::client::protocol::ModelInfo {
+                        id: "gpt-5".to_owned(),
+                        label: "GPT-5".to_owned(),
+                        thinking_options: vec![],
+                    }],
+                    desired_provider: "codex".to_owned(),
+                    desired_model: "gpt-5".to_owned(),
+                    ..Default::default()
+                },
+                editing: false,
+                field: BotEditorField::Search,
+                ..Default::default()
+            });
+        }
+        bot_key(&mut state, KeyCode::Tab);
+        assert_eq!(
+            state.active_bot().unwrap().editor.as_ref().unwrap().field,
+            BotEditorField::WakeScope
+        );
+        bot_key(&mut state, KeyCode::Down);
+        assert_eq!(
+            state.active_bot().unwrap().editor.as_ref().unwrap().wake_scope,
+            BotWakeScope::All
+        );
+        bot_key(&mut state, KeyCode::Char(' '));
+        assert_eq!(
+            state.active_bot().unwrap().editor.as_ref().unwrap().wake_scope,
+            BotWakeScope::Own
+        );
+        bot_key(&mut state, KeyCode::Right);
+        assert_eq!(
+            state.active_bot().unwrap().editor.as_ref().unwrap().wake_scope,
+            BotWakeScope::All
+        );
+        let actions = bot_key(&mut state, KeyCode::Enter);
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == BOT_SETUP_METHOD && params["wakeScope"] == "all"
+        ));
+
+        // Settings: w toggles directly; Tab focuses WakeScope for arrow/Space/Enter, Esc blurs first.
+        let mut state = bot_input_state();
+        state
+            .host_registry
+            .ensure(LOCAL_HOST_ID)
+            .capabilities
+            .push(BOT_NOTIFICATIONS_LIST_METHOD.to_owned());
+        if let Some(modal) = state.active_bot_mut() {
+            modal.view = BotPane::Settings;
+            if let Some(bot) = modal.bot.as_mut() {
+                bot.wake_scope = Some("own".to_owned());
+            }
+        }
+        let actions = bot_key(&mut state, KeyCode::Char('w'));
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == BOT_UPDATE_METHOD
+                    && params == &serde_json::json!({"workspaceId": "w1", "wakeScope": "all"})
+        ));
+        state.active_bot_mut().unwrap().wake_scope_pending = None;
+
+        bot_key(&mut state, KeyCode::Tab);
+        assert!(state.active_bot().unwrap().wake_scope_focused);
+        let actions = bot_key(&mut state, KeyCode::Down);
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == BOT_UPDATE_METHOD && params["wakeScope"] == "all"
+        ));
+        state.active_bot_mut().unwrap().wake_scope_pending = None;
+        if let Some(bot) = state.active_bot_mut().unwrap().bot.as_mut() {
+            bot.wake_scope = Some("all".to_owned());
+        }
+        let actions = bot_key(&mut state, KeyCode::Char(' '));
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == BOT_UPDATE_METHOD && params["wakeScope"] == "own"
+        ));
+        state.active_bot_mut().unwrap().wake_scope_pending = None;
+        // First Esc exits focus (remains in Settings), second Esc returns to Chat.
+        bot_key(&mut state, KeyCode::Esc);
+        assert!(!state.active_bot().unwrap().wake_scope_focused);
+        assert_eq!(state.active_bot().unwrap().view, BotPane::Settings);
+        bot_key(&mut state, KeyCode::Esc);
+        assert_eq!(state.active_bot().unwrap().view, BotPane::Chat);
+    }
+
+    #[test]
     fn paste_into_new_agent_prompt_only_when_prompt_focused() {
         let mut state = state_in_insert();
         let modal = NewAgentModal {

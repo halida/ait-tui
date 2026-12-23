@@ -6907,6 +6907,226 @@
     }
 
     #[test]
+    fn bot_wake_scope_renders_gating_hover_click_saving_and_failure_revert() {
+        use crate::bot::{
+            BOT_CORE_CAPABILITIES, BOT_NOTIFICATIONS_LIST_METHOD, BOT_SETUP_METHOD,
+            BOT_UPDATE_METHOD, BotExecution, BotStateKind, BotView, BotWakeScope,
+        };
+        use crate::client::protocol::{ModelInfo, ProviderInfo, Workspace};
+        use crate::state::{Action, BotEditor, BotModal, BotPane, ClickKind, RpcRequest, bot_tab_id};
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        let mouse = |kind: MouseEventKind, column: u16, row: u16| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+
+        let base_state = |with_capability: bool, wake_scope: Option<&str>| {
+            let mut state = AppState::new("ws://local".to_owned());
+            state.workspaces.push(Workspace {
+                id: "ws-1".to_owned(),
+                name: "alpha".to_owned(),
+                workspace_directory: "/tmp/alpha".to_owned(),
+                ..Default::default()
+            });
+            state.selected_workspace = Some("ws-1".to_owned());
+            let mut caps: Vec<String> = BOT_CORE_CAPABILITIES
+                .iter()
+                .map(|m| (*m).to_owned())
+                .collect();
+            if with_capability {
+                caps.push(BOT_NOTIFICATIONS_LIST_METHOD.to_owned());
+            }
+            state.host_registry.set_capabilities(LOCAL_HOST_ID, caps);
+            state.bot_tabs.insert(
+                "ws-1".to_owned(),
+                BotModal {
+                    host_id: "local".to_owned(),
+                    workspace_id: "ws-1".to_owned(),
+                    workspace_title: "alpha".to_owned(),
+                    supported: true,
+                    loaded: true,
+                    view: BotPane::Settings,
+                    bot: Some(BotView {
+                        workspace_id: "ws-1".to_owned(),
+                        execution: BotExecution {
+                            provider: "codex".to_owned(),
+                            model: Some("gpt-5".to_owned()),
+                            ..Default::default()
+                        },
+                        builtin_channel_id: "ch-1".to_owned(),
+                        state: BotStateKind::Active,
+                        wake_scope: wake_scope.map(str::to_owned),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            );
+            state.sync_synthetic_agents();
+            state.selected_agent = Some(bot_tab_id("ws-1"));
+            state
+        };
+
+        let squash = |s: &str| s.chars().filter(|ch| !ch.is_whitespace()).collect::<String>();
+
+        // 1. Missing wake_scope hides the notification section and registers no rows.
+        let mut hidden = base_state(true, None);
+        let text = render_text(&mut hidden, 120, 36);
+        assert!(!squash(&text).contains("通知唤醒范围"), "{text}");
+        assert!(hidden.layout.bot_wake_scope_rows.is_empty());
+
+        // 2. Host lacking capability renders read-only hint and registers no interactive rows.
+        let mut readonly = base_state(false, Some("own"));
+        let text = render_text(&mut readonly, 120, 36);
+        let flat = squash(&text);
+        assert!(flat.contains("通知唤醒范围"), "{text}");
+        assert!(flat.contains("仅自己的工作（默认）"), "{text}");
+        assert!(flat.contains("此主机不支持修改"), "{text}");
+        assert!(readonly.layout.bot_wake_scope_rows.is_empty());
+
+        // 3. Supported host renders editable options, hover highlight + [w] badge, click saves & reverts on failure.
+        let mut state = base_state(true, Some("own"));
+        let text = render_text(&mut state, 120, 36);
+        let flat = squash(&text);
+        assert!(flat.contains("通知唤醒范围"), "{text}");
+        assert!(flat.contains("仅自己的工作（默认）"), "{text}");
+        assert!(flat.contains("此Workspace中的全部通知"), "{text}");
+        assert!(flat.contains("全部通知会增加模型调用"), "{text}");
+        assert_eq!(state.layout.bot_wake_scope_rows.len(), 2);
+
+        let all_row = state
+            .layout
+            .bot_wake_scope_rows
+            .iter()
+            .find(|(_, scope)| *scope == BotWakeScope::All)
+            .map(|(rect, _)| *rect)
+            .expect("all option rect");
+        let own_row = state
+            .layout
+            .bot_wake_scope_rows
+            .iter()
+            .find(|(_, scope)| *scope == BotWakeScope::Own)
+            .map(|(rect, _)| *rect)
+            .expect("own option rect");
+
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Moved, all_row.x + 2, all_row.y),
+        );
+        assert_eq!(
+            state.hover_target,
+            Some(ClickKind::BotWakeScopeOption(BotWakeScope::All))
+        );
+        let hovered_buf = render_buffer(&mut state, 120, 36);
+        assert_eq!(
+            hovered_buf[(all_row.x + 2, all_row.y)].bg,
+            crate::ui::HOVER_BG
+        );
+        assert!(buffer_text(&hovered_buf).contains("[w]"));
+
+        // Clicking current "own" option sends no request.
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), own_row.x + 2, own_row.y),
+        );
+        assert!(actions.is_empty());
+
+        // Clicking "all" sends bot.update.request with only workspaceId + wakeScope.
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), all_row.x + 2, all_row.y),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == BOT_UPDATE_METHOD
+                    && params == &serde_json::json!({"workspaceId": "ws-1", "wakeScope": "all"})
+        ));
+        let saving_text = render_text(&mut state, 120, 36);
+        let saving_flat = squash(&saving_text);
+        assert!(saving_flat.contains("正在保存通知唤醒范围"), "{saving_text}");
+        assert!(saving_flat.contains("●此Workspace中的全部通知"), "{saving_text}");
+
+        // Failure reverts visual selection back to "own" and shows error.
+        let req_id = match &actions[0] {
+            Action::Rpc(req) => req.request_id.clone(),
+            _ => unreachable!(),
+        };
+        state.on_client_event(crate::client::ClientEvent::RpcError {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: BOT_UPDATE_METHOD.to_owned(),
+            request_id: Some(req_id),
+            code: "internal".to_owned(),
+            message: "save failed".to_owned(),
+        });
+        let reverted_text = render_text(&mut state, 120, 36);
+        let reverted_flat = squash(&reverted_text);
+        assert!(reverted_flat.contains("●仅自己的工作（默认）"), "{reverted_text}");
+        assert!(reverted_text.contains("save failed"), "{reverted_text}");
+
+        // 4. Setup renders wake scope on supported host (even at 80x24) and click selects it.
+        let mut setup = base_state(true, None);
+        if let Some(modal) = setup.active_bot_mut() {
+            modal.bot = None;
+            modal.view = BotPane::Setup;
+            modal.editor = Some(BotEditor {
+                selector: crate::state::ModelSelectorState {
+                    providers: vec![ProviderInfo {
+                        provider: "codex".to_owned(),
+                        available: true,
+                        error: None,
+                    }],
+                    models: vec![ModelInfo {
+                        id: "gpt-5".to_owned(),
+                        label: "GPT-5".to_owned(),
+                        thinking_options: vec![],
+                    }],
+                    desired_provider: "codex".to_owned(),
+                    desired_model: "gpt-5".to_owned(),
+                    ..Default::default()
+                },
+                editing: false,
+                ..Default::default()
+            });
+        }
+        let setup_text_compact = render_text(&mut setup, 80, 24);
+        let setup_flat = squash(&setup_text_compact);
+        assert!(setup_flat.contains("通知唤醒范围"), "{setup_text_compact}");
+        assert!(
+            setup_flat.contains("此Workspace中的全部通知"),
+            "{setup_text_compact}"
+        );
+        assert_eq!(setup.layout.bot_setup_wake_scope_rows.len(), 2);
+        let setup_all = setup
+            .layout
+            .bot_setup_wake_scope_rows
+            .iter()
+            .find(|(_, scope)| *scope == BotWakeScope::All)
+            .map(|(rect, _)| *rect)
+            .expect("setup all rect");
+        let _ = input::handle_mouse(
+            &mut setup,
+            mouse(MouseEventKind::Moved, setup_all.x + 2, setup_all.y),
+        );
+        assert_eq!(
+            setup.hover_target,
+            Some(ClickKind::BotSetupWakeScope(BotWakeScope::All))
+        );
+        let _ = input::handle_mouse(
+            &mut setup,
+            mouse(MouseEventKind::Down(MouseButton::Left), setup_all.x + 2, setup_all.y),
+        );
+        let actions = setup.bot_editor_submit();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == BOT_SETUP_METHOD && params["wakeScope"] == "all"
+        ));
+    }
+
+    #[test]
     fn composer_context_usage_indicator_thresholds_breakpoints_hover_and_modal() {
         use crate::client::protocol::AgentUsage;
         use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};

@@ -397,8 +397,12 @@ pub(super) fn help_right_sections() -> &'static [HelpSection] {
                     "滚动设置内容 / 翻页 / 首尾",
                 ),
                 (
-                    "设置 e / m / a",
-                    "编辑模型 / 编辑记忆 / 添加可启动 Agent",
+                    "设置 e / w / m / a",
+                    "编辑模型 / 切换唤醒范围 / 编辑记忆 / 添加可启动 Agent",
+                ),
+                (
+                    "设置 Tab · 焦点内方向键/Space",
+                    "聚焦通知唤醒范围 / 选定并保存（own/all）",
                 ),
                 (
                     "设置 [ ] · Enter/E · x/Delete · X",
@@ -410,7 +414,7 @@ pub(super) fn help_right_sections() -> &'static [HelpSection] {
                 ),
                 (
                     "Setup·编辑模型 Tab/Shift+Tab · ↑/↓ · PgUp/PgDn",
-                    "切 Provider/Model/Search / 选择 / 翻页",
+                    "切 Provider/Model/Search/唤醒范围 / 选择 / 翻页",
                 ),
                 (
                     "Setup·编辑模型 / · 打字 · 粘贴 · Ctrl+U",
