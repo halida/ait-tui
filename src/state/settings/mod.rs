@@ -107,6 +107,28 @@ pub struct SettingsModal {
     /// Cached layout regions filled by the renderer (Worker A).
     pub nav_area: Option<Rect>,
     pub detail_area: Option<Rect>,
+    /// Narrow layout flag refreshed from the terminal size by the renderer.
+    pub narrow: bool,
+    /// Section/global loading state (used by the host settings cache, P1).
+    pub loading: bool,
+    /// Refreshing cached rows without clearing them from the screen.
+    pub refreshing: bool,
+    /// Full-load error shown as an inline error card with `[r 重试]`.
+    pub load_error: Option<String>,
+    /// Previously committed value for a previewing select overlay.
+    pub select_original: Option<String>,
+    /// Whether the select overlay already applied a preview value.
+    pub select_previewed: bool,
+    /// Multi-line editor keeps the cursor scrolled into view unless the user
+    /// explicitly pages/scrolled away.
+    pub multiline_follow_cursor: bool,
+    /// Row targeted by the current confirmation subview.
+    pub confirm_target: Option<(SettingItemId, SettingsSectionId)>,
+    /// Pane focus to restore after leaving search.
+    pub search_prev_focus: SettingsPaneFocus,
+    /// Page sizes reported by the renderer for selection paging.
+    pub nav_page_rows: usize,
+    pub detail_page_rows: usize,
 }
 
 impl Default for SettingsModal {
@@ -124,7 +146,183 @@ impl Default for SettingsModal {
             subview: SettingsSubView::None,
             nav_area: None,
             detail_area: None,
+            narrow: false,
+            loading: false,
+            refreshing: false,
+            load_error: None,
+            select_original: None,
+            select_previewed: false,
+            multiline_follow_cursor: true,
+            confirm_target: None,
+            search_prev_focus: SettingsPaneFocus::Nav,
+            nav_page_rows: 8,
+            detail_page_rows: 10,
         }
+    }
+}
+
+impl SettingsModal {
+    pub fn nav_index(&self, sections: &[SettingsSectionId]) -> usize {
+        if sections.is_empty() {
+            return 0;
+        }
+        sections
+            .iter()
+            .position(|section| *section == self.section)
+            .unwrap_or_else(|| self.nav_selected.min(sections.len() - 1))
+    }
+
+    /// Select a visible navigation section by index; switching sections resets
+    /// detail selection/scroll and closes any stale subview.
+    pub fn select_nav(&mut self, index: usize, sections: &[SettingsSectionId]) -> bool {
+        if sections.is_empty() {
+            return false;
+        }
+        let index = index.min(sections.len() - 1);
+        let section = sections[index];
+        let changed = self.section != section || self.nav_selected != index;
+        self.section = section;
+        self.nav_selected = index;
+        if changed {
+            self.detail_selected = 0;
+            self.detail_scroll = 0;
+            self.subview = SettingsSubView::None;
+            self.select_original = None;
+            self.select_previewed = false;
+            self.multiline_follow_cursor = true;
+            self.confirm_target = None;
+        }
+        changed
+    }
+
+    pub fn move_nav(&mut self, delta: isize, sections: &[SettingsSectionId]) -> bool {
+        if sections.is_empty() {
+            return false;
+        }
+        let current = self.nav_index(sections) as isize;
+        let next = (current + delta).clamp(0, sections.len() as isize - 1) as usize;
+        self.select_nav(next, sections)
+    }
+
+    pub fn move_nav_page(&mut self, delta: isize, sections: &[SettingsSectionId], page: usize) -> bool {
+        if sections.is_empty() {
+            return false;
+        }
+        let current = self.nav_index(sections);
+        let next = crate::state::page_selection(current, delta * page.max(1) as isize, sections.len());
+        self.select_nav(next, sections)
+    }
+
+    pub fn nav_home(&mut self, sections: &[SettingsSectionId]) -> bool {
+        self.select_nav(0, sections)
+    }
+
+    pub fn nav_end(&mut self, sections: &[SettingsSectionId]) -> bool {
+        if sections.is_empty() {
+            false
+        } else {
+            self.select_nav(sections.len() - 1, sections)
+        }
+    }
+
+    /// Clamp/redirect detail selection onto one of the interactive rows.
+    pub fn normalize_detail_selection(&mut self, selectable: &[usize]) -> bool {
+        if selectable.is_empty() {
+            return false;
+        }
+        if selectable.contains(&self.detail_selected) {
+            return false;
+        }
+        self.detail_selected = selectable[0];
+        self.detail_scroll = 0;
+        true
+    }
+
+    pub fn move_detail(&mut self, delta: isize, selectable: &[usize]) -> bool {
+        if selectable.is_empty() {
+            return false;
+        }
+        self.normalize_detail_selection(selectable);
+        let current = selectable
+            .iter()
+            .position(|index| *index == self.detail_selected)
+            .unwrap_or(0) as isize;
+        let next = (current + delta).clamp(0, selectable.len() as isize - 1) as usize;
+        let changed = self.detail_selected != selectable[next];
+        self.detail_selected = selectable[next];
+        changed
+    }
+
+    pub fn move_detail_page(&mut self, delta: isize, selectable: &[usize], page: usize) -> bool {
+        if selectable.is_empty() {
+            return false;
+        }
+        self.normalize_detail_selection(selectable);
+        let current = selectable
+            .iter()
+            .position(|index| *index == self.detail_selected)
+            .unwrap_or(0);
+        let next = crate::state::page_selection(
+            current,
+            delta * page.max(1) as isize,
+            selectable.len(),
+        );
+        let changed = self.detail_selected != selectable[next];
+        self.detail_selected = selectable[next];
+        changed
+    }
+
+    pub fn detail_home(&mut self, selectable: &[usize]) -> bool {
+        if selectable.is_empty() {
+            return false;
+        }
+        let changed = self.detail_selected != selectable[0];
+        self.detail_selected = selectable[0];
+        changed
+    }
+
+    pub fn detail_end(&mut self, selectable: &[usize]) -> bool {
+        if selectable.is_empty() {
+            return false;
+        }
+        let last = *selectable.last().expect("non-empty");
+        let changed = self.detail_selected != last;
+        self.detail_selected = last;
+        changed
+    }
+
+    pub fn enter_search(&mut self) {
+        if !self.search_active {
+            self.search_prev_focus = self.focus;
+        }
+        self.search_active = true;
+        self.focus = SettingsPaneFocus::Search;
+    }
+
+    /// Clear the search query/state and restore the pane that held focus before.
+    pub fn clear_search(&mut self) {
+        self.search = Composer::default();
+        self.search_active = false;
+        self.focus = match self.search_prev_focus {
+            SettingsPaneFocus::Search => SettingsPaneFocus::Nav,
+            pane => pane,
+        };
+        self.detail_selected = 0;
+        self.detail_scroll = 0;
+    }
+
+    /// Close any open subview and clear its auxiliary state.
+    pub fn close_subview(&mut self) {
+        self.subview = SettingsSubView::None;
+        self.select_original = None;
+        self.select_previewed = false;
+        self.multiline_follow_cursor = true;
+        self.confirm_target = None;
+    }
+
+    /// Whether the field is awaiting a host RPC and must not accept edits.
+    pub fn row_change_locked(row: &SettingRowSpec) -> bool {
+        row.saving
     }
 }
 
