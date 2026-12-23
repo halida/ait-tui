@@ -11,10 +11,10 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::settings::{SelectOption, SettingControl, SettingRowSpec};
 use crate::state::{SettingsModal, SettingsSubView};
-use crate::ui::apply_line_hover_bg;
 use crate::ui::composer::{cursor_line_spans, display_width};
 use crate::ui::sidebar::fit_text;
 use crate::ui::theme;
+use crate::ui::{apply_line_hover_bg, apply_selected_line};
 
 pub(super) struct RowLines {
     pub lines: Vec<Line<'static>>,
@@ -243,10 +243,12 @@ pub(super) fn build_row_lines(
                 )));
             }
         }
-        if let Some(first) = lines.first_mut()
-            && (selected || hovered)
-        {
-            apply_line_hover_bg(first, width, false);
+        if let Some(first) = lines.first_mut() {
+            if selected {
+                apply_selected_line(first, width);
+            } else if hovered {
+                apply_line_hover_bg(first, width, false);
+            }
         }
         return RowLines { lines, retry_lines };
     }
@@ -281,7 +283,9 @@ pub(super) fn build_row_lines(
                 ),
             ];
             let mut line = Line::from(spans);
-            if selected || hovered {
+            if selected {
+                apply_selected_line(&mut line, width);
+            } else if hovered {
                 apply_line_hover_bg(&mut line, width, false);
             }
             lines.push(line);
@@ -293,7 +297,9 @@ pub(super) fn build_row_lines(
                     title_style,
                 ),
             ]);
-            if selected || hovered {
+            if selected {
+                apply_selected_line(&mut title_line, width);
+            } else if hovered {
                 apply_line_hover_bg(&mut title_line, width, false);
             }
             lines.push(title_line);
@@ -315,7 +321,9 @@ pub(super) fn build_row_lines(
                 title_style,
             ),
         ]);
-        if selected || hovered {
+        if selected {
+            apply_selected_line(&mut title_line, width);
+        } else if hovered {
             apply_line_hover_bg(&mut title_line, width, false);
         }
         lines.push(title_line);
@@ -461,7 +469,9 @@ pub(super) fn build_search_result_line(
         ));
     }
     let mut line = Line::from(spans);
-    if selected || hovered {
+    if selected {
+        apply_selected_line(&mut line, width);
+    } else if hovered {
         apply_line_hover_bg(&mut line, width, false);
     }
     line

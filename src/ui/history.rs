@@ -8,9 +8,9 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::history::{HistoryDateBucket, HistoryEntry};
 use crate::state::{AppState, ClickKind, HistoryConfirmArchive, HistoryFocus};
-use crate::ui::apply_line_hover_bg;
 use crate::ui::composer::{cursor_line_spans, display_width};
 use crate::ui::sidebar::{SidebarRenderResult, fit_text, render_top_menu, status_symbol};
+use crate::ui::{apply_line_hover_bg, apply_selected_line};
 
 pub fn render_history_sidebar(
     frame: &mut Frame,
@@ -285,20 +285,6 @@ pub fn render_history_sidebar(
     result
 }
 
-fn pad_selected_line(line: &mut Line<'static>, width: usize) {
-    let used: usize = line
-        .spans
-        .iter()
-        .map(|span| display_width(&span.content))
-        .sum();
-    if used < width {
-        line.spans.push(Span::styled(
-            " ".repeat(width - used),
-            Style::default().bg(Color::DarkGray),
-        ));
-    }
-}
-
 fn push_entry_lines(
     lines: &mut Vec<Line<'static>>,
     entry: &HistoryEntry,
@@ -309,25 +295,18 @@ fn push_entry_lines(
     hovered: bool,
 ) {
     let (symbol, symbol_color) = status_symbol(&entry.agent);
-    let selected_bg = selected.then_some(Color::DarkGray);
-    let mut prefix_style = Style::default()
+    let prefix_style = Style::default()
         .fg(Color::Cyan)
         .add_modifier(Modifier::BOLD);
-    let mut symbol_style = Style::default().fg(symbol_color);
-    let mut title_style = if selected {
+    let symbol_style = Style::default().fg(symbol_color);
+    let title_style = if selected {
         Style::default()
             .fg(Color::White)
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(Color::White)
     };
-    let mut badge_style = Style::default().fg(Color::Yellow);
-    if let Some(bg) = selected_bg {
-        prefix_style.bg = Some(bg);
-        symbol_style.bg = Some(bg);
-        title_style.bg = Some(bg);
-        badge_style.bg = Some(bg);
-    }
+    let badge_style = Style::default().fg(Color::Yellow);
 
     let prefix = if selected { "▶ " } else { "  " };
     let symbol_text = format!("{symbol} ");
@@ -366,7 +345,7 @@ fn push_entry_lines(
     if hovered {
         apply_line_hover_bg(&mut title_line, width, false);
     } else if selected {
-        pad_selected_line(&mut title_line, width);
+        apply_selected_line(&mut title_line, width);
     }
     lines.push(title_line);
 
@@ -380,14 +359,11 @@ fn push_entry_lines(
         meta.push(branch.to_owned());
     }
     meta.push(entry.updated_at_display(now));
-    let mut meta_style = Style::default().fg(if selected {
+    let meta_style = Style::default().fg(if selected {
         Color::Gray
     } else {
         Color::DarkGray
     });
-    if let Some(bg) = selected_bg {
-        meta_style.bg = Some(bg);
-    }
     let mut meta_line = Line::from(Span::styled(
         fit_text(&format!("  {}", meta.join(" · ")), width),
         meta_style,
@@ -395,7 +371,7 @@ fn push_entry_lines(
     if hovered {
         apply_line_hover_bg(&mut meta_line, width, false);
     } else if selected {
-        pad_selected_line(&mut meta_line, width);
+        apply_selected_line(&mut meta_line, width);
     }
     lines.push(meta_line);
 }

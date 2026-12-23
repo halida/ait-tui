@@ -21,10 +21,10 @@ use crate::state::{
     AppState, ClickKind, HitLayer, Modal, ModalLayout, SettingsModal, SettingsNarrowView,
     SettingsPaneFocus, SettingsSubView,
 };
-use crate::ui::apply_line_hover_bg;
 use crate::ui::composer::{cursor_line_spans, display_width};
 use crate::ui::focus::{focus_border_style, focus_border_type, focus_title_style};
 use crate::ui::sidebar::fit_text;
+use crate::ui::{apply_line_hover_bg, apply_selected_line};
 
 use crate::ui::theme;
 use controls::{
@@ -725,7 +725,9 @@ fn render_subview(
                         },
                     ),
                 ]);
-                if is_selected || hovered {
+                if is_selected {
+                    apply_selected_line(&mut line, width);
+                } else if hovered {
                     apply_line_hover_bg(&mut line, width, false);
                 }
                 lines.push(line);

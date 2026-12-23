@@ -14,7 +14,7 @@ use crate::task_board::{
 };
 use crate::ui::composer::{cursor_line_spans, display_width};
 use crate::ui::sidebar::{SidebarRenderResult, fit_text, render_top_menu};
-use crate::ui::apply_line_hover_bg;
+use crate::ui::{apply_line_hover_bg, apply_selected_line};
 
 fn char_width(ch: char) -> usize {
     UnicodeWidthChar::width(ch).unwrap_or(0)
@@ -36,20 +36,6 @@ fn lane_color(lane: TaskLane) -> Color {
         TaskLane::Running => Color::Green,
         TaskLane::Review => Color::Magenta,
         TaskLane::Done => Color::DarkGray,
-    }
-}
-
-fn pad_selected_line(line: &mut Line<'static>, width: usize) {
-    let used: usize = line
-        .spans
-        .iter()
-        .map(|span| display_width(&span.content))
-        .sum();
-    if used < width {
-        line.spans.push(Span::styled(
-            " ".repeat(width - used),
-            Style::default().bg(Color::DarkGray),
-        ));
     }
 }
 
@@ -97,25 +83,18 @@ fn push_task_row_lines(
     let badge_w = display_width(&badges);
     let title = task.title();
 
-    let selected_bg = selected.then_some(Color::DarkGray);
-    let mut prefix_style = Style::default()
+    let prefix_style = Style::default()
         .fg(Color::Cyan)
         .add_modifier(Modifier::BOLD);
-    let mut symbol_style = Style::default().fg(symbol_color);
-    let mut title_style = if selected {
+    let symbol_style = Style::default().fg(symbol_color);
+    let title_style = if selected {
         Style::default()
             .fg(Color::White)
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(Color::White)
     };
-    let mut badge_style = Style::default().fg(Color::Yellow);
-    if let Some(bg) = selected_bg {
-        prefix_style.bg = Some(bg);
-        symbol_style.bg = Some(bg);
-        title_style.bg = Some(bg);
-        badge_style.bg = Some(bg);
-    }
+    let badge_style = Style::default().fg(Color::Yellow);
 
     let title_budget = width.saturating_sub(fixed_w + badge_w);
     let mut first = vec![
@@ -138,7 +117,7 @@ fn push_task_row_lines(
     if hovered {
         apply_line_hover_bg(&mut title_line, width, false);
     } else if selected {
-        pad_selected_line(&mut title_line, width);
+        apply_selected_line(&mut title_line, width);
     }
     lines.push(title_line);
 
@@ -158,14 +137,11 @@ fn push_task_row_lines(
         };
         parts.push(provider);
     }
-    let mut meta_style = Style::default().fg(if selected {
+    let meta_style = Style::default().fg(if selected {
         Color::Gray
     } else {
         Color::DarkGray
     });
-    if let Some(bg) = selected_bg {
-        meta_style.bg = Some(bg);
-    }
     let mut meta_line = Line::from(Span::styled(
         fit_text(&format!("  {}", parts.join(" · ")), width),
         meta_style,
@@ -173,7 +149,7 @@ fn push_task_row_lines(
     if hovered {
         apply_line_hover_bg(&mut meta_line, width, false);
     } else if selected {
-        pad_selected_line(&mut meta_line, width);
+        apply_selected_line(&mut meta_line, width);
     }
     lines.push(meta_line);
 }

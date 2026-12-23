@@ -207,3 +207,5 @@
 | 2026-12-23 | 调研/文档 | 「比较一下ait-tui和ait的内存消耗和cpu用量。」并「记录到ait-tui文档，去掉私密信息」 | 已完成；实测对比记录在 [performance.md](performance.md)（已去私密信息：不含用户名、主机名、路径等）：ait-tui（debug 构建）PSS 22.8 MB、CPU 10 秒采样 12.7%；ait 桌面版整体 PSS 516.4 MB、CPU 11.6%，详见文档；`doc/README.md` 已加索引 |
 
 | 2026-12-23 | 调研/性能 | 查看 ait-tui，思考加速优化方案 | 已完成静态审查与分阶段方案，见 [performance-plan.md](performance-plan.md)；后续核心优化已审核合并，实测见 [performance-optimization.md](performance-optimization.md) |
+
+| 2026-12-23 | 视觉/主题 | 「ait-tui 列表高亮（选中项）的背景颜色太淡，文字看不清楚，要调深一些。」 | 已实现（分支 `feat/darker-list-highlight`，线性合并至 `master`）；根因：主题 `selected_bg`/`on_selected` token 未被列表使用，选中背景分散使用 `hover_bg`/`dim`/硬编码 `DarkGray`/`autocomplete_bg`，且选中行次要文字用 `Gray`/`DarkGray` 导致对比不足；现调深四套主题 `selected_bg`（default `Rgb(28,48,88)`、light `Rgb(160,184,214)`、ansi `Blue`、high-contrast `Rgb(0,60,110)`），新增统一 `apply_selected_line`（`selected_bg` + `on_selected` + 整行填充，`NO_COLOR` 下降级 `Color::Reset`），接入侧栏/历史/计划/任务看板/Bot 设置选择项/弹窗列表/设置导航与行/命令中心/补全/git diff 文件列表/Usage 列表；补充主题对比度、渲染 token 与 NO_COLOR 回归测试 |

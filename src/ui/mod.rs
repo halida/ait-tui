@@ -466,6 +466,26 @@ pub(crate) fn apply_line_hover_bg(
     }
 }
 
+/// Shared selected-list-row style: paint the whole row with the semantic
+/// selection background and a guaranteed-readable foreground token.
+pub(crate) fn apply_selected_line(line: &mut Line<'static>, width: usize) {
+    let theme = theme::active();
+    let fg = theme.on_selected;
+    let bg = theme.selected_bg;
+    let mut used = 0usize;
+    for span in &mut line.spans {
+        used += display_width(&span.content);
+        span.style.bg = Some(bg);
+        span.style.fg = Some(fg);
+    }
+    if used < width {
+        line.spans.push(Span::styled(
+            " ".repeat(width - used),
+            Style::default().fg(fg).bg(bg),
+        ));
+    }
+}
+
 fn inner_row_rect(container: Rect, y: u16) -> Rect {
     Rect::new(
         container.x.saturating_add(1),

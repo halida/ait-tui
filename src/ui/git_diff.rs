@@ -10,10 +10,10 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::git_diff::{DiffFileStatus, DiffLineKind, ParsedDiffFile};
 use crate::state::{AppState, ClickKind, GitDiffFocus, GitDiffModal, Modal, ModalLayout};
-use crate::ui::apply_line_hover_bg;
 use crate::ui::composer::display_width;
 use crate::ui::sidebar::fit_text;
 use crate::ui::theme;
+use crate::ui::{apply_line_hover_bg, apply_selected_line};
 
 const MAX_DIFF_SCROLLVIEW_WIDTH: usize = 1_024;
 
@@ -387,29 +387,18 @@ fn render_files_pane(
         let path_avail = width.saturating_sub(4 + stats_w);
         let path_text = fit_text(&file.path, path_avail);
 
-        let base_bg = if is_selected {
-            Some(theme::active().dim)
-        } else {
-            None
-        };
         let path_style = if is_selected {
             Style::default()
                 .fg(theme::active().fg)
-                .bg(theme::active().dim)
                 .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(theme::active().fg)
         };
-        let mut badge_style = Style::default()
+        let badge_style = Style::default()
             .fg(badge_color)
             .add_modifier(Modifier::BOLD);
-        let mut add_style = Style::default().fg(theme::active().success);
-        let mut del_style = Style::default().fg(theme::active().danger);
-        if let Some(bg) = base_bg {
-            badge_style = badge_style.bg(bg);
-            add_style = add_style.bg(bg);
-            del_style = del_style.bg(bg);
-        }
+        let add_style = Style::default().fg(theme::active().success);
+        let del_style = Style::default().fg(theme::active().danger);
 
         let mut spans = vec![
             Span::styled(prefix.to_owned(), path_style),
@@ -426,13 +415,7 @@ fn render_files_pane(
         if is_hovered {
             apply_line_hover_bg(&mut line, width, false);
         } else if is_selected {
-            let used: usize = line.spans.iter().map(|s| display_width(&s.content)).sum();
-            if used < width {
-                line.spans.push(Span::styled(
-                    " ".repeat(width - used),
-                    Style::default().bg(theme::active().dim),
-                ));
-            }
+            apply_selected_line(&mut line, width);
         }
         lines.push(line);
         layout

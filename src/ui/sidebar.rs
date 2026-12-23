@@ -10,8 +10,8 @@ use crate::state::{
     AppState, BotDirectoryEntry, BotDirectoryState, ClickKind, SidebarPanelKind,
     SidebarWorkspaceItem, StatusBucket, WorkspaceDiffStats,
 };
-use crate::ui::apply_line_hover_bg;
 use crate::ui::theme;
+use crate::ui::{apply_line_hover_bg, apply_selected_line};
 
 #[derive(Debug, Clone, Default)]
 pub struct SidebarRenderResult {
@@ -602,10 +602,7 @@ fn bot_directory_lines(
     );
     let fitted_head = fit_text(&head, width);
     let base_style = if selected {
-        Style::default()
-            .bg(theme::active().dim)
-            .fg(theme::active().fg)
-            .add_modifier(Modifier::BOLD)
+        Style::default().add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(state_color)
     };
@@ -616,15 +613,12 @@ fn bot_directory_lines(
         if remaining > 0 {
             let suffix = fit_text(&format!(" · {}", entry.host_label.trim()), remaining);
             if suffix != "…" {
-                let mut host_style = Style::default().fg(if selected {
+                let host_color = if selected {
                     theme::active().muted
                 } else {
                     theme::active().dim
-                });
-                if selected {
-                    host_style.bg = Some(theme::active().dim);
-                }
-                head_spans.push(Span::styled(suffix, host_style));
+                };
+                head_spans.push(Span::styled(suffix, Style::default().fg(host_color)));
             }
         }
     }
@@ -635,7 +629,7 @@ fn bot_directory_lines(
         theme::active().muted
     });
     if selected {
-        exec_style.bg = Some(theme::active().dim);
+        exec_style = exec_style.add_modifier(Modifier::BOLD);
     }
     let mut second = Line::from(Span::styled(
         fit_text(&format!("    {}", entry.bot.execution.display()), width),
@@ -645,21 +639,8 @@ fn bot_directory_lines(
         apply_line_hover_bg(&mut first, width, false);
         apply_line_hover_bg(&mut second, width, false);
     } else if selected {
-        let pad_line = |line: &mut Line<'static>| {
-            let used: usize = line
-                .spans
-                .iter()
-                .map(|span| span.content.chars().map(char_width).sum::<usize>())
-                .sum();
-            if used < width {
-                line.spans.push(Span::styled(
-                    " ".repeat(width - used),
-                    Style::default().bg(theme::active().dim),
-                ));
-            }
-        };
-        pad_line(&mut first);
-        pad_line(&mut second);
+        apply_selected_line(&mut first, width);
+        apply_selected_line(&mut second, width);
     }
     (first, second)
 }
@@ -693,10 +674,7 @@ fn workspace_line(
     };
     let fitted = fit_text(&text, width);
     let style = if selected {
-        Style::default()
-            .bg(theme::active().dim)
-            .fg(theme::active().fg)
-            .add_modifier(Modifier::BOLD)
+        Style::default().add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(color)
     };
@@ -707,9 +685,6 @@ fn workspace_line(
         if remaining > 0 {
             let suffix = fit_text(&format!(" · {}", item.host_label.trim()), remaining);
             if suffix != "…" {
-                // Host name is secondary context: dim on unselected rows,
-                // light gray on the selected row so it stays legible on the
-                // highlight background.
                 let host_color = if selected {
                     theme::active().muted
                 } else {
@@ -727,12 +702,8 @@ fn workspace_line(
         let del_str = format!(" -{}", stats.deletions);
         let stats_w = add_str.len() + del_str.len();
         if width.saturating_sub(used) >= stats_w {
-            let mut add_style = Style::default().fg(theme::active().success);
-            let mut del_style = Style::default().fg(theme::active().danger);
-            if selected {
-                add_style = add_style.bg(theme::active().dim);
-                del_style = del_style.bg(theme::active().dim);
-            }
+            let add_style = Style::default().fg(theme::active().success);
+            let del_style = Style::default().fg(theme::active().danger);
             spans.push(Span::styled(add_str, add_style));
             spans.push(Span::styled(del_str, del_style));
         }
@@ -740,6 +711,8 @@ fn workspace_line(
     let mut line = Line::from(spans);
     if hovered {
         apply_line_hover_bg(&mut line, width, false);
+    } else if selected {
+        apply_selected_line(&mut line, width);
     }
     line
 }
@@ -776,9 +749,17 @@ mod tests {
         assert!(text.ends_with(" · t14"), "text: {text}");
         let host_span = line.spans.last().expect("host span");
         assert_eq!(host_span.style.fg, Some(Color::DarkGray));
-        // Selected row keeps the host readable on the highlight background.
+        // Selected row uses the shared selection palette for readability.
         let selected = workspace_line(&item, 40, true, false, None);
-        assert_eq!(selected.spans.last().unwrap().style.fg, Some(Color::Gray));
+        let host_span = selected.spans.last().unwrap();
+        assert_eq!(
+            host_span.style.fg,
+            Some(crate::ui::theme::Theme::default().on_selected)
+        );
+        assert_eq!(
+            selected.spans[0].style.bg,
+            Some(crate::ui::theme::Theme::default().selected_bg)
+        );
         // Narrow width drops the host suffix instead of overflowing.
         let narrow = workspace_line(&item, 10, false, false, None);
         let narrow_text: String = narrow.spans.iter().map(|s| s.content.as_ref()).collect();

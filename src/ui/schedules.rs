@@ -11,9 +11,9 @@ use crate::state::{
     AppState, ClickKind, ScheduleDetailState, ScheduleField, ScheduleFormState, SchedulesModal,
     SchedulesView,
 };
-use crate::ui::apply_line_hover_bg;
 use crate::ui::composer::display_width;
 use crate::ui::sidebar::{SidebarRenderResult, fit_text, render_top_menu};
+use crate::ui::{apply_line_hover_bg, apply_selected_line};
 
 fn state_color(state: ScheduleDerivedState) -> Color {
     match state {
@@ -130,20 +130,6 @@ fn wrap_text_lines(text: &str, width: usize) -> Vec<String> {
     out
 }
 
-fn pad_selected_line(line: &mut Line<'static>, width: usize) {
-    let used: usize = line
-        .spans
-        .iter()
-        .map(|span| display_width(&span.content))
-        .sum();
-    if used < width {
-        line.spans.push(Span::styled(
-            " ".repeat(width - used),
-            Style::default().bg(Color::DarkGray),
-        ));
-    }
-}
-
 fn push_row(
     lines: &mut Vec<Line<'static>>,
     row: &crate::state::ResolvedScheduleRow,
@@ -152,31 +138,23 @@ fn push_row(
     hovered: bool,
 ) -> usize {
     let start = lines.len();
-    let selected_bg = selected.then_some(Color::DarkGray);
-    let mut cursor_style = Style::default()
+    let cursor_style = Style::default()
         .fg(Color::Cyan)
         .add_modifier(Modifier::BOLD);
-    let mut pending_style = Style::default()
+    let pending_style = Style::default()
         .fg(Color::Yellow)
         .add_modifier(Modifier::BOLD);
-    let mut symbol_style = Style::default().fg(state_color(row.state));
-    let mut title_style = if selected {
+    let symbol_style = Style::default().fg(state_color(row.state));
+    let title_style = if selected {
         Style::default()
             .fg(Color::White)
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(Color::White)
     };
-    let mut badge_style = Style::default()
+    let badge_style = Style::default()
         .fg(state_color(row.state))
         .add_modifier(Modifier::BOLD);
-    if let Some(bg) = selected_bg {
-        cursor_style.bg = Some(bg);
-        pending_style.bg = Some(bg);
-        symbol_style.bg = Some(bg);
-        title_style.bg = Some(bg);
-        badge_style.bg = Some(bg);
-    }
 
     let prefix = if selected { "▶ " } else { "  " };
     let pending_text = if row.pending.is_some() { "… " } else { "" };
@@ -209,20 +187,16 @@ fn push_row(
         target.push_str(" · ");
         target.push_str(provider);
     }
-    let mut target_style = Style::default().fg(if selected {
+    let target_style = Style::default().fg(if selected {
         Color::White
     } else {
         Color::Gray
     });
-    let mut meta_style = Style::default().fg(if selected {
+    let meta_style = Style::default().fg(if selected {
         Color::Gray
     } else {
         Color::DarkGray
     });
-    if let Some(bg) = selected_bg {
-        target_style.bg = Some(bg);
-        meta_style.bg = Some(bg);
-    }
     let mut second = Line::from(Span::styled(
         fit_text(&format!("  {target}"), width),
         target_style,
@@ -237,9 +211,9 @@ fn push_row(
         apply_line_hover_bg(&mut second, width, false);
         apply_line_hover_bg(&mut third, width, false);
     } else if selected {
-        pad_selected_line(&mut first, width);
-        pad_selected_line(&mut second, width);
-        pad_selected_line(&mut third, width);
+        apply_selected_line(&mut first, width);
+        apply_selected_line(&mut second, width);
+        apply_selected_line(&mut third, width);
     }
 
     lines.push(first);
@@ -647,8 +621,7 @@ fn push_run_lines(
     hovered: bool,
     width: usize,
 ) {
-    let selected_bg = selected.then_some(Color::DarkGray);
-    let mut style = if selected {
+    let style = if selected {
         Style::default()
             .fg(Color::White)
             .add_modifier(Modifier::BOLD)
@@ -661,21 +634,15 @@ fn push_run_lines(
         "failed" => Color::Red,
         _ => Color::Gray,
     };
-    let mut cursor_style = Style::default().fg(Color::Cyan);
-    let mut status_style = Style::default()
+    let cursor_style = Style::default().fg(Color::Cyan);
+    let status_style = Style::default()
         .fg(status_color)
         .add_modifier(Modifier::BOLD);
-    let mut meta_style = Style::default().fg(if selected {
+    let meta_style = Style::default().fg(if selected {
         Color::Gray
     } else {
         Color::DarkGray
     });
-    if let Some(bg) = selected_bg {
-        style.bg = Some(bg);
-        cursor_style.bg = Some(bg);
-        status_style.bg = Some(bg);
-        meta_style.bg = Some(bg);
-    }
 
     let prefix = if selected { " ❯ " } else { "   " };
     let status_badge = format!(" [{}]", run.status);
@@ -693,7 +660,7 @@ fn push_run_lines(
     if hovered {
         apply_line_hover_bg(&mut first, width, false);
     } else if selected {
-        pad_selected_line(&mut first, width);
+        apply_selected_line(&mut first, width);
     }
     lines.push(first);
 
@@ -712,7 +679,7 @@ fn push_run_lines(
         if hovered {
             apply_line_hover_bg(&mut second, width, false);
         } else if selected {
-            pad_selected_line(&mut second, width);
+            apply_selected_line(&mut second, width);
         }
         lines.push(second);
     }

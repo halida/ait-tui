@@ -6,6 +6,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 
 use crate::state::{AppState, Modal, ModalLayout, UsageModal};
+use crate::ui::apply_selected_line;
 use crate::ui::composer::display_width;
 use crate::ui::sidebar::fit_text;
 use crate::usage::{
@@ -147,10 +148,8 @@ fn two_column(
     ])
 }
 
-fn highlight_selected_line(line: &mut Line<'static>) {
-    for span in &mut line.spans {
-        span.style.bg = Some(crate::ui::HOVER_BG);
-    }
+fn highlight_selected_line(line: &mut Line<'static>, width: usize) {
+    apply_selected_line(line, width);
 }
 
 fn wrap_parts(prefix: &str, parts: &[String], width: usize) -> Vec<String> {
@@ -321,7 +320,7 @@ fn push_content(
                 .add_modifier(Modifier::BOLD),
         );
         if is_selected {
-            highlight_selected_line(&mut label_line);
+            highlight_selected_line(&mut label_line, width);
         }
         lines.push(label_line);
         let bar = progress_bar(window.used_percent().unwrap_or(0.0), 14);
@@ -338,7 +337,7 @@ fn push_content(
         }
         let mut bar_line = Line::from(spans);
         if is_selected {
-            highlight_selected_line(&mut bar_line);
+            highlight_selected_line(&mut bar_line, width);
         }
         lines.push(bar_line);
     }

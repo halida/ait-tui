@@ -7,6 +7,7 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 use crate::command_center::CommandCenterItem;
 use crate::state::{AppState, ClickKind, CommandCenterScope, Modal, ModalLayout};
 use crate::ui::apply_line_hover_bg;
+use crate::ui::apply_selected_line;
 use crate::ui::composer::{cursor_line_spans, display_width};
 use crate::ui::sidebar::fit_text;
 
@@ -462,7 +463,9 @@ fn render_item_line(
     }
 
     let mut line = Line::from(spans);
-    if selected || hovered {
+    if selected {
+        apply_selected_line(&mut line, width);
+    } else if hovered {
         apply_line_hover_bg(&mut line, width, false);
     }
     line

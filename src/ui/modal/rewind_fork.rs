@@ -67,7 +67,6 @@ pub(super) fn render_rewind(
                 let label = format!("{mark} [{}] {} ({})", idx + 1, mode.label(), mode.as_str());
                 let style = if selected {
                     Style::default()
-                        .bg(Color::DarkGray)
                         .fg(Color::Yellow)
                         .add_modifier(Modifier::BOLD)
                 } else {
@@ -80,6 +79,8 @@ pub(super) fn render_rewind(
                 let mut line = Line::from(Span::styled(fit_text(&label, width), style));
                 if hovered {
                     apply_line_hover_bg(&mut line, width, false);
+                } else if selected {
+                    apply_selected_line(&mut line, width);
                 }
                 lines.push(line);
                 lines.push(Line::from(Span::styled(

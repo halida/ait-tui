@@ -96,14 +96,13 @@ pub(super) fn render_new_agent(
                     agent.row_label()
                 );
                 let style = if selected {
-                    Style::default()
-                        .bg(if modal.focus == ModalFocus::Provider {
-                            Color::DarkGray
-                        } else {
-                            Color::Black
-                        })
+                    let mut style = Style::default()
                         .fg(Color::Cyan)
-                        .add_modifier(Modifier::BOLD)
+                        .add_modifier(Modifier::BOLD);
+                    if modal.focus != ModalFocus::Provider {
+                        style = style.bg(Color::Black);
+                    }
+                    style
                 } else {
                     Style::default().fg(Color::White)
                 };
@@ -114,6 +113,8 @@ pub(super) fn render_new_agent(
                 let mut line = Line::from(Span::styled(fit_text(&text, width), style));
                 if state.is_hovered(&ClickKind::NewAgentProviderRow(index)) {
                     apply_line_hover_bg(&mut line, width, false);
+                } else if selected && modal.focus == ModalFocus::Provider {
+                    apply_selected_line(&mut line, width);
                 }
                 lines.push(line);
             }
@@ -175,18 +176,17 @@ pub(super) fn render_new_agent(
                 };
                 let text = format!("{mark} {} [{}]", provider.provider, status);
                 let style = if selected {
-                    Style::default()
-                        .bg(if modal.focus == ModalFocus::Provider {
-                            Color::DarkGray
-                        } else {
-                            Color::Black
-                        })
+                    let mut style = Style::default()
                         .fg(if provider.available {
                             Color::Green
                         } else {
                             Color::Red
                         })
-                        .add_modifier(Modifier::BOLD)
+                        .add_modifier(Modifier::BOLD);
+                    if modal.focus != ModalFocus::Provider {
+                        style = style.bg(Color::Black);
+                    }
+                    style
                 } else if provider.available {
                     Style::default().fg(Color::White)
                 } else {
@@ -199,6 +199,8 @@ pub(super) fn render_new_agent(
                 let mut line = Line::from(Span::styled(fit_text(&text, width), style));
                 if state.is_hovered(&ClickKind::NewAgentProviderRow(index)) {
                     apply_line_hover_bg(&mut line, width, false);
+                } else if selected && modal.focus == ModalFocus::Provider {
+                    apply_selected_line(&mut line, width);
                 }
                 lines.push(line);
             }
@@ -279,7 +281,6 @@ pub(super) fn render_new_agent(
                 );
                 let style = if is_selected {
                     Style::default()
-                        .bg(Color::DarkGray)
                         .fg(Color::Cyan)
                         .add_modifier(Modifier::BOLD)
                 } else {
@@ -292,6 +293,8 @@ pub(super) fn render_new_agent(
                 let mut line = Line::from(Span::styled(fit_text(&text, width), style));
                 if state.is_hovered(&ClickKind::NewAgentSearchRow(index)) {
                     apply_line_hover_bg(&mut line, width, false);
+                } else if is_selected {
+                    apply_selected_line(&mut line, width);
                 }
                 lines.push(line);
             }
@@ -326,14 +329,13 @@ pub(super) fn render_new_agent(
             let selected = index == modal.model_idx;
             let text = format!("{} {}", if selected { "❯" } else { " " }, model.display());
             let style = if selected {
-                Style::default()
-                    .bg(if modal.focus == ModalFocus::Model {
-                        Color::DarkGray
-                    } else {
-                        Color::Black
-                    })
+                let mut style = Style::default()
                     .fg(Color::Green)
-                    .add_modifier(Modifier::BOLD)
+                    .add_modifier(Modifier::BOLD);
+                if modal.focus != ModalFocus::Model {
+                    style = style.bg(Color::Black);
+                }
+                style
             } else {
                 Style::default().fg(Color::White)
             };
@@ -344,6 +346,8 @@ pub(super) fn render_new_agent(
             let mut line = Line::from(Span::styled(fit_text(&text, width), style));
             if state.is_hovered(&ClickKind::NewAgentModelRow(index)) {
                 apply_line_hover_bg(&mut line, width, false);
+            } else if selected && modal.focus == ModalFocus::Model {
+                apply_selected_line(&mut line, width);
             }
             lines.push(line);
         }

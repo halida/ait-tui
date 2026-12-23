@@ -1309,6 +1309,12 @@ mod tests {
                 cells.iter().any(|(_, bg)| *bg == palette.tab_inactive_bg),
                 "{id:?} inactive tab background was not rendered"
             );
+            assert!(
+                cells
+                    .iter()
+                    .any(|(fg, bg)| *fg == palette.on_selected && *bg == palette.selected_bg),
+                "{id:?} selected list row tokens were not rendered"
+            );
         }
 
         let timeline = sample_timeline();

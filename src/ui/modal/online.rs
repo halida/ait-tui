@@ -131,7 +131,6 @@ pub(super) fn render_online(frame: &mut Frame, area: Rect, state: &mut AppState)
                 let text = format!(" {marker} {label}");
                 let style = if selected {
                     Style::default()
-                        .bg(Color::DarkGray)
                         .fg(Color::Cyan)
                         .add_modifier(Modifier::BOLD)
                 } else {
@@ -144,6 +143,8 @@ pub(super) fn render_online(frame: &mut Frame, area: Rect, state: &mut AppState)
                 let mut line = Line::from(Span::styled(fit_text(&text, width), style));
                 if state.is_hovered(&ClickKind::OnlineChoice(index)) {
                     apply_line_hover_bg(&mut line, width, false);
+                } else if selected {
+                    apply_selected_line(&mut line, width);
                 }
                 lines.push(line);
             }

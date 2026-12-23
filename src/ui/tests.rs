@@ -2136,7 +2136,8 @@
             .find(|cell| cell.symbol() == "❯")
             .expect("selected cursor cell");
         assert_eq!(
-            cursor_cell.bg, HOVER_BG,
+            cursor_cell.bg,
+            crate::ui::theme::Theme::default().selected_bg,
             "selected row should have a clear highlight"
         );
         assert!(text.contains("Space pin"), "pin hint missing: {text}");
@@ -2152,7 +2153,10 @@
             .iter()
             .find(|cell| cell.symbol() == "❯")
             .expect("selected cursor cell");
-        assert_eq!(cursor_cell.bg, HOVER_BG);
+        assert_eq!(
+            cursor_cell.bg,
+            crate::ui::theme::Theme::default().selected_bg
+        );
         let footer_flat: String = footer.chars().filter(|ch| !ch.is_whitespace()).collect();
         assert!(footer_flat.contains("[q]退出"), "hints: {footer:?}");
         assert!(!footer.contains('⠇') && !footer.contains("CO "), "badge: {footer:?}");
@@ -9531,4 +9535,51 @@ fn modal_row_rect(modal: &crate::state::ModalLayout, y: u16) -> Rect {
                 .is_some(),
             "narrow queued status should preserve click target"
         );
+    }
+
+    #[test]
+    fn selected_line_uses_theme_tokens_and_no_color_stays_monochrome() {
+        for id in crate::ui::theme::ThemeId::ALL {
+            let theme = crate::ui::theme::Theme::resolve(id, false);
+            crate::ui::theme::with_active_theme(theme, || {
+                let mut line = Line::from(vec![
+                    Span::styled("title", Style::default().fg(Color::Gray)),
+                    Span::styled(" x", Style::default().fg(Color::Red)),
+                ]);
+                apply_selected_line(&mut line, 12);
+                let used: usize = line
+                    .spans
+                    .iter()
+                    .map(|span| crate::ui::composer::display_width(&span.content))
+                    .sum();
+                assert_eq!(used, 12, "{id:?} selected row must fill width");
+                assert!(
+                    line.spans.iter().all(|span| {
+                        span.style.bg == Some(theme.selected_bg)
+                            && span.style.fg == Some(theme.on_selected)
+                    }),
+                    "{id:?} selected row must use theme selection tokens"
+                );
+            });
+        }
+        let no_color = crate::ui::theme::Theme::resolve(crate::ui::theme::ThemeId::Default, true);
+        crate::ui::theme::with_active_theme(no_color, || {
+            let mut line = Line::from(Span::styled(
+                "title",
+                Style::default().fg(Color::DarkGray),
+            ));
+            apply_selected_line(&mut line, 8);
+            assert!(
+                line.spans.iter().all(|span| {
+                    span.style.fg == Some(Color::Reset) && span.style.bg == Some(Color::Reset)
+                }),
+                "NO_COLOR selected row must not emit colors"
+            );
+            let used: usize = line
+                .spans
+                .iter()
+                .map(|span| crate::ui::composer::display_width(&span.content))
+                .sum();
+            assert_eq!(used, 8);
+        });
     }

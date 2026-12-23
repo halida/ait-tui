@@ -10,9 +10,9 @@ use ratatui::widgets::{Block, Paragraph};
 use crate::settings::SettingsSectionId;
 use crate::state::SettingsModal;
 use crate::state::{AppState, ClickKind, HitLayer};
-use crate::ui::apply_line_hover_bg;
 use crate::ui::focus::{focus_border_style, focus_border_type, focus_title_style};
 use crate::ui::sidebar::fit_text;
+use crate::ui::{apply_line_hover_bg, apply_selected_line};
 
 use super::SettingsCatalog;
 use crate::ui::theme;
@@ -193,7 +193,9 @@ fn nav_section_line(
         Span::styled(marker.to_owned(), marker_style),
         Span::styled(section.label().to_owned(), label_style),
     ]);
-    if selected || hovered {
+    if selected {
+        apply_selected_line(&mut line, width);
+    } else if hovered {
         apply_line_hover_bg(&mut line, width, false);
     }
     NavLine {

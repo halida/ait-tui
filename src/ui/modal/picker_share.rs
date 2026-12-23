@@ -209,7 +209,6 @@ pub(super) fn render_picker(
                 let text = format!("{mark} {}{check}", opt.display());
                 let style = if is_selected {
                     Style::default()
-                        .bg(Color::DarkGray)
                         .fg(Color::Cyan)
                         .add_modifier(Modifier::BOLD)
                 } else if is_current {
@@ -226,6 +225,8 @@ pub(super) fn render_picker(
                 let mut line = Line::from(Span::styled(fit_text(&text, width), style));
                 if hover_target == Some(&ClickKind::PickerChoice(filtered_pos)) {
                     apply_line_hover_bg(&mut line, width, false);
+                } else if is_selected {
+                    apply_selected_line(&mut line, width);
                 }
                 lines.push(line);
             }

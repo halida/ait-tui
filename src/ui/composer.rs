@@ -437,13 +437,21 @@ pub fn render_composer_autocomplete(
         let mut spans: Vec<Span<'static>> = Vec::new();
         let mut used = display_width(prefix);
         let base_bg = if selected {
-            Some(theme::active().autocomplete_bg)
+            Some(theme::active().selected_bg)
+        } else {
+            None
+        };
+        let base_fg = if selected {
+            Some(theme::active().on_selected)
         } else {
             None
         };
         let with_bg = |mut style: Style| {
             if let Some(bg) = base_bg {
                 style = style.bg(bg);
+            }
+            if let Some(fg) = base_fg {
+                style = style.fg(fg);
             }
             style
         };
@@ -544,7 +552,9 @@ pub fn render_composer_autocomplete(
         {
             spans.push(Span::styled(
                 " ".repeat(inner_width - used),
-                Style::default().bg(bg),
+                Style::default()
+                    .bg(bg)
+                    .fg(base_fg.unwrap_or(theme::active().on_selected)),
             ));
         }
 

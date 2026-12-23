@@ -230,7 +230,7 @@ impl Theme {
                 on_selected: Color::White,
                 hover_bg: Color::Rgb(70, 82, 120),
                 hover_fg: Color::White,
-                selected_bg: Color::DarkGray,
+                selected_bg: Color::Rgb(28, 48, 88),
                 tab_inactive_bg: Color::Rgb(36, 40, 59),
                 code_bg: Color::Rgb(38, 40, 50),
                 code_fg: Color::White,
@@ -279,7 +279,7 @@ impl Theme {
                 on_selected: Color::Black,
                 hover_bg: Color::Rgb(200, 220, 245),
                 hover_fg: Color::Black,
-                selected_bg: Color::Rgb(215, 220, 230),
+                selected_bg: Color::Rgb(160, 184, 214),
                 tab_inactive_bg: Color::Rgb(228, 232, 240),
                 code_bg: Color::Rgb(235, 238, 243),
                 code_fg: Color::Rgb(30, 30, 30),
@@ -328,7 +328,7 @@ impl Theme {
                 on_selected: Color::White,
                 hover_bg: Color::Blue,
                 hover_fg: Color::White,
-                selected_bg: Color::DarkGray,
+                selected_bg: Color::Blue,
                 tab_inactive_bg: Color::DarkGray,
                 code_bg: Color::DarkGray,
                 code_fg: Color::White,
@@ -377,7 +377,7 @@ impl Theme {
                 on_selected: Color::White,
                 hover_bg: Color::Rgb(0, 80, 140),
                 hover_fg: Color::White,
-                selected_bg: Color::Rgb(0, 80, 120),
+                selected_bg: Color::Rgb(0, 60, 110),
                 tab_inactive_bg: Color::Rgb(45, 45, 60),
                 code_bg: Color::Rgb(25, 25, 35),
                 code_fg: Color::White,
@@ -616,5 +616,54 @@ mod tests {
         let observed = with_active_theme(light, active);
         assert_eq!(observed, light);
         assert_eq!(active(), previous);
+    }
+
+    fn relative_luminance(color: Color) -> f64 {
+        let (r, g, b) = match color {
+            Color::Rgb(r, g, b) => (r, g, b),
+            Color::Black => (0, 0, 0),
+            Color::White => (255, 255, 255),
+            other => panic!("expected RGB or black/white color, got {other:?}"),
+        };
+        let channel = |value: u8| {
+            let value = f64::from(value) / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+    }
+
+    fn contrast_ratio(a: Color, b: Color) -> f64 {
+        let a = relative_luminance(a);
+        let b = relative_luminance(b);
+        let (lighter, darker) = if a >= b { (a, b) } else { (b, a) };
+        (lighter + 0.05) / (darker + 0.05)
+    }
+
+    #[test]
+    fn selected_palette_is_deeper_and_keeps_text_readable() {
+        for id in [ThemeId::Default, ThemeId::Light, ThemeId::HighContrast] {
+            let theme = Theme::resolve(id, false);
+            let ratio = contrast_ratio(theme.selected_bg, theme.on_selected);
+            assert!(
+                ratio >= 7.0,
+                "{id:?} selected text contrast too low: {ratio:.2}"
+            );
+            assert!(
+                relative_luminance(theme.selected_bg) < relative_luminance(theme.hover_bg),
+                "{id:?} selected background must be deeper than hover background"
+            );
+            assert!(
+                relative_luminance(theme.selected_bg) > 0.02,
+                "{id:?} selected background is indistinguishable from a black terminal"
+            );
+        }
+        let ansi = Theme::resolve(ThemeId::Ansi16, false);
+        assert_eq!(ansi.selected_bg, Color::Blue);
+        assert_eq!(ansi.on_selected, Color::White);
+        assert_ne!(ansi.selected_bg, ansi.hover_fg);
     }
 }

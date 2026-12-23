@@ -19,7 +19,6 @@ use crate::state::{
     AppState, BotAgentConfigField, BotChatRow, BotEditorField, BotPane, BotTicketInputMode,
     ClickKind, Focus, HitLayer, InputMode, ModalLayout, bot_chat_rows,
 };
-use crate::ui::apply_line_hover_bg;
 use crate::ui::composer::{cursor_line_spans, display_width};
 use crate::ui::markdown::{MarkdownCache, render_with_prefix};
 use crate::ui::sidebar::fit_text;
@@ -27,6 +26,7 @@ use crate::ui::timeline::{
     ConversationAction, assistant_header_line, render_conversation_frame, role_header_line,
     wrap_text,
 };
+use crate::ui::{apply_line_hover_bg, apply_selected_line};
 
 fn bot_title(view: BotPane, editing: bool, workspace: &str, detail_title: Option<&str>) -> String {
     let section = match view {
@@ -1099,19 +1099,19 @@ fn build_agent_config_editor_lines(
                 )
             };
             let text = format!("{mark} {} [{status}]", provider.provider);
+            let focused = editor.field == BotAgentConfigField::Provider;
             let style = if selected {
-                Style::default()
-                    .bg(if editor.field == BotAgentConfigField::Provider {
-                        Color::DarkGray
-                    } else {
-                        Color::Black
-                    })
+                let mut style = Style::default()
                     .fg(if provider.available {
                         Color::Green
                     } else {
                         Color::Red
                     })
-                    .add_modifier(Modifier::BOLD)
+                    .add_modifier(Modifier::BOLD);
+                if !focused {
+                    style = style.bg(Color::Black);
+                }
+                style
             } else if provider.available {
                 Style::default().fg(Color::White)
             } else {
@@ -1122,6 +1122,8 @@ fn build_agent_config_editor_lines(
             let mut line = Line::from(Span::styled(fit_text(&text, width), style));
             if hovered == Some(&ClickKind::BotAgentConfigProviderRow(index)) {
                 apply_line_hover_bg(&mut line, width, false);
+            } else if selected && focused {
+                apply_selected_line(&mut line, width);
             }
             lines.push(line);
         }
@@ -1185,7 +1187,6 @@ fn build_agent_config_editor_lines(
                 );
                 let style = if is_selected {
                     Style::default()
-                        .bg(Color::DarkGray)
                         .fg(Color::Cyan)
                         .add_modifier(Modifier::BOLD)
                 } else {
@@ -1196,6 +1197,8 @@ fn build_agent_config_editor_lines(
                 let mut line = Line::from(Span::styled(fit_text(&text, width), style));
                 if hovered == Some(&ClickKind::BotAgentConfigSearchRow(index)) {
                     apply_line_hover_bg(&mut line, width, false);
+                } else if is_selected {
+                    apply_selected_line(&mut line, width);
                 }
                 lines.push(line);
             }
@@ -1222,15 +1225,15 @@ fn build_agent_config_editor_lines(
         for (index, model) in editor.models.iter().enumerate().skip(start).take(window) {
             let selected = index == editor.model_idx;
             let text = format!("{} {}", if selected { "❯" } else { " " }, model.display());
+            let focused = editor.field == BotAgentConfigField::Model;
             let style = if selected {
-                Style::default()
-                    .bg(if editor.field == BotAgentConfigField::Model {
-                        Color::DarkGray
-                    } else {
-                        Color::Black
-                    })
+                let mut style = Style::default()
                     .fg(Color::Green)
-                    .add_modifier(Modifier::BOLD)
+                    .add_modifier(Modifier::BOLD);
+                if !focused {
+                    style = style.bg(Color::Black);
+                }
+                style
             } else {
                 Style::default().fg(Color::White)
             };
@@ -1239,6 +1242,8 @@ fn build_agent_config_editor_lines(
             let mut line = Line::from(Span::styled(fit_text(&text, width), style));
             if hovered == Some(&ClickKind::BotAgentConfigModelRow(index)) {
                 apply_line_hover_bg(&mut line, width, false);
+            } else if selected && focused {
+                apply_selected_line(&mut line, width);
             }
             lines.push(line);
         }
@@ -1264,19 +1269,23 @@ fn build_agent_config_editor_lines(
                 opt.label.as_str()
             };
             let text = format!("{} {label}", if selected { "❯" } else { " " });
+            let focused = editor.field == BotAgentConfigField::Thinking;
             let style = if selected {
-                Style::default()
-                    .bg(if editor.field == BotAgentConfigField::Thinking {
-                        Color::DarkGray
-                    } else {
-                        Color::Black
-                    })
+                let mut style = Style::default()
                     .fg(Color::Green)
-                    .add_modifier(Modifier::BOLD)
+                    .add_modifier(Modifier::BOLD);
+                if !focused {
+                    style = style.bg(Color::Black);
+                }
+                style
             } else {
                 Style::default().fg(Color::White)
             };
-            lines.push(Line::from(Span::styled(fit_text(&text, width), style)));
+            let mut line = Line::from(Span::styled(fit_text(&text, width), style));
+            if selected && focused {
+                apply_selected_line(&mut line, width);
+            }
+            lines.push(line);
         }
     }
 
@@ -1314,19 +1323,23 @@ fn build_agent_config_editor_lines(
         for (index, mode) in editor.modes.iter().enumerate().skip(start).take(window) {
             let selected = index == editor.mode_idx;
             let text = format!("{} {}", if selected { "❯" } else { " " }, mode.display());
+            let focused = editor.field == BotAgentConfigField::Mode;
             let style = if selected {
-                Style::default()
-                    .bg(if editor.field == BotAgentConfigField::Mode {
-                        Color::DarkGray
-                    } else {
-                        Color::Black
-                    })
+                let mut style = Style::default()
                     .fg(Color::Green)
-                    .add_modifier(Modifier::BOLD)
+                    .add_modifier(Modifier::BOLD);
+                if !focused {
+                    style = style.bg(Color::Black);
+                }
+                style
             } else {
                 Style::default().fg(Color::White)
             };
-            lines.push(Line::from(Span::styled(fit_text(&text, width), style)));
+            let mut line = Line::from(Span::styled(fit_text(&text, width), style));
+            if selected && focused {
+                apply_selected_line(&mut line, width);
+            }
+            lines.push(line);
         }
     }
 
@@ -1384,13 +1397,16 @@ fn build_agent_config_editor_lines(
             let text = format!("{mark} {}: {value_label}", feature.label);
             let style = if focused {
                 Style::default()
-                    .bg(Color::DarkGray)
                     .fg(Color::Green)
                     .add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(Color::White)
             };
-            lines.push(Line::from(Span::styled(fit_text(&text, width), style)));
+            let mut line = Line::from(Span::styled(fit_text(&text, width), style));
+            if focused {
+                apply_selected_line(&mut line, width);
+            }
+            lines.push(line);
         }
     }
 
@@ -1478,19 +1494,19 @@ fn build_editor_lines(
                 )
             };
             let text = format!("{mark} {} [{status}]", provider.provider);
+            let focused = editor.field == BotEditorField::Provider;
             let style = if selected {
-                Style::default()
-                    .bg(if editor.field == BotEditorField::Provider {
-                        Color::DarkGray
-                    } else {
-                        Color::Black
-                    })
+                let mut style = Style::default()
                     .fg(if provider.available {
                         Color::Green
                     } else {
                         Color::Red
                     })
-                    .add_modifier(Modifier::BOLD)
+                    .add_modifier(Modifier::BOLD);
+                if !focused {
+                    style = style.bg(Color::Black);
+                }
+                style
             } else if provider.available {
                 Style::default().fg(Color::White)
             } else {
@@ -1501,6 +1517,8 @@ fn build_editor_lines(
             let mut line = Line::from(Span::styled(fit_text(&text, width), style));
             if hovered == Some(&ClickKind::BotSelfModelProviderRow(index)) {
                 apply_line_hover_bg(&mut line, width, false);
+            } else if selected && focused {
+                apply_selected_line(&mut line, width);
             }
             lines.push(line);
         }
@@ -1564,7 +1582,6 @@ fn build_editor_lines(
                 );
                 let style = if is_selected {
                     Style::default()
-                        .bg(Color::DarkGray)
                         .fg(Color::Cyan)
                         .add_modifier(Modifier::BOLD)
                 } else {
@@ -1575,6 +1592,8 @@ fn build_editor_lines(
                 let mut line = Line::from(Span::styled(fit_text(&text, width), style));
                 if hovered == Some(&ClickKind::BotSelfModelSearchRow(index)) {
                     apply_line_hover_bg(&mut line, width, false);
+                } else if is_selected {
+                    apply_selected_line(&mut line, width);
                 }
                 lines.push(line);
             }
@@ -1597,15 +1616,15 @@ fn build_editor_lines(
         for (index, model) in editor.models.iter().enumerate().skip(start).take(window) {
             let selected = index == editor.model_idx;
             let text = format!("{} {}", if selected { "❯" } else { " " }, model.display());
+            let focused = editor.field == BotEditorField::Model;
             let style = if selected {
-                Style::default()
-                    .bg(if editor.field == BotEditorField::Model {
-                        Color::DarkGray
-                    } else {
-                        Color::Black
-                    })
+                let mut style = Style::default()
                     .fg(Color::Green)
-                    .add_modifier(Modifier::BOLD)
+                    .add_modifier(Modifier::BOLD);
+                if !focused {
+                    style = style.bg(Color::Black);
+                }
+                style
             } else {
                 Style::default().fg(Color::White)
             };
@@ -1614,6 +1633,8 @@ fn build_editor_lines(
             let mut line = Line::from(Span::styled(fit_text(&text, width), style));
             if hovered == Some(&ClickKind::BotSelfModelModelRow(index)) {
                 apply_line_hover_bg(&mut line, width, false);
+            } else if selected && focused {
+                apply_selected_line(&mut line, width);
             }
             lines.push(line);
         }
@@ -1630,14 +1651,13 @@ fn build_editor_lines(
             let bullet = if selected { "●" } else { "○" };
             let text = format!("{mark} {bullet} {}", scope.label());
             let style = if selected {
-                Style::default()
-                    .bg(if focused {
-                        Color::DarkGray
-                    } else {
-                        Color::Black
-                    })
+                let mut style = Style::default()
                     .fg(Color::Green)
-                    .add_modifier(Modifier::BOLD)
+                    .add_modifier(Modifier::BOLD);
+                if !focused {
+                    style = style.bg(Color::Black);
+                }
+                style
             } else {
                 Style::default().fg(Color::White)
             };
@@ -1646,6 +1666,8 @@ fn build_editor_lines(
             let mut line = Line::from(Span::styled(fit_text(&text, width), style));
             if hovered == Some(&ClickKind::BotSetupWakeScope(scope)) {
                 apply_line_hover_bg(&mut line, width, false);
+            } else if selected && focused {
+                apply_selected_line(&mut line, width);
             }
             lines.push(line);
         }
