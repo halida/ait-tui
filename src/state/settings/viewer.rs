@@ -1,22 +1,29 @@
-//! Settings rows and change handlers owned by Worker C:
-//! Appearance (reasoning/tool detail), Editor & Viewer (external editor,
-//! default soft wrap), and the read-only Shortcuts section sourced from Help.
+//! Settings rows and change handlers for Appearance / Editor / Shortcuts:
+//! theme & syntax theme, hover hints, reasoning/tool detail, external editor,
+//! file preview defaults, Markdown & Git Diff defaults, and the read-only
+//! Shortcuts section sourced from Help.
 #![allow(dead_code)]
 
-use crate::file_tab::{
-    external_editor_preview, parse_external_editor_command,
-};
+use crate::file_tab::{external_editor_preview, parse_external_editor_command};
 use crate::settings::{
     SelectOption, SettingChange, SettingControl, SettingItemId, SettingRowSpec, SettingValue,
     SettingsSectionId, ToolCallDetailLevel,
 };
 use crate::state::{Action, AppState, Modal};
 use crate::ui::modal::help::all_help_sections;
+use crate::ui::theme::{self, SYNTAX_THEMES, ThemeId};
 
+pub const ID_THEME: &str = "appearance.theme";
+pub const ID_SYNTAX_THEME: &str = "appearance.syntax_theme";
+pub const ID_SHOW_HOVER_HINTS: &str = "appearance.show_hover_hints";
 pub const ID_AUTO_EXPAND_REASONING: &str = "appearance.auto_expand_reasoning";
 pub const ID_TOOL_CALL_DETAIL_LEVEL: &str = "appearance.tool_call_detail_level";
 pub const ID_EXTERNAL_EDITOR: &str = "editor.external_editor";
 pub const ID_FILE_DEFAULT_WRAP: &str = "editor.file_default_wrap";
+pub const ID_MARKDOWN_DEFAULT_VIEW: &str = "editor.markdown_default_view";
+pub const ID_DIFF_COMPARE_MODE: &str = "editor.diff_compare_mode";
+pub const ID_DIFF_IGNORE_WHITESPACE: &str = "editor.diff_ignore_whitespace";
+pub const ID_DIFF_DEFAULT_WRAP: &str = "editor.diff_default_wrap";
 pub const ID_OPEN_HELP: &str = "shortcuts.open_help";
 
 fn select_option(id: &str, label: &str) -> SelectOption {
@@ -34,7 +41,107 @@ fn appearance_rows(state: &AppState) -> Vec<SettingRowSpec> {
         ToolCallDetailLevel::Overview => "摘要 (overview)",
         ToolCallDetailLevel::Detailed => "完整详情 (detailed)",
     };
+    let theme_id = ThemeId::parse(&appearance.theme);
+    let no_color = theme::no_color_env();
+    let theme_description = if no_color {
+        "终端语义色板（默认深色 / 浅色终端 / 终端 16 色 / 高对比度）。已设置 NO_COLOR：当前强制降级为无色并保持只读，移除 NO_COLOR 后可切换"
+    } else {
+        "终端语义色板（默认深色 / 浅色终端 / 终端 16 色 / 高对比度），立即应用到全部界面并失效 Markdown/Timeline 缓存；设置 NO_COLOR 时强制无色降级"
+    };
+    let syntax_current = if theme::is_known_syntax_theme(&appearance.syntax_theme) {
+        appearance.syntax_theme.as_str()
+    } else {
+        "Base16OceanDark"
+    };
     vec![
+        SettingRowSpec {
+            id: SettingItemId::from(ID_THEME),
+            section: SettingsSectionId::Appearance,
+            group_title: "颜色与主题",
+            title: "配色主题".to_owned(),
+            description: Some(theme_description.to_owned()),
+            keywords: &[
+                "appearance",
+                "theme",
+                "color",
+                "palette",
+                "light",
+                "ansi",
+                "high-contrast",
+                "no_color",
+                "主题",
+                "配色",
+                "浅色",
+                "高对比",
+            ],
+            control: SettingControl::Select {
+                value_id: theme_id.as_str().to_owned(),
+                value_label: theme_id.label().to_owned(),
+                options: ThemeId::ALL
+                    .into_iter()
+                    .map(|id| select_option(id.as_str(), id.label()))
+                    .collect(),
+            },
+            enabled: !no_color,
+            saving: false,
+            error: None,
+        },
+        SettingRowSpec {
+            id: SettingItemId::from(ID_SYNTAX_THEME),
+            section: SettingsSectionId::Appearance,
+            group_title: "颜色与主题",
+            title: "代码高亮主题".to_owned(),
+            description: Some(
+                "文件预览 Tab 的 two-face 语法高亮主题（切换后立即清空渲染缓存并重绘）".to_owned(),
+            ),
+            keywords: &[
+                "appearance",
+                "syntax",
+                "highlight",
+                "theme",
+                "two-face",
+                "语法",
+                "高亮",
+                "代码",
+            ],
+            control: SettingControl::Select {
+                value_id: syntax_current.to_owned(),
+                value_label: syntax_current.to_owned(),
+                options: SYNTAX_THEMES
+                    .iter()
+                    .map(|(id, label)| select_option(id, label))
+                    .collect(),
+            },
+            enabled: true,
+            saving: false,
+            error: None,
+        },
+        SettingRowSpec {
+            id: SettingItemId::from(ID_SHOW_HOVER_HINTS),
+            section: SettingsSectionId::Appearance,
+            group_title: "颜色与主题",
+            title: "鼠标悬停快捷键提示".to_owned(),
+            description: Some(
+                "鼠标悬停在可点击区域时显示浮动 [<键>] 徽标（关闭后仍保留悬停高亮）".to_owned(),
+            ),
+            keywords: &[
+                "appearance",
+                "hover",
+                "hint",
+                "shortcut",
+                "tooltip",
+                "鼠标",
+                "悬停",
+                "提示",
+                "快捷键",
+            ],
+            control: SettingControl::Switch {
+                value: appearance.show_hover_hints,
+            },
+            enabled: true,
+            saving: false,
+            error: None,
+        },
         SettingRowSpec {
             id: SettingItemId::from(ID_AUTO_EXPAND_REASONING),
             section: SettingsSectionId::Appearance,
@@ -94,6 +201,27 @@ fn appearance_rows(state: &AppState) -> Vec<SettingRowSpec> {
 
 fn editor_rows(state: &AppState) -> Vec<SettingRowSpec> {
     let editor = &state.settings.editor;
+    let markdown_source = editor.markdown_default_view == "source";
+    let markdown_value = if markdown_source {
+        "source"
+    } else {
+        "rendered"
+    };
+    let markdown_label = if markdown_source {
+        "源码 (source)"
+    } else {
+        "渲染 (rendered)"
+    };
+    let diff_mode = match editor.diff_compare_mode.as_str() {
+        "base" => "base",
+        "all" => "all",
+        _ => "uncommitted",
+    };
+    let diff_label = match diff_mode {
+        "base" => "对比基线 (base)",
+        "all" => "全部 (all)",
+        _ => "未提交 (uncommitted)",
+    };
     vec![
         SettingRowSpec {
             id: SettingItemId::from(ID_EXTERNAL_EDITOR),
@@ -147,6 +275,122 @@ fn editor_rows(state: &AppState) -> Vec<SettingRowSpec> {
             saving: false,
             error: None,
         },
+        SettingRowSpec {
+            id: SettingItemId::from(ID_MARKDOWN_DEFAULT_VIEW),
+            section: SettingsSectionId::Editor,
+            group_title: "文件预览",
+            title: "Markdown 默认预览模式".to_owned(),
+            description: Some(
+                "打开 .md / .markdown / .mdx 文件时默认渲染 Markdown 或显示源码（可在文件 Tab 内按 v 临时切换）"
+                    .to_owned(),
+            ),
+            keywords: &[
+                "editor",
+                "markdown",
+                "preview",
+                "view",
+                "rendered",
+                "source",
+                "md",
+                "预览",
+                "源码",
+            ],
+            control: SettingControl::Select {
+                value_id: markdown_value.to_owned(),
+                value_label: markdown_label.to_owned(),
+                options: vec![
+                    select_option("rendered", "渲染 (rendered)"),
+                    select_option("source", "源码 (source)"),
+                ],
+            },
+            enabled: true,
+            saving: false,
+            error: None,
+        },
+        SettingRowSpec {
+            id: SettingItemId::from(ID_DIFF_COMPARE_MODE),
+            section: SettingsSectionId::Editor,
+            group_title: "Git Diff",
+            title: "Git Diff 默认比较模式".to_owned(),
+            description: Some(
+                "打开 Git Changes / Diff 弹窗（D）时的默认比较基准（弹窗内可按 m 临时切换）"
+                    .to_owned(),
+            ),
+            keywords: &[
+                "editor",
+                "git",
+                "diff",
+                "compare",
+                "mode",
+                "uncommitted",
+                "base",
+                "all",
+                "比较",
+                "差异",
+            ],
+            control: SettingControl::Select {
+                value_id: diff_mode.to_owned(),
+                value_label: diff_label.to_owned(),
+                options: vec![
+                    select_option("uncommitted", "未提交 (uncommitted)"),
+                    select_option("base", "对比基线 (base)"),
+                    select_option("all", "全部 (all)"),
+                ],
+            },
+            enabled: true,
+            saving: false,
+            error: None,
+        },
+        SettingRowSpec {
+            id: SettingItemId::from(ID_DIFF_IGNORE_WHITESPACE),
+            section: SettingsSectionId::Editor,
+            group_title: "Git Diff",
+            title: "Git Diff 默认忽略空白".to_owned(),
+            description: Some(
+                "打开 Git Changes / Diff 弹窗时默认忽略空白变更（弹窗内可按 W 临时切换）"
+                    .to_owned(),
+            ),
+            keywords: &[
+                "editor",
+                "git",
+                "diff",
+                "whitespace",
+                "ignore",
+                "空白",
+                "忽略",
+            ],
+            control: SettingControl::Switch {
+                value: editor.diff_ignore_whitespace,
+            },
+            enabled: true,
+            saving: false,
+            error: None,
+        },
+        SettingRowSpec {
+            id: SettingItemId::from(ID_DIFF_DEFAULT_WRAP),
+            section: SettingsSectionId::Editor,
+            group_title: "Git Diff",
+            title: "Git Diff 默认软换行".to_owned(),
+            description: Some(
+                "打开 Git Changes / Diff 弹窗时默认开启软换行（弹窗内可按 w 临时切换）"
+                    .to_owned(),
+            ),
+            keywords: &[
+                "editor",
+                "git",
+                "diff",
+                "wrap",
+                "soft",
+                "换行",
+                "折行",
+            ],
+            control: SettingControl::Switch {
+                value: editor.diff_default_wrap,
+            },
+            enabled: true,
+            saving: false,
+            error: None,
+        },
     ]
 }
 
@@ -155,9 +399,7 @@ fn shortcut_rows() -> Vec<SettingRowSpec> {
     for (section_index, section) in all_help_sections().iter().enumerate() {
         for (entry_index, (key, description)) in section.entries.iter().enumerate() {
             rows.push(SettingRowSpec {
-                id: SettingItemId::new(format!(
-                    "shortcuts.{section_index}.{entry_index}"
-                )),
+                id: SettingItemId::new(format!("shortcuts.{section_index}.{entry_index}")),
                 section: SettingsSectionId::Shortcuts,
                 group_title: section.title,
                 title: (*key).to_owned(),
@@ -177,9 +419,7 @@ fn shortcut_rows() -> Vec<SettingRowSpec> {
         section: SettingsSectionId::Shortcuts,
         group_title: "完整帮助",
         title: "打开完整帮助与颜色图例".to_owned(),
-        description: Some(
-            "在新弹窗中查看全部快捷键分区与终端颜色图例（全局快捷键 ?）".to_owned(),
-        ),
+        description: Some("在新弹窗中查看全部快捷键分区与终端颜色图例（全局快捷键 ?）".to_owned()),
         keywords: &["help", "?", "快捷键", "帮助", "颜色图例"],
         control: SettingControl::Action {
             button_label: "? 打开帮助".to_owned(),
@@ -212,6 +452,19 @@ fn invalidate_timeline_views(state: &mut AppState) {
     }
 }
 
+fn invalidate_theme_caches(state: &mut AppState) {
+    for view in state.timeline_views.values_mut() {
+        view.lines_cache = None;
+    }
+    for bot in state.bot_tabs.values_mut() {
+        bot.markdown_cache = Default::default();
+    }
+    if let Some(Modal::PermissionDetail(modal)) = state.modal.as_mut() {
+        modal.markdown_cache = Default::default();
+    }
+    state.file_tab_caches.clear();
+}
+
 fn validate_external_editor(raw: &str) -> Result<String, String> {
     if raw.chars().any(char::is_control) {
         return Err("不能包含换行或控制字符".to_owned());
@@ -225,6 +478,49 @@ fn validate_external_editor(raw: &str) -> Result<String, String> {
 
 pub fn apply_change(state: &mut AppState, change: SettingChange) -> Vec<Action> {
     match (change.section, change.item_id.as_str()) {
+        (SettingsSectionId::Appearance, ID_THEME) => {
+            let SettingValue::Select(value) = change.value else {
+                invalid_value(state, ID_THEME);
+                return Vec::new();
+            };
+            let id = match value.as_str() {
+                "default" => ThemeId::Default,
+                "light" => ThemeId::Light,
+                "ansi" => ThemeId::Ansi16,
+                "high-contrast" => ThemeId::HighContrast,
+                _ => {
+                    invalid_value(state, ID_THEME);
+                    return Vec::new();
+                }
+            };
+            state.update_user_settings(|settings| {
+                settings.appearance.theme = id.as_str().to_owned();
+            });
+            invalidate_theme_caches(state);
+        }
+        (SettingsSectionId::Appearance, ID_SYNTAX_THEME) => {
+            let SettingValue::Select(value) = change.value else {
+                invalid_value(state, ID_SYNTAX_THEME);
+                return Vec::new();
+            };
+            if !theme::is_known_syntax_theme(&value) {
+                invalid_value(state, ID_SYNTAX_THEME);
+                return Vec::new();
+            }
+            state.update_user_settings(|settings| {
+                settings.appearance.syntax_theme = value;
+            });
+            state.file_tab_caches.clear();
+        }
+        (SettingsSectionId::Appearance, ID_SHOW_HOVER_HINTS) => {
+            let SettingValue::Bool(value) = change.value else {
+                invalid_value(state, ID_SHOW_HOVER_HINTS);
+                return Vec::new();
+            };
+            state.update_user_settings(|settings| {
+                settings.appearance.show_hover_hints = value;
+            });
+        }
         (SettingsSectionId::Appearance, ID_AUTO_EXPAND_REASONING) => {
             let SettingValue::Bool(value) = change.value else {
                 invalid_value(state, ID_AUTO_EXPAND_REASONING);
@@ -278,6 +574,50 @@ pub fn apply_change(state: &mut AppState, change: SettingChange) -> Vec<Action> 
                 settings.editor.file_default_wrap = value;
             });
         }
+        (SettingsSectionId::Editor, ID_MARKDOWN_DEFAULT_VIEW) => {
+            let SettingValue::Select(value) = change.value else {
+                invalid_value(state, ID_MARKDOWN_DEFAULT_VIEW);
+                return Vec::new();
+            };
+            if !matches!(value.as_str(), "rendered" | "source") {
+                invalid_value(state, ID_MARKDOWN_DEFAULT_VIEW);
+                return Vec::new();
+            }
+            state.update_user_settings(|settings| {
+                settings.editor.markdown_default_view = value;
+            });
+        }
+        (SettingsSectionId::Editor, ID_DIFF_COMPARE_MODE) => {
+            let SettingValue::Select(value) = change.value else {
+                invalid_value(state, ID_DIFF_COMPARE_MODE);
+                return Vec::new();
+            };
+            if !matches!(value.as_str(), "uncommitted" | "base" | "all") {
+                invalid_value(state, ID_DIFF_COMPARE_MODE);
+                return Vec::new();
+            }
+            state.update_user_settings(|settings| {
+                settings.editor.diff_compare_mode = value;
+            });
+        }
+        (SettingsSectionId::Editor, ID_DIFF_IGNORE_WHITESPACE) => {
+            let SettingValue::Bool(value) = change.value else {
+                invalid_value(state, ID_DIFF_IGNORE_WHITESPACE);
+                return Vec::new();
+            };
+            state.update_user_settings(|settings| {
+                settings.editor.diff_ignore_whitespace = value;
+            });
+        }
+        (SettingsSectionId::Editor, ID_DIFF_DEFAULT_WRAP) => {
+            let SettingValue::Bool(value) = change.value else {
+                invalid_value(state, ID_DIFF_DEFAULT_WRAP);
+                return Vec::new();
+            };
+            state.update_user_settings(|settings| {
+                settings.editor.diff_default_wrap = value;
+            });
+        }
         (SettingsSectionId::Shortcuts, ID_OPEN_HELP) => {
             if !matches!(change.value, SettingValue::Action) {
                 invalid_value(state, ID_OPEN_HELP);
@@ -295,12 +635,16 @@ pub fn apply_change(state: &mut AppState, change: SettingChange) -> Vec<Action> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::client::protocol::{AgentSnapshot, TimelineEntry};
+    use crate::client::protocol::{AgentSnapshot, TimelineEntry, Workspace};
     use crate::settings::{AppearanceSettings, UserSettings};
     use crate::state::timeline::{Timeline, TimelineMode, entry_is_expanded};
+    use crate::state::{ClickKind, ConnectionStatus, FileViewMode, Focus};
+    use crate::ui::theme::{Theme, ThemeId};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::layout::Position;
+    use ratatui::style::Color;
     use serde_json::json;
 
     fn row<'a>(rows: &'a [SettingRowSpec], id: &str) -> &'a SettingRowSpec {
@@ -323,7 +667,30 @@ mod tests {
         state.settings = UserSettings::default();
 
         let appearance = section_rows(&state, SettingsSectionId::Appearance);
-        assert_eq!(appearance.len(), 2);
+        assert_eq!(appearance.len(), 5);
+        let theme = row(&appearance, ID_THEME);
+        let SettingControl::Select {
+            value_id, options, ..
+        } = &theme.control
+        else {
+            panic!("theme should be a select");
+        };
+        assert_eq!(value_id, "default");
+        assert_eq!(options.len(), 4);
+        let syntax = row(&appearance, ID_SYNTAX_THEME);
+        let SettingControl::Select {
+            value_id, options, ..
+        } = &syntax.control
+        else {
+            panic!("syntax theme should be a select");
+        };
+        assert_eq!(value_id, "Base16OceanDark");
+        assert_eq!(options.len(), 7);
+        let hover = row(&appearance, ID_SHOW_HOVER_HINTS);
+        assert!(matches!(
+            hover.control,
+            SettingControl::Switch { value: true }
+        ));
         let reasoning = row(&appearance, ID_AUTO_EXPAND_REASONING);
         assert!(matches!(
             reasoning.control,
@@ -331,9 +698,7 @@ mod tests {
         ));
         let detail = row(&appearance, ID_TOOL_CALL_DETAIL_LEVEL);
         let SettingControl::Select {
-            value_id,
-            options,
-            ..
+            value_id, options, ..
         } = &detail.control
         else {
             panic!("tool detail should be a select");
@@ -354,6 +719,32 @@ mod tests {
         let wrap = row(&editor, ID_FILE_DEFAULT_WRAP);
         assert!(matches!(
             wrap.control,
+            SettingControl::Switch { value: false }
+        ));
+        let md_view = row(&editor, ID_MARKDOWN_DEFAULT_VIEW);
+        let SettingControl::Select {
+            value_id, options, ..
+        } = &md_view.control
+        else {
+            panic!("markdown default view should be a select");
+        };
+        assert_eq!(value_id, "rendered");
+        assert_eq!(options.len(), 2);
+        let diff_mode = row(&editor, ID_DIFF_COMPARE_MODE);
+        let SettingControl::Select {
+            value_id, options, ..
+        } = &diff_mode.control
+        else {
+            panic!("diff compare mode should be a select");
+        };
+        assert_eq!(value_id, "uncommitted");
+        assert_eq!(options.len(), 3);
+        assert!(matches!(
+            row(&editor, ID_DIFF_IGNORE_WHITESPACE).control,
+            SettingControl::Switch { value: false }
+        ));
+        assert!(matches!(
+            row(&editor, ID_DIFF_DEFAULT_WRAP).control,
             SettingControl::Switch { value: false }
         ));
 
@@ -638,9 +1029,7 @@ mod tests {
         state.timelines.insert("a1".to_owned(), sample_timeline());
         state.focus = crate::state::Focus::Timeline;
         state.mode = crate::state::InputMode::Normal;
-        state
-            .view_mut("a1")
-            .selected_entry = Some(1);
+        state.view_mut("a1").selected_entry = Some(1);
 
         let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
         let _ = crate::ui::input::handle_key(&mut state, key(KeyCode::Enter));
@@ -674,5 +1063,330 @@ mod tests {
             ToolCallDetailLevel::Overview,
             &view.expanded
         ));
+    }
+    fn colored_theme_state() -> AppState {
+        let mut state = AppState::new("ws://example.invalid".to_owned());
+        state.connection = ConnectionStatus::Connected {
+            version: "0.3.21".to_owned(),
+        };
+        state.workspaces.push(Workspace {
+            id: "ws1".to_owned(),
+            name: "demo".to_owned(),
+            title: Some("demo".to_owned()),
+            workspace_directory: "/repo".to_owned(),
+            host_id: crate::client::LOCAL_HOST_ID.to_owned(),
+            ..Default::default()
+        });
+        state.agents.push(AgentSnapshot {
+            id: "a1".to_owned(),
+            workspace_id: Some("ws1".to_owned()),
+            provider: "codex".to_owned(),
+            model: Some("gpt-5".to_owned()),
+            status: "idle".to_owned(),
+            title: Some("one".to_owned()),
+            cwd: "/repo".to_owned(),
+            host_id: crate::client::LOCAL_HOST_ID.to_owned(),
+            ..Default::default()
+        });
+        state.agents.push(AgentSnapshot {
+            id: "a2".to_owned(),
+            workspace_id: Some("ws1".to_owned()),
+            provider: "codex".to_owned(),
+            status: "idle".to_owned(),
+            title: Some("two".to_owned()),
+            cwd: "/repo".to_owned(),
+            host_id: crate::client::LOCAL_HOST_ID.to_owned(),
+            ..Default::default()
+        });
+        state.selected_workspace = Some("ws1".to_owned());
+        state.selected_agent = Some("a1".to_owned());
+        state.focus = Focus::Timeline;
+        state.timelines.insert(
+            "a1".to_owned(),
+            Timeline {
+                entries: vec![
+                    entry(
+                        1,
+                        json!({"type": "user_message", "text": "hello **theme**"}),
+                    ),
+                    entry(
+                        2,
+                        json!({"type": "assistant_message", "text": "# Head\n\n`code`"}),
+                    ),
+                ],
+                ..Default::default()
+            },
+        );
+        state
+    }
+
+    fn draw_text(state: &mut AppState, width: u16, height: u16) -> String {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, state))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let mut out = String::new();
+        for y in 0..height {
+            for x in 0..width {
+                out.push_str(buffer[(x, y)].symbol());
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    fn draw_cells(state: &mut AppState, width: u16, height: u16) -> Vec<(Color, Color)> {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| crate::ui::draw(frame, state))
+            .unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| (cell.fg, cell.bg))
+            .collect()
+    }
+
+    #[test]
+    fn p1_theme_editor_settings_apply_invalidate_caches_and_persist() {
+        let dir = std::env::temp_dir().join(format!(
+            "ait-tui-viewer-p1-settings-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let path = dir.join("settings.json");
+        let mut state = AppState::new("ws://example.invalid".to_owned());
+        state.settings_path = Some(path.clone());
+
+        let timeline = sample_timeline();
+        let mut view = crate::state::TimelineView::default();
+        let _ = render_timeline_text(&timeline, &mut view, &AppearanceSettings::default());
+        assert!(view.lines_cache.is_some());
+        view.expanded.insert("seq:2".to_owned());
+        state.timeline_views.insert("a1".to_owned(), view);
+
+        state.apply_setting_change(change(
+            SettingsSectionId::Appearance,
+            ID_THEME,
+            SettingValue::Select("light".to_owned()),
+        ));
+        assert_eq!(state.settings.appearance.theme, "light");
+        let view = state.timeline_views.get("a1").unwrap();
+        assert!(
+            view.lines_cache.is_none(),
+            "theme switch must invalidate timeline cache"
+        );
+        assert!(
+            view.expanded.contains("seq:2"),
+            "theme switch keeps expansion state"
+        );
+
+        state.apply_setting_change(change(
+            SettingsSectionId::Appearance,
+            ID_THEME,
+            SettingValue::Select("bogus".to_owned()),
+        ));
+        assert_eq!(state.settings.appearance.theme, "light");
+        assert!(state.status_message.contains("无效的设置值"));
+
+        state.apply_setting_change(change(
+            SettingsSectionId::Appearance,
+            ID_SYNTAX_THEME,
+            SettingValue::Select("BogusTheme".to_owned()),
+        ));
+        assert_eq!(state.settings.appearance.syntax_theme, "Base16OceanDark");
+        state.apply_setting_change(change(
+            SettingsSectionId::Appearance,
+            ID_SYNTAX_THEME,
+            SettingValue::Select("SolarizedLight".to_owned()),
+        ));
+        assert_eq!(state.settings.appearance.syntax_theme, "SolarizedLight");
+
+        state.apply_setting_change(change(
+            SettingsSectionId::Appearance,
+            ID_SHOW_HOVER_HINTS,
+            SettingValue::Bool(false),
+        ));
+        assert!(!state.settings.appearance.show_hover_hints);
+
+        state.apply_setting_change(change(
+            SettingsSectionId::Editor,
+            ID_MARKDOWN_DEFAULT_VIEW,
+            SettingValue::Select("source".to_owned()),
+        ));
+        assert_eq!(state.settings.editor.markdown_default_view, "source");
+        state.apply_setting_change(change(
+            SettingsSectionId::Editor,
+            ID_MARKDOWN_DEFAULT_VIEW,
+            SettingValue::Select("bogus".to_owned()),
+        ));
+        assert_eq!(state.settings.editor.markdown_default_view, "source");
+
+        state.apply_setting_change(change(
+            SettingsSectionId::Editor,
+            ID_DIFF_COMPARE_MODE,
+            SettingValue::Select("all".to_owned()),
+        ));
+        assert_eq!(state.settings.editor.diff_compare_mode, "all");
+        state.apply_setting_change(change(
+            SettingsSectionId::Editor,
+            ID_DIFF_IGNORE_WHITESPACE,
+            SettingValue::Bool(true),
+        ));
+        assert!(state.settings.editor.diff_ignore_whitespace);
+        state.apply_setting_change(change(
+            SettingsSectionId::Editor,
+            ID_DIFF_DEFAULT_WRAP,
+            SettingValue::Bool(true),
+        ));
+        assert!(state.settings.editor.diff_default_wrap);
+
+        let loaded = crate::settings::load_settings(&path);
+        assert_eq!(loaded.settings, state.settings);
+        let mut restored = AppState::new("ws://example.invalid".to_owned());
+        restored.init_user_settings_from_path(path);
+        assert_eq!(restored.settings, state.settings);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn markdown_default_view_applies_to_new_file_tabs() {
+        let mut source = AppState::new("ws://example.invalid".to_owned());
+        source.settings.editor.markdown_default_view = "source".to_owned();
+        let _ = source.open_file_tab(
+            "ws1".to_owned(),
+            String::new(),
+            "/repo".to_owned(),
+            "README.md".to_owned(),
+        );
+        assert_eq!(
+            source.active_file_tab().unwrap().view_mode,
+            FileViewMode::Source
+        );
+
+        let mut rendered = AppState::new("ws://example.invalid".to_owned());
+        let _ = rendered.open_file_tab(
+            "ws1".to_owned(),
+            String::new(),
+            "/repo".to_owned(),
+            "README.md".to_owned(),
+        );
+        assert_eq!(
+            rendered.active_file_tab().unwrap().view_mode,
+            FileViewMode::RenderedMarkdown
+        );
+
+        let mut code = AppState::new("ws://example.invalid".to_owned());
+        code.settings.editor.markdown_default_view = "source".to_owned();
+        let _ = code.open_file_tab(
+            "ws1".to_owned(),
+            String::new(),
+            "/repo".to_owned(),
+            "src/lib.rs".to_owned(),
+        );
+        assert_eq!(
+            code.active_file_tab().unwrap().view_mode,
+            FileViewMode::Source
+        );
+    }
+
+    #[test]
+    fn theme_palettes_render_into_ui_and_no_color_is_monochrome() {
+        let mut state = colored_theme_state();
+        for id in ThemeId::ALL {
+            state.settings.appearance.theme = id.as_str().to_owned();
+            let palette = Theme::resolve(id, false);
+            let cells = draw_cells(&mut state, 110, 32);
+            assert!(
+                cells.iter().any(|(fg, _)| *fg == palette.accent),
+                "{id:?} accent color was not rendered"
+            );
+            assert!(
+                cells.iter().any(|(_, bg)| *bg == palette.tab_inactive_bg),
+                "{id:?} inactive tab background was not rendered"
+            );
+        }
+
+        let timeline = sample_timeline();
+        let appearance = AppearanceSettings::default();
+        let mut view = crate::state::TimelineView::default();
+        let no_color = Theme::resolve(ThemeId::Default, true);
+        let backend = TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        crate::ui::theme::with_active_theme(no_color, || {
+            let agent = AgentSnapshot {
+                id: "a1".to_owned(),
+                provider: "codex".to_owned(),
+                status: "idle".to_owned(),
+                ..Default::default()
+            };
+            terminal
+                .draw(|frame| {
+                    crate::ui::timeline::render_timeline(
+                        frame,
+                        frame.area(),
+                        Some(&agent),
+                        Some(&timeline),
+                        TimelineMode::All,
+                        &appearance,
+                        &mut view,
+                        false,
+                        false,
+                        false,
+                        0,
+                        None,
+                        "",
+                    );
+                })
+                .unwrap();
+        });
+        let cells: Vec<(Color, Color)> = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| (cell.fg, cell.bg))
+            .collect();
+        assert!(
+            cells
+                .iter()
+                .all(|(fg, bg)| *fg == Color::Reset && *bg == Color::Reset),
+            "NO_COLOR rendering must not emit any foreground/background color"
+        );
+    }
+
+    #[test]
+    fn hover_shortcut_badge_respects_show_hover_hints() {
+        let mut state = colored_theme_state();
+        let _ = draw_text(&mut state, 110, 32);
+        let settings_button = state.layout.sidebar_settings.expect("settings button");
+        state.hover_pos = Some(Position::new(
+            settings_button.x + settings_button.width / 2,
+            settings_button.y,
+        ));
+        state.refresh_hover_target();
+        assert_eq!(state.hover_target, Some(ClickKind::SidebarSettings));
+
+        state.settings.appearance.show_hover_hints = true;
+        let shown = draw_text(&mut state, 110, 32);
+        assert!(
+            shown.contains("[,]"),
+            "hover shortcut badge missing: {shown}"
+        );
+
+        state.hover_pos = Some(Position::new(
+            settings_button.x + settings_button.width / 2,
+            settings_button.y,
+        ));
+        state.settings.appearance.show_hover_hints = false;
+        let hidden = draw_text(&mut state, 110, 32);
+        assert!(
+            !hidden.contains("[,]"),
+            "hover shortcut badge should be hidden when disabled: {hidden}"
+        );
     }
 }

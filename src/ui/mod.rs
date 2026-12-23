@@ -14,6 +14,7 @@ pub mod schedules;
 pub mod settings;
 pub mod sidebar;
 pub mod task_board;
+pub mod theme;
 pub mod timeline;
 pub mod usage;
 
@@ -32,13 +33,18 @@ use crate::ui::composer::display_width;
 use crate::ui::sidebar::{fit_text, status_symbol};
 
 pub fn draw(frame: &mut Frame, state: &mut AppState) {
+    let resolved = theme::Theme::resolve_from_settings(&state.settings.appearance);
+    theme::with_active_theme(resolved, || draw_with_active_theme(frame, state));
+}
+
+fn draw_with_active_theme(frame: &mut Frame, state: &mut AppState) {
     state.sync_synthetic_agents();
     state.layout = UiLayout::default();
     let area = frame.area();
     if area.width < 20 || area.height < 8 {
         let line = Line::from(Span::styled(
             "Ait TUI: terminal too small",
-            Style::default().fg(Color::Yellow),
+            Style::default().fg(theme::active().warning),
         ));
         frame.render_widget(Paragraph::new(line), area);
         return;
@@ -58,9 +64,8 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
     let bot_subview = state
         .active_bot()
         .is_some_and(|modal| modal.view != BotPane::Chat);
-    let insert_active = state.mode == InputMode::Insert
-        && !state.is_file_tab_active()
-        && !bot_subview;
+    let insert_active =
+        state.mode == InputMode::Insert && !state.is_file_tab_active() && !bot_subview;
 
     let (sidebar_area, right_area) = if state.sidebar_visible {
         let sidebar_pct = if state
@@ -105,8 +110,16 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
                 sidebar_result.workspaces_button,
                 ClickKind::SidebarWorkspaces,
             );
-            hit_map.push_opt(HitLayer::Overlay, sidebar_result.tasks_button, ClickKind::SidebarTasks);
-            hit_map.push_opt(HitLayer::Overlay, sidebar_result.search_button, ClickKind::SidebarSearch);
+            hit_map.push_opt(
+                HitLayer::Overlay,
+                sidebar_result.tasks_button,
+                ClickKind::SidebarTasks,
+            );
+            hit_map.push_opt(
+                HitLayer::Overlay,
+                sidebar_result.search_button,
+                ClickKind::SidebarSearch,
+            );
             hit_map.push_opt(
                 HitLayer::Overlay,
                 sidebar_result.history_button,
@@ -117,14 +130,22 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
                 sidebar_result.schedules_button,
                 ClickKind::SidebarSchedules,
             );
-            hit_map.push_opt(HitLayer::Overlay, sidebar_result.bot_button, ClickKind::SidebarBot);
+            hit_map.push_opt(
+                HitLayer::Overlay,
+                sidebar_result.bot_button,
+                ClickKind::SidebarBot,
+            );
             hit_map.push_opt(
                 HitLayer::Overlay,
                 sidebar_result.settings_button,
                 ClickKind::SidebarSettings,
             );
             if workspaces_panel {
-                hit_map.push(HitLayer::Overlay, sidebar_result.header, ClickKind::SidebarHeader);
+                hit_map.push(
+                    HitLayer::Overlay,
+                    sidebar_result.header,
+                    ClickKind::SidebarHeader,
+                );
             }
             for (y, group_key) in &sidebar_result.group_rows {
                 hit_map.push(
@@ -296,13 +317,21 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         state.layout.composer_context_usage = controls_layout.context_usage;
         let composer_rect = state.layout.composer;
         let hit_map = &mut state.layout.hit_map;
-        hit_map.push_opt(HitLayer::Overlay, controls_layout.model, ClickKind::ComposerModel);
+        hit_map.push_opt(
+            HitLayer::Overlay,
+            controls_layout.model,
+            ClickKind::ComposerModel,
+        );
         hit_map.push_opt(
             HitLayer::Overlay,
             controls_layout.thinking,
             ClickKind::ComposerThinking,
         );
-        hit_map.push_opt(HitLayer::Overlay, controls_layout.mode, ClickKind::ComposerMode);
+        hit_map.push_opt(
+            HitLayer::Overlay,
+            controls_layout.mode,
+            ClickKind::ComposerMode,
+        );
         hit_map.push_opt(
             HitLayer::Overlay,
             controls_layout.subagents,
@@ -347,6 +376,9 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
 /// Floating hover badge for the clickable item under the mouse: an explanatory
 /// annotation when the target defines one, otherwise its keyboard shortcut.
 fn render_hover_shortcut(frame: &mut Frame, area: Rect, state: &AppState) {
+    if !state.settings.appearance.show_hover_hints {
+        return;
+    }
     let Some(kind) = state.hover_target.as_ref() else {
         return;
     };
@@ -357,10 +389,14 @@ fn render_hover_shortcut(frame: &mut Frame, area: Rect, state: &AppState) {
     } else {
         return;
     };
-    let target = state.layout.hit_map.target_rect(kind).map(|rect| ClickTarget {
-        kind: kind.clone(),
-        rect,
-    });
+    let target = state
+        .layout
+        .hit_map
+        .target_rect(kind)
+        .map(|rect| ClickTarget {
+            kind: kind.clone(),
+            rect,
+        });
     let Some(target) = target else {
         return;
     };
@@ -378,8 +414,8 @@ fn render_hover_shortcut(frame: &mut Frame, area: Rect, state: &AppState) {
         Paragraph::new(Line::from(Span::styled(
             label,
             Style::default()
-                .fg(Color::Black)
-                .bg(Color::Cyan)
+                .fg(theme::active().on_accent)
+                .bg(theme::active().accent)
                 .add_modifier(Modifier::BOLD),
         ))),
         rect,
@@ -416,14 +452,14 @@ pub(crate) fn apply_line_hover_bg(
     for span in &mut line.spans {
         used += display_width(&span.content);
         if !preserve_existing_bg || span.style.bg.is_none() {
-            span.style.bg = Some(HOVER_BG);
+            span.style.bg = Some(theme::active().hover_bg);
         }
     }
     if used < width {
         line.spans.push(Span::styled(
             " ".repeat(width - used),
             Style {
-                bg: Some(HOVER_BG),
+                bg: Some(theme::active().hover_bg),
                 ..Default::default()
             },
         ));
@@ -438,7 +474,6 @@ fn inner_row_rect(container: Rect, y: u16) -> Rect {
         1,
     )
 }
-
 
 /// True once browser sign-in has completed (account name known) and the Hub
 /// link is connecting, connected, or retrying — i.e. actually signed in.
@@ -459,9 +494,9 @@ fn online_service_spans(state: &AppState) -> Option<(Vec<Span<'static>>, usize)>
     }
     let snapshot = &state.online;
     let (status_text, status_color): (Option<&str>, Color) = match &snapshot.phase {
-        OnlinePhase::Online => (None, Color::Green),
-        OnlinePhase::Connecting => (Some("Connecting"), Color::Blue),
-        OnlinePhase::Retrying(_) => (Some("Retrying"), Color::Yellow),
+        OnlinePhase::Online => (None, theme::active().success),
+        OnlinePhase::Connecting => (Some("Connecting"), theme::active().blue),
+        OnlinePhase::Retrying(_) => (Some("Retrying"), theme::active().warning),
         _ => return None,
     };
     let name = if snapshot.name.trim().is_empty() {
@@ -469,7 +504,7 @@ fn online_service_spans(state: &AppState) -> Option<(Vec<Span<'static>>, usize)>
     } else {
         fit_text(snapshot.name.trim(), 16)
     };
-    let dot = || Span::styled(" · ", Style::default().fg(Color::DarkGray));
+    let dot = || Span::styled(" · ", Style::default().fg(theme::active().dim));
     let mut spans = vec![
         Span::styled(
             "● ",
@@ -480,7 +515,7 @@ fn online_service_spans(state: &AppState) -> Option<(Vec<Span<'static>>, usize)>
         Span::styled(
             format!("在线 {name}"),
             Style::default()
-                .fg(Color::White)
+                .fg(theme::active().fg)
                 .add_modifier(Modifier::BOLD),
         ),
     ];
@@ -496,7 +531,7 @@ fn online_service_spans(state: &AppState) -> Option<(Vec<Span<'static>>, usize)>
     spans.push(dot());
     spans.push(Span::styled(
         format!("主机 {}", snapshot.hosts.len()),
-        Style::default().fg(Color::Gray),
+        Style::default().fg(theme::active().muted),
     ));
     let width = spans
         .iter()
@@ -516,11 +551,11 @@ fn header_left_spans(
     y: u16,
     max_x: u16,
 ) -> (Vec<Span<'static>>, Option<Rect>, Option<Rect>) {
-    let sep = || Span::styled(" │ ", Style::default().fg(Color::DarkGray));
+    let sep = || Span::styled(" │ ", Style::default().fg(theme::active().dim));
     let title_color = if state.connection.is_connected() {
-        Color::Cyan
+        theme::active().accent
     } else {
-        Color::DarkGray
+        theme::active().dim
     };
     let mut spans = vec![
         Span::styled(
@@ -573,10 +608,7 @@ fn process_count_labels(state: &AppState) -> (String, String) {
 }
 
 fn spans_width(spans: &[Span<'_>]) -> usize {
-    spans
-        .iter()
-        .map(|span| display_width(&span.content))
-        .sum()
+    spans.iter().map(|span| display_width(&span.content)).sum()
 }
 
 /// `Agents: <all> / <live> / <working>` header segment with distinct colors
@@ -590,8 +622,8 @@ fn header_count_spans(
     max_x: u16,
 ) -> (Vec<Span<'static>>, Vec<(ClickKind, Rect)>) {
     let (processes, working) = process_count_labels(state);
-    let label_style = Style::default().fg(Color::White);
-    let separator_style = Style::default().fg(Color::DarkGray);
+    let label_style = Style::default().fg(theme::active().fg);
+    let separator_style = Style::default().fg(theme::active().dim);
     let count_style = |color: Color, kind: &ClickKind| {
         let mut style = Style::default().fg(color);
         if state.is_hovered(kind) {
@@ -619,19 +651,19 @@ fn header_count_spans(
     push(prefix.to_owned(), label_style, None);
     push(
         state.agents.len().to_string(),
-        count_style(Color::Cyan, &ClickKind::HeaderAgentsCount),
+        count_style(theme::active().accent, &ClickKind::HeaderAgentsCount),
         Some(ClickKind::HeaderAgentsCount),
     );
     push(" / ".to_owned(), separator_style, None);
     push(
         processes,
-        count_style(Color::Green, &ClickKind::HeaderProcessCount),
+        count_style(theme::active().success, &ClickKind::HeaderProcessCount),
         Some(ClickKind::HeaderProcessCount),
     );
     push(" / ".to_owned(), separator_style, None);
     push(
         working,
-        count_style(Color::Yellow, &ClickKind::HeaderWorkingCount),
+        count_style(theme::active().warning, &ClickKind::HeaderWorkingCount),
         Some(ClickKind::HeaderWorkingCount),
     );
     if include_workspaces {
@@ -648,9 +680,11 @@ fn render_header(frame: &mut Frame, area: Rect, state: &mut AppState) -> Option<
     // Connected is the normal state, so it shows only the daemon version;
     // the transitional/error states keep their words.
     let (status_label, status_color) = match &state.connection {
-        ConnectionStatus::Connected { version } => (format!("v{version}"), Color::Green),
-        ConnectionStatus::Connecting => (state.connection.short_label(), Color::Yellow),
-        ConnectionStatus::Disconnected { .. } => (state.connection.short_label(), Color::Red),
+        ConnectionStatus::Connected { version } => (format!("v{version}"), theme::active().success),
+        ConnectionStatus::Connecting => (state.connection.short_label(), theme::active().warning),
+        ConnectionStatus::Disconnected { .. } => {
+            (state.connection.short_label(), theme::active().danger)
+        }
     };
     if area.width == 0 || area.height == 0 {
         return None;
@@ -659,13 +693,13 @@ fn render_header(frame: &mut Frame, area: Rect, state: &mut AppState) -> Option<
     let pending = state.total_pending_permissions();
     let mut badge_style = if pending > 0 {
         Style::default()
-            .fg(Color::Yellow)
+            .fg(theme::active().warning)
             .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(Color::DarkGray)
+        Style::default().fg(theme::active().dim)
     };
     if pending > 0 && state.is_hovered(&ClickKind::PendingBadge) {
-        badge_style.bg = Some(HOVER_BG);
+        badge_style.bg = Some(theme::active().hover_bg);
     }
     let badge_text = if pending > 0 {
         format!("! {pending} Pending Approval")
@@ -688,19 +722,15 @@ fn render_header(frame: &mut Frame, area: Rect, state: &mut AppState) -> Option<
         );
         state.layout.header_status = header_status;
         state.layout.online_header = online_header;
-        state.layout.hit_map.push_opt(
-            HitLayer::Overlay,
-            header_status,
-            ClickKind::HeaderStatus,
-        );
-        state.layout.hit_map.push_opt(
-            HitLayer::Overlay,
-            online_header,
-            ClickKind::OnlineHeader,
-        );
-        let counts_x = left_area
-            .x
-            .saturating_add(spans_width(&spans) as u16);
+        state
+            .layout
+            .hit_map
+            .push_opt(HitLayer::Overlay, header_status, ClickKind::HeaderStatus);
+        state
+            .layout
+            .hit_map
+            .push_opt(HitLayer::Overlay, online_header, ClickKind::OnlineHeader);
+        let counts_x = left_area.x.saturating_add(spans_width(&spans) as u16);
         let (count_spans, count_rects) = header_count_spans(
             state,
             " │ Agents: ",
@@ -738,16 +768,14 @@ fn render_header(frame: &mut Frame, area: Rect, state: &mut AppState) -> Option<
         );
         state.layout.header_status = header_status;
         state.layout.online_header = online_header;
-        state.layout.hit_map.push_opt(
-            HitLayer::Overlay,
-            header_status,
-            ClickKind::HeaderStatus,
-        );
-        state.layout.hit_map.push_opt(
-            HitLayer::Overlay,
-            online_header,
-            ClickKind::OnlineHeader,
-        );
+        state
+            .layout
+            .hit_map
+            .push_opt(HitLayer::Overlay, header_status, ClickKind::HeaderStatus);
+        state
+            .layout
+            .hit_map
+            .push_opt(HitLayer::Overlay, online_header, ClickKind::OnlineHeader);
         let counts_x = area.x.saturating_add(spans_width(&spans) as u16);
         let (count_spans, count_rects) = header_count_spans(
             state,
@@ -786,10 +814,10 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
         .title(Span::styled(
             fit_text(&header_title, area.width.saturating_sub(2) as usize),
             Style::default()
-                .fg(Color::Cyan)
+                .fg(theme::active().accent)
                 .add_modifier(Modifier::BOLD),
         ))
-        .border_style(Style::default().fg(Color::DarkGray));
+        .border_style(Style::default().fg(theme::active().dim));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     if inner.width == 0 || inner.height == 0 {
@@ -829,7 +857,10 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
         let empty_text = " (no agents — press n or click [+]) ";
         let fitted = fit_text(empty_text, max_tabs_width);
         let w = display_width(&fitted) as u16;
-        spans.push(Span::styled(fitted, Style::default().fg(Color::DarkGray)));
+        spans.push(Span::styled(
+            fitted,
+            Style::default().fg(theme::active().dim),
+        ));
         cursor_x = cursor_x.saturating_add(w);
     } else {
         let selected_idx = selected_idx.min(tabs.len() - 1);
@@ -853,7 +884,7 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
         let has_left = start > 0;
         let has_right = end < tabs.len();
         if has_left && max_tabs_width >= 2 {
-            spans.push(Span::styled("‹ ", Style::default().fg(Color::DarkGray)));
+            spans.push(Span::styled("‹ ", Style::default().fg(theme::active().dim)));
             cursor_x = cursor_x.saturating_add(2);
         }
 
@@ -868,16 +899,18 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
             let w = display_width(&rendered) as u16;
             let base_style = if *active {
                 Style::default()
-                    .bg(Color::Cyan)
-                    .fg(Color::Black)
+                    .bg(theme::active().accent)
+                    .fg(theme::active().on_accent)
                     .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().bg(Color::Rgb(36, 40, 59)).fg(*color)
+                Style::default()
+                    .bg(theme::active().tab_inactive_bg)
+                    .fg(*color)
             };
             let hover_style = |mut style: Style| {
-                style.bg = Some(HOVER_BG);
+                style.bg = Some(theme::active().hover_bg);
                 if *active {
-                    style.fg = Some(Color::White);
+                    style.fg = Some(theme::active().fg);
                 }
                 style
             };
@@ -885,11 +918,10 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
             let hover_close = state.is_hovered(&ClickKind::TabClose(agent_id.clone()));
             let rect = Rect::new(cursor_x, inner.y, w, 1);
             state.layout.tab_items.push((rect, agent_id.clone()));
-            state.layout.hit_map.push(
-                HitLayer::Base,
-                rect,
-                ClickKind::TabSelect(agent_id.clone()),
-            );
+            state
+                .layout
+                .hit_map
+                .push(HitLayer::Base, rect, ClickKind::TabSelect(agent_id.clone()));
             if rendered.ends_with("× ") && w >= 2 {
                 let close_rect = Rect::new(cursor_x + w - 2, inner.y, 2, 1);
                 state
@@ -932,7 +964,7 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
         }
 
         if has_right && cursor_x + 2 <= inner.x + inner.width {
-            spans.push(Span::styled("› ", Style::default().fg(Color::DarkGray)));
+            spans.push(Span::styled("› ", Style::default().fg(theme::active().dim)));
             cursor_x = cursor_x.saturating_add(2);
         }
     }
@@ -945,10 +977,10 @@ fn render_agent_tabs(frame: &mut Frame, area: Rect, state: &mut AppState) {
             .hit_map
             .push(HitLayer::Overlay, btn_rect, ClickKind::TabNew);
         let mut btn_style = Style::default()
-            .fg(Color::Cyan)
+            .fg(theme::active().accent)
             .add_modifier(Modifier::BOLD);
         if state.is_hovered(&ClickKind::TabNew) {
-            btn_style.bg = Some(HOVER_BG);
+            btn_style.bg = Some(theme::active().hover_bg);
         }
         spans.push(Span::styled(new_btn_label, btn_style));
     }
@@ -971,10 +1003,11 @@ fn render_conversation_area(
             .layout
             .hit_map
             .push_opt(HitLayer::Overlay, tickets_btn, ClickKind::BotTicketsButton);
-        state
-            .layout
-            .hit_map
-            .push_opt(HitLayer::Overlay, settings_btn, ClickKind::BotSettingsButton);
+        state.layout.hit_map.push_opt(
+            HitLayer::Overlay,
+            settings_btn,
+            ClickKind::BotSettingsButton,
+        );
     } else {
         let timeline_rows = render_timeline_area(frame, area, state, insert_active);
         let agent_id = state.current_agent().map(|agent| agent.id.clone());
@@ -992,7 +1025,11 @@ fn render_conversation_area(
             if let (Some(rect), Some(agent_id)) = (timeline_rows.agent_id_button, agent_id) {
                 hit_map.push(HitLayer::Overlay, rect, ClickKind::AgentIdCopy(agent_id));
             }
-            hit_map.push_opt(HitLayer::Overlay, timeline_rows.status_click, ClickKind::QueuedStatus);
+            hit_map.push_opt(
+                HitLayer::Overlay,
+                timeline_rows.status_click,
+                ClickKind::QueuedStatus,
+            );
             for (y, start, end) in &timeline_rows.collapsed {
                 hit_map.push(
                     HitLayer::Base,
@@ -1112,10 +1149,10 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 .title(Span::styled(
                     " ! QUESTION ",
                     Style::default()
-                        .fg(Color::Yellow)
+                        .fg(theme::active().warning)
                         .add_modifier(Modifier::BOLD),
                 ))
-                .border_style(Style::default().fg(Color::Yellow));
+                .border_style(Style::default().fg(theme::active().warning));
             let inner = block.inner(area);
             frame.render_widget(block, area);
             if inner.height == 0 || inner.width == 0 {
@@ -1131,29 +1168,29 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 Span::styled(
                     "?",
                     Style::default()
-                        .fg(Color::Cyan)
+                        .fg(theme::active().accent)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::raw(" "),
                 Span::styled(
                     fit_text(&headline, width.saturating_sub(2)),
                     Style::default()
-                        .fg(Color::Yellow)
+                        .fg(theme::active().warning)
                         .add_modifier(Modifier::BOLD),
                 ),
             ]);
             let answer_label = "[y] Answer";
             let next_label = "[p] Next pending";
-            let plain_style = Style::default().fg(Color::White);
+            let plain_style = Style::default().fg(theme::active().fg);
             let mut answer_style = Style::default()
-                .fg(Color::Cyan)
+                .fg(theme::active().accent)
                 .add_modifier(Modifier::BOLD);
             if state.is_hovered(&ClickKind::PermissionQuestionOpen) {
-                answer_style.bg = Some(HOVER_BG);
+                answer_style.bg = Some(theme::active().hover_bg);
             }
             let mut next_style = plain_style;
             if state.is_hovered(&ClickKind::PermissionNext) {
-                next_style.bg = Some(HOVER_BG);
+                next_style.bg = Some(theme::active().hover_bg);
             }
             let count_suffix = match current_pos {
                 Some((pos, count)) if count > 1 => {
@@ -1187,11 +1224,10 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
             // Whole bar opens the question form; `[p] Next pending` is an
             // Overlay target so it still wins over this Base target.
             state.layout.permission_question_open = Some(inner);
-            state.layout.hit_map.push(
-                HitLayer::Base,
-                inner,
-                ClickKind::PermissionQuestionOpen,
-            );
+            state
+                .layout
+                .hit_map
+                .push(HitLayer::Base, inner, ClickKind::PermissionQuestionOpen);
             if inner.height >= 2 {
                 let btn_y = inner.y + 1;
                 let next_x = inner.x.saturating_add(answer_label.len() as u16 + 3);
@@ -1231,7 +1267,11 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
                     "Deny".to_owned()
                 }
             });
-        let border_color = if is_plan { Color::Cyan } else { Color::Yellow };
+        let border_color = if is_plan {
+            theme::active().accent
+        } else {
+            theme::active().warning
+        };
         let bar_title = if is_plan {
             " ! PLAN APPROVAL ".to_owned()
         } else if !permission.kind.is_empty() && permission.kind != "other" {
@@ -1265,7 +1305,7 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
             .fg(border_color)
             .add_modifier(Modifier::BOLD);
         if state.is_hovered(&ClickKind::PermissionDetails) {
-            summary_style.bg = Some(HOVER_BG);
+            summary_style.bg = Some(theme::active().hover_bg);
         }
         let mut all_lines = Vec::with_capacity(summary_lines.len() + 1);
         for (idx, text) in summary_lines.iter().enumerate() {
@@ -1273,7 +1313,9 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 all_lines.push(Line::from(vec![
                     Span::styled(
                         "!",
-                        Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                        Style::default()
+                            .fg(theme::active().danger)
+                            .add_modifier(Modifier::BOLD),
                     ),
                     Span::raw(" "),
                     Span::styled(text.clone(), summary_style),
@@ -1293,11 +1335,11 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
             "[Enter] Details".to_owned()
         };
         let next_label = "[p] Next".to_owned();
-        let plain_style = Style::default().fg(Color::White);
+        let plain_style = Style::default().fg(theme::active().fg);
         let button_style = |kind: ClickKind, base: Style| {
             let mut style = base;
             if state.is_hovered(&kind) {
-                style.bg = Some(HOVER_BG);
+                style.bg = Some(theme::active().hover_bg);
             }
             style
         };
@@ -1310,13 +1352,19 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
         let segments: [(String, Style, Option<ClickKind>); 8] = [
             (
                 allow_label,
-                button_style(ClickKind::PermissionAllow, Style::default().fg(Color::Green)),
+                button_style(
+                    ClickKind::PermissionAllow,
+                    Style::default().fg(theme::active().success),
+                ),
                 Some(ClickKind::PermissionAllow),
             ),
             ("  ".to_owned(), plain_style, None),
             (
                 deny_label,
-                button_style(ClickKind::PermissionDeny, Style::default().fg(Color::Red)),
+                button_style(
+                    ClickKind::PermissionDeny,
+                    Style::default().fg(theme::active().danger),
+                ),
                 Some(ClickKind::PermissionDeny),
             ),
             ("  ".to_owned(), plain_style, None),
@@ -1325,7 +1373,7 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 button_style(
                     ClickKind::PermissionDetails,
                     Style::default()
-                        .fg(Color::Cyan)
+                        .fg(theme::active().accent)
                         .add_modifier(Modifier::BOLD),
                 ),
                 None,
@@ -1353,24 +1401,27 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 match click_kind {
                     Some(ClickKind::PermissionAllow) => {
                         state.layout.permission_allow = Some(rect);
-                        state
-                            .layout
-                            .hit_map
-                            .push(HitLayer::Overlay, rect, ClickKind::PermissionAllow);
+                        state.layout.hit_map.push(
+                            HitLayer::Overlay,
+                            rect,
+                            ClickKind::PermissionAllow,
+                        );
                     }
                     Some(ClickKind::PermissionDeny) => {
                         state.layout.permission_deny = Some(rect);
-                        state
-                            .layout
-                            .hit_map
-                            .push(HitLayer::Overlay, rect, ClickKind::PermissionDeny);
+                        state.layout.hit_map.push(
+                            HitLayer::Overlay,
+                            rect,
+                            ClickKind::PermissionDeny,
+                        );
                     }
                     Some(ClickKind::PermissionNext) => {
                         state.layout.permission_next = Some(rect);
-                        state
-                            .layout
-                            .hit_map
-                            .push(HitLayer::Overlay, rect, ClickKind::PermissionNext);
+                        state.layout.hit_map.push(
+                            HitLayer::Overlay,
+                            rect,
+                            ClickKind::PermissionNext,
+                        );
                     }
                     _ => {}
                 }
@@ -1395,18 +1446,18 @@ fn render_permission(frame: &mut Frame, area: Rect, state: &mut AppState) {
             .title(Span::styled(
                 " ! Pending Approval ",
                 Style::default()
-                    .fg(Color::Yellow)
+                    .fg(theme::active().warning)
                     .add_modifier(Modifier::BOLD),
             ))
-            .border_style(Style::default().fg(Color::Yellow));
+            .border_style(Style::default().fg(theme::active().warning));
         let inner = block.inner(area);
         frame.render_widget(block, area);
         if inner.height > 0 && inner.width > 0 {
             let text =
                 format!("! {total} pending approval(s) on other agents — press p or click to jump");
-            let mut style = Style::default().fg(Color::Yellow);
+            let mut style = Style::default().fg(theme::active().warning);
             if state.is_hovered(&ClickKind::PermissionNext) {
-                style.bg = Some(HOVER_BG);
+                style.bg = Some(theme::active().hover_bg);
             }
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
@@ -1430,9 +1481,7 @@ fn render_status(frame: &mut Frame, area: Rect, state: &mut AppState) {
         InputMode::Insert if running => {
             " [Enter]发送 [Ctrl+J]暂存 [Shift+Enter]换行 [Esc]导航 [Ctrl+C]停止Agent [Ctrl+Q]退出 "
         }
-        InputMode::Insert => {
-            " [Enter]发送 [Ctrl+J]暂存 [Shift+Enter]换行 [Esc]导航 [Ctrl+Q]退出 "
-        }
+        InputMode::Insert => " [Enter]发送 [Ctrl+J]暂存 [Shift+Enter]换行 [Esc]导航 [Ctrl+Q]退出 ",
         InputMode::Normal if state.focus == Focus::Sidebar && state.is_bot_directory_open() => {
             " [j/k]选择Bot [Enter]打开Bot [r]刷新 [B/Esc]返回工作区 [Tab]切焦点 [?]帮助 [q]退出 "
         }
@@ -1467,12 +1516,10 @@ fn render_status(frame: &mut Frame, area: Rect, state: &mut AppState) {
     // hide the badge below 72 columns, drop window labels below 90 columns,
     // and fall back to hiding/compact if the reserved hints would not fit.
     const MIN_STATUS_HINTS_WIDTH: usize = 36;
-    let fits = |badge_width: usize| {
-        badge_width > 0 && badge_width + 1 + MIN_STATUS_HINTS_WIDTH <= width
-    };
-    let compact_badge = || {
-        usage::status_badge_spans(state, false).filter(|(_, badge_width)| fits(*badge_width))
-    };
+    let fits =
+        |badge_width: usize| badge_width > 0 && badge_width + 1 + MIN_STATUS_HINTS_WIDTH <= width;
+    let compact_badge =
+        || usage::status_badge_spans(state, false).filter(|(_, badge_width)| fits(*badge_width));
     let badge = if width >= 90 {
         let full = usage::status_badge_spans(state, true);
         if full
@@ -1488,7 +1535,10 @@ fn render_status(frame: &mut Frame, area: Rect, state: &mut AppState) {
     } else {
         None
     };
-    let badge_width = badge.as_ref().map(|(_, badge_width)| *badge_width).unwrap_or(0);
+    let badge_width = badge
+        .as_ref()
+        .map(|(_, badge_width)| *badge_width)
+        .unwrap_or(0);
     let gap = usize::from(badge_width > 0 && width > badge_width);
     let hints_width = width.saturating_sub(badge_width + gap);
     let text = if width > 70 {
@@ -1499,14 +1549,9 @@ fn render_status(frame: &mut Frame, area: Rect, state: &mut AppState) {
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             fit_text(&text, hints_width),
-            Style::default().fg(Color::Gray),
+            Style::default().fg(theme::active().muted),
         ))),
-        Rect::new(
-            area.x,
-            area.y,
-            hints_width as u16,
-            area.height.min(1),
-        ),
+        Rect::new(area.x, area.y, hints_width as u16, area.height.min(1)),
     );
     if let Some((spans, badge_width)) = badge {
         let badge_area = Rect::new(
@@ -1520,10 +1565,7 @@ fn render_status(frame: &mut Frame, area: Rect, state: &mut AppState) {
         if state.is_hovered(&ClickKind::StatusUsageBadge) {
             apply_line_hover_bg(&mut line, badge_width, true);
         }
-        frame.render_widget(
-            Paragraph::new(line).alignment(Alignment::Right),
-            badge_area,
-        );
+        frame.render_widget(Paragraph::new(line).alignment(Alignment::Right), badge_area);
         state.layout.status_usage_badge = Some(badge_area);
         state
             .layout

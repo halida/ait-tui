@@ -2,24 +2,20 @@
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Position, Rect, Size};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{
-    Block, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
-};
+use ratatui::widgets::{Block, Clear, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
 use tui_scrollview::{ScrollView, ScrollViewState, ScrollbarVisibility};
 use unicode_width::UnicodeWidthChar;
 
 use crate::git_diff::{DiffFileStatus, DiffLineKind, ParsedDiffFile};
 use crate::state::{AppState, ClickKind, GitDiffFocus, GitDiffModal, Modal, ModalLayout};
+use crate::ui::apply_line_hover_bg;
 use crate::ui::composer::display_width;
 use crate::ui::sidebar::fit_text;
-use crate::ui::{HOVER_BG, apply_line_hover_bg};
+use crate::ui::theme;
 
 const MAX_DIFF_SCROLLVIEW_WIDTH: usize = 1_024;
-const DIFF_ADD_BG: Color = Color::Rgb(16, 48, 26);
-const DIFF_REMOVE_BG: Color = Color::Rgb(58, 20, 24);
-const DIFF_HUNK_BG: Color = Color::Rgb(24, 38, 56);
 
 fn diff_modal_rect(area: Rect) -> Rect {
     let margin_x = if area.width >= 50 { 2 } else { 0 };
@@ -47,16 +43,19 @@ pub fn render_git_diff(frame: &mut Frame, area: Rect, state: &mut AppState) -> M
     frame.render_widget(Clear, rect);
     let title = format!(
         " Git Changes · {} ",
-        fit_text(&modal.workspace_title, rect.width.saturating_sub(24) as usize)
+        fit_text(
+            &modal.workspace_title,
+            rect.width.saturating_sub(24) as usize
+        )
     );
     let outer = Block::bordered()
         .title(Span::styled(
             title,
             Style::default()
-                .fg(Color::Cyan)
+                .fg(theme::active().accent)
                 .add_modifier(Modifier::BOLD),
         ))
-        .border_style(Style::default().fg(Color::Cyan));
+        .border_style(Style::default().fg(theme::active().accent));
     let inner = outer.inner(rect);
     frame.render_widget(outer, rect);
 
@@ -64,7 +63,7 @@ pub fn render_git_diff(frame: &mut Frame, area: Rect, state: &mut AppState) -> M
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 "终端尺寸过小，无法显示 Diff",
-                Style::default().fg(Color::Yellow),
+                Style::default().fg(theme::active().warning),
             ))),
             inner,
         );
@@ -88,12 +87,12 @@ pub fn render_git_diff(frame: &mut Frame, area: Rect, state: &mut AppState) -> M
             Line::from(Span::styled(
                 "当前主机 daemon 不支持 Git Changes / Diff 查看",
                 Style::default()
-                    .fg(Color::Yellow)
+                    .fg(theme::active().warning)
                     .add_modifier(Modifier::BOLD),
             )),
             Line::from(Span::styled(
                 "需要 daemon 支持 checkout.status.get.request / checkout.diff.get.request，请升级 daemon 后重试。",
-                Style::default().fg(Color::Gray),
+                Style::default().fg(theme::active().muted),
             )),
         ];
         frame.render_widget(Paragraph::new(msg), body_area);
@@ -104,10 +103,11 @@ pub fn render_git_diff(frame: &mut Frame, area: Rect, state: &mut AppState) -> M
                     .areas(body_area);
             (left, right)
         } else {
-            let files_h = (body_area.height / 3).clamp(4, 7).min(body_area.height.saturating_sub(3).max(1));
-            let [top, bottom] =
-                Layout::vertical([Constraint::Length(files_h), Constraint::Min(3)])
-                    .areas(body_area);
+            let files_h = (body_area.height / 3)
+                .clamp(4, 7)
+                .min(body_area.height.saturating_sub(3).max(1));
+            let [top, bottom] = Layout::vertical([Constraint::Length(files_h), Constraint::Min(3)])
+                .areas(body_area);
             (top, bottom)
         };
 
@@ -135,31 +135,37 @@ fn render_summary_header(
     if modal.status_loading {
         left_spans.push(Span::styled(
             "◌ 读取 Git 状态…",
-            Style::default().fg(Color::Yellow),
+            Style::default().fg(theme::active().warning),
         ));
     } else if let Some(err) = &modal.status_error {
         left_spans.push(Span::styled(
             format!("✕ {err}"),
-            Style::default().fg(Color::Red),
+            Style::default().fg(theme::active().danger),
         ));
     } else if let Some(st) = &modal.status {
         if !st.is_git {
             left_spans.push(Span::styled(
                 "非 Git 仓库",
-                Style::default().fg(Color::Yellow),
+                Style::default().fg(theme::active().warning),
             ));
         } else {
             let branch = st.current_branch.as_deref().unwrap_or("DETACHED");
             left_spans.push(Span::styled(
                 format!("⎇ {branch}"),
                 Style::default()
-                    .fg(Color::Cyan)
+                    .fg(theme::active().accent)
                     .add_modifier(Modifier::BOLD),
             ));
             if st.is_dirty {
-                left_spans.push(Span::styled(" ● dirty", Style::default().fg(Color::Yellow)));
+                left_spans.push(Span::styled(
+                    " ● dirty",
+                    Style::default().fg(theme::active().warning),
+                ));
             } else {
-                left_spans.push(Span::styled(" ✓ clean", Style::default().fg(Color::Green)));
+                left_spans.push(Span::styled(
+                    " ✓ clean",
+                    Style::default().fg(theme::active().success),
+                ));
             }
             if let Some(ab) = st.ahead_behind
                 && (ab.ahead > 0 || ab.behind > 0)
@@ -167,7 +173,7 @@ fn render_summary_header(
                 let base_label = st.base_ref.as_deref().unwrap_or("base");
                 left_spans.push(Span::styled(
                     format!(" ({base_label}: ↑{} ↓{})", ab.ahead, ab.behind),
-                    Style::default().fg(Color::Gray),
+                    Style::default().fg(theme::active().muted),
                 ));
             }
             if let (Some(a), Some(b)) = (st.ahead_of_origin, st.behind_of_origin)
@@ -175,20 +181,22 @@ fn render_summary_header(
             {
                 left_spans.push(Span::styled(
                     format!(" [remote ↑{a} ↓{b}]"),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(theme::active().dim),
                 ));
             }
             if st.has_conflicts {
                 left_spans.push(Span::styled(
                     " ! CONFLICT",
-                    Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(theme::active().danger)
+                        .add_modifier(Modifier::BOLD),
                 ));
             }
         }
     } else if !modal.status_supported {
         left_spans.push(Span::styled(
             "Git 状态不可用",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme::active().dim),
         ));
     }
 
@@ -197,16 +205,16 @@ fn render_summary_header(
         left_spans.push(Span::styled("  ", Style::default()));
         left_spans.push(Span::styled(
             format!("{file_count} 文件"),
-            Style::default().fg(Color::White),
+            Style::default().fg(theme::active().fg),
         ));
         if total_add > 0 || total_del > 0 {
             left_spans.push(Span::styled(
                 format!(" +{total_add}"),
-                Style::default().fg(Color::Green),
+                Style::default().fg(theme::active().success),
             ));
             left_spans.push(Span::styled(
                 format!(" -{total_del}"),
-                Style::default().fg(Color::Red),
+                Style::default().fg(theme::active().danger),
             ));
         }
     }
@@ -228,16 +236,23 @@ fn render_summary_header(
         let mode_rect = Rect::new(row0.x + row0.width - chips_w, row0.y, mode_w, 1);
         let refresh_rect = Rect::new(row0.x + row0.width - refresh_w, row0.y, refresh_w, 1);
         let mut mode_style = Style::default()
-            .fg(Color::Cyan)
+            .fg(theme::active().accent)
             .add_modifier(Modifier::BOLD);
         if hover == Some(&ClickKind::GitDiffMode) {
-            mode_style = mode_style.bg(HOVER_BG).fg(Color::White);
+            mode_style = mode_style
+                .bg(theme::active().hover_bg)
+                .fg(theme::active().fg);
         }
-        let mut refresh_style = Style::default().fg(Color::Gray);
+        let mut refresh_style = Style::default().fg(theme::active().muted);
         if hover == Some(&ClickKind::GitDiffRefresh) {
-            refresh_style = refresh_style.bg(HOVER_BG).fg(Color::White);
+            refresh_style = refresh_style
+                .bg(theme::active().hover_bg)
+                .fg(theme::active().fg);
         }
-        frame.render_widget(Paragraph::new(Span::styled(mode_text, mode_style)), mode_rect);
+        frame.render_widget(
+            Paragraph::new(Span::styled(mode_text, mode_style)),
+            mode_rect,
+        );
         frame.render_widget(
             Paragraph::new(Span::styled(refresh_text, refresh_style)),
             refresh_rect,
@@ -255,12 +270,12 @@ fn render_summary_header(
             Span::styled(
                 prefix,
                 Style::default()
-                    .fg(Color::Magenta)
+                    .fg(theme::active().attention)
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 fit_text(&joined, max_files_w),
-                Style::default().fg(Color::Gray),
+                Style::default().fg(theme::active().muted),
             ),
         ]);
         frame.render_widget(Paragraph::new(line), row1);
@@ -294,7 +309,7 @@ fn render_files_pane(
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 "Daemon 不支持 Diff",
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme::active().dim),
             ))),
             inner,
         );
@@ -305,7 +320,7 @@ fn render_files_pane(
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 "◌ 加载改动文件中…",
-                Style::default().fg(Color::Yellow),
+                Style::default().fg(theme::active().warning),
             ))),
             inner,
         );
@@ -316,7 +331,7 @@ fn render_files_pane(
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 fit_text(err, inner.width as usize),
-                Style::default().fg(Color::Red),
+                Style::default().fg(theme::active().danger),
             ))),
             inner,
         );
@@ -327,7 +342,7 @@ fn render_files_pane(
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 "无改动文件",
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme::active().dim),
             ))),
             inner,
         );
@@ -352,10 +367,10 @@ fn render_files_pane(
         let is_hovered = hover == Some(&ClickKind::GitDiffFileRow(idx));
         let badge = file.badge();
         let badge_color = match badge {
-            "A" => Color::Green,
-            "D" => Color::Red,
-            "R" => Color::Magenta,
-            _ => Color::Yellow,
+            "A" => theme::active().success,
+            "D" => theme::active().danger,
+            "R" => theme::active().attention,
+            _ => theme::active().warning,
         };
         let stat_add = if file.additions > 0 {
             format!(" +{}", file.additions)
@@ -373,23 +388,23 @@ fn render_files_pane(
         let path_text = fit_text(&file.path, path_avail);
 
         let base_bg = if is_selected {
-            Some(Color::DarkGray)
+            Some(theme::active().dim)
         } else {
             None
         };
         let path_style = if is_selected {
             Style::default()
-                .fg(Color::White)
-                .bg(Color::DarkGray)
+                .fg(theme::active().fg)
+                .bg(theme::active().dim)
                 .add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::White)
+            Style::default().fg(theme::active().fg)
         };
         let mut badge_style = Style::default()
             .fg(badge_color)
             .add_modifier(Modifier::BOLD);
-        let mut add_style = Style::default().fg(Color::Green);
-        let mut del_style = Style::default().fg(Color::Red);
+        let mut add_style = Style::default().fg(theme::active().success);
+        let mut del_style = Style::default().fg(theme::active().danger);
         if let Some(bg) = base_bg {
             badge_style = badge_style.bg(bg);
             add_style = add_style.bg(bg);
@@ -415,12 +430,14 @@ fn render_files_pane(
             if used < width {
                 line.spans.push(Span::styled(
                     " ".repeat(width - used),
-                    Style::default().bg(Color::DarkGray),
+                    Style::default().bg(theme::active().dim),
                 ));
             }
         }
         lines.push(line);
-        layout.git_diff_file_rows.push((inner.y + offset as u16, idx));
+        layout
+            .git_diff_file_rows
+            .push((inner.y + offset as u16, idx));
     }
 
     frame.render_widget(Paragraph::new(lines), inner);
@@ -478,7 +495,7 @@ fn render_diff_pane(frame: &mut Frame, area: Rect, modal: &mut GitDiffModal) {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 "当前主机不支持 checkout.diff.get.request",
-                Style::default().fg(Color::Yellow),
+                Style::default().fg(theme::active().warning),
             ))),
             inner,
         );
@@ -491,7 +508,7 @@ fn render_diff_pane(frame: &mut Frame, area: Rect, modal: &mut GitDiffModal) {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 "◌ 正在加载 Diff…",
-                Style::default().fg(Color::Yellow),
+                Style::default().fg(theme::active().warning),
             ))),
             inner,
         );
@@ -505,9 +522,14 @@ fn render_diff_pane(frame: &mut Frame, area: Rect, modal: &mut GitDiffModal) {
             Paragraph::new(vec![
                 Line::from(Span::styled(
                     "加载 Diff 失败：",
-                    Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(theme::active().danger)
+                        .add_modifier(Modifier::BOLD),
                 )),
-                Line::from(Span::styled(err.clone(), Style::default().fg(Color::Red))),
+                Line::from(Span::styled(
+                    err.clone(),
+                    Style::default().fg(theme::active().danger),
+                )),
             ]),
             inner,
         );
@@ -523,7 +545,7 @@ fn render_diff_pane(frame: &mut Frame, area: Rect, modal: &mut GitDiffModal) {
                     "当前比较模式（{}）下无改动，按 m 切换比较模式或 r 刷新。",
                     modal.compare_mode.label()
                 ),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme::active().dim),
             ))),
             inner,
         );
@@ -533,14 +555,12 @@ fn render_diff_pane(frame: &mut Frame, area: Rect, modal: &mut GitDiffModal) {
     let content_width = inner.width.saturating_sub(1).max(1) as usize;
     let lines = build_unified_diff_lines(&file, modal.diff_too_large, modal.wrap, content_width);
     let total_lines = lines.len();
-    let max_line_width = lines
-        .iter()
-        .map(line_display_width)
-        .max()
-        .unwrap_or(0);
+    let max_line_width = lines.iter().map(line_display_width).max().unwrap_or(0);
 
     let viewport_h = inner.height as usize;
-    let max_scroll_y = total_lines.saturating_sub(viewport_h).min(u16::MAX as usize) as u16;
+    let max_scroll_y = total_lines
+        .saturating_sub(viewport_h)
+        .min(u16::MAX as usize) as u16;
     modal.diff_max_scroll_y = max_scroll_y;
     modal.diff_scroll_y = modal.diff_scroll_y.min(max_scroll_y);
 
@@ -608,7 +628,7 @@ pub fn build_unified_diff_lines(
     if diff_too_large {
         out.push(Line::from(Span::styled(
             "⚠ 工作区完整 Diff 过大，部分内容可能已被截断",
-            Style::default().fg(Color::Yellow),
+            Style::default().fg(theme::active().warning),
         )));
     }
 
@@ -616,14 +636,17 @@ pub fn build_unified_diff_lines(
         DiffFileStatus::Binary => {
             out.push(Line::from(Span::styled(
                 format!("二进制文件：{}（不展示文本 diff）", file.display_path()),
-                Style::default().fg(Color::Yellow),
+                Style::default().fg(theme::active().warning),
             )));
             return out;
         }
         DiffFileStatus::TooLarge => {
             out.push(Line::from(Span::styled(
-                format!("文件 diff 过大：{}（已由 daemon 省略）", file.display_path()),
-                Style::default().fg(Color::Yellow),
+                format!(
+                    "文件 diff 过大：{}（已由 daemon 省略）",
+                    file.display_path()
+                ),
+                Style::default().fg(theme::active().warning),
             )));
             return out;
         }
@@ -642,7 +665,7 @@ pub fn build_unified_diff_lines(
         };
         out.push(Line::from(Span::styled(
             note.to_owned(),
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme::active().dim),
         )));
         return out;
     }
@@ -664,8 +687,8 @@ pub fn build_unified_diff_lines(
                 Line::from(Span::styled(
                     header,
                     Style::default()
-                        .fg(Color::Cyan)
-                        .bg(DIFF_HUNK_BG)
+                        .fg(theme::active().accent)
+                        .bg(theme::active().diff_hunk_bg)
                         .add_modifier(Modifier::BOLD),
                 )),
                 wrap,
@@ -678,25 +701,32 @@ pub fn build_unified_diff_lines(
                 DiffLineKind::Header => Line::from(Span::styled(
                     dl.content.clone(),
                     Style::default()
-                        .fg(Color::Cyan)
-                        .bg(DIFF_HUNK_BG)
+                        .fg(theme::active().accent)
+                        .bg(theme::active().diff_hunk_bg)
                         .add_modifier(Modifier::BOLD),
                 )),
                 DiffLineKind::Add => {
                     let gutter = format!("     {:>4} │ ", new_ln);
                     new_ln = new_ln.saturating_add(1);
                     Line::from(vec![
-                        Span::styled(gutter, Style::default().fg(Color::DarkGray).bg(DIFF_ADD_BG)),
+                        Span::styled(
+                            gutter,
+                            Style::default()
+                                .fg(theme::active().dim)
+                                .bg(theme::active().diff_add_bg),
+                        ),
                         Span::styled(
                             "+",
                             Style::default()
-                                .fg(Color::Green)
-                                .bg(DIFF_ADD_BG)
+                                .fg(theme::active().success)
+                                .bg(theme::active().diff_add_bg)
                                 .add_modifier(Modifier::BOLD),
                         ),
                         Span::styled(
                             dl.content.clone(),
-                            Style::default().fg(Color::Green).bg(DIFF_ADD_BG),
+                            Style::default()
+                                .fg(theme::active().success)
+                                .bg(theme::active().diff_add_bg),
                         ),
                     ])
                 }
@@ -706,18 +736,22 @@ pub fn build_unified_diff_lines(
                     Line::from(vec![
                         Span::styled(
                             gutter,
-                            Style::default().fg(Color::DarkGray).bg(DIFF_REMOVE_BG),
+                            Style::default()
+                                .fg(theme::active().dim)
+                                .bg(theme::active().diff_remove_bg),
                         ),
                         Span::styled(
                             "-",
                             Style::default()
-                                .fg(Color::Red)
-                                .bg(DIFF_REMOVE_BG)
+                                .fg(theme::active().danger)
+                                .bg(theme::active().diff_remove_bg)
                                 .add_modifier(Modifier::BOLD),
                         ),
                         Span::styled(
                             dl.content.clone(),
-                            Style::default().fg(Color::Red).bg(DIFF_REMOVE_BG),
+                            Style::default()
+                                .fg(theme::active().danger)
+                                .bg(theme::active().diff_remove_bg),
                         ),
                     ])
                 }
@@ -726,9 +760,12 @@ pub fn build_unified_diff_lines(
                     old_ln = old_ln.saturating_add(1);
                     new_ln = new_ln.saturating_add(1);
                     Line::from(vec![
-                        Span::styled(gutter, Style::default().fg(Color::DarkGray)),
-                        Span::styled(" ", Style::default().fg(Color::DarkGray)),
-                        Span::styled(dl.content.clone(), Style::default().fg(Color::Gray)),
+                        Span::styled(gutter, Style::default().fg(theme::active().dim)),
+                        Span::styled(" ", Style::default().fg(theme::active().dim)),
+                        Span::styled(
+                            dl.content.clone(),
+                            Style::default().fg(theme::active().muted),
+                        ),
                     ])
                 }
             };
@@ -777,10 +814,7 @@ fn push_diff_line(
 }
 
 fn line_display_width(line: &Line<'_>) -> usize {
-    line.spans
-        .iter()
-        .map(|s| display_width(&s.content))
-        .sum()
+    line.spans.iter().map(|s| display_width(&s.content)).sum()
 }
 
 fn render_footer(frame: &mut Frame, area: Rect, modal: &GitDiffModal) {
@@ -794,7 +828,7 @@ fn render_footer(frame: &mut Frame, area: Rect, modal: &GitDiffModal) {
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             fit_text(&text, area.width as usize),
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme::active().dim),
         ))),
         area,
     );
@@ -850,7 +884,10 @@ mod tests {
             current_branch: Some("feat/t5-git-diff".to_owned()),
             is_dirty: true,
             base_ref: Some("master".to_owned()),
-            ahead_behind: Some(AheadBehind { ahead: 2, behind: 1 }),
+            ahead_behind: Some(AheadBehind {
+                ahead: 2,
+                behind: 1,
+            }),
             ..Default::default()
         });
         modal.diff_files = vec![
@@ -929,7 +966,10 @@ mod tests {
         assert!(narrow.contains("src/main.rs"), "narrow:\n{narrow}");
         let files_rect = narrow_layout.git_diff_files_area.unwrap();
         let diff_rect = narrow_layout.git_diff_content_area.unwrap();
-        assert!(files_rect.y < diff_rect.y, "expected stacked layout on narrow terminal");
+        assert!(
+            files_rect.y < diff_rect.y,
+            "expected stacked layout on narrow terminal"
+        );
     }
 
     #[test]
@@ -945,7 +985,10 @@ mod tests {
             vec![],
         ))));
         let (unsupported, _) = render_buffer_text(90, 20, &mut state);
-        assert!(unsupported.contains("不支持 Git Changes / Diff"), "unsupported:\n{unsupported}");
+        assert!(
+            unsupported.contains("不支持 Git Changes / Diff"),
+            "unsupported:\n{unsupported}"
+        );
 
         let mut modal = sample_modal();
         modal.diff_files.clear();

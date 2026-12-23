@@ -10,7 +10,8 @@ use crate::state::{
     AppState, BotDirectoryEntry, BotDirectoryState, ClickKind, SidebarPanelKind,
     SidebarWorkspaceItem, StatusBucket, WorkspaceDiffStats,
 };
-use crate::ui::{HOVER_BG, apply_line_hover_bg};
+use crate::ui::apply_line_hover_bg;
+use crate::ui::theme;
 
 #[derive(Debug, Clone, Default)]
 pub struct SidebarRenderResult {
@@ -70,43 +71,43 @@ pub const AGENT_STATUS_LEGEND: &[(&str, &str, &str, Color)] = &[
 
 pub fn status_symbol(agent: &AgentSnapshot) -> (&'static str, Color) {
     if agent.has_pending_permission() {
-        return ("!", Color::Yellow);
+        return ("!", theme::active().warning);
     }
     match agent.status.as_str() {
-        "file" => ("F", Color::Cyan),
-        "file_loading" => ("◌", Color::Cyan),
-        "file_stale" => ("F", Color::Yellow),
-        "file_error" => ("F", Color::Red),
-        "running" => ("●", Color::Green),
-        "idle" => ("○", Color::Gray),
-        "error" => ("✕", Color::Red),
-        "initializing" => ("◌", Color::Yellow),
-        "closed" => ("·", Color::DarkGray),
-        _ => ("○", Color::Gray),
+        "file" => ("F", theme::active().accent),
+        "file_loading" => ("◌", theme::active().accent),
+        "file_stale" => ("F", theme::active().warning),
+        "file_error" => ("F", theme::active().danger),
+        "running" => ("●", theme::active().success),
+        "idle" => ("○", theme::active().muted),
+        "error" => ("✕", theme::active().danger),
+        "initializing" => ("◌", theme::active().warning),
+        "closed" => ("·", theme::active().dim),
+        _ => ("○", theme::active().muted),
     }
 }
 
 fn group_header_color(bucket: Option<StatusBucket>, pinned: bool) -> Color {
     if pinned {
-        return Color::Yellow;
+        return theme::active().warning;
     }
     match bucket {
-        Some(StatusBucket::NeedsInput) => Color::Yellow,
-        Some(StatusBucket::Failed) => Color::Red,
-        Some(StatusBucket::Attention) => Color::Magenta,
-        Some(StatusBucket::Running) => Color::Green,
-        Some(StatusBucket::Done) => Color::DarkGray,
-        None => Color::Cyan,
+        Some(StatusBucket::NeedsInput) => theme::active().warning,
+        Some(StatusBucket::Failed) => theme::active().danger,
+        Some(StatusBucket::Attention) => theme::active().attention,
+        Some(StatusBucket::Running) => theme::active().success,
+        Some(StatusBucket::Done) => theme::active().dim,
+        None => theme::active().accent,
     }
 }
 
 fn bucket_symbol(bucket: StatusBucket) -> (&'static str, Color) {
     match bucket {
-        StatusBucket::NeedsInput => ("!", Color::Yellow),
-        StatusBucket::Failed => ("✕", Color::Red),
-        StatusBucket::Attention => ("◈", Color::Magenta),
-        StatusBucket::Running => ("●", Color::Green),
-        StatusBucket::Done => ("○", Color::Gray),
+        StatusBucket::NeedsInput => ("!", theme::active().warning),
+        StatusBucket::Failed => ("✕", theme::active().danger),
+        StatusBucket::Attention => ("◈", theme::active().attention),
+        StatusBucket::Running => ("●", theme::active().success),
+        StatusBucket::Done => ("○", theme::active().muted),
     }
 }
 
@@ -132,18 +133,18 @@ pub(crate) fn render_top_menu(
 ) -> SidebarMenuButtons {
     let active_panel = state.active_sidebar_panel();
     let menu_style = Style::default()
-        .fg(Color::Cyan)
+        .fg(theme::active().accent)
         .add_modifier(Modifier::BOLD);
     let active_style = Style::default()
-        .fg(Color::Black)
-        .bg(Color::Cyan)
+        .fg(theme::active().on_accent)
+        .bg(theme::active().accent)
         .add_modifier(Modifier::BOLD);
     let button_style = |active: bool, click: &ClickKind| {
         let mut style = if active { active_style } else { menu_style };
         if state.is_hovered(click) {
-            style.bg = Some(HOVER_BG);
+            style.bg = Some(theme::active().hover_bg);
             if active {
-                style.fg = Some(Color::White);
+                style.fg = Some(theme::active().fg);
             }
         }
         style
@@ -172,25 +173,12 @@ pub(crate) fn render_top_menu(
     // Wide labels include one-space padding around each item plus one separator
     // column between items: 工作区(8) + 4*任务/搜索/历史/计划(6) + Bot(5) + 5 gaps = 42.
     let compact_menu = (inner.width as usize) < 42;
-    let (
-        workspaces_label,
-        tasks_label,
-        search_label,
-        history_label,
-        schedules_label,
-        bot_label,
-    ) = if compact_menu {
-        ("工作区", "任务", "搜索", "历史", "计划", "Bot")
-    } else {
-        (
-            " 工作区 ",
-            " 任务 ",
-            " 搜索 ",
-            " 历史 ",
-            " 计划 ",
-            " Bot ",
-        )
-    };
+    let (workspaces_label, tasks_label, search_label, history_label, schedules_label, bot_label) =
+        if compact_menu {
+            ("工作区", "任务", "搜索", "历史", "计划", "Bot")
+        } else {
+            (" 工作区 ", " 任务 ", " 搜索 ", " 历史 ", " 计划 ", " Bot ")
+        };
     let workspaces_width = workspaces_label.chars().map(char_width).sum::<usize>();
     let tasks_width = tasks_label.chars().map(char_width).sum::<usize>();
     let search_width = search_label.chars().map(char_width).sum::<usize>();
@@ -291,30 +279,26 @@ pub fn render_sidebar(
     let settings_label = "[ , 设置 ]";
     let settings_width = settings_label.chars().map(char_width).sum::<usize>();
     let settings_hovered = state.is_hovered(&ClickKind::SidebarSettings);
-    let mut settings_style = Style::default().fg(Color::Cyan);
+    let mut settings_style = Style::default().fg(theme::active().accent);
     if settings_hovered {
         settings_style = settings_style
-            .bg(HOVER_BG)
-            .fg(Color::White)
+            .bg(theme::active().hover_bg)
+            .fg(theme::active().fg)
             .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
     }
     let mut block = Block::bordered()
         .border_type(crate::ui::focus::focus_border_type(focused))
         .title(Span::styled(title, title_style))
         .border_style(crate::ui::focus::focus_border_style(focused));
-    let settings_fits = area.width >= 2
-        && area.height >= 2
-        && settings_width < area.width as usize;
+    let settings_fits = area.width >= 2 && area.height >= 2 && settings_width < area.width as usize;
     if settings_fits {
-        block = block.title_bottom(
-            Line::from(Span::styled(settings_label, settings_style)).right_aligned(),
-        );
+        block = block
+            .title_bottom(Line::from(Span::styled(settings_label, settings_style)).right_aligned());
     }
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let settings_button = settings_fits.then(|| {
-        let width = settings_width
-            .min(area.width.saturating_sub(1) as usize) as u16;
+        let width = settings_width.min(area.width.saturating_sub(1) as usize) as u16;
         Rect::new(
             area.x + area.width.saturating_sub(1).saturating_sub(width),
             area.y + area.height.saturating_sub(1),
@@ -392,7 +376,13 @@ pub fn render_sidebar(
             }
             let hovered = state.is_hovered(&ClickKind::SidebarWorkspace(item.workspace_id.clone()));
             let diff_stats = state.workspace_diff_stats.get(&item.workspace_id).copied();
-            lines.push(workspace_line(item, width, is_selected, hovered, diff_stats));
+            lines.push(workspace_line(
+                item,
+                width,
+                is_selected,
+                hovered,
+                diff_stats,
+            ));
             row_kinds.push(SidebarRowKind::Workspace(item.workspace_id.clone()));
         }
     }
@@ -400,7 +390,7 @@ pub fn render_sidebar(
     if lines.is_empty() {
         lines.push(Line::from(Span::styled(
             "  (no workspaces)",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme::active().dim),
         )));
         row_kinds.push(SidebarRowKind::Empty);
     }
@@ -502,7 +492,7 @@ fn render_bot_directory_sidebar(
     for error in &dir.errors {
         lines.push(Line::from(Span::styled(
             fit_text(&format!(" ! {error}"), width),
-            Style::default().fg(Color::Yellow),
+            Style::default().fg(theme::active().warning),
         )));
         row_entries.push(None);
     }
@@ -510,13 +500,13 @@ fn render_bot_directory_sidebar(
     if dir.loading && dir.rows.is_empty() {
         lines.push(Line::from(Span::styled(
             fit_text("  加载 Bot 列表中…", width),
-            Style::default().fg(Color::Gray),
+            Style::default().fg(theme::active().muted),
         )));
         row_entries.push(None);
     } else if dir.rows.is_empty() && dir.loaded {
         lines.push(Line::from(Span::styled(
             fit_text("  暂无 Bot（按 b 创建）", width),
-            Style::default().fg(Color::Gray),
+            Style::default().fg(theme::active().muted),
         )));
         row_entries.push(None);
     }
@@ -533,7 +523,7 @@ fn render_bot_directory_sidebar(
         if start > 0 {
             lines.push(Line::from(Span::styled(
                 fit_text(&format!("  ↑ 还有 {start} 个"), width),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme::active().dim),
             )));
             row_entries.push(None);
         }
@@ -550,7 +540,7 @@ fn render_bot_directory_sidebar(
         if remaining > 0 {
             lines.push(Line::from(Span::styled(
                 fit_text(&format!("  ↓ 还有 {remaining} 个"), width),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme::active().dim),
             )));
             row_entries.push(None);
         }
@@ -563,7 +553,9 @@ fn render_bot_directory_sidebar(
 
     for (offset, entry_idx) in row_entries.into_iter().enumerate() {
         if let Some(index) = entry_idx {
-            result.bot_rows.push((content_area.y + offset as u16, index));
+            result
+                .bot_rows
+                .push((content_area.y + offset as u16, index));
         }
     }
 
@@ -577,7 +569,7 @@ fn render_bot_directory_sidebar(
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 fit_text(" Enter打开 r刷新 B/Esc返回", width),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme::active().dim),
             ))),
             hint_area,
         );
@@ -593,9 +585,9 @@ fn bot_directory_lines(
     hovered: bool,
 ) -> (Line<'static>, Line<'static>) {
     let state_color = if entry.bot.state.is_active() {
-        Color::Green
+        theme::active().success
     } else {
-        Color::Yellow
+        theme::active().warning
     };
     let prefix = if selected { "▶ " } else { "  " };
     let state_badge = if entry.bot.state.is_active() {
@@ -611,8 +603,8 @@ fn bot_directory_lines(
     let fitted_head = fit_text(&head, width);
     let base_style = if selected {
         Style::default()
-            .bg(Color::DarkGray)
-            .fg(Color::White)
+            .bg(theme::active().dim)
+            .fg(theme::active().fg)
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(state_color)
@@ -625,12 +617,12 @@ fn bot_directory_lines(
             let suffix = fit_text(&format!(" · {}", entry.host_label.trim()), remaining);
             if suffix != "…" {
                 let mut host_style = Style::default().fg(if selected {
-                    Color::Gray
+                    theme::active().muted
                 } else {
-                    Color::DarkGray
+                    theme::active().dim
                 });
                 if selected {
-                    host_style.bg = Some(Color::DarkGray);
+                    host_style.bg = Some(theme::active().dim);
                 }
                 head_spans.push(Span::styled(suffix, host_style));
             }
@@ -638,12 +630,12 @@ fn bot_directory_lines(
     }
     let mut first = Line::from(head_spans);
     let mut exec_style = Style::default().fg(if selected {
-        Color::White
+        theme::active().fg
     } else {
-        Color::Gray
+        theme::active().muted
     });
     if selected {
-        exec_style.bg = Some(Color::DarkGray);
+        exec_style.bg = Some(theme::active().dim);
     }
     let mut second = Line::from(Span::styled(
         fit_text(&format!("    {}", entry.bot.execution.display()), width),
@@ -662,7 +654,7 @@ fn bot_directory_lines(
             if used < width {
                 line.spans.push(Span::styled(
                     " ".repeat(width - used),
-                    Style::default().bg(Color::DarkGray),
+                    Style::default().bg(theme::active().dim),
                 ));
             }
         };
@@ -702,8 +694,8 @@ fn workspace_line(
     let fitted = fit_text(&text, width);
     let style = if selected {
         Style::default()
-            .bg(Color::DarkGray)
-            .fg(Color::White)
+            .bg(theme::active().dim)
+            .fg(theme::active().fg)
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(color)
@@ -718,7 +710,11 @@ fn workspace_line(
                 // Host name is secondary context: dim on unselected rows,
                 // light gray on the selected row so it stays legible on the
                 // highlight background.
-                let host_color = if selected { Color::Gray } else { Color::DarkGray };
+                let host_color = if selected {
+                    theme::active().muted
+                } else {
+                    theme::active().dim
+                };
                 used += suffix.chars().map(char_width).sum::<usize>();
                 spans.push(Span::styled(suffix, Style::default().fg(host_color)));
             }
@@ -731,11 +727,11 @@ fn workspace_line(
         let del_str = format!(" -{}", stats.deletions);
         let stats_w = add_str.len() + del_str.len();
         if width.saturating_sub(used) >= stats_w {
-            let mut add_style = Style::default().fg(Color::Green);
-            let mut del_style = Style::default().fg(Color::Red);
+            let mut add_style = Style::default().fg(theme::active().success);
+            let mut del_style = Style::default().fg(theme::active().danger);
             if selected {
-                add_style = add_style.bg(Color::DarkGray);
-                del_style = del_style.bg(Color::DarkGray);
+                add_style = add_style.bg(theme::active().dim);
+                del_style = del_style.bg(theme::active().dim);
             }
             spans.push(Span::styled(add_str, add_style));
             spans.push(Span::styled(del_str, del_style));
@@ -772,16 +768,17 @@ mod tests {
             pending_count: 0,
         };
         let line = workspace_line(&item, 40, false, false, None);
-        let text: String = line.spans.iter().map(|span| span.content.as_ref()).collect();
+        let text: String = line
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
         assert!(text.ends_with(" · t14"), "text: {text}");
         let host_span = line.spans.last().expect("host span");
         assert_eq!(host_span.style.fg, Some(Color::DarkGray));
         // Selected row keeps the host readable on the highlight background.
         let selected = workspace_line(&item, 40, true, false, None);
-        assert_eq!(
-            selected.spans.last().unwrap().style.fg,
-            Some(Color::Gray)
-        );
+        assert_eq!(selected.spans.last().unwrap().style.fg, Some(Color::Gray));
         // Narrow width drops the host suffix instead of overflowing.
         let narrow = workspace_line(&item, 10, false, false, None);
         let narrow_text: String = narrow.spans.iter().map(|s| s.content.as_ref()).collect();

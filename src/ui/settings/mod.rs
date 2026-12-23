@@ -26,6 +26,7 @@ use crate::ui::composer::{cursor_line_spans, display_width};
 use crate::ui::focus::{focus_border_style, focus_border_type, focus_title_style};
 use crate::ui::sidebar::fit_text;
 
+use crate::ui::theme;
 use controls::{
     build_row_lines, build_search_result_line, filtered_option_indices as filter_options, wrap_text,
 };
@@ -50,10 +51,7 @@ impl SettingsCatalog {
     }
 
     pub(crate) fn rows_for(&self, section: SettingsSectionId) -> &[SettingRowSpec] {
-        self.rows
-            .get(&section)
-            .map(Vec::as_slice)
-            .unwrap_or(&[])
+        self.rows.get(&section).map(Vec::as_slice).unwrap_or(&[])
     }
 
     pub(crate) fn all_rows(&self) -> Vec<SettingRowSpec> {
@@ -96,11 +94,7 @@ fn settings_rect(area: Rect, narrow: bool) -> Rect {
 }
 
 /// Stable entry point called by `ui::modal::render_modal`.
-pub fn render_settings_modal(
-    frame: &mut Frame,
-    area: Rect,
-    state: &mut AppState,
-) -> ModalLayout {
+pub fn render_settings_modal(frame: &mut Frame, area: Rect, state: &mut AppState) -> ModalLayout {
     let catalog = SettingsCatalog::from_state(state);
     render_settings_with_catalog(frame, area, state, &catalog)
 }
@@ -118,7 +112,10 @@ pub(crate) fn render_settings_with_catalog(
         return ModalLayout::default();
     };
     modal.narrow = area.width < 76 || area.height < 18;
-    if modal.narrow && modal.focus == SettingsPaneFocus::Detail && modal.narrow_view == SettingsNarrowView::Nav {
+    if modal.narrow
+        && modal.focus == SettingsPaneFocus::Detail
+        && modal.narrow_view == SettingsNarrowView::Nav
+    {
         modal.narrow_view = SettingsNarrowView::Detail;
     }
     let rect = settings_rect(area, modal.narrow);
@@ -131,10 +128,10 @@ pub(crate) fn render_settings_with_catalog(
         .title(Span::styled(
             " 设置 [, 关闭] ",
             Style::default()
-                .fg(Color::Cyan)
+                .fg(theme::active().accent)
                 .add_modifier(Modifier::BOLD),
         ))
-        .border_style(Style::default().fg(Color::Cyan));
+        .border_style(Style::default().fg(theme::active().accent));
     let inner = outer.inner(rect);
     frame.render_widget(outer, rect);
     if inner.width == 0 || inner.height == 0 {
@@ -203,7 +200,12 @@ pub(crate) fn render_settings_with_catalog(
             }
         } else {
             let nav_width = 24u16.min(content_area.width.saturating_sub(12));
-            let nav_rect = Rect::new(content_area.x, content_area.y, nav_width, content_area.height);
+            let nav_rect = Rect::new(
+                content_area.x,
+                content_area.y,
+                nav_width,
+                content_area.height,
+            );
             let detail_rect = Rect::new(
                 content_area.x + nav_width,
                 content_area.y,
@@ -214,14 +216,7 @@ pub(crate) fn render_settings_with_catalog(
             modal.detail_area = Some(detail_rect);
             let nav_focused = modal.focus == SettingsPaneFocus::Nav
                 && matches!(modal.subview, SettingsSubView::None);
-            nav::render_nav_pane(
-                frame,
-                nav_rect,
-                state,
-                &mut modal,
-                catalog,
-                nav_focused,
-            );
+            nav::render_nav_pane(frame, nav_rect, state, &mut modal, catalog, nav_focused);
             let detail_focused = modal.focus == SettingsPaneFocus::Detail
                 || !matches!(modal.subview, SettingsSubView::None);
             if !matches!(
@@ -253,12 +248,7 @@ pub(crate) fn render_settings_with_catalog(
 
     if footer_height > 0 {
         let footer_area = Rect::new(inner.x, inner.y + inner.height - 1, inner.width, 1);
-        render_footer(
-            frame,
-            footer_area,
-            &modal,
-            progress.as_ref(),
-        );
+        render_footer(frame, footer_area, &modal, progress.as_ref());
     }
 
     layout.settings_nav_area = modal.nav_area;
@@ -296,28 +286,28 @@ fn render_search_row(
     let mut spans = vec![Span::styled(
         prefix.to_owned(),
         Style::default()
-            .fg(Color::Cyan)
+            .fg(theme::active().accent)
             .add_modifier(Modifier::BOLD),
     )];
     let query = modal.search.text();
     if query.is_empty() && !modal.search_active {
         spans.push(Span::styled(
             fit_text("搜索设置项…", input_budget),
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme::active().dim),
         ));
     } else {
         spans.extend(cursor_line_spans(
             query,
             modal.search.cursor(),
             input_budget,
-            Style::default().fg(Color::White),
+            Style::default().fg(theme::active().fg),
         ));
         if query.is_empty() && modal.search_active {
             let used: usize = spans.iter().map(|span| display_width(&span.content)).sum();
             if used < input_budget {
                 spans.push(Span::styled(
                     fit_text("搜索设置项…", input_budget - used),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(theme::active().dim),
                 ));
             }
         }
@@ -330,7 +320,7 @@ fn render_search_row(
         }
         spans.push(Span::styled(
             hint.to_owned(),
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme::active().dim),
         ));
     }
     let mut line = Line::from(spans);
@@ -358,9 +348,7 @@ fn render_footer(
             } else if modal.narrow {
                 match modal.narrow_view {
                     SettingsNarrowView::Nav => "j/k 移动 · Enter 打开 · / 搜索 · Esc 关闭",
-                    SettingsNarrowView::Detail => {
-                        "j/k 移动 · Enter/Space 修改 · Esc 返回 · / 搜索"
-                    }
+                    SettingsNarrowView::Detail => "j/k 移动 · Enter/Space 修改 · Esc 返回 · / 搜索",
                 }
             } else {
                 match modal.focus {
@@ -370,9 +358,7 @@ fn render_footer(
                     SettingsPaneFocus::Detail => {
                         "Tab 切栏 · j/k 移动 · Enter/Space 修改 · h 返回 · / 搜索 · Esc 关闭"
                     }
-                    SettingsPaneFocus::Search => {
-                        "输入搜索 · ↑↓ 选择 · Enter 跳转 · Esc 清空"
-                    }
+                    SettingsPaneFocus::Search => "输入搜索 · ↑↓ 选择 · Enter 跳转 · Esc 清空",
                 }
             }
         }
@@ -380,7 +366,7 @@ fn render_footer(
     let width = area.width as usize;
     let mut spans = vec![Span::styled(
         fit_text(hint, width),
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(theme::active().dim),
     )];
     if let Some(progress) = progress
         && progress.total > 0
@@ -394,7 +380,7 @@ fn render_footer(
             ));
             spans.push(Span::styled(
                 indicator,
-                Style::default().fg(Color::Cyan),
+                Style::default().fg(theme::active().accent),
             ));
         }
     }
@@ -438,12 +424,12 @@ fn render_detail_pane(
         let lines = vec![
             Line::from(Span::styled(
                 fit_text(&format!("! 加载失败：{error}"), width),
-                Style::default().fg(Color::Red),
+                Style::default().fg(theme::active().danger),
             )),
             Line::from(Span::styled(
                 fit_text("  [r 重试]", width),
                 Style::default()
-                    .fg(Color::Cyan)
+                    .fg(theme::active().accent)
                     .add_modifier(Modifier::BOLD),
             )),
         ];
@@ -475,7 +461,11 @@ fn render_detail_pane(
             format!("{spinner} 加载中…")
         };
         frame.render_widget(
-            Paragraph::new(centered_line(&text, width, Style::default().fg(Color::Yellow))),
+            Paragraph::new(centered_line(
+                &text,
+                width,
+                Style::default().fg(theme::active().warning),
+            )),
             inner,
         );
         return None;
@@ -490,7 +480,7 @@ fn render_detail_pane(
         for wrapped in wrap_text(&format!("! {error}（仅本次会话生效）"), width) {
             lines.push(Line::from(Span::styled(
                 wrapped,
-                Style::default().fg(Color::Red),
+                Style::default().fg(theme::active().danger),
             )));
             line_rows.push(None);
             line_retry.push(false);
@@ -508,14 +498,14 @@ fn render_detail_pane(
             lines.push(centered_line(
                 "没有匹配的设置项",
                 width,
-                Style::default().fg(Color::Gray),
+                Style::default().fg(theme::active().muted),
             ));
             line_rows.push(None);
             line_retry.push(false);
             lines.push(centered_line(
                 "按 Esc 清空搜索",
                 width,
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme::active().dim),
             ));
             line_rows.push(None);
             line_retry.push(false);
@@ -544,7 +534,7 @@ fn render_detail_pane(
         lines.push(centered_line(
             "此分组暂无设置项",
             width,
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme::active().dim),
         ));
         line_rows.push(None);
         line_retry.push(false);
@@ -563,7 +553,7 @@ fn render_detail_pane(
                 lines.push(Line::from(Span::styled(
                     fit_text(&format!("▍{}", row.group_title), width),
                     Style::default()
-                        .fg(Color::Yellow)
+                        .fg(theme::active().warning)
                         .add_modifier(Modifier::BOLD),
                 )));
                 line_rows.push(None);
@@ -675,17 +665,17 @@ fn render_subview(
                 Span::styled(
                     " 过滤: ",
                     Style::default()
-                        .fg(Color::Cyan)
+                        .fg(theme::active().accent)
                         .add_modifier(Modifier::BOLD),
                 ),
-                Span::styled(filter.clone(), Style::default().fg(Color::White)),
+                Span::styled(filter.clone(), Style::default().fg(theme::active().fg)),
             ]);
             lines.push(filter_line);
             if filtered.is_empty() {
                 lines.push(centered_line(
                     "没有匹配的选项",
                     width,
-                    Style::default().fg(Color::Gray),
+                    Style::default().fg(theme::active().muted),
                 ));
                 frame.render_widget(Paragraph::new(lines), inner);
                 return None;
@@ -717,10 +707,10 @@ fn render_subview(
                 let marker = if is_selected { " ❯ " } else { "   " };
                 let marker_style = if is_selected {
                     Style::default()
-                        .fg(Color::Cyan)
+                        .fg(theme::active().accent)
                         .add_modifier(Modifier::BOLD)
                 } else {
-                    Style::default().fg(Color::DarkGray)
+                    Style::default().fg(theme::active().dim)
                 };
                 let mut line = Line::from(vec![
                     Span::styled(marker.to_owned(), marker_style),
@@ -728,10 +718,10 @@ fn render_subview(
                         fit_text(&label, width.saturating_sub(3)),
                         if is_selected {
                             Style::default()
-                                .fg(Color::White)
+                                .fg(theme::active().fg)
                                 .add_modifier(Modifier::BOLD)
                         } else {
-                            Style::default().fg(Color::Gray)
+                            Style::default().fg(theme::active().muted)
                         },
                     ),
                 ]);
@@ -803,21 +793,19 @@ fn render_subview(
                 .take(visible_height)
                 .map(|(index, line_text)| {
                     if index == cursor_line {
-                        let mut spans = vec![Span::styled(
-                            "▏",
-                            Style::default().fg(Color::DarkGray),
-                        )];
+                        let mut spans =
+                            vec![Span::styled("▏", Style::default().fg(theme::active().dim))];
                         spans.extend(cursor_line_spans(
                             line_text,
                             cursor_col,
                             width.saturating_sub(1).max(1),
-                            Style::default().fg(Color::White),
+                            Style::default().fg(theme::active().fg),
                         ));
                         Line::from(spans)
                     } else {
                         Line::from(Span::styled(
                             fit_text(line_text, width.saturating_sub(1)),
-                            Style::default().fg(Color::White),
+                            Style::default().fg(theme::active().fg),
                         ))
                     }
                 })
@@ -861,7 +849,7 @@ fn render_subview(
                     Paragraph::new(centered_line(
                         &format!("{} 加载中…", spinner_frame(state.animation_tick)),
                         width,
-                        Style::default().fg(Color::Yellow),
+                        Style::default().fg(theme::active().warning),
                     )),
                     inner,
                 );
@@ -871,12 +859,12 @@ fn render_subview(
                 let lines = vec![
                     Line::from(Span::styled(
                         fit_text(&format!("! {error}"), width),
-                        Style::default().fg(Color::Red),
+                        Style::default().fg(theme::active().danger),
                     )),
                     Line::from(Span::styled(
                         fit_text("  [r 重试]", width),
                         Style::default()
-                            .fg(Color::Cyan)
+                            .fg(theme::active().accent)
                             .add_modifier(Modifier::BOLD),
                     )),
                 ];
@@ -892,7 +880,7 @@ fn render_subview(
                 for wrapped in wrap_text(paragraph, width.max(1)) {
                     lines.push(Line::from(Span::styled(
                         wrapped,
-                        Style::default().fg(Color::White),
+                        Style::default().fg(theme::active().fg),
                     )));
                 }
             }
@@ -905,10 +893,7 @@ fn render_subview(
                 *scroll = new_scroll as u16;
             }
             let end = (new_scroll + visible_height).min(lines.len());
-            frame.render_widget(
-                Paragraph::new(lines[new_scroll..end].to_vec()),
-                inner,
-            );
+            frame.render_widget(Paragraph::new(lines[new_scroll..end].to_vec()), inner);
             Some(DetailProgress {
                 start: new_scroll + 1,
                 end,
@@ -933,11 +918,11 @@ fn render_subview(
             frame.render_widget(Clear, confirm_rect);
             let block = Block::bordered()
                 .border_type(focus_border_type(true))
-                .border_style(Style::default().fg(Color::Yellow))
+                .border_style(Style::default().fg(theme::active().warning))
                 .title(Span::styled(
                     " 确认 ",
                     Style::default()
-                        .fg(Color::Yellow)
+                        .fg(theme::active().warning)
                         .add_modifier(Modifier::BOLD),
                 ));
             let inner = block.inner(confirm_rect);
@@ -950,13 +935,13 @@ fn render_subview(
             for wrapped in wrap_text(&message, width.saturating_sub(2)) {
                 lines.push(Line::from(Span::styled(
                     format!(" {wrapped}"),
-                    Style::default().fg(Color::White),
+                    Style::default().fg(theme::active().fg),
                 )));
             }
             if pending {
                 lines.push(Line::from(Span::styled(
                     format!(" {} 处理中…", spinner_frame(state.animation_tick)),
-                    Style::default().fg(Color::Yellow),
+                    Style::default().fg(theme::active().warning),
                 )));
             } else {
                 let accept = "[Enter/y 确认]";
@@ -968,10 +953,10 @@ fn render_subview(
                 spans.push(Span::styled(
                     accept.to_owned(),
                     Style::default()
-                        .fg(Color::Green)
+                        .fg(theme::active().success)
                         .add_modifier(Modifier::BOLD)
                         .bg(if accept_hovered {
-                            crate::ui::HOVER_BG
+                            crate::ui::theme::active().hover_bg
                         } else {
                             Color::Reset
                         }),
@@ -982,10 +967,10 @@ fn render_subview(
                 spans.push(Span::styled(
                     cancel.to_owned(),
                     Style::default()
-                        .fg(Color::Red)
+                        .fg(theme::active().danger)
                         .add_modifier(Modifier::BOLD)
                         .bg(if cancel_hovered {
-                            crate::ui::HOVER_BG
+                            crate::ui::theme::active().hover_bg
                         } else {
                             Color::Reset
                         }),
@@ -1010,6 +995,7 @@ fn render_subview(
 
 // Keep `SettingsCatalog` test helpers available without exposing them outside
 // the crate. Renderer tests build small mock catalogs directly.
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1213,9 +1199,12 @@ mod tests {
 
     #[test]
     fn renders_wide_and_narrow_sizes_without_overflow() {
-        for (width, height, expect_narrow) in
-            [(120, 36, false), (80, 24, false), (60, 20, true), (80, 14, true)]
-        {
+        for (width, height, expect_narrow) in [
+            (120, 36, false),
+            (80, 24, false),
+            (60, 20, true),
+            (80, 14, true),
+        ] {
             let (state, _catalog, text) = render_at(width, height, |state, _| {
                 if let Some(Modal::Settings(modal)) = state.modal.as_mut() {
                     modal.focus = SettingsPaneFocus::Detail;
@@ -1231,7 +1220,10 @@ mod tests {
             assert!(modal_rect.y + modal_rect.height <= height);
             if expect_narrow {
                 // Narrow detail page still shows the selected section rows.
-                assert!(contains(&text, "默认发送行为") || contains(&text, "通用"), "{text}");
+                assert!(
+                    contains(&text, "默认发送行为") || contains(&text, "通用"),
+                    "{text}"
+                );
             } else {
                 assert!(contains(&text, "默认发送行为"), "{text}");
                 assert!(contains(&text, "应用"), "{text}");
@@ -1454,13 +1446,32 @@ mod tests {
                 modal.focus = SettingsPaneFocus::Detail;
             }
         });
-        assert!(state.layout.modal.as_ref().unwrap().settings_nav_area.is_some());
-        assert!(state.layout.modal.as_ref().unwrap().settings_detail_area.is_some());
+        assert!(
+            state
+                .layout
+                .modal
+                .as_ref()
+                .unwrap()
+                .settings_nav_area
+                .is_some()
+        );
+        assert!(
+            state
+                .layout
+                .modal
+                .as_ref()
+                .unwrap()
+                .settings_detail_area
+                .is_some()
+        );
         let modal_rect = state.layout.modal.as_ref().unwrap().rect;
         // Every click target registered as a modal hit.
         assert_token_hit(&state, |kind| matches!(kind, ClickKind::SettingsSearch));
         assert_token_hit(&state, |kind| {
-            matches!(kind, ClickKind::SettingsNavSection(SettingsSectionId::General))
+            matches!(
+                kind,
+                ClickKind::SettingsNavSection(SettingsSectionId::General)
+            )
         });
         assert_token_hit(&state, |kind| matches!(kind, ClickKind::SettingsItem(0)));
         assert!(modal_rect.width > 0);

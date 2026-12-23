@@ -14,6 +14,7 @@ use crate::state::{SettingsModal, SettingsSubView};
 use crate::ui::apply_line_hover_bg;
 use crate::ui::composer::{cursor_line_spans, display_width};
 use crate::ui::sidebar::fit_text;
+use crate::ui::theme;
 
 pub(super) struct RowLines {
     pub lines: Vec<Line<'static>>,
@@ -87,7 +88,11 @@ fn control_text(row: &SettingRowSpec) -> Option<(String, Color, bool)> {
             } else {
                 "[ ] 关闭".to_owned()
             },
-            if *value { Color::Green } else { Color::DarkGray },
+            if *value {
+                theme::active().success
+            } else {
+                theme::active().dim
+            },
             *value,
         )),
         SettingControl::Select {
@@ -96,11 +101,15 @@ fn control_text(row: &SettingRowSpec) -> Option<(String, Color, bool)> {
             options,
         } => {
             if options.len() > 3 {
-                Some((format!("[ {value_label} ▾ ]"), Color::Cyan, false))
+                Some((
+                    format!("[ {value_label} ▾ ]"),
+                    theme::active().accent,
+                    false,
+                ))
             } else if options.len() > 1 {
-                Some((format!("◀ {value_label} ▶"), Color::Cyan, false))
+                Some((format!("◀ {value_label} ▶"), theme::active().accent, false))
             } else {
-                Some((value_label.clone(), Color::Gray, false))
+                Some((value_label.clone(), theme::active().muted, false))
             }
         }
         SettingControl::Text {
@@ -118,9 +127,9 @@ fn control_text(row: &SettingRowSpec) -> Option<(String, Color, bool)> {
             Some((
                 format!("[ {shown} ]"),
                 if value.trim().is_empty() {
-                    Color::DarkGray
+                    theme::active().dim
                 } else {
-                    Color::White
+                    theme::active().fg
                 },
                 false,
             ))
@@ -131,14 +140,22 @@ fn control_text(row: &SettingRowSpec) -> Option<(String, Color, bool)> {
             } else {
                 summary.clone()
             };
-            Some((format!("{shown}  [Enter 编辑]"), Color::Cyan, false))
+            Some((
+                format!("{shown}  [Enter 编辑]"),
+                theme::active().accent,
+                false,
+            ))
         }
         SettingControl::Action {
             button_label,
             destructive,
         } => Some((
             format!("[ {button_label} ]"),
-            if *destructive { Color::Red } else { Color::Cyan },
+            if *destructive {
+                theme::active().danger
+            } else {
+                theme::active().accent
+            },
             true,
         )),
         SettingControl::ReadOnly { .. } => None,
@@ -167,28 +184,26 @@ pub(super) fn build_row_lines(
     let mut retry_lines = Vec::new();
     let disabled = !row.enabled;
     let inline_edit = match &modal.subview {
-        SettingsSubView::InlineTextEdit { item_id, input, .. } if *item_id == row.id => {
-            Some(input)
-        }
+        SettingsSubView::InlineTextEdit { item_id, input, .. } if *item_id == row.id => Some(input),
         _ => None,
     };
 
     let prefix = if selected { "❯ " } else { "  " };
     let prefix_style = if selected && !disabled {
         Style::default()
-            .fg(Color::Cyan)
+            .fg(theme::active().accent)
             .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(Color::DarkGray)
+        Style::default().fg(theme::active().dim)
     };
     let title_style = if disabled {
-        Style::default().fg(Color::DarkGray)
+        Style::default().fg(theme::active().dim)
     } else if selected {
         Style::default()
-            .fg(Color::White)
+            .fg(theme::active().fg)
             .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(Color::White)
+        Style::default().fg(theme::active().fg)
     };
 
     if let Some(input) = inline_edit {
@@ -201,19 +216,19 @@ pub(super) fn build_row_lines(
         let mut spans = vec![Span::styled(
             input_prefix.to_owned(),
             Style::default()
-                .fg(Color::Cyan)
+                .fg(theme::active().accent)
                 .add_modifier(Modifier::BOLD),
         )];
         spans.extend(cursor_line_spans(
             input.text(),
             input.cursor(),
             budget,
-            Style::default().fg(Color::White),
+            Style::default().fg(theme::active().fg),
         ));
         lines.push(Line::from(spans));
         lines.push(Line::from(Span::styled(
             fit_text("    Enter 保存 · Esc 取消", width),
-            Style::default().fg(Color::Cyan),
+            Style::default().fg(theme::active().accent),
         )));
         if let SettingControl::Text {
             preview: Some(preview),
@@ -224,7 +239,7 @@ pub(super) fn build_row_lines(
             for wrapped in wrap_text(&format!("当前：{preview}"), width.saturating_sub(4)) {
                 lines.push(Line::from(Span::styled(
                     format!("    {wrapped}"),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(theme::active().dim),
                 )));
             }
         }
@@ -233,16 +248,13 @@ pub(super) fn build_row_lines(
         {
             apply_line_hover_bg(first, width, false);
         }
-        return RowLines {
-            lines,
-            retry_lines,
-        };
+        return RowLines { lines, retry_lines };
     }
 
     let mut control = control_text(row);
     if let Some((text, color, bold)) = control.as_mut() {
         if disabled {
-            *color = Color::DarkGray;
+            *color = theme::active().dim;
         }
         let suffix = status_suffix(row);
         if !suffix.is_empty() {
@@ -261,9 +273,11 @@ pub(super) fn build_row_lines(
                 Span::raw(" ".repeat(pad)),
                 Span::styled(
                     fit_text(text, control_w.saturating_sub(3).max(1)),
-                    Style::default()
-                        .fg(*color)
-                        .add_modifier(if *bold { Modifier::BOLD } else { Modifier::empty() }),
+                    Style::default().fg(*color).add_modifier(if *bold {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
                 ),
             ];
             let mut line = Line::from(spans);
@@ -285,9 +299,11 @@ pub(super) fn build_row_lines(
             lines.push(title_line);
             lines.push(Line::from(Span::styled(
                 fit_text(&format!("    {text}"), width),
-                Style::default()
-                    .fg(*color)
-                    .add_modifier(if *bold { Modifier::BOLD } else { Modifier::empty() }),
+                Style::default().fg(*color).add_modifier(if *bold {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                }),
             )));
         }
     } else {
@@ -310,9 +326,9 @@ pub(super) fn build_row_lines(
                 lines.push(Line::from(Span::styled(
                     format!("    {wrapped}"),
                     Style::default().fg(if disabled {
-                        Color::DarkGray
+                        theme::active().dim
                     } else {
-                        Color::Gray
+                        theme::active().muted
                     }),
                 )));
             }
@@ -329,7 +345,7 @@ pub(super) fn build_row_lines(
         for wrapped in wrap_text(&format!("当前：{preview}"), width.saturating_sub(4)) {
             lines.push(Line::from(Span::styled(
                 format!("    {wrapped}"),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme::active().dim),
             )));
         }
     }
@@ -340,7 +356,7 @@ pub(super) fn build_row_lines(
         for wrapped in wrap_text(description, width.saturating_sub(4)) {
             lines.push(Line::from(Span::styled(
                 format!("    {wrapped}"),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme::active().dim),
             )));
         }
     }
@@ -349,7 +365,7 @@ pub(super) fn build_row_lines(
         lines.push(Line::from(Span::styled(
             fit_text("    保存中…", width),
             Style::default()
-                .fg(Color::Yellow)
+                .fg(theme::active().warning)
                 .add_modifier(Modifier::BOLD),
         )));
     }
@@ -360,15 +376,12 @@ pub(super) fn build_row_lines(
         let retry_index = lines.len();
         lines.push(Line::from(Span::styled(
             fit_text(&format!("    ! {error}  [r 重试]"), width),
-            Style::default().fg(Color::Red),
+            Style::default().fg(theme::active().danger),
         )));
         retry_lines.push(retry_index);
     }
 
-    RowLines {
-        lines,
-        retry_lines,
-    }
+    RowLines { lines, retry_lines }
 }
 
 /// Compact one-line search result: `[分组] 标题 · 控件摘要`.
@@ -382,20 +395,22 @@ pub(super) fn build_search_result_line(
     let prefix = if selected { "❯ " } else { "  " };
     let prefix_style = if selected {
         Style::default()
-            .fg(Color::Cyan)
+            .fg(theme::active().accent)
             .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(Color::DarkGray)
+        Style::default().fg(theme::active().dim)
     };
     let label = format!("[{}] ", row.section.label());
     let title_style = if row.enabled {
-        Style::default().fg(Color::White).add_modifier(if selected {
-            Modifier::BOLD
-        } else {
-            Modifier::empty()
-        })
+        Style::default()
+            .fg(theme::active().fg)
+            .add_modifier(if selected {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            })
     } else {
-        Style::default().fg(Color::DarkGray)
+        Style::default().fg(theme::active().dim)
     };
     let summary = control_text(row)
         .map(|(text, _, _)| text)
@@ -409,7 +424,7 @@ pub(super) fn build_search_result_line(
     let suffix = status_suffix(row);
     let mut spans = vec![
         Span::styled(prefix.to_owned(), prefix_style),
-        Span::styled(label.clone(), Style::default().fg(Color::Yellow)),
+        Span::styled(label.clone(), Style::default().fg(theme::active().warning)),
     ];
     let used = display_width(prefix) + display_width(&label);
     let summary_part = if summary.is_empty() {
@@ -423,7 +438,10 @@ pub(super) fn build_search_result_line(
     let (title_budget, show_summary) = if summary_part.is_empty() || summary_budget < 6 {
         (width.saturating_sub(used), false)
     } else {
-        (width.saturating_sub(used + summary_budget.min(display_width(&summary_part)) + 1), true)
+        (
+            width.saturating_sub(used + summary_budget.min(display_width(&summary_part)) + 1),
+            true,
+        )
     };
     spans.push(Span::styled(
         fit_text(&row.title, title_budget.max(1)),
@@ -439,7 +457,7 @@ pub(super) fn build_search_result_line(
         }
         spans.push(Span::styled(
             fitted_summary,
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme::active().dim),
         ));
     }
     let mut line = Line::from(spans);

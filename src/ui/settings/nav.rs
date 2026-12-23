@@ -3,7 +3,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
 
@@ -15,6 +15,7 @@ use crate::ui::focus::{focus_border_style, focus_border_type, focus_title_style}
 use crate::ui::sidebar::fit_text;
 
 use super::SettingsCatalog;
+use crate::ui::theme;
 
 struct NavLine {
     line: Line<'static>,
@@ -33,10 +34,7 @@ pub(super) fn render_nav_pane(
     if area.width == 0 || area.height == 0 {
         return;
     }
-    let has_host = catalog
-        .sections
-        .iter()
-        .any(|section| section.is_host());
+    let has_host = catalog.sections.iter().any(|section| section.is_host());
     let inner_width = area.width.saturating_sub(2) as usize;
     let mut entries: Vec<NavLine> = Vec::new();
 
@@ -45,7 +43,7 @@ pub(super) fn render_nav_pane(
             line: Line::from(Span::styled(
                 "应用",
                 Style::default()
-                    .fg(Color::Yellow)
+                    .fg(theme::active().warning)
                     .add_modifier(Modifier::BOLD),
             )),
             section: None,
@@ -71,7 +69,7 @@ pub(super) fn render_nav_pane(
         entries.push(NavLine {
             line: Line::from(Span::styled(
                 "────────────",
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme::active().dim),
             )),
             section: None,
             host_picker: false,
@@ -80,7 +78,7 @@ pub(super) fn render_nav_pane(
             line: Line::from(Span::styled(
                 "主机",
                 Style::default()
-                    .fg(Color::Yellow)
+                    .fg(theme::active().warning)
                     .add_modifier(Modifier::BOLD),
             )),
             section: None,
@@ -101,11 +99,15 @@ pub(super) fn render_nav_pane(
         let mut picker_line = Line::from(Span::styled(
             fit_text(&picker_text, area.width.saturating_sub(4) as usize),
             Style::default()
-                .fg(Color::Cyan)
+                .fg(theme::active().accent)
                 .add_modifier(Modifier::BOLD),
         ));
         if picker_hovered {
-            apply_line_hover_bg(&mut picker_line, area.width.saturating_sub(2) as usize, false);
+            apply_line_hover_bg(
+                &mut picker_line,
+                area.width.saturating_sub(2) as usize,
+                false,
+            );
         }
         entries.push(NavLine {
             line: picker_line,
@@ -184,17 +186,17 @@ fn nav_section_line(
     let marker = if selected { "▶ " } else { "  " };
     let marker_style = if selected {
         Style::default()
-            .fg(Color::Cyan)
+            .fg(theme::active().accent)
             .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(Color::DarkGray)
+        Style::default().fg(theme::active().dim)
     };
     let label_style = if selected {
         Style::default()
-            .fg(Color::White)
+            .fg(theme::active().fg)
             .add_modifier(Modifier::BOLD)
     } else {
-        Style::default().fg(Color::Gray)
+        Style::default().fg(theme::active().muted)
     };
     let mut line = Line::from(vec![
         Span::styled(marker.to_owned(), marker_style),

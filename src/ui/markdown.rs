@@ -16,7 +16,8 @@ use tui_markdown::pulldown_cmark::{Event, Options as ParseOptions, Parser};
 use tui_markdown::{AlertKind, ImageFallback, Options, StyleSheet};
 use unicode_width::UnicodeWidthChar;
 
-const CODE_BG: Color = Color::Rgb(38, 40, 50);
+use crate::ui::theme;
+
 const MAX_MARKDOWN_LINES: usize = 300;
 const MAX_CODE_BLOCK_LINES: usize = 80;
 const MAX_CACHE_ENTRIES: usize = 128;
@@ -46,6 +47,7 @@ pub(crate) fn style_file_links(
     if links.is_empty() {
         return;
     }
+    let theme = theme::active();
     let mut new_spans: Vec<Span<'static>> = Vec::new();
     let mut col = 0usize;
     for span in std::mem::take(&mut line.spans) {
@@ -59,10 +61,10 @@ pub(crate) fn style_file_links(
                 .position(|link| col >= link.start_col && col < link.start_col + link.width);
             let mut style = original;
             if link_idx.is_some() {
-                style.fg = Some(Color::LightBlue);
+                style.fg = Some(theme.link);
                 style.add_modifier |= Modifier::UNDERLINED;
                 if link_idx == hovered_local {
-                    style.bg = Some(crate::ui::HOVER_BG);
+                    style.bg = Some(theme.hover_bg);
                 }
             }
             if current_style == Some(style) {
@@ -176,17 +178,42 @@ pub fn render_with_prefix(
 #[derive(Debug, Clone, Copy, Default)]
 struct AitStyleSheet;
 
+fn to_core(color: Color) -> CoreColor {
+    match color {
+        Color::Reset => CoreColor::Reset,
+        Color::Black => CoreColor::Black,
+        Color::Red => CoreColor::Red,
+        Color::Green => CoreColor::Green,
+        Color::Yellow => CoreColor::Yellow,
+        Color::Blue => CoreColor::Blue,
+        Color::Magenta => CoreColor::Magenta,
+        Color::Cyan => CoreColor::Cyan,
+        Color::Gray => CoreColor::Gray,
+        Color::DarkGray => CoreColor::DarkGray,
+        Color::LightRed => CoreColor::LightRed,
+        Color::LightGreen => CoreColor::LightGreen,
+        Color::LightYellow => CoreColor::LightYellow,
+        Color::LightBlue => CoreColor::LightBlue,
+        Color::LightMagenta => CoreColor::LightMagenta,
+        Color::LightCyan => CoreColor::LightCyan,
+        Color::White => CoreColor::White,
+        Color::Rgb(red, green, blue) => CoreColor::Rgb(red, green, blue),
+        Color::Indexed(index) => CoreColor::Indexed(index),
+    }
+}
+
 impl StyleSheet for AitStyleSheet {
     fn heading(&self, level: u8) -> CoreStyle {
+        let theme = theme::active();
         let color = match level {
-            1 | 2 => CoreColor::LightYellow,
-            3 => CoreColor::Cyan,
-            4 => CoreColor::Green,
-            5 => CoreColor::Gray,
-            _ => CoreColor::DarkGray,
+            1 | 2 => theme.heading,
+            3 => theme.accent,
+            4 => theme.success,
+            5 => theme.muted,
+            _ => theme.dim,
         };
         let mut style = CoreStyle::default()
-            .fg(color)
+            .fg(to_core(color))
             .add_modifier(CoreModifier::BOLD);
         if level == 1 {
             style = style.add_modifier(CoreModifier::UNDERLINED);
@@ -199,9 +226,10 @@ impl StyleSheet for AitStyleSheet {
     }
 
     fn code(&self) -> CoreStyle {
+        let theme = theme::active();
         CoreStyle::default()
-            .fg(CoreColor::White)
-            .bg(CoreColor::Rgb(38, 40, 50))
+            .fg(to_core(theme.code_fg))
+            .bg(to_core(theme.code_bg))
     }
 
     fn code_block_fence(&self) -> &str {
@@ -209,36 +237,38 @@ impl StyleSheet for AitStyleSheet {
     }
 
     fn link(&self) -> CoreStyle {
+        let theme = theme::active();
         CoreStyle::default()
-            .fg(CoreColor::LightBlue)
+            .fg(to_core(theme.link))
             .add_modifier(CoreModifier::UNDERLINED)
     }
 
     fn blockquote(&self) -> CoreStyle {
-        CoreStyle::default().fg(CoreColor::Gray)
+        CoreStyle::default().fg(to_core(theme::active().quote))
     }
 
     fn heading_meta(&self) -> CoreStyle {
-        CoreStyle::default().fg(CoreColor::DarkGray)
+        CoreStyle::default().fg(to_core(theme::active().dim))
     }
 
     fn metadata_block(&self) -> CoreStyle {
-        CoreStyle::default().fg(CoreColor::DarkGray)
+        CoreStyle::default().fg(to_core(theme::active().dim))
     }
 
     fn html(&self) -> CoreStyle {
-        CoreStyle::default().fg(CoreColor::DarkGray)
+        CoreStyle::default().fg(to_core(theme::active().dim))
     }
 
     fn alert(&self, kind: AlertKind) -> CoreStyle {
+        let theme = theme::active();
         let color = match kind {
-            AlertKind::Note => CoreColor::Cyan,
-            AlertKind::Tip => CoreColor::Green,
-            AlertKind::Important => CoreColor::Magenta,
-            AlertKind::Warning => CoreColor::Yellow,
-            AlertKind::Caution => CoreColor::Red,
+            AlertKind::Note => theme.accent,
+            AlertKind::Tip => theme.success,
+            AlertKind::Important => theme.attention,
+            AlertKind::Warning => theme.warning,
+            AlertKind::Caution => theme.danger,
         };
-        CoreStyle::default().fg(color)
+        CoreStyle::default().fg(to_core(color))
     }
 
     fn alert_icon(&self, _kind: AlertKind) -> &str {
@@ -256,26 +286,27 @@ impl StyleSheet for AitStyleSheet {
     }
 
     fn table_header(&self) -> CoreStyle {
+        let theme = theme::active();
         CoreStyle::default()
-            .fg(CoreColor::White)
-            .bg(CoreColor::Rgb(45, 47, 58))
+            .fg(to_core(theme.code_fg))
+            .bg(to_core(theme.table_header_bg))
             .add_modifier(CoreModifier::BOLD)
     }
 
     fn table_cell(&self) -> CoreStyle {
-        CoreStyle::default().fg(CoreColor::White)
+        CoreStyle::default().fg(to_core(theme::active().code_fg))
     }
 
     fn table_border(&self) -> CoreStyle {
-        CoreStyle::default().fg(CoreColor::DarkGray)
+        CoreStyle::default().fg(to_core(theme::active().dim))
     }
 
     fn list_marker(&self) -> CoreStyle {
-        CoreStyle::default().fg(CoreColor::Gray)
+        CoreStyle::default().fg(to_core(theme::active().muted))
     }
 
     fn image_alt(&self) -> CoreStyle {
-        CoreStyle::default().fg(CoreColor::DarkGray)
+        CoreStyle::default().fg(to_core(theme::active().dim))
     }
 }
 
@@ -375,6 +406,8 @@ pub fn render_markdown_with_limits(
 ) -> Vec<Line<'static>> {
     let width = width.max(1);
     let max_lines = max_lines.max(2);
+    let theme = theme::active();
+    let code_bg = theme.code_bg;
     let normalized = if text.contains('\r') {
         text.replace("\r\n", "\n").replace('\r', "\n")
     } else {
@@ -403,7 +436,7 @@ pub fn render_markdown_with_limits(
             break;
         }
         let line = convert_line(core_line);
-        let is_code = line.style.bg == Some(CODE_BG);
+        let is_code = line.style.bg == Some(code_bg);
         if is_code && code_run_kept >= max_code_block_lines {
             code_run_omitted += 1;
             continue;
@@ -433,7 +466,7 @@ pub fn render_markdown_with_limits(
         }
         let indicator = Line::from(Span::styled(
             "… (内容过长，已截断)",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme.dim),
         ));
         lines.push(truncate_line_to_width(indicator, width));
     }
@@ -452,9 +485,10 @@ fn push_code_omitted_line(
     if lines.len() >= max_lines {
         return;
     }
+    let theme = theme::active();
     let line = Line::from(Span::styled(
         format!("… 省略 {omitted} 行"),
-        Style::default().fg(Color::Gray).bg(CODE_BG),
+        Style::default().fg(theme.muted).bg(theme.code_bg),
     ));
     lines.push(truncate_line_to_width(line, width));
 }
@@ -465,7 +499,7 @@ fn append_adapted_line(lines: &mut Vec<Line<'static>>, line: Line<'static>, widt
         return;
     }
     let text = line_text(&line);
-    let is_code = line.style.bg == Some(CODE_BG);
+    let is_code = line.style.bg == Some(theme::active().code_bg);
     let is_table = text
         .chars()
         .next()
@@ -705,10 +739,11 @@ mod tests {
                 .iter()
                 .any(|line| has_span_style(line, "gone", Modifier::CROSSED_OUT))
         );
+        let code_bg = theme::Theme::default().code_bg;
         assert!(lines.iter().any(|line| {
             line.spans
                 .iter()
-                .any(|span| span.content.contains("code") && span.style.bg == Some(CODE_BG))
+                .any(|span| span.content.contains("code") && span.style.bg == Some(code_bg))
         }));
     }
 
@@ -773,7 +808,8 @@ mod tests {
         assert!(text.contains("fn main() {"), "{text}");
         assert!(text.contains("println!(\"hi\");"), "{text}");
         assert!(!text.contains("```"));
-        assert!(lines.iter().any(|line| line.style.bg == Some(CODE_BG)));
+        let code_bg = theme::Theme::default().code_bg;
+        assert!(lines.iter().any(|line| line.style.bg == Some(code_bg)));
         assert_width(&lines, 30);
 
         let long = format!("```\n{}\n```", "x".repeat(80));

@@ -291,7 +291,7 @@ impl AppState {
             .unwrap_or_default();
 
         let ws_title = ws.display_name().to_owned();
-        let modal = GitDiffModal::new(
+        let mut modal = GitDiffModal::new(
             ws.id,
             ws_title,
             host_id.clone(),
@@ -300,6 +300,13 @@ impl AppState {
             diff_supported,
             turn_changed_files,
         );
+        modal.compare_mode = match self.settings.editor.diff_compare_mode.as_str() {
+            "base" => DiffCompareMode::Base,
+            "all" => DiffCompareMode::All,
+            _ => DiffCompareMode::Uncommitted,
+        };
+        modal.ignore_whitespace = self.settings.editor.diff_ignore_whitespace;
+        modal.wrap = self.settings.editor.diff_default_wrap;
         let compare_mode = modal.compare_mode;
         let ignore_whitespace = modal.ignore_whitespace;
         self.modal = Some(Modal::GitDiff(Box::new(modal)));
@@ -545,8 +552,6 @@ impl AppState {
         }
         modal.bump_revision();
     }
-
-
 }
 
 #[cfg(test)]
@@ -808,5 +813,44 @@ mod tests {
         };
         assert!(!modal.diff_loading);
         assert_eq!(modal.diff_files[0].path, "new.rs");
+    }
+    #[test]
+    fn open_git_diff_modal_inherits_editor_defaults() {
+        for (config, expected) in [
+            ("uncommitted", DiffCompareMode::Uncommitted),
+            ("base", DiffCompareMode::Base),
+            ("all", DiffCompareMode::All),
+        ] {
+            let mut state = state_with_workspace(
+                "",
+                vec![CHECKOUT_STATUS_GET_METHOD, CHECKOUT_DIFF_GET_METHOD],
+            );
+            state.settings.editor.diff_compare_mode = config.to_owned();
+            state.settings.editor.diff_ignore_whitespace = true;
+            state.settings.editor.diff_default_wrap = true;
+            let actions = state.open_git_diff_modal();
+            assert_eq!(actions.len(), 2);
+            let mode = match expected {
+                DiffCompareMode::Uncommitted => "uncommitted",
+                DiffCompareMode::Base => "base",
+                DiffCompareMode::All => "all",
+            };
+            assert!(
+                matches!(
+                    &actions[1],
+                    Action::Rpc(RpcRequest { method, params, .. })
+                        if method == CHECKOUT_DIFF_GET_METHOD
+                            && params["compare"]["mode"] == mode
+                            && params["compare"]["ignoreWhitespace"] == true
+                ),
+                "unexpected diff request for {config}"
+            );
+            let Some(Modal::GitDiff(modal)) = &state.modal else {
+                panic!("expected git diff modal");
+            };
+            assert_eq!(modal.compare_mode, expected);
+            assert!(modal.ignore_whitespace);
+            assert!(modal.wrap);
+        }
     }
 }

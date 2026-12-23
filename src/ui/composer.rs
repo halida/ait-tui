@@ -209,12 +209,7 @@ impl Composer {
             .rfind('\n')
             .map(|index| index + 1)
             .unwrap_or(0);
-        self.cursor = byte_at_display_column(
-            &self.text,
-            prev_line_start,
-            prev_line_end,
-            column,
-        );
+        self.cursor = byte_at_display_column(&self.text, prev_line_start, prev_line_end, column);
     }
 
     /// Move the cursor one logical line down, keeping the display column.
@@ -236,12 +231,7 @@ impl Composer {
             .find('\n')
             .map(|offset| next_line_start + offset)
             .unwrap_or(self.text.len());
-        self.cursor = byte_at_display_column(
-            &self.text,
-            next_line_start,
-            next_line_end,
-            column,
-        );
+        self.cursor = byte_at_display_column(&self.text, next_line_start, next_line_end, column);
     }
 
     /// Apply editing keys that don't have mode-specific meaning (Enter/Esc are caller-owned).
@@ -311,6 +301,7 @@ use crate::autocomplete::{
 use crate::client::protocol::{AgentSnapshot, AgentUsage, ContextWindowLevel};
 use crate::state::{ClickKind, ComposerAutocompleteView};
 use crate::ui::apply_line_hover_bg;
+use crate::ui::theme;
 
 #[derive(Debug, Clone, Default)]
 pub struct ComposerAutocompleteLayout {
@@ -377,10 +368,10 @@ pub fn render_composer_autocomplete(
         .title(Span::styled(
             fitted_title,
             Style::default()
-                .fg(Color::Cyan)
+                .fg(theme::active().accent)
                 .add_modifier(Modifier::BOLD),
         ))
-        .border_style(Style::default().fg(Color::Cyan));
+        .border_style(Style::default().fg(theme::active().accent));
     let inner = block.inner(popup_rect);
     frame.render_widget(block, popup_rect);
     if inner.width == 0 || inner.height == 0 {
@@ -398,17 +389,17 @@ pub fn render_composer_autocomplete(
                     AutocompleteMode::Command => "Loading commands…",
                     AutocompleteMode::File => "Searching workspace…",
                 },
-                Style::default().fg(Color::Yellow),
+                Style::default().fg(theme::active().warning),
             )
         } else if let Some(err) = view.error.as_deref() {
-            (err, Style::default().fg(Color::Red))
+            (err, Style::default().fg(theme::active().danger))
         } else {
             (
                 match view.mode {
                     AutocompleteMode::Command => "No matching commands",
                     AutocompleteMode::File => "No matching files",
                 },
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme::active().dim),
             )
         };
         let line = Line::from(Span::styled(
@@ -446,7 +437,7 @@ pub fn render_composer_autocomplete(
         let mut spans: Vec<Span<'static>> = Vec::new();
         let mut used = display_width(prefix);
         let base_bg = if selected {
-            Some(Color::Rgb(36, 56, 84))
+            Some(theme::active().autocomplete_bg)
         } else {
             None
         };
@@ -461,10 +452,10 @@ pub fn render_composer_autocomplete(
             prefix.to_owned(),
             with_bg(if selected {
                 Style::default()
-                    .fg(Color::Cyan)
+                    .fg(theme::active().accent)
                     .add_modifier(Modifier::BOLD)
             } else {
-                Style::default().fg(Color::DarkGray)
+                Style::default().fg(theme::active().dim)
             }),
         ));
 
@@ -478,7 +469,7 @@ pub fn render_composer_autocomplete(
                     primary_clipped,
                     with_bg(
                         Style::default()
-                            .fg(Color::Cyan)
+                            .fg(theme::active().accent)
                             .add_modifier(Modifier::BOLD),
                     ),
                 ));
@@ -490,7 +481,7 @@ pub fn render_composer_autocomplete(
                     used += display_width(&clipped);
                     spans.push(Span::styled(
                         clipped,
-                        with_bg(Style::default().fg(Color::DarkGray)),
+                        with_bg(Style::default().fg(theme::active().dim)),
                     ));
                 }
 
@@ -501,29 +492,28 @@ pub fn render_composer_autocomplete(
                     used += display_width(&clipped);
                     spans.push(Span::styled(
                         clipped,
-                        with_bg(Style::default().fg(Color::Gray)),
+                        with_bg(Style::default().fg(theme::active().muted)),
                     ));
                 }
             }
             AutocompleteItem::WorkspaceEntry(entry) => {
                 let (tag, name_color) = match entry.kind {
-                    WorkspaceEntryKind::Directory => ("dir ", Color::Yellow),
-                    WorkspaceEntryKind::File => ("", Color::White),
+                    WorkspaceEntryKind::Directory => ("dir ", theme::active().warning),
+                    WorkspaceEntryKind::File => ("", theme::active().fg),
                 };
                 if !tag.is_empty() && used + 4 < inner_width {
                     used += display_width(tag);
                     spans.push(Span::styled(
                         tag.to_owned(),
-                        with_bg(Style::default().fg(Color::Yellow)),
+                        with_bg(Style::default().fg(theme::active().warning)),
                     ));
                 }
-                let primary = if entry.kind == WorkspaceEntryKind::Directory
-                    && !entry.name.ends_with('/')
-                {
-                    format!("{}/", entry.name)
-                } else {
-                    entry.name.clone()
-                };
+                let primary =
+                    if entry.kind == WorkspaceEntryKind::Directory && !entry.name.ends_with('/') {
+                        format!("{}/", entry.name)
+                    } else {
+                        entry.name.clone()
+                    };
                 let primary_budget = inner_width.saturating_sub(used);
                 let primary_clipped = crate::ui::sidebar::fit_text(&primary, primary_budget);
                 used += display_width(&primary_clipped);
@@ -543,7 +533,7 @@ pub fn render_composer_autocomplete(
                     used += display_width(&clipped);
                     spans.push(Span::styled(
                         clipped,
-                        with_bg(Style::default().fg(Color::DarkGray)),
+                        with_bg(Style::default().fg(theme::active().dim)),
                     ));
                 }
             }
@@ -650,7 +640,7 @@ pub fn render_composer(
         let ghost = prompt_suggestion_ghost(suggestion);
         let keycap = " [Tab]";
         let keycap_width = display_width(keycap);
-        let line_prefix = Span::styled("› ", Style::default().fg(Color::DarkGray));
+        let line_prefix = Span::styled("› ", Style::default().fg(theme::active().dim));
         let mut spans = vec![line_prefix];
         if active {
             let cursor_budget = content_width;
@@ -661,12 +651,12 @@ pub fn render_composer(
                 if !ghost_text.is_empty() {
                     spans.push(Span::styled(
                         ghost_text,
-                        Style::default().fg(Color::DarkGray),
+                        Style::default().fg(theme::active().dim),
                     ));
                     spans.push(Span::styled(
                         keycap.to_owned(),
                         Style::default()
-                            .fg(Color::Gray)
+                            .fg(theme::active().muted)
                             .add_modifier(Modifier::DIM),
                     ));
                 }
@@ -674,25 +664,25 @@ pub fn render_composer(
                 let ghost_text = clip_line(&ghost, 0, remaining);
                 spans.push(Span::styled(
                     ghost_text,
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(theme::active().dim),
                 ));
             }
         } else if content_width > keycap_width + 2 {
             let ghost_text = clip_line(&ghost, 0, content_width - keycap_width);
             spans.push(Span::styled(
                 ghost_text,
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme::active().dim),
             ));
             spans.push(Span::styled(
                 keycap.to_owned(),
                 Style::default()
-                    .fg(Color::DarkGray)
+                    .fg(theme::active().dim)
                     .add_modifier(Modifier::DIM),
             ));
         } else {
             spans.push(Span::styled(
                 clip_line(&ghost, 0, content_width),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme::active().dim),
             ));
         }
         frame.render_widget(Paragraph::new(vec![Line::from(spans)]), inner);
@@ -716,12 +706,15 @@ pub fn render_composer(
         let is_cursor_line = line_index == cursor_line;
         let line_prefix = Span::styled(
             if line_index == 0 { "› " } else { "  " },
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme::active().dim),
         );
         if !active || !is_cursor_line {
             let mut spans = vec![line_prefix];
             let visible = clip_line(line, 0, content_width);
-            spans.push(Span::styled(visible, Style::default().fg(Color::White)));
+            spans.push(Span::styled(
+                visible,
+                Style::default().fg(theme::active().fg),
+            ));
             rendered.push(Line::from(spans));
             continue;
         }
@@ -748,7 +741,7 @@ pub fn render_composer(
             let mut spans = vec![line_prefix];
             spans.push(Span::styled(
                 visible_before.to_owned(),
-                Style::default().fg(Color::White),
+                Style::default().fg(theme::active().fg),
             ));
             spans.push(cursor_span(
                 after,
@@ -760,7 +753,7 @@ pub fn render_composer(
             let mut spans = vec![line_prefix];
             spans.push(Span::styled(
                 before.to_owned(),
-                Style::default().fg(Color::White),
+                Style::default().fg(theme::active().fg),
             ));
             spans.push(cursor_span(after, budget));
             // Remaining budget after cursor char if any.
@@ -770,7 +763,7 @@ pub fn render_composer(
                 if budget > used {
                     spans.push(Span::styled(
                         clip_line(rest, 0, budget - used),
-                        Style::default().fg(Color::White),
+                        Style::default().fg(theme::active().fg),
                     ));
                 }
             }
@@ -813,11 +806,11 @@ pub fn subagent_control_label(subagents: &[&AgentSnapshot]) -> Option<(String, C
         format!(" Subagents: {total} ▾ ")
     };
     let color = if pending {
-        Color::Yellow
+        theme::active().warning
     } else if running > 0 {
-        Color::Green
+        theme::active().success
     } else {
-        Color::Cyan
+        theme::active().accent
     };
     Some((label, color))
 }
@@ -829,9 +822,9 @@ const MIN_CONTEXT_INDICATOR_BAR_WIDTH: usize = 40;
 
 pub(crate) fn context_level_color(level: ContextWindowLevel) -> Color {
     match level {
-        ContextWindowLevel::Critical => Color::Red,
-        ContextWindowLevel::High => Color::Yellow,
-        ContextWindowLevel::Normal => Color::Gray,
+        ContextWindowLevel::Critical => theme::active().danger,
+        ContextWindowLevel::High => theme::active().warning,
+        ContextWindowLevel::Normal => theme::active().muted,
     }
 }
 
@@ -842,9 +835,7 @@ fn context_usage_indicator(
     available: usize,
     hovered: bool,
 ) -> Option<(Line<'static>, usize)> {
-    let cost = usage
-        .positive_cost_usd()
-        .map(crate::usage::format_usd_cost);
+    let cost = usage.positive_cost_usd().map(crate::usage::format_usd_cost);
     let (full, compact, color) = if let Some(pct) = usage.context_window_percentage() {
         let glyph = crate::usage::percent_glyph(pct);
         let pct_rounded = pct.round() as u64;
@@ -862,7 +853,7 @@ fn context_usage_indicator(
     } else {
         let cost = cost?;
         let text = format!(" {cost} ");
-        (text.clone(), text, Color::Gray)
+        (text.clone(), text, theme::active().muted)
     };
 
     let chosen = if display_width(&full) <= available {
@@ -900,7 +891,7 @@ fn composer_toolbar_line(
         return (
             Line::from(Span::styled(
                 " No agent ",
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme::active().dim),
             )),
             None,
             layout,
@@ -917,7 +908,7 @@ fn composer_toolbar_line(
         ControlSlot::Model,
         model_label,
         Style::default()
-            .fg(Color::Cyan)
+            .fg(theme::active().accent)
             .add_modifier(Modifier::BOLD),
     ));
 
@@ -925,13 +916,13 @@ fn composer_toolbar_line(
         parts.push((
             ControlSlot::Thinking,
             format!(" Thinking: {thinking} ▾ "),
-            Style::default().fg(Color::Yellow),
+            Style::default().fg(theme::active().warning),
         ));
     } else if show_thinking_default {
         parts.push((
             ControlSlot::Thinking,
             " Thinking: default ▾ ".to_owned(),
-            Style::default().fg(Color::Yellow),
+            Style::default().fg(theme::active().warning),
         ));
     }
 
@@ -939,22 +930,18 @@ fn composer_toolbar_line(
         parts.push((
             ControlSlot::Mode,
             format!(" Mode: {mode} ▾ "),
-            Style::default().fg(Color::Green),
+            Style::default().fg(theme::active().success),
         ));
     } else if !agent.available_modes.is_empty() {
         parts.push((
             ControlSlot::Mode,
             " Mode ▾ ".to_owned(),
-            Style::default().fg(Color::Green),
+            Style::default().fg(theme::active().success),
         ));
     }
 
     if let Some((label, color)) = subagent_control_label(subagents) {
-        parts.push((
-            ControlSlot::Subagents,
-            label,
-            Style::default().fg(color),
-        ));
+        parts.push((ControlSlot::Subagents, label, Style::default().fg(color)));
     }
 
     let mut spans: Vec<Span<'static>> = Vec::new();
@@ -966,7 +953,7 @@ fn composer_toolbar_line(
             break;
         }
         if sep > 0 {
-            spans.push(Span::styled("─", Style::default().fg(Color::DarkGray)));
+            spans.push(Span::styled("─", Style::default().fg(theme::active().dim)));
             used += sep;
         }
         let clipped = if display_width(&text) > budget {
@@ -1098,16 +1085,16 @@ fn cursor_span(after: &str, budget: usize) -> Span<'static> {
                 Span::styled(
                     " ",
                     Style::default()
-                        .bg(Color::Cyan)
-                        .fg(Color::Black)
+                        .bg(theme::active().accent)
+                        .fg(theme::active().on_accent)
                         .add_modifier(Modifier::BOLD),
                 )
             } else {
                 Span::styled(
                     text,
                     Style::default()
-                        .bg(Color::Cyan)
-                        .fg(Color::Black)
+                        .bg(theme::active().accent)
+                        .fg(theme::active().on_accent)
                         .add_modifier(Modifier::BOLD),
                 )
             }
@@ -1115,8 +1102,8 @@ fn cursor_span(after: &str, budget: usize) -> Span<'static> {
         None => Span::styled(
             " ",
             Style::default()
-                .bg(Color::Cyan)
-                .fg(Color::Black)
+                .bg(theme::active().accent)
+                .fg(theme::active().on_accent)
                 .add_modifier(Modifier::BOLD),
         ),
     }

@@ -24,15 +24,13 @@ use ratatui::Frame;
 use ratatui::layout::{Position, Rect, Size};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{
-    Block, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
-};
+use ratatui::widgets::{Block, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState};
 use tui_scrollview::{ScrollView, ScrollViewState, ScrollbarVisibility};
 use two_face::re_exports::syntect::easy::HighlightLines;
 use two_face::re_exports::syntect::highlighting::Theme;
 use two_face::re_exports::syntect::parsing::{SyntaxReference, SyntaxSet};
 use two_face::re_exports::syntect::util::LinesWithEndings;
-use two_face::theme::{EmbeddedLazyThemeSet, EmbeddedThemeName};
+use two_face::theme::EmbeddedLazyThemeSet;
 use unicode_width::UnicodeWidthChar;
 
 use crate::client::LOCAL_HOST_ID;
@@ -41,13 +39,13 @@ use crate::state::{AppState, FileLoadState, FileViewMode, Focus, effective_host_
 use crate::ui::composer::{cursor_line_spans, display_width};
 use crate::ui::markdown::render_markdown_with_limits;
 use crate::ui::sidebar::fit_text;
+use crate::ui::theme;
 use crate::ui::timeline::with_bottom_titles;
 
 const FILE_MARKDOWN_MAX_LINES: usize = 20_000;
 const FILE_MARKDOWN_MAX_CODE_LINES: usize = 20_000;
 const MAX_SCROLLVIEW_WIDTH: usize = 1_024;
 const MAX_RENDER_CACHE_ENTRIES: usize = 16;
-const JUMP_HIGHLIGHT_BG: Color = Color::Rgb(35, 62, 88);
 
 static SYNTAX_SET: OnceLock<SyntaxSet> = OnceLock::new();
 static THEME_SET: OnceLock<EmbeddedLazyThemeSet> = OnceLock::new();
@@ -56,9 +54,9 @@ fn syntax_set() -> &'static SyntaxSet {
     SYNTAX_SET.get_or_init(two_face::syntax::extra_newlines)
 }
 
-fn highlight_theme() -> &'static Theme {
+fn highlight_theme(syntax_theme: &str) -> &'static Theme {
     let themes = THEME_SET.get_or_init(two_face::theme::extra);
-    &themes[EmbeddedThemeName::Base16OceanDark]
+    &themes[theme::embedded_syntax_theme(syntax_theme)]
 }
 
 fn find_syntax<'a>(ps: &'a SyntaxSet, path: &str) -> &'a SyntaxReference {
@@ -84,6 +82,9 @@ struct BaseCacheKey {
     view_mode: u8,
     wrap: bool,
     width_key: usize,
+    syntax_theme: String,
+    theme_id: String,
+    no_color: bool,
 }
 
 #[derive(Debug)]
@@ -156,6 +157,19 @@ pub struct FileTabRenderCaches {
 }
 
 impl FileTabRenderCaches {
+    /// Drop all cached rendered lines and search matches; used when the theme
+    /// or syntax theme changes so the next frame re-renders with new styles.
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.base.lock() {
+            guard.entries.clear();
+            guard.order.clear();
+        }
+        if let Ok(mut guard) = self.search.lock() {
+            guard.entries.clear();
+            guard.order.clear();
+        }
+    }
+
     #[cfg(test)]
     pub fn render_build_counts(&self) -> (u64, u64) {
         (
@@ -195,11 +209,11 @@ impl FileTabRenderCaches {
             }
             FileViewMode::Source => {
                 self.source_highlight_builds.fetch_add(1, Ordering::Relaxed);
-                let highlighted = highlight_source_lines(path, text);
+                let highlighted = highlight_source_lines_with_theme(path, text, &key.syntax_theme);
                 let digits = highlighted.len().max(1).to_string().len().max(3);
                 let gutter_width = digits + 3; // "{num:>digits} │ "
                 let content_width = viewport_width.saturating_sub(gutter_width).max(1);
-                let gutter_style = Style::default().fg(Color::DarkGray);
+                let gutter_style = Style::default().fg(theme::active().dim);
                 let blank_gutter = format!("{} │ ", " ".repeat(digits));
                 source_line_to_visual.reserve(highlighted.len());
 
@@ -276,11 +290,16 @@ impl FileTabRenderCaches {
     }
 }
 
-/// Highlight source code into styled lines using `two-face` + `syntect-tui`.
-pub fn highlight_source_lines(path: &str, text: &str) -> Vec<Line<'static>> {
+/// Highlight source code into styled lines using `two-face` + `syntect-tui`
+/// with the user-selected embedded syntax theme.
+pub fn highlight_source_lines_with_theme(
+    path: &str,
+    text: &str,
+    syntax_theme: &str,
+) -> Vec<Line<'static>> {
     let ps = syntax_set();
     let syntax = find_syntax(ps, path);
-    let theme = highlight_theme();
+    let theme = highlight_theme(syntax_theme);
     let mut highlighter = HighlightLines::new(syntax, theme);
     let mut out = Vec::new();
     for raw_line in LinesWithEndings::from(text) {
@@ -396,15 +415,16 @@ fn apply_search_highlight_to_line(
         return (line, false);
     }
 
+    let active_theme = theme::active();
     let hl_style = if is_active {
         Style::default()
-            .fg(Color::Black)
-            .bg(Color::Yellow)
+            .fg(active_theme.search_active_fg)
+            .bg(active_theme.search_active_bg)
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default()
-            .fg(Color::White)
-            .bg(Color::Rgb(110, 90, 20))
+            .fg(active_theme.search_match_fg)
+            .bg(active_theme.search_match_bg)
     };
 
     let mut new_spans: Vec<Span<'static>> = Vec::new();
@@ -458,13 +478,13 @@ fn apply_jump_line_highlight(mut line: Line<'static>, fill_width: usize) -> Line
     for span in &mut line.spans {
         used += display_width(&span.content);
         if span.style.bg.is_none() {
-            span.style.bg = Some(JUMP_HIGHLIGHT_BG);
+            span.style.bg = Some(theme::active().jump_bg);
         }
     }
     if used < fill_width {
         line.spans.push(Span::styled(
             " ".repeat(fill_width - used),
-            Style::default().bg(JUMP_HIGHLIGHT_BG),
+            Style::default().bg(theme::active().jump_bg),
         ));
     }
     line
@@ -477,6 +497,7 @@ fn make_base_cache_key(
     view_mode: FileViewMode,
     wrap: bool,
     viewport_width: usize,
+    syntax_theme: &str,
 ) -> BaseCacheKey {
     // In Source mode without soft wrap, highlighted lines are independent of viewport width.
     let width_key = match view_mode {
@@ -484,6 +505,7 @@ fn make_base_cache_key(
         FileViewMode::Source if wrap => viewport_width,
         FileViewMode::Source => 0,
     };
+    let active_theme = theme::active();
     BaseCacheKey {
         tab_id: tab_id.to_owned(),
         cache_epoch,
@@ -494,6 +516,9 @@ fn make_base_cache_key(
         },
         wrap,
         width_key,
+        syntax_theme: syntax_theme.to_owned(),
+        theme_id: active_theme.id.as_str().to_owned(),
+        no_color: active_theme.no_color,
     }
 }
 
@@ -507,6 +532,7 @@ pub fn render_file_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
     let preview_width = inner_width.saturating_sub(1).max(1); // Reserve 1 col for vertical scrollbar
 
     // Phase 1: borrow active file tab immutably (ZERO cloning of 512 KiB content).
+    let syntax_theme = state.settings.appearance.syntax_theme.clone();
     let tab_snapshot = {
         let caches = &state.file_tab_caches;
         state.active_file_tab().map(|tab| {
@@ -517,6 +543,7 @@ pub fn render_file_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 tab.view_mode,
                 tab.wrap,
                 preview_width,
+                &syntax_theme,
             );
             let (base_cached, search_matches_arc, loaded_empty_text) =
                 if let Some(text) = tab.loaded_text() {
@@ -531,11 +558,8 @@ pub fn render_file_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
                             tab.wrap,
                             preview_width,
                         );
-                        let matches = caches.get_or_build_search_matches(
-                            &base_key,
-                            &base,
-                            &tab.search_query,
-                        );
+                        let matches =
+                            caches.get_or_build_search_matches(&base_key, &base, &tab.search_query);
                         (Some(base), matches, false)
                     }
                 } else {
@@ -615,7 +639,11 @@ pub fn render_file_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
             0
         } else {
             let needs_vbar = base.lines.len() > preview_height && inner_width > 1;
-            let content_viewport_width = if needs_vbar { preview_width } else { inner_width };
+            let content_viewport_width = if needs_vbar {
+                preview_width
+            } else {
+                inner_width
+            };
             let content_width = base
                 .max_width
                 .max(content_viewport_width)
@@ -665,9 +693,8 @@ pub fn render_file_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
         }
     }
 
-    let (scroll_y, scroll_x, match_count, match_current, active_match_line) = state
-        .active_file_tab()
-        .map_or((0, 0, 0, None, None), |t| {
+    let (scroll_y, scroll_x, match_count, match_current, active_match_line) =
+        state.active_file_tab().map_or((0, 0, 0, None, None), |t| {
             let active_line = t
                 .search_current
                 .and_then(|idx| t.search_matches.get(idx).copied());
@@ -684,7 +711,7 @@ pub fn render_file_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
         let cur_line = (usize::from(scroll_y) + 1).min(updated_total_lines);
         pos_hint = Some((
             format!(" {cur_line}/{updated_total_lines} 行 "),
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme::active().dim),
         ));
     }
 
@@ -721,10 +748,9 @@ pub fn render_file_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
     // 1. Info bar
     if info_rows > 0 && rem_h > 0 {
         let info_area = Rect::new(inner.x, cur_y, inner.width, 1);
-        let file_meta = state.active_file_tab().and_then(|t| {
-            t.loaded_file()
-                .map(|f| (f.size, f.mime_type.clone()))
-        });
+        let file_meta = state
+            .active_file_tab()
+            .and_then(|t| t.loaded_file().map(|f| (f.size, f.mime_type.clone())));
         render_info_bar(
             frame,
             info_area,
@@ -782,7 +808,7 @@ pub fn render_file_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
     if loaded_empty_text {
         let line = Line::from(Span::styled(
             "  (空文件 — 按 e 本地编辑，按 r 刷新)",
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme::active().dim),
         ));
         frame.render_widget(Paragraph::new(line), preview_area);
         return;
@@ -797,7 +823,7 @@ pub fn render_file_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 frame,
                 preview_area,
                 "正在读取文件…",
-                Color::Cyan,
+                theme::active().accent,
                 &[
                     ("路径", rel_path),
                     (
@@ -818,7 +844,7 @@ pub fn render_file_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
                 frame,
                 preview_area,
                 "无法预览文件",
-                Color::Red,
+                theme::active().danger,
                 &[
                     ("路径", rel_path),
                     (
@@ -831,13 +857,7 @@ pub fn render_file_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
             );
         }
         FileLoadState::Loaded(file) => {
-            render_non_text_card(
-                frame,
-                preview_area,
-                &host_id,
-                host_label.as_deref(),
-                file,
-            );
+            render_non_text_card(frame, preview_area, &host_id, host_label.as_deref(), file);
         }
     }
 }
@@ -866,7 +886,8 @@ fn render_virtualized_viewport(
         area
     };
 
-    let needs_hbar = !wrap && base.max_width > content_area.width as usize && content_area.height > 1;
+    let needs_hbar =
+        !wrap && base.max_width > content_area.width as usize && content_area.height > 1;
     let visible_rows = if needs_hbar {
         (content_area.height as usize).saturating_sub(1).max(1)
     } else {
@@ -978,8 +999,8 @@ fn render_info_bar(
     let line = Line::from(Span::styled(
         fit_text(&line_text, width),
         Style::default()
-            .fg(Color::Gray)
-            .bg(Color::Rgb(30, 34, 48)),
+            .fg(theme::active().muted)
+            .bg(theme::active().info_bar_bg),
     ));
     frame.render_widget(Paragraph::new(line), area);
 }
@@ -1000,19 +1021,21 @@ fn render_goto_line_bar(
     let mut spans = vec![Span::styled(
         prefix,
         Style::default()
-            .fg(Color::Cyan)
+            .fg(theme::active().accent)
             .add_modifier(Modifier::BOLD),
     )];
     if tab.goto_line_input.is_empty() {
         spans.push(Span::styled(
             " ",
-            Style::default().fg(Color::Black).bg(Color::White),
+            Style::default()
+                .fg(theme::active().input_cursor_fg)
+                .bg(theme::active().input_cursor_bg),
         ));
         let rest = budget.saturating_sub(1);
         if rest > 0 {
             spans.push(Span::styled(
                 fit_text("输入行号…", rest),
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme::active().dim),
             ));
         }
     } else {
@@ -1020,11 +1043,14 @@ fn render_goto_line_bar(
             tab.goto_line_input.text(),
             tab.goto_line_input.cursor(),
             budget,
-            Style::default().fg(Color::White),
+            Style::default().fg(theme::active().fg),
         ));
     }
     if width > prefix_w + 4 {
-        spans.push(Span::styled(status, Style::default().fg(Color::DarkGray)));
+        spans.push(Span::styled(
+            status,
+            Style::default().fg(theme::active().dim),
+        ));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
@@ -1057,20 +1083,22 @@ fn render_search_bar(
     let mut spans = vec![Span::styled(
         prefix,
         Style::default()
-            .fg(Color::Yellow)
+            .fg(theme::active().warning)
             .add_modifier(Modifier::BOLD),
     )];
     if tab.search_active {
         if tab.search_input.is_empty() {
             spans.push(Span::styled(
                 " ",
-                Style::default().fg(Color::Black).bg(Color::White),
+                Style::default()
+                    .fg(theme::active().input_cursor_fg)
+                    .bg(theme::active().input_cursor_bg),
             ));
             let rest = budget.saturating_sub(1);
             if rest > 0 {
                 spans.push(Span::styled(
                     fit_text("输入搜索词…", rest),
-                    Style::default().fg(Color::DarkGray),
+                    Style::default().fg(theme::active().dim),
                 ));
             }
         } else {
@@ -1078,17 +1106,20 @@ fn render_search_bar(
                 tab.search_input.text(),
                 tab.search_input.cursor(),
                 budget,
-                Style::default().fg(Color::White),
+                Style::default().fg(theme::active().fg),
             ));
         }
     } else {
         spans.push(Span::styled(
             fit_text(&tab.search_query, budget),
-            Style::default().fg(Color::White),
+            Style::default().fg(theme::active().fg),
         ));
     }
     if !status.is_empty() && width > prefix_w + 4 {
-        spans.push(Span::styled(status, Style::default().fg(Color::DarkGray)));
+        spans.push(Span::styled(
+            status,
+            Style::default().fg(theme::active().dim),
+        ));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
@@ -1103,7 +1134,9 @@ fn render_non_text_card(
     let title = match file.kind {
         FileKind::Image => "图片文件（暂不支持终端内嵌预览）",
         FileKind::Binary => "二进制文件（不支持文本预览）",
-        FileKind::Text if file.encoding != FileEncoding::Utf8 => "非 UTF-8 编码文件（无法文本预览）",
+        FileKind::Text if file.encoding != FileEncoding::Utf8 => {
+            "非 UTF-8 编码文件（无法文本预览）"
+        }
         FileKind::Text => "文件信息",
     };
     let mime = file
@@ -1126,7 +1159,7 @@ fn render_non_text_card(
     } else {
         "按 r 刷新 · Ctrl+W 关闭（远端文件仅支持只读预览）"
     };
-    render_info_card(frame, area, title, Color::Yellow, &rows, hint);
+    render_info_card(frame, area, title, theme::active().warning, &rows, hint);
 }
 
 fn render_info_card(
@@ -1150,14 +1183,17 @@ fn render_info_card(
         let label_w = display_width(&label_text);
         let val_budget = width.saturating_sub(label_w).max(1);
         lines.push(Line::from(vec![
-            Span::styled(label_text, Style::default().fg(Color::DarkGray)),
-            Span::styled(fit_text(value, val_budget), Style::default().fg(Color::White)),
+            Span::styled(label_text, Style::default().fg(theme::active().dim)),
+            Span::styled(
+                fit_text(value, val_budget),
+                Style::default().fg(theme::active().fg),
+            ),
         ]));
     }
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
         fit_text(&format!("  {footer}"), width),
-        Style::default().fg(Color::DarkGray),
+        Style::default().fg(theme::active().dim),
     )));
     frame.render_widget(Paragraph::new(lines), area);
 }
@@ -1509,7 +1545,10 @@ mod tests {
         assert!(second.contains("new_symbol"), "{second}");
         assert!(!second.contains("old_symbol"), "{second}");
         let (builds_after, _) = state.file_tab_caches.render_build_counts();
-        assert!(builds_after > builds_before, "reopened file must not reuse stale cache");
+        assert!(
+            builds_after > builds_before,
+            "reopened file must not reuse stale cache"
+        );
     }
 
     #[test]
@@ -1596,4 +1635,88 @@ mod tests {
         assert_eq!(md_second.file_tab_caches.render_build_counts(), (0, 1));
     }
 
+    #[test]
+    fn syntax_theme_and_theme_changes_clear_file_preview_caches() {
+        use crate::settings::{SettingChange, SettingItemId, SettingValue, SettingsSectionId};
+
+        let change = |section, id, value| SettingChange {
+            item_id: SettingItemId::from(id),
+            section,
+            value,
+        };
+
+        let mut source = sample_file_state();
+        let _ = source.open_file_tab(
+            "ws_1".to_owned(),
+            LOCAL_HOST_ID.to_owned(),
+            "/repo".to_owned(),
+            "src/syntax_theme_cache.rs".to_owned(),
+        );
+        source.on_rpc_result(
+            FS_EXPLORER_METHOD,
+            json!({
+                "cwd": "/repo", "path": "src/syntax_theme_cache.rs", "mode": "file",
+                "file": {
+                    "path": "src/syntax_theme_cache.rs", "kind": "text", "encoding": "utf-8",
+                    "content": "pub fn alpha() -> usize { 1 }\n",
+                    "size": 32, "modifiedAt": "2026-12-21T00:00:00Z"
+                },
+                "error": null
+            }),
+        );
+        let _ = render_to_string(&mut source, 100, 26);
+        assert_eq!(source.file_tab_caches.render_build_counts(), (1, 0));
+        let _ = render_to_string(&mut source, 100, 26);
+        assert_eq!(
+            source.file_tab_caches.render_build_counts(),
+            (1, 0),
+            "unchanged syntax theme reuses cache"
+        );
+
+        source.apply_setting_change(change(
+            SettingsSectionId::Appearance,
+            "appearance.syntax_theme",
+            SettingValue::Select("SolarizedLight".to_owned()),
+        ));
+        assert_eq!(source.settings.appearance.syntax_theme, "SolarizedLight");
+        let _ = render_to_string(&mut source, 100, 26);
+        assert_eq!(
+            source.file_tab_caches.render_build_counts(),
+            (2, 0),
+            "syntax theme switch must rebuild highlighted lines"
+        );
+
+        let mut markdown = sample_file_state();
+        let _ = markdown.open_file_tab(
+            "ws_1".to_owned(),
+            LOCAL_HOST_ID.to_owned(),
+            "/repo".to_owned(),
+            "README.md".to_owned(),
+        );
+        markdown.on_rpc_result(
+            FS_EXPLORER_METHOD,
+            json!({
+                "cwd": "/repo", "path": "README.md", "mode": "file",
+                "file": {
+                    "path": "README.md", "kind": "text", "encoding": "utf-8",
+                    "content": "# Title\n\n- item\n",
+                    "size": 19, "modifiedAt": "2026-12-21T00:00:00Z"
+                },
+                "error": null
+            }),
+        );
+        let _ = render_to_string(&mut markdown, 100, 24);
+        assert_eq!(markdown.file_tab_caches.render_build_counts(), (0, 1));
+        markdown.apply_setting_change(change(
+            SettingsSectionId::Appearance,
+            "appearance.theme",
+            SettingValue::Select("light".to_owned()),
+        ));
+        let _ = render_to_string(&mut markdown, 100, 24);
+        assert_eq!(
+            markdown.file_tab_caches.render_build_counts(),
+            (0, 2),
+            "theme switch must rebuild rendered markdown lines"
+        );
+    }
 }

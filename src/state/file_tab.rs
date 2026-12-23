@@ -18,9 +18,7 @@ use crate::file_tab::{
 };
 use crate::ui::composer::Composer;
 
-use super::{
-    Action, AppState, Focus, InputMode, PendingRequest, RequestKind, effective_host_id,
-};
+use super::{Action, AppState, Focus, InputMode, PendingRequest, RequestKind, effective_host_id};
 
 pub const FILE_TAB_ID_PREFIX: &str = "file-tab:";
 
@@ -451,6 +449,7 @@ impl AppState {
         let explorer_supported = self.host_supports_method(&host_id, FS_EXPLORER_METHOD);
         let subscribe_supported = self.host_supports_method(&host_id, FS_FILE_SUBSCRIBE_METHOD);
         let wrap_default = self.settings.editor.file_default_wrap;
+        let markdown_default_source = self.settings.editor.markdown_default_view == "source";
         let mut tab = FileTabState::new(
             workspace_id.clone(),
             host_id.clone(),
@@ -459,6 +458,9 @@ impl AppState {
             subscribe_supported,
         )
         .with_default_wrap(wrap_default);
+        if markdown_default_source && tab.is_markdown() {
+            tab.view_mode = FileViewMode::Source;
+        }
         if !explorer_supported {
             tab.load_state = FileLoadState::Error(
                 "当前主机 daemon 不支持文件读取（fs.explorer.request），请升级 daemon".to_owned(),
@@ -482,12 +484,7 @@ impl AppState {
                 let kind = RequestKind::FileSubscribe {
                     tab_id: tab_id.clone(),
                 };
-                actions.push(self.routed_request(
-                    &host_id,
-                    FS_FILE_SUBSCRIBE_METHOD,
-                    params,
-                    kind,
-                ));
+                actions.push(self.routed_request(&host_id, FS_FILE_SUBSCRIBE_METHOD, params, kind));
             }
         }
         self.status_message = format!("打开文件: {rel_path}");
@@ -583,12 +580,7 @@ impl AppState {
             let kind = RequestKind::FileSubscribe {
                 tab_id: tab_id.to_owned(),
             };
-            actions.push(self.routed_request(
-                &host_id,
-                FS_FILE_SUBSCRIBE_METHOD,
-                params,
-                kind,
-            ));
+            actions.push(self.routed_request(&host_id, FS_FILE_SUBSCRIBE_METHOD, params, kind));
         }
         actions
     }
@@ -958,19 +950,22 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
-    use crate::state::RpcRequest;
     use super::*;
     use crate::client::protocol::Workspace;
     use crate::state::HostInfo;
+    use crate::state::RpcRequest;
     use serde_json::json;
 
     fn setup_state() -> AppState {
         let mut state = AppState::new("ws://127.0.0.1:7316/v1/ws".to_owned());
-        state.host_registry.set_capabilities(LOCAL_HOST_ID, vec![
-            FS_EXPLORER_METHOD.to_owned(),
-            FS_FILE_SUBSCRIBE_METHOD.to_owned(),
-            FS_FILE_UNSUBSCRIBE_METHOD.to_owned(),
-        ]);
+        state.host_registry.set_capabilities(
+            LOCAL_HOST_ID,
+            vec![
+                FS_EXPLORER_METHOD.to_owned(),
+                FS_FILE_SUBSCRIBE_METHOD.to_owned(),
+                FS_FILE_UNSUBSCRIBE_METHOD.to_owned(),
+            ],
+        );
         state.workspaces.push(Workspace {
             id: "ws_1".to_owned(),
             name: "demo".to_owned(),
@@ -1200,7 +1195,9 @@ mod tests {
             server_id: "srv-2".to_owned(),
             version: None,
         });
-        state.host_registry.set_capabilities("node-2", vec![FS_EXPLORER_METHOD.to_owned()]);
+        state
+            .host_registry
+            .set_capabilities("node-2", vec![FS_EXPLORER_METHOD.to_owned()]);
         state.workspaces.push(Workspace {
             id: "ws_remote".to_owned(),
             name: "remote-app".to_owned(),
@@ -1385,7 +1382,11 @@ mod tests {
     #[test]
     fn reconnect_refreshes_local_file_tabs_stuck_loading() {
         let mut state = setup_state();
-        state.host_registry.ensure(LOCAL_HOST_ID).capabilities.push("workspace.list.request".to_owned());
+        state
+            .host_registry
+            .ensure(LOCAL_HOST_ID)
+            .capabilities
+            .push("workspace.list.request".to_owned());
         let _ = state.open_file_tab(
             "ws_1".to_owned(),
             LOCAL_HOST_ID.to_owned(),

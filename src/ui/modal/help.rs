@@ -705,6 +705,14 @@ pub(crate) fn help_right_sections() -> &'static [HelpSection] {
                     "确认条：Enter/y · Esc/n",
                     "确认破坏性动作（重置本地设置、退出登录）/ 取消",
                 ),
+                (
+                    "外观：主题 · 语法 · 提示",
+                    "配色主题 default/light/ansi/high-contrast（NO_COLOR 非空时强制无色降级且只读）、two-face 代码高亮主题、悬停快捷键提示；切换立即生效并失效渲染缓存",
+                ),
+                (
+                    "编辑器：Markdown · Git Diff",
+                    "Markdown 默认预览（渲染/源码，新开文件 Tab 生效）；Git Diff 默认比较模式/忽略空白/软换行（下次按 D 生效）",
+                ),
                 ("r · H", "刷新/重试错误 · 切换主机（主机设置 P1）"),
                 (
                     "鼠标",

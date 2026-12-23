@@ -469,6 +469,8 @@ Normal 下按 `S` 或点击侧栏顶部 `计划` 菜单在左侧栏打开（替�
 
 ### 3.18 文件预览 Tab（Phase 1：只读预览 + 本地外部编辑器）
 
+> 语法高亮主题（`two-face`）、Markdown 默认预览模式与默认软换行可在设置 → 外观 / 编辑器与查看器配置；切换语法/配色主题清空文件预览渲染缓存。
+
 通过 Command Center 搜索文件并 `Enter`/点击打开，合成为 `file-tab:<workspace_id>:<rel_path>` 接入现有 Tab 栏（支持 `h/l`、`1-9`、`Alt+h/l`、`Ctrl+W`/点击 `×` 关闭；同工作区同名文件自动补父目录消歧；关闭时取消 `fs.file.unsubscribe.request` 订阅）。激活时隐藏 Composer 与权限条；文本/代码由 `two-face`（`syntect-fancy`）+ `syntect-tui` 高亮，Markdown 默认由 `tui-markdown` 渲染，二维视口/滚动条由 `tui-scrollview` 提供；支持 `fs.file.subscribe.request` / `fs.file.update` 自动刷新（后台标记 stale 切回刷新，旧 daemon 降级手动 `r` 刷新）。
 
 | 按键 | 动作 |
@@ -529,6 +531,8 @@ Normal 下按 `C` 或点击 Composer 底边框右侧的上下文指示（如 `�
 | 二次确认 | `Esc` / 点击 `[取消]` 或弹窗外 | 取消并关闭弹窗（非 pending 时） |
 
 ### 3.22 Modal — Git Changes / Diff（只读工作区改动查看器）
+
+> 默认比较模式、忽略空白与软换行可在设置 → 编辑器与查看器配置；弹窗内 `m` / `w` / `W` 仍可临时切换；配色跟随当前主题。
 
 Normal 下按 `D`（或在 Command Center 选择「打开 Git Changes / Diff」）打开当前 Workspace 的只读 Git Changes / Diff 查看器。通过 `checkout.status.get.request` 与 `checkout.diff.get.request` 拉取分支/ahead/behind/dirty/冲突状态与文件 Unified Diff（按主机能力门禁，旧 daemon 缺失能力时清晰提示升级）；宽终端左右分栏、窄终端自动上下分栏；顶部附带当前 Agent 最近回合工具调用触及文件的只读摘要；打开/刷新后同步缓存当前 Workspace 的 `+X -Y` 统计并在 Sidebar 空间充足时轻量展示。不包含 commit/push/rebase/reset 等破坏性写操作。
 
@@ -606,7 +610,8 @@ Normal 下选中带 `messageId` 的 Assistant 消息按 `F` 或点击标题行�
 
 ### 3.26 Modal — 设置（Settings，`,` / `Ctrl+,`）
 
-入口：Normal 下按 `,`；支持 CSI-u 键盘协议的终端全局 `Ctrl+,`（Ins/文本编辑态让位）；Command Center「打开设置（Settings）」；鼠标点击左侧栏底部边框 `[ , 设置 ]`（不增加行数，不挤占顶部菜单按钮）。布局：终端宽 `≥ 76` 列且高 `≥ 18` 行为居中双栏（左栏应用分组导航，右栏设置详情），否则自动降级单栏 `Nav ↔ Detail` 堆栈。打开/关闭不改变 `InputMode`、原焦点与草稿；所有本地修改立即生效并原子写入 `~/.config/ait-tui/settings.json`（损坏 JSON 与非法字段宽容回退默认并提示，未知字段保留，零敏感凭证）。P0 可见分组：通用、外观、编辑器与查看器、在线服务、快捷键、诊断、关于（主机设置、主题系统、终端通知属于 P1，不在 P0 导航出现）。
+入口：Normal 下按 `,`；支持 CSI-u 键盘协议的终端全局 `Ctrl+,`（Ins/文本编辑态让位）；Command Center「打开设置（Settings）」；鼠标点击左侧栏底部边框 `[ , 设置 ]`（不增加行数，不挤占顶部菜单按钮）。布局：终端宽 `≥ 76` 列且高 `≥ 18` 行为居中双栏（左栏应用分组导航，右栏设置详情），否则自动降级单栏 `Nav ↔ Detail` 堆栈。打开/关闭不改变 `InputMode`、原焦点与草稿；所有本地修改立即生效并原子写入 `~/.config/ait-tui/settings.json`（损坏 JSON 与非法字段宽容回退默认并提示，未知字段保留，零敏感凭证）。可见分组：通用、外观、编辑器与查看器、在线服务、快捷键、诊断、关于（主机设置与终端通知属于 P1 其余任务）。
+「外观」主题相关：配色主题在 `default`（默认深色）/ `light`（浅色终端）/ `ansi`（终端 16 色）/ `high-contrast`（高对比度）间切换，`NO_COLOR` 环境变量非空时最高优先级强制无色降级且该行只读；代码高亮主题为 `two-face` 内置 `Base16OceanDark` / `Base16OceanLight` / `InspiredGitHub` / `OneHalfDark` / `MonokaiExtended` / `SolarizedDark` / `SolarizedLight`；鼠标悬停快捷键提示开关控制 `[<键>]` 浮动徽标（悬停高亮保留）。主题/语法主题切换立即重绘并失效 Markdown / Timeline / 文件预览渲染缓存。「编辑器与查看器」支持 Markdown 默认预览模式（`rendered` / `source`，新开文件 Tab 生效）与 Git Diff 默认比较模式（`uncommitted` / `base` / `all`）、忽略空白、软换行（下次 `D` 打开生效）。
 
 | 按键 / 鼠标 | 动作 |
 |---|---|

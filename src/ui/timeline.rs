@@ -15,9 +15,10 @@ use crate::state::timeline::{
 use std::collections::HashMap;
 
 use crate::state::{ClickKind, TimelineView, is_pending_agent_tab_id};
-use crate::ui::{HOVER_BG, apply_line_hover_bg};
+use crate::ui::apply_line_hover_bg;
 use crate::ui::markdown::{self, MarkdownCache, render_with_prefix};
 use crate::ui::sidebar::fit_text;
+use crate::ui::theme;
 
 fn char_width(ch: char) -> usize {
     UnicodeWidthChar::width(ch).unwrap_or(0)
@@ -96,9 +97,8 @@ pub(crate) fn with_bottom_titles<'a>(
             None => (block, None),
             Some((text, style)) => {
                 let fitted = fit_text(&text, available);
-                let block = block.title_bottom(
-                    Line::from(Span::styled(fitted, style)).left_aligned(),
-                );
+                let block =
+                    block.title_bottom(Line::from(Span::styled(fitted, style)).left_aligned());
                 (block, None)
             }
         };
@@ -110,25 +110,30 @@ pub(crate) fn with_bottom_titles<'a>(
         status_core.to_owned()
     };
     let status = format!(" {status_core} ");
-    let mut status_style = Style::default().fg(Color::Cyan);
+    let mut status_style = Style::default().fg(theme::active().accent);
     if queued {
         status_style = status_style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
         if status_hovered {
-            status_style = status_style.bg(HOVER_BG);
+            status_style = status_style.bg(theme::active().hover_bg);
         }
     }
     let bottom_y = area.y + area.height - 1;
     let status_rect = |width: usize| -> Option<Rect> {
-        (queued && width > 0)
-            .then(|| Rect::new(area.x.saturating_add(1), bottom_y, width.min(available) as u16, 1))
+        (queued && width > 0).then(|| {
+            Rect::new(
+                area.x.saturating_add(1),
+                bottom_y,
+                width.min(available) as u16,
+                1,
+            )
+        })
     };
     match trailing {
         None => {
             let fitted = fit_text(&status, available);
             let width = display_width(&fitted);
-            let block = block.title_bottom(
-                Line::from(Span::styled(fitted, status_style)).left_aligned(),
-            );
+            let block =
+                block.title_bottom(Line::from(Span::styled(fitted, status_style)).left_aligned());
             (block, status_rect(width))
         }
         Some((text, style)) => {
@@ -136,12 +141,9 @@ pub(crate) fn with_bottom_titles<'a>(
             let trailing_natural = display_width(&text);
             let gap = 1usize;
             if status_natural + gap + trailing_natural <= available {
-                block = block.title_bottom(
-                    Line::from(Span::styled(status, status_style)).left_aligned(),
-                );
-                block = block.title_bottom(
-                    Line::from(Span::styled(text, style)).right_aligned(),
-                );
+                block = block
+                    .title_bottom(Line::from(Span::styled(status, status_style)).left_aligned());
+                block = block.title_bottom(Line::from(Span::styled(text, style)).right_aligned());
                 let rect = status_rect(status_natural);
                 (block, rect)
             } else if available >= 12 {
@@ -171,9 +173,8 @@ pub(crate) fn with_bottom_titles<'a>(
             } else {
                 // Too narrow to show both: keep only the trailing hint.
                 let fitted = fit_text(&text, available);
-                let block = block.title_bottom(
-                    Line::from(Span::styled(fitted, style)).right_aligned(),
-                );
+                let block =
+                    block.title_bottom(Line::from(Span::styled(fitted, style)).right_aligned());
                 (block, None)
             }
         }
@@ -201,7 +202,7 @@ fn role_header_line_with_badge(
         label,
         Style::default()
             .bg(color)
-            .fg(Color::Black)
+            .fg(theme::active().on_accent)
             .add_modifier(Modifier::BOLD),
     ));
     let badge_width = badge
@@ -223,7 +224,7 @@ fn role_header_line_with_badge(
         spans.push(Span::styled(
             badge.to_owned(),
             Style::default()
-                .fg(Color::Yellow)
+                .fg(theme::active().warning)
                 .add_modifier(Modifier::BOLD),
         ));
     }
@@ -317,7 +318,7 @@ pub(crate) fn assistant_header_line(
         label,
         Style::default()
             .bg(color)
-            .fg(Color::Black)
+            .fg(theme::active().on_accent)
             .add_modifier(Modifier::BOLD),
     ));
     if rule > 0 {
@@ -330,7 +331,7 @@ pub(crate) fn assistant_header_line(
     if let Some(meta) = chosen_meta {
         spans.push(Span::styled(
             format!(" {meta}"),
-            Style::default().fg(Color::DarkGray),
+            Style::default().fg(theme::active().dim),
         ));
     }
     if chosen_fork {
@@ -340,7 +341,7 @@ pub(crate) fn assistant_header_line(
         spans.push(Span::styled(
             FORK_BADGE.to_owned(),
             Style::default()
-                .fg(Color::Cyan)
+                .fg(theme::active().accent)
                 .add_modifier(Modifier::BOLD),
         ));
     }
@@ -411,13 +412,13 @@ fn push_entry_lines(
     let kind = item_type(&entry.item);
     let role = item_role_label(&entry.item);
     let role_color = match kind {
-        "user_message" => Color::Cyan,
-        "assistant_message" => Color::Green,
-        "reasoning" => Color::Yellow,
-        "tool_call" => Color::Magenta,
-        "error" => Color::Red,
-        "notification" => Color::LightYellow,
-        _ => Color::Gray,
+        "user_message" => theme::active().accent,
+        "assistant_message" => theme::active().success,
+        "reasoning" => theme::active().warning,
+        "tool_call" => theme::active().attention,
+        "error" => theme::active().danger,
+        "notification" => theme::active().heading,
+        _ => theme::active().muted,
     };
     let is_tool = kind == "tool_call";
     if compact_key_event {
@@ -455,9 +456,7 @@ fn push_entry_lines(
                     fork_badge_cols.insert(index, cols);
                 }
             } else {
-                let show_rewind = selected
-                    && can_rewind
-                    && entry.message_id().is_some();
+                let show_rewind = selected && can_rewind && entry.message_id().is_some();
                 let badge = show_rewind.then_some(REWIND_BADGE);
                 lines.push(role_header_line_with_badge(
                     selection_marker,
@@ -509,7 +508,7 @@ fn push_entry_lines(
                     if emitted >= 80 {
                         lines.push(Line::from(Span::styled(
                             "     … (truncated)",
-                            Style::default().fg(Color::DarkGray),
+                            Style::default().fg(theme::active().dim),
                         )));
                         break;
                     }
@@ -517,7 +516,7 @@ fn push_entry_lines(
                     for text in wrapped {
                         lines.push(Line::from(Span::styled(
                             format!("     {text}"),
-                            Style::default().fg(Color::Gray),
+                            Style::default().fg(theme::active().muted),
                         )));
                         emitted += 1;
                     }
@@ -528,9 +527,7 @@ fn push_entry_lines(
             let text = item_text(&entry.item);
             let marker = if expanded { "▾" } else { "▸" };
             if expanded {
-                let header = format!(
-                    "{marker} [{role}] <Enter 折叠>"
-                );
+                let header = format!("{marker} [{role}] <Enter 折叠>");
                 let wrapped = wrap_limited(&header, width, 8);
                 for (line_index, text) in wrapped.into_iter().enumerate() {
                     let prefix = if line_index == 0 {
@@ -552,14 +549,14 @@ fn push_entry_lines(
                         if emitted >= 300 {
                             lines.push(Line::from(Span::styled(
                                 "  … (truncated)",
-                                Style::default().fg(Color::DarkGray),
+                                Style::default().fg(theme::active().dim),
                             )));
                             break 'lines;
                         }
                         lines.push(Line::from(Span::styled(
                             format!("  {chunk}"),
                             Style::default()
-                                .fg(Color::Gray)
+                                .fg(theme::active().muted)
                                 .add_modifier(Modifier::ITALIC),
                         )));
                         emitted += 1;
@@ -597,7 +594,7 @@ fn push_entry_lines(
                 for line in wrapped {
                     lines.push(Line::from(Span::styled(
                         format!("  {line}"),
-                        Style::default().fg(Color::White),
+                        Style::default().fg(theme::active().fg),
                     )));
                 }
             }
@@ -652,16 +649,14 @@ pub(crate) fn conversation_trailing_title(
                 working_spinner(animation_tick)
             ),
             Style::default()
-                .fg(Color::Green)
+                .fg(theme::active().success)
                 .add_modifier(Modifier::BOLD),
         ))
-    } else if !initializing
-        && let Some(prompt) = latest_prompt
-    {
+    } else if !initializing && let Some(prompt) = latest_prompt {
         Some((
             format!(" You: {prompt} "),
             Style::default()
-                .fg(Color::Cyan)
+                .fg(theme::active().accent)
                 .add_modifier(Modifier::BOLD),
         ))
     } else {
@@ -721,7 +716,7 @@ pub(crate) fn render_conversation_frame(
                 .fg(action.color)
                 .add_modifier(Modifier::BOLD);
             if action.hovered {
-                action_style.bg = Some(HOVER_BG);
+                action_style.bg = Some(theme::active().hover_bg);
             }
             spans.push(Span::styled(action.label.clone(), action_style));
             if width > 0 {
@@ -798,7 +793,7 @@ pub fn render_timeline(
     {
         actions.push(ConversationAction {
             label,
-            color: Color::Cyan,
+            color: theme::active().accent,
             hovered: matches!(
                 hover_target,
                 Some(ClickKind::AgentIdCopy(hovered_id)) if hovered_id == agent_id
@@ -838,7 +833,7 @@ pub fn render_timeline(
             let mut lines = vec![Line::from(Span::styled(
                 "  正在启动 Agent… 等待创建完成",
                 Style::default()
-                    .fg(Color::Yellow)
+                    .fg(theme::active().warning)
                     .add_modifier(Modifier::BOLD),
             ))];
             let provider = if pending_agent.provider.trim().is_empty() {
@@ -856,17 +851,17 @@ pub fn render_timeline(
             }
             lines.push(Line::from(Span::styled(
                 info,
-                Style::default().fg(Color::Gray),
+                Style::default().fg(theme::active().muted),
             )));
             if !pending_agent.cwd.trim().is_empty() {
                 lines.push(Line::from(Span::styled(
                     format!("  cwd: {}", pending_agent.cwd.trim()),
-                    Style::default().fg(Color::Gray),
+                    Style::default().fg(theme::active().muted),
                 )));
             }
             lines.push(Line::from(Span::styled(
                 "  可切换其他 Tab，创建完成后会自动绑定此 Tab。",
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme::active().dim),
             )));
             lines
         } else {
@@ -876,7 +871,7 @@ pub fn render_timeline(
                 } else {
                     "  Select an agent in the sidebar."
                 },
-                Style::default().fg(Color::DarkGray),
+                Style::default().fg(theme::active().dim),
             ))]
         };
         view.height = height;
@@ -927,8 +922,8 @@ pub fn render_timeline(
                     Row::Item(index) => {
                         let index = *index;
                         let entry = &entries[index];
-                        let selected = view.selected_entry == Some(index)
-                            && view.selected_collapsed.is_none();
+                        let selected =
+                            view.selected_entry == Some(index) && view.selected_collapsed.is_none();
                         let expanded = entry_is_expanded(
                             entry,
                             auto_expand_reasoning,
@@ -967,11 +962,14 @@ pub fn render_timeline(
                         let arrow = if expanded { "▾" } else { "▸" };
                         let action = if expanded { "收起" } else { "展开" };
                         let header = format!("{marker}{arrow} {summary}  <Enter {action}>");
-                        let style = Style::default().fg(Color::Gray).add_modifier(if selected {
-                            Modifier::BOLD
-                        } else {
-                            Modifier::empty()
-                        });
+                        let style =
+                            Style::default()
+                                .fg(theme::active().muted)
+                                .add_modifier(if selected {
+                                    Modifier::BOLD
+                                } else {
+                                    Modifier::empty()
+                                });
                         lines.push(Line::from(Span::styled(
                             fit_text(&header, width.max(1)),
                             style,
@@ -1035,9 +1033,7 @@ pub fn render_timeline(
             if let Some(anchor) = pending_anchor
                 && let Some(line_index) = cache.line_meta.iter().position(|meta| match meta {
                     Some(LineTarget::Entry { index, .. }) => *index == anchor,
-                    Some(LineTarget::Collapsed { start, end }) => {
-                        *start <= anchor && anchor < *end
-                    }
+                    Some(LineTarget::Collapsed { start, end }) => *start <= anchor && anchor < *end,
                     None => false,
                 })
             {
@@ -1096,7 +1092,7 @@ pub fn render_timeline(
             {
                 last_span.style = last_span
                     .style
-                    .bg(HOVER_BG)
+                    .bg(theme::active().hover_bg)
                     .add_modifier(Modifier::UNDERLINED);
             }
         }
@@ -1126,7 +1122,7 @@ pub fn render_timeline(
         {
             last_span.style = last_span
                 .style
-                .bg(HOVER_BG)
+                .bg(theme::active().hover_bg)
                 .add_modifier(Modifier::UNDERLINED);
         }
     }
@@ -1147,9 +1143,7 @@ pub fn render_timeline(
         }
         let base = file_links.len();
         let hovered_local = match hover_target {
-            Some(ClickKind::FileLink(index))
-                if *index >= base && *index < base + links.len() =>
-            {
+            Some(ClickKind::FileLink(index)) if *index >= base && *index < base + links.len() => {
                 Some(*index - base)
             }
             _ => None,
@@ -1231,7 +1225,11 @@ mod tests {
         let render = |width: usize, meta: Option<&TurnEndMeta>, fork: bool| {
             let (line, badge) =
                 assistant_header_line(" ", "Assistant", Color::Green, width, meta, fork);
-            let text: String = line.spans.iter().map(|span| span.content.as_ref()).collect();
+            let text: String = line
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect();
             let mut used = 0usize;
             for span in &line.spans {
                 used += display_width(&span.content);
@@ -1282,5 +1280,4 @@ mod tests {
         assert!(badge.is_some());
         assert_eq!(used, 40, "{text}");
     }
-
 }
