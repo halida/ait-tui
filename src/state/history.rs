@@ -156,6 +156,7 @@ impl AppState {
                 id: LOCAL_HOST_ID.to_owned(),
                 label: "Local".to_owned(),
                 server_id: self.local_server_id.clone(),
+                version: None,
             });
         }
         hosts
@@ -963,6 +964,7 @@ mod tests {
             id: "node-1".to_owned(),
             label: "Remote".to_owned(),
             server_id: "srv-1".to_owned(),
+            version: None,
         });
         state.host_registry.set_capabilities("node-1", vec![AGENT_HISTORY_METHOD.to_owned()]);
         let actions = state.open_history_modal();
@@ -1108,6 +1110,7 @@ mod tests {
             id: "node-old".to_owned(),
             label: "Old".to_owned(),
             server_id: "srv-old".to_owned(),
+            version: None,
         });
         state.host_registry.set_capabilities("node-old", vec!["workspace.list.request".to_owned()]);
         let actions = state.open_history_modal();
@@ -1294,6 +1297,7 @@ mod tests {
             id: "node-1".to_owned(),
             label: "Remote".to_owned(),
             server_id: "srv-1".to_owned(),
+            version: None,
         });
         state.host_registry.set_capabilities("node-1", vec![AGENT_HISTORY_METHOD.to_owned()]);
         state.close_history_panel();

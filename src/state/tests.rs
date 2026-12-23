@@ -1913,6 +1913,7 @@
             id: "node-dup".to_owned(),
             label: "t14-daemon".to_owned(),
             server_id: "srv-local".to_owned(),
+            version: None,
         });
         assert!(state.is_local_duplicate_host("node-dup"));
         state.on_rpc_result_for_host(
@@ -2709,6 +2710,7 @@
             id: "node-1".to_owned(),
             label: "Remote".to_owned(),
             server_id: "srv-remote".to_owned(),
+            version: None,
         });
         state.host_registry.set_capabilities("node-1", crate::bot::BOT_CORE_CAPABILITIES
                 .iter()
@@ -4826,6 +4828,7 @@
             id: host.to_owned(),
             label: "Remote".to_owned(),
             server_id: "srv-remote".to_owned(),
+            version: None,
         });
         state.host_registry.set_capabilities(host, vec![
                 BOT_UPDATE_METHOD.to_owned(),
@@ -5917,6 +5920,7 @@
             id: "node-remote".to_owned(),
             label: "Remote".to_owned(),
             server_id: "srv-remote".to_owned(),
+            version: None,
         });
         state.select_agent("a2".to_owned());
         state.focus = Focus::Timeline;

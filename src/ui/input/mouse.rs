@@ -33,6 +33,9 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
     state.refresh_hover_target();
     match mouse.kind {
         MouseEventKind::ScrollUp => {
+            if matches!(state.modal, Some(Modal::Settings(_))) {
+                return crate::ui::input::settings::handle_settings_mouse_wheel(state, -3, pos);
+            }
             if matches!(state.modal, Some(Modal::Help)) {
                 state.scroll_help(-3);
                 return Vec::new();
@@ -160,6 +163,9 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             Vec::new()
         }
         MouseEventKind::ScrollDown => {
+            if matches!(state.modal, Some(Modal::Settings(_))) {
+                return crate::ui::input::settings::handle_settings_mouse_wheel(state, 3, pos);
+            }
             if matches!(state.modal, Some(Modal::Help)) {
                 state.scroll_help(3);
                 return Vec::new();
@@ -304,6 +310,9 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
 }
 
 fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
+    if matches!(state.modal, Some(Modal::Settings(_))) {
+        return crate::ui::input::settings::handle_settings_click(state, pos);
+    }
     let target = state
         .layout
         .hit_map
@@ -471,6 +480,18 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.mode = InputMode::Normal;
             state.toggle_bot_directory()
         }
+        ClickKind::SidebarSettings => {
+            state.mode = InputMode::Normal;
+            state.open_settings_modal()
+        }
+        ClickKind::SettingsSearch
+        | ClickKind::SettingsNavSection(_)
+        | ClickKind::SettingsHostPicker
+        | ClickKind::SettingsItem(_)
+        | ClickKind::SettingsSubOption(_)
+        | ClickKind::SettingsConfirmAccept
+        | ClickKind::SettingsConfirmCancel
+        | ClickKind::SettingsRetry => Vec::new(),
         ClickKind::BotSettingsButton => {
             state.mode = InputMode::Normal;
             state.open_bot_settings()

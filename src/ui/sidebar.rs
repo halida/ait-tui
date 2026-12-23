@@ -29,6 +29,7 @@ pub struct SidebarRenderResult {
     pub history_button: Option<Rect>,
     pub schedules_button: Option<Rect>,
     pub bot_button: Option<Rect>,
+    pub settings_button: Option<Rect>,
 }
 
 fn char_width(ch: char) -> usize {
@@ -259,15 +260,44 @@ pub fn render_sidebar(
     if state.is_hovered(&ClickKind::SidebarHeader) {
         title_style = title_style.add_modifier(Modifier::UNDERLINED);
     }
-    let block = Block::bordered()
+    let settings_label = "[ , 设置 ]";
+    let settings_width = settings_label.chars().map(char_width).sum::<usize>();
+    let settings_hovered = state.is_hovered(&ClickKind::SidebarSettings);
+    let mut settings_style = Style::default().fg(Color::Cyan);
+    if settings_hovered {
+        settings_style = settings_style
+            .bg(HOVER_BG)
+            .fg(Color::White)
+            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+    }
+    let mut block = Block::bordered()
         .border_type(crate::ui::focus::focus_border_type(focused))
         .title(Span::styled(title, title_style))
         .border_style(crate::ui::focus::focus_border_style(focused));
+    let settings_fits = area.width >= 2
+        && area.height >= 2
+        && settings_width < area.width as usize;
+    if settings_fits {
+        block = block.title_bottom(
+            Line::from(Span::styled(settings_label, settings_style)).right_aligned(),
+        );
+    }
     let inner = block.inner(area);
     frame.render_widget(block, area);
+    let settings_button = settings_fits.then(|| {
+        let width = settings_width
+            .min(area.width.saturating_sub(1) as usize) as u16;
+        Rect::new(
+            area.x + area.width.saturating_sub(1).saturating_sub(width),
+            area.y + area.height.saturating_sub(1),
+            width,
+            1,
+        )
+    });
     if inner.width == 0 || inner.height == 0 {
         return SidebarRenderResult {
             header,
+            settings_button,
             ..Default::default()
         };
     }
@@ -282,6 +312,7 @@ pub fn render_sidebar(
         history_button,
         schedules_button,
         bot_button,
+        settings_button,
         ..Default::default()
     };
     if inner.height <= 1 {

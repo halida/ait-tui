@@ -66,6 +66,7 @@ impl AppState {
                 id: LOCAL_HOST_ID.to_owned(),
                 label: "Local".to_owned(),
                 server_id: self.local_server_id.clone(),
+                version: None,
             }]
         } else {
             self.hosts.clone()
@@ -592,11 +593,13 @@ mod tests {
                 id: LOCAL_HOST_ID.to_owned(),
                 label: "Local".to_owned(),
                 server_id: "srv-local".to_owned(),
+                version: None,
             },
             HostInfo {
                 id: "node-b".to_owned(),
                 label: "RemoteB".to_owned(),
                 server_id: "srv-b".to_owned(),
+                version: None,
             },
         ];
         state.host_registry.ensure(LOCAL_HOST_ID).capabilities.push(AGENT_ATTENTION_CLEAR_METHOD.to_owned());

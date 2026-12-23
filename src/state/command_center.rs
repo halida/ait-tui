@@ -891,6 +891,10 @@ impl AppState {
                     self.open_online_modal();
                     Vec::new()
                 }
+                CommandActionKind::OpenSettings => {
+                    self.open_settings_modal();
+                    Vec::new()
+                }
                 CommandActionKind::OpenHelp => {
                     self.modal = Some(Modal::Help);
                     self.help_scroll = 0;
@@ -1218,6 +1222,7 @@ mod tests {
             id: "node-remote".to_owned(),
             label: "RemoteBox".to_owned(),
             server_id: "srv-remote".to_owned(),
+            version: None,
         });
         state.host_registry.set_capabilities("node-remote", vec![DIRECTORY_SUGGESTIONS_METHOD.to_owned()]);
         state.workspaces.push(make_workspace(

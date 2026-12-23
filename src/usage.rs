@@ -5,6 +5,7 @@
 //! `provider.usage.ledger.request`.
 
 use chrono::{DateTime, Local, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const USAGE_LIST_METHOD: &str = "provider.usage.list.request";
@@ -498,7 +499,7 @@ impl UsageListResult {
 }
 
 /// Stable identity of one quota window, used by usage-page pin toggles.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct UsagePin {
     pub provider_id: String,
     pub window_id: String,

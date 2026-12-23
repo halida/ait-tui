@@ -1186,6 +1186,7 @@ mod tests {
             id: "node-2".to_owned(),
             label: "Remote".to_owned(),
             server_id: "srv-2".to_owned(),
+            version: None,
         });
         state.host_registry.set_capabilities("node-2", vec![FS_EXPLORER_METHOD.to_owned()]);
         state.workspaces.push(Workspace {

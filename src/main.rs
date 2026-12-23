@@ -12,6 +12,7 @@ mod online;
 mod question;
 mod rewind;
 mod schedules;
+mod settings;
 mod state;
 mod task_board;
 mod ui;
@@ -68,6 +69,7 @@ async fn run_tui(cfg: config::ResolvedConfig, logger: Logger) -> Result<()> {
     );
 
     let mut state = AppState::new(cfg.url.clone());
+    state.init_user_settings_from_default_path();
     state.online_saved = online::load_saved_entry();
     state.command_center_recent = command_center::load_recent();
     let terminal = init_terminal()?;

@@ -40,17 +40,24 @@ pub struct ModalLayout {
     pub git_diff_file_rows: Vec<(u16, usize)>,
     pub git_diff_mode_btn: Option<Rect>,
     pub git_diff_refresh_btn: Option<Rect>,
+    /// Settings modal regions (Worker A fills the full shell layout).
+    #[allow(dead_code)]
+    pub settings_nav_area: Option<Rect>,
+    #[allow(dead_code)]
+    pub settings_detail_area: Option<Rect>,
 }
 
 /// A clickable region and the action it triggers. Produced by `ui::draw` once
 /// per frame; click dispatch and hover styling both consume this same list.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum ClickKind {
     SidebarTasks,
     SidebarSearch,
     SidebarHistory,
     SidebarSchedules,
     SidebarBot,
+    SidebarSettings,
     BotSettingsButton,
     BotTicketsButton,
     BotSettingsTickets,
@@ -142,6 +149,14 @@ pub enum ClickKind {
     GitDiffContent,
     GitDiffMode,
     GitDiffRefresh,
+    SettingsSearch,
+    SettingsNavSection(crate::settings::SettingsSectionId),
+    SettingsHostPicker,
+    SettingsItem(usize),
+    SettingsSubOption(usize),
+    SettingsConfirmAccept,
+    SettingsConfirmCancel,
+    SettingsRetry,
 }
 
 impl ClickKind {
@@ -176,6 +191,7 @@ impl ClickKind {
             ClickKind::SidebarGroup(_) => return None,
             ClickKind::SidebarSchedules => "S",
             ClickKind::SidebarBot => "B",
+            ClickKind::SidebarSettings => ",",
             ClickKind::BotSettingsButton => "s",
             ClickKind::BotTicketsButton | ClickKind::BotSettingsTickets => "t",
             ClickKind::AgentIdCopy(_) => "Ctrl+Y",
@@ -266,6 +282,14 @@ impl ClickKind {
             ClickKind::GitDiffContent => "Tab",
             ClickKind::GitDiffMode => "m",
             ClickKind::GitDiffRefresh => "r",
+            ClickKind::SettingsSearch
+            | ClickKind::SettingsHostPicker
+            | ClickKind::SettingsItem(_)
+            | ClickKind::SettingsSubOption(_)
+            | ClickKind::SettingsConfirmAccept
+            | ClickKind::SettingsConfirmCancel
+            | ClickKind::SettingsRetry => "Enter",
+            ClickKind::SettingsNavSection(_) => return None,
         })
     }
 }
@@ -370,6 +394,7 @@ pub struct UiLayout {
     pub sidebar_history: Option<Rect>,
     pub sidebar_schedules: Option<Rect>,
     pub sidebar_bot: Option<Rect>,
+    pub sidebar_settings: Option<Rect>,
     pub sidebar_group_rows: Vec<(u16, String)>,
     pub sidebar_rows: Vec<(u16, String)>,
     pub sidebar_bot_rows: Vec<(u16, usize)>,

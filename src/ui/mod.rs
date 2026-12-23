@@ -11,6 +11,7 @@ pub mod modal;
 pub mod permission;
 pub mod question;
 pub mod schedules;
+pub mod settings;
 pub mod sidebar;
 pub mod task_board;
 pub mod timeline;
@@ -101,6 +102,11 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
                 ClickKind::SidebarSchedules,
             );
             hit_map.push_opt(HitLayer::Overlay, sidebar_result.bot_button, ClickKind::SidebarBot);
+            hit_map.push_opt(
+                HitLayer::Overlay,
+                sidebar_result.settings_button,
+                ClickKind::SidebarSettings,
+            );
             if workspaces_panel {
                 hit_map.push(HitLayer::Overlay, sidebar_result.header, ClickKind::SidebarHeader);
             }
@@ -171,6 +177,7 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
         state.layout.sidebar_history = sidebar_result.history_button;
         state.layout.sidebar_schedules = sidebar_result.schedules_button;
         state.layout.sidebar_bot = sidebar_result.bot_button;
+        state.layout.sidebar_settings = sidebar_result.settings_button;
         state.layout.sidebar_group_rows = sidebar_result.group_rows;
         state.layout.sidebar_rows = sidebar_result.workspace_rows;
         state.layout.sidebar_bot_rows = sidebar_result.bot_rows;

@@ -911,6 +911,7 @@
             id: "node-1".to_owned(),
             label: "t14".to_owned(),
             server_id: "srv-remote".to_owned(),
+            version: None,
         });
         state.open_new_workspace_modal();
         // Default host is the current workspace's host (local here).

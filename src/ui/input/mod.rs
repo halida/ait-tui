@@ -75,6 +75,15 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
         state.should_quit = true;
         return vec![Action::Quit];
     }
+    // Global Settings toggle (CSI-u terminals): only when not editing text
+    // and either no modal is open or Settings itself is the active modal.
+    if ctrl
+        && key.code == KeyCode::Char(',')
+        && !composer_editing
+        && (state.modal.is_none() || matches!(state.modal, Some(Modal::Settings(_))))
+    {
+        return state.toggle_settings_modal();
+    }
 
     if state.modal.is_some() {
         return handle_modal_key(state, key, ctrl, alt);
@@ -224,6 +233,9 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
     }
     let awaiting = state.online_active && state.online.awaiting_callback;
     let logged_out = !state.online_active;
+    if matches!(state.modal, Some(Modal::Settings(_))) {
+        return crate::ui::input::settings::handle_settings_paste(state, text);
+    }
     match &mut state.modal {
         Some(Modal::Online(modal)) => {
             if awaiting {
@@ -311,6 +323,7 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
         // Help / Usage / ContextUsage / ArchiveWorkspace / ShareFile / PermissionDetail / Rewind / GitDiff have no text field.
         Some(
             Modal::Help
+            | Modal::Settings(_)
             | Modal::Usage(_)
             | Modal::ContextUsage
             | Modal::ArchiveWorkspace(_)
@@ -535,6 +548,7 @@ mod modal;
 mod mouse;
 mod normal;
 mod panels;
+mod settings;
 #[cfg(test)]
 mod tests;
 

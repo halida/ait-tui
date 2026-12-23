@@ -596,11 +596,13 @@ mod tests {
                 id: LOCAL_HOST_ID.to_owned(),
                 label: "Local".to_owned(),
                 server_id: "srv-local".to_owned(),
+                version: None,
             },
             HostInfo {
                 id: "node-b".to_owned(),
                 label: "RemoteB".to_owned(),
                 server_id: "srv-b".to_owned(),
+                version: None,
             },
         ];
         state.host_registry.set_capabilities(LOCAL_HOST_ID, vec![

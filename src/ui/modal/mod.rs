@@ -246,6 +246,11 @@ fn render_modal_inner(
     if matches!(state.modal, Some(Modal::GitDiff(_))) {
         return Some(crate::ui::git_diff::render_git_diff(frame, area, state));
     }
+    if matches!(state.modal, Some(Modal::Settings(_))) {
+        return Some(crate::ui::settings::render_settings_modal(
+            frame, area, state,
+        ));
+    }
     if matches!(state.modal, Some(Modal::Help)) {
         return Some(render_help(
             frame,
@@ -260,6 +265,7 @@ fn render_modal_inner(
     let modal = state.modal.as_ref()?;
     match modal {
         Modal::Help => None,
+        Modal::Settings(_) => None,
         Modal::NewAgent(modal) => Some(render_new_agent(frame, area, modal, state)),
         Modal::NewWorkspace(modal) => Some(render_new_workspace(frame, area, modal)),
         Modal::ArchiveWorkspace(modal) => Some(render_archive_workspace(frame, area, modal)),

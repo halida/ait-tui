@@ -3,6 +3,9 @@ use crate::state::CommandCenterScope;
 use crate::usage::UsageRange;
 
 pub(super) fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, alt: bool) -> Vec<Action> {
+    if matches!(state.modal, Some(Modal::Settings(_))) {
+        return super::settings::handle_settings_key(state, key, ctrl, alt);
+    }
     let is_help = matches!(state.modal, Some(Modal::Help));
     if is_help {
         let page_step = if state.help_page_rows == 0 {

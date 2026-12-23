@@ -429,6 +429,7 @@ pub struct ShareFileModal {
 #[derive(Debug, Clone)]
 pub enum Modal {
     Help,
+    Settings(Box<crate::state::SettingsModal>),
     NewAgent(NewAgentModal),
     NewWorkspace(NewWorkspaceModal),
     ArchiveWorkspace(ArchiveWorkspaceModal),
@@ -889,6 +890,7 @@ impl AppState {
                 id: LOCAL_HOST_ID.to_owned(),
                 label: "Local".to_owned(),
                 server_id: self.local_server_id.clone(),
+                version: None,
             });
         }
         // Default to the host owning the currently selected workspace.

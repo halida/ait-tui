@@ -195,6 +195,7 @@ pub(super) fn handle_normal_key(
             state.help_page_rows = 0;
             Vec::new()
         }
+        KeyCode::Char(',') => state.open_settings_modal(),
         KeyCode::Char('/') => state.open_command_center(),
         KeyCode::Char('o') => {
             state.open_online_modal();

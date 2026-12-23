@@ -706,6 +706,10 @@ impl AppState {
                         // direct connection already lists these records.
                         return Vec::new();
                     }
+                    let remote_version = server_info
+                        .get("version")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
                     if let Some(known) = self.hosts.iter_mut().find(|h| h.id == host_id) {
                         if !url.is_empty() {
                             known.label = url;
@@ -713,11 +717,15 @@ impl AppState {
                         if known.server_id.is_empty() {
                             known.server_id = remote_server_id;
                         }
+                        if let Some(version) = remote_version {
+                            known.version = Some(version);
+                        }
                     } else {
                         self.hosts.push(HostInfo {
                             id: host_id.clone(),
                             label: url,
                             server_id: remote_server_id,
+                            version: remote_version,
                         });
                     }
                     let remote_features = server_info
@@ -811,6 +819,10 @@ impl AppState {
                     .and_then(Value::as_str)
                     .unwrap_or("unknown")
                     .to_owned();
+                if let Some(local) = self.hosts.iter_mut().find(|host| host.id == LOCAL_HOST_ID)
+                {
+                    local.version = Some(version.clone());
+                }
                 let server_id = server_info
                     .get("server_id")
                     .and_then(Value::as_str)

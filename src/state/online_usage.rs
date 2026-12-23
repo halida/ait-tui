@@ -368,6 +368,7 @@ impl AppState {
             id: LOCAL_HOST_ID.to_owned(),
             label: local_label,
             server_id: self.local_server_id.clone(),
+            version: None,
         }];
         if self.online_active {
             for host in &self.online.hosts {
@@ -394,6 +395,7 @@ impl AppState {
                     id: node_id.to_owned(),
                     label: host.label(),
                     server_id: host.server_id.clone().unwrap_or_default(),
+                    version: None,
                 });
             }
         }

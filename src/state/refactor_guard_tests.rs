@@ -64,6 +64,7 @@ fn guard_state() -> AppState {
         id: LOCAL_HOST_ID.to_owned(),
         label: "Local".to_owned(),
         server_id: "srv-local".to_owned(),
+        version: None,
     }];
     state.local_server_id = "srv-local".to_owned();
     let mut capabilities: Vec<String> = BOT_CORE_CAPABILITIES
@@ -882,6 +883,7 @@ fn request_send_failure_and_disconnect_unblock_pending_modals() {
         id: "node-remote".to_owned(),
         label: "Remote".to_owned(),
         server_id: "srv-remote".to_owned(),
+        version: None,
     });
     state.host_registry.set_capabilities("node-remote", vec![AGENT_FORK_CONTEXT_METHOD.to_owned()]);
     state.agents[0].host_id = "node-remote".to_owned();
@@ -2047,6 +2049,7 @@ fn failure_cleanup_state_with_remote_pending() -> (AppState, String) {
         id: "node-remote".to_owned(),
         label: "Remote".to_owned(),
         server_id: "srv-remote".to_owned(),
+        version: None,
     });
     state.host_registry.set_capabilities("node-remote", BOT_CORE_CAPABILITIES
             .iter()
@@ -2610,6 +2613,7 @@ fn host_registry_isolates_local_and_remote_state_and_remote_disconnect_cleanup()
         id: "node-remote".to_owned(),
         label: "Remote".to_owned(),
         server_id: "srv-remote".to_owned(),
+        version: None,
     });
     state
         .host_registry

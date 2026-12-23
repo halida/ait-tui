@@ -490,6 +490,7 @@ impl AppState {
                 id: LOCAL_HOST_ID.to_owned(),
                 label: "Local".to_owned(),
                 server_id: self.local_server_id.clone(),
+                version: None,
             });
         }
         let mut host_states = HashMap::new();
@@ -1541,6 +1542,7 @@ impl AppState {
                 id: LOCAL_HOST_ID.to_owned(),
                 label: "Local".to_owned(),
                 server_id: self.local_server_id.clone(),
+                version: None,
             });
         }
         let selected_filter = modal.selected_host_selection();
@@ -1633,6 +1635,7 @@ impl AppState {
                 id: row.host_id.clone(),
                 label: self.host_label(&row.host_id),
                 server_id: String::new(),
+                version: None,
             });
         }
         let host_idx = hosts
@@ -2534,6 +2537,7 @@ mod tests {
             id: "node-1".to_owned(),
             label: "t14".to_owned(),
             server_id: "srv-remote".to_owned(),
+            version: None,
         });
         state.host_registry.set_capabilities("node-1", schedules::SCHEDULE_METHODS
                 .iter()

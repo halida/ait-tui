@@ -21,6 +21,7 @@ mod model_selector;
 mod rpc;
 mod schedules;
 mod scroll;
+mod settings;
 mod task_board;
 #[cfg(test)]
 mod refactor_guard_tests;
@@ -48,6 +49,7 @@ pub use model_selector::*;
 pub use rpc::*;
 pub use schedules::*;
 pub use scroll::*;
+pub use settings::*;
 pub use task_board::*;
 
 use std::cell::RefCell;
@@ -178,6 +180,8 @@ pub struct HostInfo {
     /// Daemon server id when known; the local daemon also appears in the
     /// online hosts list under its own node, so dedupe keys on this.
     pub server_id: String,
+    /// Daemon version reported by `server_info.version` on connect.
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -277,6 +281,12 @@ pub struct AppState {
     pub sidebar_visible: bool,
     pub sidebar_group_mode: SidebarGroupMode,
     pub collapsed_groups: HashSet<String>,
+    /// Persistent local user settings (`~/.config/ait-tui/settings.json`).
+    pub settings: crate::settings::UserSettings,
+    /// `None` in tests / before startup init so tests never touch real config.
+    pub settings_path: Option<PathBuf>,
+    /// Last local settings write error; memory changes stay active.
+    pub settings_save_error: Option<String>,
     /// Incremented whenever workspace / agent / host directory entries change.
     pub directory_rev: u64,
     collapsed_groups_rev: u64,
@@ -387,6 +397,9 @@ impl AppState {
             sidebar_visible: true,
             sidebar_group_mode: SidebarGroupMode::Status,
             collapsed_groups: HashSet::new(),
+            settings: crate::settings::UserSettings::default(),
+            settings_path: None,
+            settings_save_error: None,
             directory_rev: 0,
             collapsed_groups_rev: 0,
             sidebar_groups_cache: RefCell::new(None),
@@ -419,6 +432,7 @@ impl AppState {
                 id: LOCAL_HOST_ID.to_owned(),
                 label: "Local".to_owned(),
                 server_id: String::new(),
+                version: None,
             }],
             local_server_id: String::new(),
             usage: UsageState::default(),
@@ -441,6 +455,64 @@ impl AppState {
             user_input_rev: 0,
             pending_new_agent_fallback: VecDeque::new(),
             should_quit: false,
+        }
+    }
+
+    /// Load `~/.config/ait-tui/settings.json` and apply runtime mirrors at
+    /// startup. Missing files keep defaults; corrupt/invalid fields fall back
+    /// with a warning recorded in `status_message`.
+    pub fn init_user_settings_from_default_path(&mut self) {
+        if let Some(path) = crate::settings::default_settings_path() {
+            self.init_user_settings_from_path(path);
+        }
+    }
+
+    /// Load settings from an explicit path (used by startup and tests).
+    pub fn init_user_settings_from_path(&mut self, path: PathBuf) {
+        let loaded = crate::settings::load_settings(&path);
+        self.settings = loaded.settings;
+        self.settings_path = Some(path);
+        if let Some(warning) = loaded.warning {
+            self.status_message = warning;
+        }
+        self.sync_runtime_from_settings();
+    }
+
+    /// Mirror persisted preference fields into their runtime state mirrors.
+    fn sync_runtime_from_settings(&mut self) {
+        self.sidebar_group_mode = match self.settings.general.sidebar_group_mode.as_str() {
+            "project" => SidebarGroupMode::Project,
+            "host" => SidebarGroupMode::Host,
+            _ => SidebarGroupMode::Status,
+        };
+        self.timeline_mode = match self.settings.general.default_timeline_mode.as_str() {
+            "conversation" => TimelineMode::Conversation,
+            _ => TimelineMode::All,
+        };
+        self.usage.display_as = match self.settings.usage.display_as.as_str() {
+            "remaining" => UsageDisplayAs::Remaining,
+            _ => UsageDisplayAs::Used,
+        };
+        self.usage.pins = self.settings.usage.pins.clone();
+    }
+
+    /// Single write path for all local preference changes: mutate `settings`,
+    /// immediately mirror runtime state, then atomically persist when a path
+    /// is configured (tests leave `settings_path = None`).
+    #[allow(dead_code)] // Wave 1 workers use this as the only local-settings write path.
+    pub fn update_user_settings<F: FnOnce(&mut crate::settings::UserSettings)>(&mut self, mutate: F) {
+        mutate(&mut self.settings);
+        self.sync_runtime_from_settings();
+        if let Some(path) = self.settings_path.clone() {
+            match crate::settings::save_settings_atomic(&path, &self.settings) {
+                Ok(()) => self.settings_save_error = None,
+                Err(error) => {
+                    self.settings_save_error =
+                        Some(format!("无法写入 {}：{error}", path.display()));
+                }
+            }
+        } else {
+            self.settings_save_error = None;
         }
     }
 
