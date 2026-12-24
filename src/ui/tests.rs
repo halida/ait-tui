@@ -4941,6 +4941,74 @@
     }
 
     #[test]
+    fn composer_hover_shows_no_shortcut_badge_but_keeps_hover_underline() {
+        use crossterm::event::{KeyModifiers, MouseEvent, MouseEventKind};
+
+        fn render_state(state: &mut AppState) -> (String, Vec<(u16, u16)>) {
+            let backend = TestBackend::new(120, 36);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw(frame, state)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut text = String::new();
+            let mut underlined = Vec::new();
+            for y in 0..36 {
+                for x in 0..120 {
+                    let cell = &buffer[(x, y)];
+                    text.push_str(cell.symbol());
+                    if cell.modifier.contains(Modifier::UNDERLINED) {
+                        underlined.push((x, y));
+                    }
+                }
+                text.push('\n');
+            }
+            (text, underlined)
+        }
+
+        assert!(
+            ClickKind::Composer.shortcut_hint().is_none(),
+            "Composer must not produce a hover shortcut badge"
+        );
+        assert!(ClickKind::Composer.hover_tip().is_none());
+        // Other clickable items keep their hover shortcut hints.
+        assert_eq!(ClickKind::ComposerModel.shortcut_hint(), Some("m"));
+        assert_eq!(ClickKind::SidebarTasks.shortcut_hint(), Some("K"));
+
+        let mut state = sample_state();
+        let (before_text, before_underlined) = render_state(&mut state);
+        let composer = state.layout.composer.expect("composer rect");
+
+        input::handle_mouse(
+            &mut state,
+            MouseEvent {
+                kind: MouseEventKind::Moved,
+                column: composer.x + 2,
+                row: composer.y + 2,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert_eq!(state.hover_target, Some(ClickKind::Composer));
+
+        let (after_text, after_underlined) = render_state(&mut state);
+        assert_eq!(
+            after_text, before_text,
+            "hovering Composer must not draw a badge that covers its text"
+        );
+        let title_underlined = |cells: &[(u16, u16)]| {
+            cells
+                .iter()
+                .any(|&(x, y)| y == composer.y && x >= composer.x && x < composer.right())
+        };
+        assert!(
+            !title_underlined(&before_underlined),
+            "Composer title should not be underlined before hover"
+        );
+        assert!(
+            title_underlined(&after_underlined),
+            "hovering Composer keeps its title underline highlight"
+        );
+    }
+
+    #[test]
     fn timeline_plain_message_has_no_hover_highlight_but_click_selects() {
         use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 

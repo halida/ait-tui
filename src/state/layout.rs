@@ -253,7 +253,9 @@ impl ClickKind {
             ClickKind::QuotaResumeCancel => "x",
             ClickKind::QuotaResumeRetry => "r",
             ClickKind::ComposerAutocompleteRow(_) => "Enter",
-            ClickKind::Composer => "i",
+            // Composer itself has no keyboard shortcut badge: hovering it
+            // only underlines the title instead of covering input text.
+            ClickKind::Composer => return None,
             ClickKind::TabNew => "n",
             ClickKind::TabClose(_) => "Ctrl+W",
             ClickKind::TabSelect(_) => "1-9",
