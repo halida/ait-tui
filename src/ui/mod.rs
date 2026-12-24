@@ -1041,6 +1041,9 @@ fn render_conversation_area(
             if let Some((rect, index)) = timeline_rows.fork_button {
                 hit_map.push(HitLayer::Overlay, rect, ClickKind::TimelineFork(index));
             }
+            for (rect, index) in &timeline_rows.copy_buttons {
+                hit_map.push(HitLayer::Overlay, *rect, ClickKind::TimelineCopyReply(*index));
+            }
             if let (Some(rect), Some(agent_id)) = (timeline_rows.agent_id_button, agent_id) {
                 hit_map.push(HitLayer::Overlay, rect, ClickKind::AgentIdCopy(agent_id));
             }
@@ -1074,6 +1077,7 @@ fn render_conversation_area(
         state.layout.timeline_collapsed_rows = timeline_rows.collapsed;
         state.layout.timeline_rewind_button = timeline_rows.rewind_button;
         state.layout.timeline_fork_button = timeline_rows.fork_button;
+        state.layout.timeline_copy_buttons = timeline_rows.copy_buttons;
         state.layout.file_links = timeline_rows.file_links;
         state.layout.agent_id_button = timeline_rows.agent_id_button;
     }

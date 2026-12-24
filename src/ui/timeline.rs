@@ -184,6 +184,8 @@ pub(crate) fn with_bottom_titles<'a>(
 
 const REWIND_BADGE: &str = " [z 回退]";
 const FORK_BADGE: &str = "[F 分叉]";
+pub(crate) const COPY_BADGE: &str = "[复制]";
+type BadgeRect = Option<(usize, usize)>;
 
 fn role_header_line_with_badge(
     selection_marker: &str,
@@ -245,10 +247,11 @@ fn display_width(text: &str) -> usize {
     text.chars().map(char_width).sum()
 }
 
-/// Assistant header with a right-aligned turn end time/duration and an optional
-/// clickable fork badge. Extras degrade (drop duration, then time, then badge)
-/// instead of overflowing narrow terminals. Returns the line and the fork
-/// badge `(start_column, width)` when it was rendered.
+/// Assistant header with a right-aligned clickable `[复制]` action, turn end
+/// time/duration, and optional `[F 分叉]` badge. `[复制]` always sits to the
+/// left of the timestamp; extras degrade (drop duration, then fork badge,
+/// then timestamp) instead of overflowing narrow terminals. Returns the line,
+/// the copy badge `(start_column, width)`, and the fork badge.
 pub(crate) fn assistant_header_line(
     selection_marker: &str,
     role: &str,
@@ -256,21 +259,57 @@ pub(crate) fn assistant_header_line(
     width: usize,
     meta: Option<&TurnEndMeta>,
     show_fork: bool,
-) -> (Line<'static>, Option<(usize, usize)>) {
+) -> (Line<'static>, BadgeRect, BadgeRect) {
     let label = format!(" {role} ");
     let base_width = display_width(selection_marker) + display_width(&label);
     let available_right = width.saturating_sub(base_width + 1);
     let meta_full = meta.map(TurnEndMeta::full_text);
     let meta_short = meta.map(|meta| meta.end_time.clone());
+    let copy_width = display_width(COPY_BADGE);
+    let copy_block = 1 + copy_width;
     let fork_width = display_width(FORK_BADGE);
+    let fork_block = 1 + fork_width;
+    let meta_block = |width: usize| 1 + width;
+    let fits = |total: usize| total > 0 && total <= available_right;
+    let mut chosen_copy = false;
     let mut chosen_meta: Option<String> = None;
     let mut chosen_fork = false;
-    let fits = |total: usize| total > 0 && total <= available_right;
-    let meta_block = |width: usize| 1 + width;
-    let badge_block = 1 + fork_width;
-    let combined = |width: usize| meta_block(width) + badge_block;
 
-    if show_fork {
+    if fits(copy_block) {
+        chosen_copy = true;
+        let budget = available_right - copy_block;
+        let fits_extra = |total: usize| total <= budget;
+        if show_fork {
+            if let Some(full) = meta_full.as_ref()
+                && fits_extra(meta_block(display_width(full)) + fork_block)
+            {
+                chosen_meta = Some(full.clone());
+                chosen_fork = true;
+            } else if let Some(short) = meta_short.as_ref()
+                && fits_extra(meta_block(display_width(short)) + fork_block)
+            {
+                chosen_meta = Some(short.clone());
+                chosen_fork = true;
+            } else if let Some(short) = meta_short.as_ref()
+                && fits_extra(meta_block(display_width(short)))
+            {
+                chosen_meta = Some(short.clone());
+            } else if fits_extra(fork_block) {
+                chosen_fork = true;
+            }
+        } else if let Some(full) = meta_full.as_ref()
+            && fits_extra(meta_block(display_width(full)))
+        {
+            chosen_meta = Some(full.clone());
+        } else if let Some(short) = meta_short.as_ref()
+            && fits_extra(meta_block(display_width(short)))
+        {
+            chosen_meta = Some(short.clone());
+        }
+    } else if show_fork {
+        // Extremely narrow: keep the previous metadata/fork degradation when
+        // even the copy badge cannot fit.
+        let combined = |width: usize| meta_block(width) + fork_block;
         if let Some(full) = meta_full.as_ref()
             && fits(combined(display_width(full)))
         {
@@ -281,7 +320,7 @@ pub(crate) fn assistant_header_line(
         {
             chosen_meta = Some(short.clone());
             chosen_fork = true;
-        } else if fits(badge_block) {
+        } else if fits(fork_block) {
             chosen_fork = true;
         } else if let Some(short) = meta_short.as_ref()
             && fits(meta_block(display_width(short)))
@@ -302,15 +341,16 @@ pub(crate) fn assistant_header_line(
         chosen_meta = Some(short.clone());
     }
 
+    let copy_block_width = if chosen_copy { copy_block } else { 0 };
     let meta_width = chosen_meta
         .as_ref()
         .map(|meta| 1 + display_width(meta))
         .unwrap_or(0);
-    let fork_block_width = if chosen_fork { badge_block } else { 0 };
-    let right_width = meta_width + fork_block_width;
+    let fork_block_width = if chosen_fork { fork_block } else { 0 };
+    let right_width = copy_block_width + meta_width + fork_block_width;
     let rule = width.saturating_sub(base_width + right_width);
 
-    let mut spans = Vec::with_capacity(6);
+    let mut spans = Vec::with_capacity(8);
     spans.push(Span::styled(
         selection_marker.to_owned(),
         Style::default().fg(color).add_modifier(Modifier::BOLD),
@@ -328,25 +368,42 @@ pub(crate) fn assistant_header_line(
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ));
     }
-    let mut fork_col = None;
+    let mut cursor = base_width + rule;
+    let mut copy_col = None;
+    if chosen_copy {
+        spans.push(Span::raw(" "));
+        cursor += 1;
+        copy_col = Some((cursor, copy_width));
+        spans.push(Span::styled(
+            COPY_BADGE.to_owned(),
+            Style::default()
+                .fg(theme::active().accent)
+                .add_modifier(Modifier::BOLD),
+        ));
+        cursor += copy_width;
+    }
     if let Some(meta) = chosen_meta {
         spans.push(Span::styled(
             format!(" {meta}"),
             Style::default().fg(theme::active().dim),
         ));
+        cursor += meta_width;
     }
+    let mut fork_col = None;
     if chosen_fork {
-        let col = base_width + rule + meta_width + 1;
-        fork_col = Some((col, fork_width));
         spans.push(Span::raw(" "));
+        cursor += 1;
+        fork_col = Some((cursor, fork_width));
         spans.push(Span::styled(
             FORK_BADGE.to_owned(),
             Style::default()
                 .fg(theme::active().accent)
                 .add_modifier(Modifier::BOLD),
         ));
+        cursor += fork_width;
     }
-    (Line::from(spans), fork_col)
+    debug_assert_eq!(cursor, width);
+    (Line::from(spans), copy_col, fork_col)
 }
 
 fn latest_user_prompt(entries: &[TimelineEntry]) -> Option<String> {
@@ -365,6 +422,7 @@ pub struct TimelineRenderRows {
     pub collapsed: Vec<(u16, usize, usize)>,
     pub rewind_button: Option<(Rect, usize)>,
     pub fork_button: Option<(Rect, usize)>,
+    pub copy_buttons: Vec<(Rect, usize)>,
     pub file_links: Vec<(Rect, crate::file_links::FileLinkTarget)>,
     pub agent_id_button: Option<Rect>,
     pub status_click: Option<Rect>,
@@ -443,6 +501,7 @@ struct EntryRenderBlock {
     body_key: EntryBodyKey,
     header: Vec<Line<'static>>,
     body: Vec<Line<'static>>,
+    copy_badge: Option<(usize, usize)>,
     fork_badge: Option<(usize, usize)>,
 }
 
@@ -656,6 +715,21 @@ impl TimelineLinesCache {
         None
     }
 
+    fn visible_copy_badges(&self, start: usize, end: usize) -> Vec<(usize, usize, (usize, usize))> {
+        let mut out = Vec::new();
+        for (block_index, block) in self.blocks.iter().enumerate() {
+            if let TimelineBlock::Entry(entry) = block
+                && let Some(badge) = entry.copy_badge
+            {
+                let line = self.offsets[block_index];
+                if line >= start && line < end {
+                    out.push((line, entry.index, badge));
+                }
+            }
+        }
+        out
+    }
+
     fn first_target_from(&self, scroll: usize) -> Option<LineTarget> {
         let total = self.total_lines();
         if scroll >= total {
@@ -705,7 +779,7 @@ fn render_entry_header(
     can_rewind: bool,
     can_fork: bool,
     turn_meta: Option<&TurnEndMeta>,
-) -> (Vec<Line<'static>>, Option<(usize, usize)>) {
+) -> (Vec<Line<'static>>, BadgeRect, BadgeRect) {
     let mut header = Vec::new();
     let selection_marker = if selected { "▌" } else { " " };
     let kind = item_type(&entry.item);
@@ -724,13 +798,13 @@ fn render_entry_header(
             fit_text(&header_text, width.max(1)),
             Style::default().fg(role_color).add_modifier(Modifier::BOLD),
         )));
-        return (header, None);
+        return (header, None, None);
     }
     match kind {
         "user_message" | "assistant_message" => {
             if kind == "assistant_message" {
                 let show_fork = selected && can_fork && entry.message_id().is_some();
-                let (line, badge_cols) = assistant_header_line(
+                let (line, copy_cols, fork_cols) = assistant_header_line(
                     selection_marker,
                     role,
                     role_color,
@@ -739,7 +813,7 @@ fn render_entry_header(
                     show_fork,
                 );
                 header.push(line);
-                (header, badge_cols)
+                (header, copy_cols, fork_cols)
             } else {
                 let show_rewind = selected && can_rewind && entry.message_id().is_some();
                 let badge = show_rewind.then_some(REWIND_BADGE);
@@ -750,7 +824,7 @@ fn render_entry_header(
                     width,
                     badge,
                 ));
-                (header, None)
+                (header, None, None)
             }
         }
         "tool_call" => {
@@ -774,7 +848,7 @@ fn render_entry_header(
                 };
                 header.push(Line::from(Span::styled(format!("{prefix}{text}"), style)));
             }
-            (header, None)
+            (header, None, None)
         }
         "reasoning" => {
             let text = item_text(&entry.item);
@@ -800,14 +874,14 @@ fn render_entry_header(
                         .add_modifier(Modifier::ITALIC),
                 )));
             }
-            (header, None)
+            (header, None, None)
         }
         _ => {
             header.push(Line::from(Span::styled(
                 format!("{selection_marker}[{role}]"),
                 Style::default().fg(role_color).add_modifier(Modifier::BOLD),
             )));
-            (header, None)
+            (header, None, None)
         }
     }
 }
@@ -937,10 +1011,10 @@ fn build_entry_block(
         expanded,
     };
     let is_tool = entry.item_type() == "tool_call";
-    let (header, fork_badge, body) = match old {
+    let (header, copy_badge, fork_badge, body) = match old {
         Some(old) => {
-            let (header, fork_badge) = if old.header_key == header_key {
-                (old.header, old.fork_badge)
+            let (header, copy_badge, fork_badge) = if old.header_key == header_key {
+                (old.header, old.copy_badge, old.fork_badge)
             } else {
                 render_entry_header(
                     entry,
@@ -968,10 +1042,10 @@ fn build_entry_block(
             } else {
                 render_entry_body(entry, expanded, width, compact_key_event, markdown_cache)
             };
-            (header, fork_badge, body)
+            (header, copy_badge, fork_badge, body)
         }
         None => {
-            let (header, fork_badge) = render_entry_header(
+            let (header, copy_badge, fork_badge) = render_entry_header(
                 entry,
                 selected,
                 expanded,
@@ -982,7 +1056,7 @@ fn build_entry_block(
                 turn_meta,
             );
             let body = render_entry_body(entry, expanded, width, compact_key_event, markdown_cache);
-            (header, fork_badge, body)
+            (header, copy_badge, fork_badge, body)
         }
     };
     EntryRenderBlock {
@@ -992,6 +1066,7 @@ fn build_entry_block(
         body_key,
         header,
         body,
+        copy_badge,
         fork_badge,
     }
 }
@@ -1674,6 +1749,36 @@ pub fn render_timeline(
         }
     }
 
+    let mut copy_buttons = Vec::new();
+    for (line_index, entry_index, (col, badge_w)) in cache.visible_copy_badges(start, end) {
+        if col + badge_w > width {
+            continue;
+        }
+        let offset = line_index - start;
+        if hover_target == Some(&ClickKind::TimelineCopyReply(entry_index))
+            && let Some(line) = visible.get_mut(offset)
+        {
+            for span in &mut line.spans {
+                if span.content == COPY_BADGE {
+                    span.style = span
+                        .style
+                        .bg(theme::active().hover_bg)
+                        .fg(theme::active().hover_fg)
+                        .add_modifier(Modifier::UNDERLINED);
+                }
+            }
+        }
+        copy_buttons.push((
+            Rect::new(
+                inner.x + col as u16,
+                inner.y + offset as u16,
+                badge_w as u16,
+                1,
+            ),
+            entry_index,
+        ));
+    }
+
     if let Some(hover_target) = hover_target {
         for (line, meta) in visible.iter_mut().zip(meta_slice.iter()) {
             if line_is_hovered(meta, hover_target) {
@@ -1706,6 +1811,7 @@ pub fn render_timeline(
 
     rendered.rewind_button = rewind_button;
     rendered.fork_button = fork_button;
+    rendered.copy_buttons = copy_buttons;
     rendered.file_links = file_links;
     for (offset, meta) in meta_slice.iter().enumerate() {
         match meta {
@@ -1770,7 +1876,7 @@ mod tests {
             duration: Some("7s".to_owned()),
         };
         let render = |width: usize, meta: Option<&TurnEndMeta>, fork: bool| {
-            let (line, badge) =
+            let (line, copy_badge, badge) =
                 assistant_header_line(" ", "Assistant", Color::Green, width, meta, fork);
             let text: String = line
                 .spans
@@ -1781,50 +1887,106 @@ mod tests {
             for span in &line.spans {
                 used += display_width(&span.content);
             }
-            (text, badge, used)
+            (text, copy_badge, badge, used)
         };
 
         // Wide: full duration + end time + fork badge.
-        let (text, badge, used) = render(60, Some(&meta), true);
+        let (text, copy_badge, badge, used) = render(60, Some(&meta), true);
         assert!(text.contains("7s · 10:05"), "{text}");
         assert!(text.contains(FORK_BADGE), "{text}");
+        assert!(text.contains(COPY_BADGE), "{text}");
+        assert!(copy_badge.is_some());
         assert!(badge.is_some());
         assert_eq!(used, 60, "{text}");
+        let _ = copy_badge.expect("copy badge");
+        assert!(text.find(COPY_BADGE).unwrap() < text.find("10:05").unwrap());
 
-        // Medium: drops duration before the end time.
-        let (text, badge, used) = render(32, Some(&meta), true);
+        // Medium: drops duration first, keeps copy + time, hides fork.
+        let (text, copy_badge, badge, used) = render(32, Some(&meta), true);
         assert!(!text.contains("7s"), "{text}");
         assert!(text.contains("10:05"), "{text}");
-        assert!(text.contains(FORK_BADGE), "{text}");
-        assert!(badge.is_some());
+        assert!(!text.contains(FORK_BADGE), "{text}");
+        assert!(copy_badge.is_some());
+        assert!(badge.is_none());
         assert_eq!(used, 32, "{text}");
 
-        // Narrower: keeps the clickable fork badge, hides time first.
-        let (text, badge, used) = render(22, Some(&meta), true);
+        // Narrower: copy remains, timestamp/fork hidden.
+        let (text, copy_badge, badge, used) = render(22, Some(&meta), true);
         assert!(!text.contains("10:05"), "{text}");
-        assert!(text.contains(FORK_BADGE), "{text}");
-        assert!(badge.is_some());
+        assert!(text.contains(COPY_BADGE), "{text}");
+        assert!(copy_badge.is_some());
+        assert!(badge.is_none());
         assert_eq!(used, 22, "{text}");
 
-        // Even narrower: badge cannot fit, fall back to end time only.
-        let (text, badge, used) = render(20, Some(&meta), true);
-        assert!(text.contains("10:05"), "{text}");
+        // Width 20 exactly fits marker+label+rule+copy.
+        let (text, copy_badge, badge, used) = render(20, Some(&meta), true);
+        assert!(text.contains(COPY_BADGE), "{text}");
+        assert!(!text.contains("10:05"), "{text}");
         assert!(!text.contains("[F"), "{text}");
+        assert!(copy_badge.is_some());
         assert!(badge.is_none());
         assert_eq!(used, 20, "{text}");
 
-        // Tiny: neither extra fits; header never overflows.
-        let (text, badge, used) = render(15, Some(&meta), true);
+        // Width 19 cannot fit copy; falls back to the shortened time.
+        let (text, copy_badge, badge, used) = render(19, Some(&meta), true);
+        assert!(copy_badge.is_none());
+        assert!(text.contains("10:05"), "{text}");
+        assert!(badge.is_none());
+        assert_eq!(used, 19, "{text}");
+
+        // Tiny: nothing extra fits; header never overflows.
+        let (text, copy_badge, badge, used) = render(15, Some(&meta), true);
         assert!(!text.contains("10:05"), "{text}");
         assert!(!text.contains("[F"), "{text}");
+        assert!(!text.contains(COPY_BADGE), "{text}");
+        assert!(copy_badge.is_none());
         assert!(badge.is_none());
         assert_eq!(used, 15, "{text}");
 
-        // Missing timestamp hides time cleanly; fork badge still fits.
-        let (text, badge, used) = render(40, None, true);
+        // Missing timestamp hides time cleanly; copy and fork still fit.
+        let (text, copy_badge, badge, used) = render(40, None, true);
         assert!(!text.contains("10:05"), "{text}");
+        assert!(text.contains(COPY_BADGE), "{text}");
         assert!(text.contains(FORK_BADGE), "{text}");
+        assert!(copy_badge.is_some());
         assert!(badge.is_some());
         assert_eq!(used, 40, "{text}");
+    }
+
+    #[test]
+    fn copy_badge_renders_in_every_theme_and_no_color() {
+        use crate::ui::theme::{Theme, ThemeId, with_active_theme};
+        let meta = TurnEndMeta {
+            end_time: "10:05".to_owned(),
+            duration: Some("7s".to_owned()),
+        };
+        for id in ThemeId::ALL {
+            let theme = Theme::resolve(id, false);
+            with_active_theme(theme, || {
+                let (line, copy, _) =
+                    assistant_header_line(" ", "Assistant", Color::Green, 60, Some(&meta), false);
+                let span = line
+                    .spans
+                    .iter()
+                    .find(|span| span.content == COPY_BADGE)
+                    .expect("copy badge");
+                assert_eq!(span.style.fg, Some(theme.accent));
+                assert!(span.style.add_modifier.contains(Modifier::BOLD));
+                assert!(copy.is_some());
+            });
+        }
+        let no_color = Theme::resolve(ThemeId::Default, true);
+        with_active_theme(no_color, || {
+            let (line, copy, _) =
+                assistant_header_line(" ", "Assistant", Color::Green, 60, Some(&meta), false);
+            let span = line
+                .spans
+                .iter()
+                .find(|span| span.content == COPY_BADGE)
+                .expect("copy badge");
+            assert_eq!(span.style.fg, Some(Color::Reset));
+            assert!(span.style.add_modifier.contains(Modifier::BOLD));
+            assert!(copy.is_some());
+        });
     }
 }

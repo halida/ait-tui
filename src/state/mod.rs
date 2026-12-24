@@ -19,6 +19,7 @@ mod pending_agent;
 mod permission;
 mod queued_messages;
 mod question;
+mod reply_copy;
 mod model_selector;
 mod rpc;
 mod schedules;

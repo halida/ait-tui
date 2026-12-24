@@ -807,6 +807,16 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.focus = Focus::Timeline;
             state.open_fork_modal_for_entry(index)
         }
+        ClickKind::TimelineCopyReply(index) => {
+            state.mode = InputMode::Normal;
+            state.focus = Focus::Timeline;
+            state.copy_assistant_reply_at(index)
+        }
+        ClickKind::BotCopyReply(index) => {
+            state.mode = InputMode::Normal;
+            state.focus = Focus::Timeline;
+            state.copy_bot_reply_at(index)
+        }
         ClickKind::FileLink(index) => {
             state.mode = InputMode::Normal;
             state.focus = Focus::Timeline;

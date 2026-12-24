@@ -9866,3 +9866,253 @@ fn modal_row_rect(modal: &crate::state::ModalLayout, y: u16) -> Rect {
             assert_eq!(used, 8);
         });
     }
+
+    #[test]
+    fn timeline_reply_copy_button_left_of_time_copies_raw_markdown_and_y_works() {
+        use crate::state::{Action, ClickKind, TimelineView};
+        use chrono::TimeZone;
+        use crossterm::event::{
+            KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        };
+        let mouse = |kind: MouseEventKind, column: u16, row: u16| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        let assistant_text = "第一行 **粗体**\n\n- 列表项 `code`";
+        let local_ts = |hour: u32, minute: u32, second: u32| {
+            chrono::Local
+                .with_ymd_and_hms(2026, 12, 24, hour, minute, second)
+                .single()
+                .expect("local time")
+                .to_rfc3339()
+        };
+        let mut state = sample_state();
+        state.agents[0].status = "idle".to_owned();
+        state.timelines.insert(
+            "agent-1".to_owned(),
+            Timeline {
+                entries: vec![
+                    TimelineEntry {
+                        provider: "codex".to_owned(),
+                        item: json!({"type":"user_message","text":"修复登录"}),
+                        timestamp: local_ts(10, 0, 0),
+                        turn_id: Some("turn-1".to_owned()),
+                        seq_start: 1,
+                        seq_end: 1,
+                    },
+                    TimelineEntry {
+                        provider: "codex".to_owned(),
+                        item: json!({"type":"assistant_message","text": assistant_text, "messageId":"msg-a1"}),
+                        timestamp: local_ts(10, 0, 7),
+                        turn_id: Some("turn-1".to_owned()),
+                        seq_start: 2,
+                        seq_end: 2,
+                    },
+                ],
+                ..Default::default()
+            },
+        );
+        state.timeline_views.insert(
+            "agent-1".to_owned(),
+            TimelineView {
+                selected_entry: Some(1),
+                follow: false,
+                ..Default::default()
+            },
+        );
+
+        let buf = render_buffer(&mut state, 120, 36);
+        let header_y = find_row_containing(&buf, "[复制]").expect("copy badge row");
+        let row: String = (0..120)
+            .map(|x| buf[(x, header_y)].symbol())
+            .collect();
+        let row_flat = squash_text(&row);
+        assert!(row_flat.contains("7s·10:00"), "missing turn time: {row}");
+        assert!(
+            row_flat.find("[复制]").unwrap() < row_flat.find("10:00").unwrap(),
+            "copy badge must sit left of time: {row}"
+        );
+        assert!(row_flat.contains("Assistant"));
+
+        let (rect, entry_index) = state
+            .layout
+            .timeline_copy_buttons
+            .iter()
+            .copied()
+            .find(|(_, index)| *index == 1)
+            .expect("assistant copy button rect");
+        assert_eq!(entry_index, 1);
+        assert_eq!(rect.y, header_y);
+        assert_eq!(rect.height, 1);
+        assert_eq!(rect.width, 6);
+        let timeline = state.layout.timeline.expect("timeline area");
+        assert!(rect.x >= timeline.x && rect.x + rect.width <= timeline.x + timeline.width);
+        let rendered_badge: String = (rect.x..rect.x + rect.width)
+            .map(|x| buf[(x, rect.y)].symbol())
+            .collect();
+        assert_eq!(squash_text(&rendered_badge), "[复制]");
+
+        // Hover highlights only the badge and resolves to the copy target.
+        input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Moved, rect.x + 1, rect.y),
+        );
+        assert_eq!(
+            state.hover_target,
+            Some(ClickKind::TimelineCopyReply(1))
+        );
+        let hover_buf = render_buffer(&mut state, 120, 36);
+        assert_eq!(
+            hover_buf[(rect.x, rect.y)].bg,
+            crate::ui::theme::Theme::default().hover_bg
+        );
+
+        // Clicking copies the exact raw Markdown reply text (no role/time).
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                rect.x + 1,
+                rect.y,
+            ),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::CopyText { text }] if text == assistant_text
+        ));
+        assert!(state.status_message.contains("复制"), "{}", state.status_message);
+
+        // Normal Y copies the selected assistant reply too.
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('Y'), KeyModifiers::SHIFT),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::CopyText { text }] if text == assistant_text
+        ));
+
+        // Normal Y on a selected user message refuses instead of copying it.
+        state.timeline_views.get_mut("agent-1").unwrap().selected_entry = Some(0);
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('Y'), KeyModifiers::NONE),
+        );
+        assert!(actions.is_empty());
+        assert!(state.status_message.contains("Assistant"));
+
+        // Narrow terminals keep the copy action while never overflowing.
+        state.sidebar_visible = false;
+        let narrow = render_buffer(&mut state, 22, 20);
+        assert!(squash_text(&buffer_text(&narrow)).contains("[复制]"));
+        assert!(
+            state
+                .layout
+                .timeline_copy_buttons
+                .iter()
+                .any(|(_, index)| *index == 1)
+        );
+        let too_narrow = render_buffer(&mut state, 21, 20);
+        assert!(!squash_text(&buffer_text(&too_narrow)).contains("[复制]"));
+
+        // Badge renders across all themes and NO_COLOR.
+        for id in crate::ui::theme::ThemeId::ALL {
+            state.sidebar_visible = true;
+            state.settings.appearance.theme = id.as_str().to_owned();
+            let themed = render_buffer(&mut state, 120, 36);
+            assert!(
+                squash_text(&buffer_text(&themed)).contains("[复制]"),
+                "copy badge missing in theme {}",
+                id.as_str()
+            );
+        }
+    }
+
+    #[test]
+    fn bot_chat_reply_copy_button_copies_joined_messages_and_y_works() {
+        use crate::bot::BotTurnMessage;
+        use crate::state::{Action, ClickKind};
+        use crossterm::event::{
+            KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        };
+        let mouse = |kind: MouseEventKind, column: u16, row: u16| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
+        let mut state = bot_chat_feature_state();
+        // Give the first turn two messages; ait joins them with a blank line.
+        state.active_bot_mut().unwrap().turns[0]
+            .messages
+            .push(BotTurnMessage {
+                id: "m0b".to_owned(),
+                text: "second part".to_owned(),
+                status: "completed".to_owned(),
+            });
+        let buf = render_buffer(&mut state, 120, 40);
+        let text = buffer_text(&buf);
+        assert!(squash_text(&text).contains("[复制]"), "{text}");
+        let (rect, turn_index) = state
+            .layout
+            .bot_copy_buttons
+            .iter()
+            .copied()
+            .find(|(_, index)| *index == 0)
+            .expect("bot turn 0 copy button");
+        assert_eq!(turn_index, 0);
+        // Bot reply header sits above body; time is to the right of [复制].
+        let header_y = rect.y;
+        let row: String = (0..120)
+            .map(|x| buf[(x, header_y)].symbol())
+            .collect();
+        let expected_time =
+            crate::state::timeline::format_local_hhmm("2026-12-22T10:05:00Z").unwrap();
+        let row_flat = squash_text(&row);
+        assert!(row_flat.contains(&expected_time), "{row}");
+        assert!(
+            row_flat.find("[复制]").unwrap() < row_flat.find(&expected_time).unwrap(),
+            "{row}"
+        );
+        let rendered_badge: String = (rect.x..rect.x + rect.width)
+            .map(|x| buf[(x, rect.y)].symbol())
+            .collect();
+        assert_eq!(squash_text(&rendered_badge), "[复制]");
+
+        input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Moved, rect.x + 1, rect.y),
+        );
+        assert_eq!(state.hover_target, Some(ClickKind::BotCopyReply(0)));
+        let hover_buf = render_buffer(&mut state, 120, 40);
+        assert_eq!(
+            hover_buf[(rect.x, rect.y)].bg,
+            crate::ui::theme::Theme::default().hover_bg
+        );
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                rect.x + 1,
+                rect.y,
+            ),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::CopyText { text }] if text == "hi back\n\nsecond part"
+        ));
+        assert!(state.status_message.contains("复制"), "{}", state.status_message);
+
+        // Selected Bot turn + Normal Y copies the same joined reply text.
+        state.active_bot_mut().unwrap().selected_entry = Some(0);
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('Y'), KeyModifiers::SHIFT),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::CopyText { text }] if text == "hi back\n\nsecond part"
+        ));
+    }

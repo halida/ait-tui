@@ -1,6 +1,7 @@
 mod autocomplete;
 mod bot;
 mod client;
+mod clipboard;
 mod command_center;
 mod config;
 mod file_tab;
@@ -27,7 +28,6 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use clap::Parser;
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
@@ -266,14 +266,20 @@ fn sync_online_state(
         if snapshot.browser_url != *synced_login_url {
             *synced_login_url = snapshot.browser_url.clone();
             if let Some(url) = snapshot.browser_url.as_deref() {
-                // OSC 52 copy is best-effort (tmux/terminal may truncate
+                // Clipboard copy is best-effort (tmux/terminal may truncate
                 // the long URL); the on-disk copy stays retrievable via
                 // `ssh <host> 'cat ~/.config/ait-tui/login-url.txt'`.
                 online::save_login_url(url);
-                copy_to_clipboard_osc52(url);
-                state.status_message =
+                let copy = clipboard::copy_text(url);
+                state.status_message = if copy.is_ok() {
                     "Login URL ready (Ctrl+Y copies; full copy in ~/.config/ait-tui/login-url.txt)"
-                        .to_owned();
+                        .to_owned()
+                } else {
+                    format!(
+                        "{} | full copy in ~/.config/ait-tui/login-url.txt",
+                        clipboard::failure_message(&copy, clipboard::in_tmux())
+                    )
+                };
             } else {
                 online::clear_login_url();
             }
@@ -974,17 +980,6 @@ fn write_terminal_notification(method: notify::NotifyMethod, title: &str, body: 
     let _ = stdout.flush();
 }
 
-/// Copy through the terminal's OSC 52 clipboard channel, including through tmux when enabled.
-fn copy_to_clipboard_osc52(text: &str) {
-    if text.is_empty() {
-        return;
-    }
-    let encoded = BASE64.encode(text);
-    let mut stdout = std::io::stdout();
-    let _ = write!(stdout, "\x1b]52;c;{encoded}\x07");
-    let _ = stdout.flush();
-}
-
 /// Execute one UI action against the daemon client. Returns true when the UI should quit.
 type Remotes = HashMap<String, (client::ClientHandle, tokio::task::JoinHandle<()>)>;
 
@@ -1089,7 +1084,15 @@ async fn dispatch_action(
             false
         }
         Action::CopyText { text } => {
-            copy_to_clipboard_osc52(&text);
+            let copy = clipboard::copy_text(&text);
+            if copy.is_ok() {
+                if state.status_message.trim().is_empty() {
+                    state.status_message = "已复制到剪贴板".to_owned();
+                }
+            } else {
+                state.status_message =
+                    clipboard::failure_message(&copy, clipboard::in_tmux());
+            }
             false
         }
         Action::Notify {

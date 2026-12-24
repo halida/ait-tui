@@ -85,6 +85,9 @@ pub(super) fn handle_normal_key(
     if ctrl && key.code == KeyCode::Char('y') && !state.is_file_tab_active() {
         return state.copy_current_agent_id();
     }
+    if !ctrl && !alt && key.code == KeyCode::Char('Y') && !state.is_file_tab_active() {
+        return state.copy_selected_reply();
+    }
     if state.is_file_tab_active() && state.focus == Focus::Timeline {
         match key.code {
             KeyCode::Char('d') if ctrl => {

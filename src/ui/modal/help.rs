@@ -58,6 +58,10 @@ pub(crate) fn help_left_sections() -> &'static [HelpSection] {
                 ),
                 ("Ctrl+Y / 右上角 ID", "复制当前 Agent 完整 ID 到剪贴板"),
                 (
+                    "Y / [复制]",
+                    "复制选中的 Assistant / Bot 回复原始 Markdown 内容（[复制] 位于时间左侧）",
+                ),
+                (
                     "y / d / p / P",
                     "同意·答题 / 拒绝 / 下一个审批 / 权限详情",
                 ),
@@ -325,7 +329,10 @@ pub(crate) fn help_right_sections() -> &'static [HelpSection] {
                     "右上角 [Agent ID]",
                     "点击复制完整 Agent ID（窄终端截断显示，悬停 [Ctrl+Y]）",
                 ),
-                ("标题行右侧", "回合耗时 · 结束时间 HH:MM（窄屏降级隐藏）"),
+                (
+                    "标题行右侧",
+                    "[复制]（时间左侧）· 回合耗时 · 结束时间 HH:MM（窄屏降级隐藏）",
+                ),
             ],
         },
         HelpSection {
@@ -405,6 +412,10 @@ pub(crate) fn help_right_sections() -> &'static [HelpSection] {
                 (
                     "Chat Ctrl+Y · Ctrl+J · f",
                     "复制 Bot 会话 ID / 运行中暂存排队（`Message queued [Q]` 点击或 Q 看排队详情）/ 提示用 @ 引用文件",
+                ),
+                (
+                    "Chat Y / [复制]",
+                    "复制选中的 / 该条 Bot 回复原文（多条消息以空行连接，时间左侧）",
                 ),
                 (
                     "Chat Composer m/t/M/c/C",
@@ -720,7 +731,7 @@ pub(crate) fn help_right_sections() -> &'static [HelpSection] {
                 ),
                 (
                     "诊断报告：Ctrl+Y · e · r · Esc",
-                    "复制报告（OSC 52）· 导出 /tmp/opencode 或 $TMPDIR · 重试 · 返回",
+                    "复制报告（本地 CLI / tmux / OSC 52，失败有提示）· 导出 /tmp/opencode 或 $TMPDIR · 重试 · 返回",
                 ),
                 (
                     "外观：主题 · 语法 · 提示",

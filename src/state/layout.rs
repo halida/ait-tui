@@ -127,6 +127,10 @@ pub enum ClickKind {
     BotChatEntry { index: usize },
     TimelineRewind(usize),
     TimelineFork(usize),
+    /// Copy button on an Agent timeline Assistant header.
+    TimelineCopyReply(usize),
+    /// Copy button on a Bot Chat reply header.
+    BotCopyReply(usize),
     /// Clickable file link in conversation text; indexes `UiLayout::file_links`.
     FileLink(usize),
     OnlineChoice(usize),
@@ -265,6 +269,7 @@ impl ClickKind {
             ClickKind::BotChatEntry { .. } => return None,
             ClickKind::TimelineRewind(_) => "z",
             ClickKind::TimelineFork(_) => "F",
+            ClickKind::TimelineCopyReply(_) | ClickKind::BotCopyReply(_) => "Y",
             ClickKind::FileLink(_) => return None,
             ClickKind::OnlineChoice(_) | ClickKind::PickerChoice(_) => "Enter",
             ClickKind::CommandCenterScope => "Tab",
@@ -449,6 +454,10 @@ pub struct UiLayout {
     pub timeline_rewind_button: Option<(Rect, usize)>,
     /// Inline `[F 分叉]` button on the currently selected forkable assistant message.
     pub timeline_fork_button: Option<(Rect, usize)>,
+    /// Visible `[复制]` buttons on Agent timeline Assistant headers.
+    pub timeline_copy_buttons: Vec<(Rect, usize)>,
+    /// Visible `[复制]` buttons on Bot Chat reply headers.
+    pub bot_copy_buttons: Vec<(Rect, usize)>,
     /// Clickable file links detected in the rendered conversation area.
     pub file_links: Vec<(Rect, crate::file_links::FileLinkTarget)>,
     pub permission_bar: Option<Rect>,

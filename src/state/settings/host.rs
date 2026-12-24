@@ -1968,7 +1968,7 @@ pub fn diagnostics_rows(state: &AppState) -> Vec<SettingRowSpec> {
             section,
             "主机诊断",
             "复制最近诊断报告",
-            Some("通过 OSC 52 复制完整诊断报告（也可在报告视图按 Ctrl+Y）。".to_owned()),
+            Some("复制完整诊断报告到剪贴板（也可在报告视图按 Ctrl+Y）。".to_owned()),
             &["diagnostics", "copy", "复制", "诊断"],
             SettingControl::Action {
                 button_label: "复制".to_owned(),
@@ -2121,7 +2121,10 @@ pub fn apply_change(state: &mut AppState, change: SettingChange) -> Vec<Action> 
                     .get(&host_id)
                     .and_then(|cache| cache.diagnostics.clone())
                 {
-                    Some(text) if !text.is_empty() => vec![Action::CopyText { text }],
+                    Some(text) if !text.is_empty() => {
+                        state.status_message = "诊断报告已复制到剪贴板".to_owned();
+                        vec![Action::CopyText { text }]
+                    }
                     _ => {
                         state.status_message = "暂无诊断报告可复制".to_owned();
                         Vec::new()

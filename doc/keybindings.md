@@ -44,7 +44,7 @@
   4. Composer 区域（进入 Insert）。
   5. Tab 栏 `+`（新建 Agent）；Tab 关闭 `×`（统一关闭入口：根 Agent 归档；子 Agent 与 Bot Tab 仅关闭视图）；Tab 项（切到该 Tab 并聚焦内容区，含 Bot Tab）。
   6. Bot 会话框右上角 `[任务]` 与 `[设置]` 按钮（仅 Bot Chat 视图且主机支持时显示，分别打开 Bot Tickets 与 Bot 设置/Setup）。
-  6.1 普通 Agent 会话框右上角 `[<agent id>]` 按钮：显示当前 Agent 的 ID（窄终端截断显示），hover 高亮并显示 `[Ctrl+Y]` 徽标，点击（或 Normal 下 `Ctrl+Y`）通过 OSC 52 复制完整 Agent ID 到剪贴板并在状态栏提示；Bot/文件 Tab 不显示。
+  6.1 普通 Agent 会话框右上角 `[<agent id>]` 按钮：显示当前 Agent 的 ID（窄终端截断显示），hover 高亮并显示 `[Ctrl+Y]` 徽标，点击（或 Normal 下 `Ctrl+Y`）通过可靠剪贴板路径（本地 `wl-copy`/`xclip`/`xsel`/`pbcopy` → tmux `load-buffer -w` → OSC 52，失败在状态栏提示）复制完整 Agent ID 到剪贴板并在状态栏提示；Bot/文件 Tab 不显示。
   7. 侧栏顶部菜单按钮（工作区 / 任务 / 搜索 / 历史 / 计划 / Bot；点击工作区始终回到默认 Workspace 列表，其余打开任务看板/Command Center 或在左栏切换面板）、侧栏底栏 `[ , 设置 ]`（打开 Settings 弹窗）与左栏面板行（History 搜索/行、Schedules 行/运行记录、Task Board 搜索行/任务行；点击 Task Board 任务行直接打开对应 Agent Tab）。
   8. 对话文字中的文件链接（Timeline 与 Bot Chat 消息内的相对/绝对路径、`file://`、Markdown 链接目标、行内代码路径，支持 `:行号`/`:行号:列`/`:起-止`/`#L行号`）：链接文字蓝色下划线、hover 高亮，点击后在当前工作区打开或聚焦对应文件预览 Tab 并跳转到指定行（绝对路径仅允许当前工作区 cwd 之内，越界或无工作区目录时在状态栏提示，不切 Tab）。
   9. 侧边栏头（切换分组模式）、分组行（折叠/展开）、Workspace 行（选中）。
@@ -106,7 +106,8 @@
 | `s` | 切换侧边栏分组（Status / Project / Host）；Host 模式按主机分组显示全部主机（本机 + 已登录在线服务）的 Workspace |
 | `m` / `t` / `M` | 打开当前 Agent 的 Model / Thinking / Mode 选择器；Bot Chat 下 `m` 打开 Bot 模型编辑，Thinking 通过点击 Composer 底栏 `Thinking` 控件切换（`bot.update.request`，由 `BotExecution.thinking` 生效；底栏在模型有 thinking 选项时显示 `Thinking: default ▾`），`M` 提示 `Bot 权限由 Bot 设置管理，不支持切换 provider Mode`；Bot Chat 下 Normal `t`/`T` 保留 Bot Tickets |
 | `c` | 打开当前 Tab 的子 Agent 列表（`PickerKind::Subagent`，Agent 与 Bot Tab 同一入口）；Bot Tab 下列出 Bot 内置对话的隐藏会话 `sessionAgentId`（首个已开始回合后出现一行 `Bot session`）；无子 Agent 时状态栏提示 `No subagents for current agent` |
-| `Ctrl+Y` | 复制当前 Agent 的完整 ID 到剪贴板（OSC 52，同点击会话框右上角 `[<agent id>]` 按钮）；Bot Tab 复制当前 Bot 隐藏会话的 `sessionAgentId`（`Bot 会话 ID 已复制到剪贴板: <id>`；会话尚未启动时提示 `Bot 会话尚未启动，暂无可复制的 Agent ID`）；文件 Tab 不触发 |
+| `Ctrl+Y` | 复制当前 Agent 的完整 ID 到剪贴板（可靠剪贴板路径：本地 `wl-copy`/`xclip`/`xsel`/`pbcopy` → tmux `load-buffer -w` → OSC 52，失败在状态栏提示可操作原因；同点击会话框右上角 `[<agent id>]` 按钮）；Bot Tab 复制当前 Bot 隐藏会话的 `sessionAgentId`（`Bot 会话 ID 已复制到剪贴板: <id>`；会话尚未启动时提示 `Bot 会话尚未启动，暂无可复制的 Agent ID`）；文件 Tab 不触发 |
+| `Y` | 复制当前选中的 Assistant / Bot 回复原始 Markdown 文本到剪贴板（不含角色标题/时间/格式，与 ait 复制回合一致；Bot 多条消息以空行连接；未选中或选中非 Assistant 时状态栏提示；文件 Tab 不触发） |
 | `C` | 打开当前 Agent 的上下文窗口与费用详情弹窗（`Modal::ContextUsage`；与 `u` 账号级 Provider Usage 额度弹窗区分，无选中 Agent 时提示 `No agent selected`） |
 | `Q` | 打开当前 Agent / Bot Chat 的只读排队消息详情弹窗（`Modal::QueuedMessages`；与点击会话框底边 `Message queued [Q]` 提示共用入口；文件 Tab 提示不支持，无选中 Agent 提示 `No agent selected`；Insert 模式下 `Q` 作为输入字符） |
 | `h` / `l`（`H` / `L` 亦兼容） | 在当前 Workspace 的可见 Tabs（含 Bot Tab）间循环切换 |
@@ -118,9 +119,9 @@
 | `z` | 对当前选中的 `user_message` 打开 Rewind 回退弹窗（需主机支持 `agent.rewind.request` 且 Agent 具备 `supportsRewindConversation`/`Files`/`Both` 至少一项；也可点击选中用户消息标题行右侧 `[z 回退]` 按钮；旧 daemon 或无能力时隐藏入口） |
 | `F` | 对当前选中的 Assistant 消息（需带 `messageId`、所在主机握手支持 `agent.fork_context.request`）复用新建 Agent 弹窗的 Fork 模式（选当前工作区 Ait Agent 与 Model）；也可点击选中 Assistant 消息标题行右侧 `[F 分叉]` 按钮；旧 daemon 或无能力时隐藏入口并提示 |
 
-普通 Agent Timeline 中每条已完成的 Assistant 回合在标题行右侧显示本地结束时间 `HH:MM` 与耗时（如 `7s · 10:00`；耗时按 ait `deriveStreamTurnTiming` 语义从回合 `user_message` 到该回合最后一条时间戳计算，运行中的未完成回合不显示结束时间）。窄终端优先去掉耗时，再隐藏时间、最后隐藏 `[F 分叉]` 徽标，不挤占正文；缺少/非法时间戳时安全隐藏。
+普通 Agent Timeline 中每条 Assistant 回复标题行右侧都有可点击/hover 高亮的 `[复制]` 按钮（位于本地结束时间/耗时左侧；`Y` 复制当前选中回复），点击复制该条回复的原始 Markdown 文本并提示；每条已完成的 Assistant 回合还在标题行右侧显示本地结束时间 `HH:MM` 与耗时（如 `7s · 10:00`；耗时按 ait `deriveStreamTurnTiming` 语义从回合 `user_message` 到该回合最后一条时间戳计算，运行中的未完成回合不显示结束时间）。窄终端先去掉耗时，再隐藏时间与 `[F 分叉]` 徽标，仅保留 `[复制]`（极窄放不下时隐藏），不挤占正文；缺少/非法时间戳时安全隐藏时间，`[复制]` 仍可用。Bot Chat 回复标题行同样在时间左侧提供 `[复制]`。
 
-普通 Agent 会话框右上角显示当前 Agent ID `[<agent id>]`（窄终端截断显示可见部分，hover 高亮并显示 `[Ctrl+Y]` 徽标），点击或 Normal 下 `Ctrl+Y` 通过 OSC 52 复制**完整** Agent ID 到剪贴板并更新状态栏；Bot Chat 与文件 Tab 不显示该按钮（Bot Chat 仍可用 `Ctrl+Y` 复制隐藏会话 `sessionAgentId`）。
+普通 Agent 会话框右上角显示当前 Agent ID `[<agent id>]`（窄终端截断显示可见部分，hover 高亮并显示 `[Ctrl+Y]` 徽标），点击或 Normal 下 `Ctrl+Y` 通过可靠剪贴板路径复制**完整** Agent ID 到剪贴板并更新状态栏（失败提示可操作原因）；Bot Chat 与文件 Tab 不显示该按钮（Bot Chat 仍可用 `Ctrl+Y` 复制隐藏会话 `sessionAgentId`）。
 
 子 Agent Tab 策略：
 - 只要 Agent 带 `parent_agent_id`（普通 Agent 的子 Agent 或 Bot 会话创建的子 Agent，无论同 Workspace、跨 Workspace、父 Agent 不在列表还是 Working directory 未匹配到 Workspace），默认都不在 Tab 栏占位，也不会被自动选中；只有没有父 Agent 的根 Agent 默认占 Tab。侧边栏状态与 Agent 计数仍包含隐藏子 Agent（running / pending permission 会反映到 Workspace 状态分组）。
@@ -212,7 +213,7 @@
 | 未登录：`e` | 编辑自定义服务地址（已保存的自定义地址可直接 Enter 登录） |
 | 未登录：`Enter` | 登录当前入口；未保存地址的自定义项进入 URL 输入；服务入口会保存到 `~/.config/ait-tui/online.json` |
 | 自定义地址：`Enter` / `Esc` | 提交服务地址 / 返回入口选择 |
-| 登录中：`Ctrl+Y` | 通过 OSC 52 复制登录 URL 到剪贴板（URL 生成时也会自动复制） |
+| 登录中：`Ctrl+Y` | 通过可靠剪贴板路径复制登录 URL 到剪贴板（URL 生成时也会自动复制；失败时状态栏提示并保留 `~/.config/ait-tui/login-url.txt` 兜底） |
 | 远程登录：粘贴/输入回调 URL 后 `Enter` | 提交浏览器地址栏中带 `code`、`state` 的重定向 URL |
 | 已登录/等待回调：`x` / `Ctrl+X` | 取消登录或退出登录（清除本地登录状态） |
 | `PgDn` / `PgUp` | 向下/向上滚动在线服务内容（登录后主机列表/长 URL，10 行，首尾 clamp） |
@@ -272,7 +273,7 @@ Normal 下按 `N` 打开。默认类型为 `Directory` 并预填当前 Workspace
 
 每个 Workspace 至多一个 Bot 单例 Tab（与 `ait` `panel-manifest.ts` 的 `kind: "bot", singleton: true, showCloseButton: true` 一致）。Bot Tab 与普通 Agent Tab 统一：`AppState::synthetic_agents` 把每个打开的 Bot 适配为 `bot-tab:<workspace>` 的 AgentSnapshot，`selected_agent`、Tab 栏、`h/l`/`1-9`/`Alt+h/l`、Composer、子 Agent、草稿隔离、点击/中键/`Ctrl+W` 关闭都走同一条 Agent Tab 路径；Bot Chat 渲染复用同一套右侧布局（内容区 + 权限条 + 共享 Composer），Bot 只保留对话/设置数据适配层与 Settings/Setup/MemoryEdit/Confirm 子视图。Normal 下按 `b` 打开并跳转当前 Workspace 的 Bot Tab：已打开时保留聊天记录、滚动位置和统一 Composer 草稿并直接跳回（未加载成功时触发一次刷新）；首次打开时在 Tab 栏按统一 Tab 列表追加 Bot Tab，按所属主机路由 `bot.get.request`，主机未声明 Bot 核心能力时显示不支持提示。Tab 栏始终保留，右侧 Tab 栏下方渲染 Bot Chat（共享布局）或 Bot 子视图。`Ctrl+W`、点击 Bot Tab 的 `×` 或中键仅关闭 Bot Tab 视图并返回当前 Workspace 的 Agent Tab，不调用 `bot.remove.request`。在 Bot Tab 上仍可打开 `?`/`B`/`S`/`n` 等真正弹窗，`modal::render_modal` 照常覆盖。全局列表 `B` 跨本机与在线主机遍历全部 Workspace 逐个（每主机同时 1 个）调用 `bot.get.request`，汇总显示所有非 retired 的 Bot（active 在前、暂停在后），`j/k` 选择、`Enter` 切到对应 Workspace 并打开其 Bot Tab、`r` 刷新、`Esc` 关闭；不支持 Bot 的主机会在列表顶部提示。打开后调用 `bot.get.request`：未设置 Bot 时自动进入 Setup 选择 provider / model 并 `bot.setup.request`；已设置时进入 Chat，加载内置对话（`bot.conversation.open.request` 或暂停时的 `bot.conversation.list.request`）与历史（`bot.history.get.request`），并加载 Channel 列表与记忆。运行中的 Bot Chat 每 ~1s 轮询待处理回合（`bot.turn.get.request`）与新增历史（`bot.history.get.request` `afterSequence`），空闲时每 ~3s 轮询；RPC 响应按 workspace/host/conversation 路由回对应 Bot Tab，切走 Tab 后响应不丢失。
 
-Bot Chat 复用普通 Agent Tab 的 Normal/Insert 按键路径：全局与 Tab 键、`i/a` 输入、`Esc` 退出输入（不关闭 Bot Tab）、`Enter` 发送、`Shift+Enter` 换行、`Ctrl+J` 运行中暂存排队（底栏 `Message queued [Q]`，点击或 `Q` 看排队详情）、`j/k/PgUp/PgDn/g/G` 滚动（翻页按实际视口高度，滚底恢复 `follow`）、`v` 切换 `全部/对话`（对话模式折叠连续的 silent wake 工作区事件为 `▸ ⋯ N 条工作区事件唤醒`，`Enter`/`Space`/点击可展开/收起）、`[`/`]` 与点击在可见逻辑条目间选择并显示 `▌` 标记、`Ctrl+Y` 复制 Bot 隐藏会话 ID、`y/d/p/P` 共享权限审批（合并活跃回合与隐藏会话快照的待审批，路由到真实 `sessionAgentId`）、`c` 子 Agent、`h/l`/`1-9` 切 Tab、`Ctrl+W` 关闭；Bot 专属动作保留 `Space` 暂停（未选中折叠段时）、`x` 取消回合、`R` 重置确认、`s` 设置、`r` 刷新。会话框标题显示 `Bot: <workspace> [provider · status] · <全部|对话>`；Bot 回复标题行右侧同 Agent 显示本地 `HH:MM`（非法/缺失时间安全隐藏、窄屏降级）；隐藏会话通过 `agent.get.request`（`RequestKind::BotSessionSnapshot`，绝不写入公开 `self.agents`）同步 `lastUsage`（Composer 上下文/费用与 `C` 详情）、`promptSuggestion`（空草稿 ghost + `Tab` 接受）和 `pendingPermissions`。进入 Settings / Setup / MemoryEdit / ConfirmReset / ConfirmRemove 子视图后按键由 Bot 子视图独占处理。
+Bot Chat 复用普通 Agent Tab 的 Normal/Insert 按键路径：全局与 Tab 键、`i/a` 输入、`Esc` 退出输入（不关闭 Bot Tab）、`Enter` 发送、`Shift+Enter` 换行、`Ctrl+J` 运行中暂存排队（底栏 `Message queued [Q]`，点击或 `Q` 看排队详情）、`j/k/PgUp/PgDn/g/G` 滚动（翻页按实际视口高度，滚底恢复 `follow`）、`v` 切换 `全部/对话`（对话模式折叠连续的 silent wake 工作区事件为 `▸ ⋯ N 条工作区事件唤醒`，`Enter`/`Space`/点击可展开/收起）、`[`/`]` 与点击在可见逻辑条目间选择并显示 `▌` 标记、`Ctrl+Y` 复制 Bot 隐藏会话 ID、`Y` 或点击回复标题行时间左侧 `[复制]` 复制 Bot 回复原文、`y/d/p/P` 共享权限审批（合并活跃回合与隐藏会话快照的待审批，路由到真实 `sessionAgentId`）、`c` 子 Agent、`h/l`/`1-9` 切 Tab、`Ctrl+W` 关闭；Bot 专属动作保留 `Space` 暂停（未选中折叠段时）、`x` 取消回合、`R` 重置确认、`s` 设置、`r` 刷新。会话框标题显示 `Bot: <workspace> [provider · status] · <全部|对话>`；Bot 回复标题行右侧同 Agent 在本地 `HH:MM` 左侧显示 `[复制]`（非法/缺失时间安全隐藏、窄屏降级）；隐藏会话通过 `agent.get.request`（`RequestKind::BotSessionSnapshot`，绝不写入公开 `self.agents`）同步 `lastUsage`（Composer 上下文/费用与 `C` 详情）、`promptSuggestion`（空草稿 ghost + `Tab` 接受）和 `pendingPermissions`。进入 Settings / Setup / MemoryEdit / ConfirmReset / ConfirmRemove 子视图后按键由 Bot 子视图独占处理。
 
 | 视图 | 按键 | 动作 |
 |---|---|---|
@@ -285,7 +286,7 @@ Bot Chat 复用普通 Agent Tab 的 Normal/Insert 按键路径：全局与 Tab �
 | Chat | `x` | 取消当前运行中的 Bot 回合（`bot.turn.cancel.request`） |
 | Chat | `Space` | 选中可折叠过程段时展开 / 收起；否则暂停 / 恢复 Bot（`bot.pause.request` / `bot.resume.request`） |
 | Chat | `v` · `[` / `]` · `Enter` | 切换 `全部/对话` 与折叠唤醒事件 / 选择上一条·下一条可见逻辑条目并自动滚动 / 展开·收起选中折叠段（无显式选中且待审批时打开权限详情） |
-| Chat | `Ctrl+Y` · `f` | 复制 Bot 隐藏会话 `sessionAgentId`（未启动时提示）/ 提示 Bot 不支持附件并改用 `@` 引用文件（不打开 Share File 弹窗） |
+| Chat | `Ctrl+Y` · `Y` · `f` | 复制 Bot 隐藏会话 `sessionAgentId`（未启动时提示）/ 复制选中 Bot 回复原文（或点击标题行 `[复制]`）/ 提示 Bot 不支持附件并改用 `@` 引用文件（不打开 Share File 弹窗） |
 | Chat | `c` | 打开当前 Bot 会话的子 Agent / Bot 分发任务列表（与普通 Agent Tab 相同，`PickerKind::Subagent`；Bot 分发任务默认不自动开 Tab，按需打开） |
 | Chat | `R`、`s` / 点击右上角 `[设置]`、`t` / 点击右上角 `[任务]`、`r` | 重置对话确认 / 打开设置（与右上角按钮共用 `open_bot_settings`） / 打开 Bot 任务（Tickets，主机支持 `bot.ticket.*` 时可用） / 刷新 |
 | Chat | `h/l`、`1-9` | 在当前 Workspace 的 Tabs（含 Bot Tab）间切换 |
@@ -368,7 +369,7 @@ Normal 下按 `A` 打开（任意焦点）；没有选中的真实 Workspace（�
 
 Normal 下按 `f` 打开。终端 paste 只能传文本、文件本体无法直接粘贴进来，因此弹窗在 ait-tui 所在机器创建一次性投递目录（`$TMPDIR/ait-tui-share/<短id>/`），并生成两条在**本地终端**执行的命令:
 
-- 剪贴板版：先在文件管理器里复制文件（或复制其路径），命令优先用 `wl-paste`（Wayland）读取剪贴板文件 URI，为空时回退 `pbpaste`（macOS），再去掉 `file://` 前缀、解码 `%20` 并用 `basename` 取文件名后 `scp` 到投递目录并以该文件名落盘；打开弹窗时该命令即经 OSC 52 复制到剪贴板（tmux 未启用 `set-clipboard` 时可能静默失败，弹窗中同时显示全文可手动复制）。
+- 剪贴板版：先在文件管理器里复制文件（或复制其路径），命令优先用 `wl-paste`（Wayland）读取剪贴板文件 URI，为空时回退 `pbpaste`（macOS），再去掉 `file://` 前缀、解码 `%20` 并用 `basename` 取文件名后 `scp` 到投递目录并以该文件名落盘；打开弹窗时该命令经可靠剪贴板路径复制到剪贴板（本地 CLI → tmux `load-buffer -w` → OSC 52，失败在状态栏提示；弹窗中同时显示全文可手动复制）。
 - 通用版：`scp '<本地文件路径>' <user>@<host>:<投递目录>`，把路径换成你要传的文件；`<user>@<host>` 取 ait-tui 所在机器的 `$USER` 与主机名，与你的 SSH 目标不一致时改这一处即可。
 
 弹窗打开期间 UI tick 轮询投递目录；文件大小稳定（跨两次轮询不变）即视为传输完成并在弹窗内显示文件名与大小。`Enter`（或点击窗口内）确认后，文件先移入本机的草稿附件存储（`$TMPDIR/ait-tui-drafts/<短id>/`），投递目录随即删除，附件登记在 Composer 标题上（「附件: 文件名…」），随下一条消息一并发送。大小上限：普通文件 256MiB，图片另受下限约束；普通文件附件要求握手 `implemented_capabilities` 含 `file.upload.request`（门禁在确认时检查，弹窗内报错）。

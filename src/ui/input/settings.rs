@@ -784,6 +784,7 @@ fn handle_subview_key(
                     state.status_message = "暂无诊断报告可复制".to_owned();
                     return Vec::new();
                 }
+                state.status_message = "诊断报告已复制到剪贴板".to_owned();
                 return vec![Action::CopyText { text: body }];
             }
             if !ctrl

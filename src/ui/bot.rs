@@ -24,8 +24,8 @@ use crate::ui::composer::{cursor_line_spans, display_width};
 use crate::ui::markdown::{MarkdownCache, render_with_prefix};
 use crate::ui::sidebar::fit_text;
 use crate::ui::timeline::{
-    ConversationAction, assistant_header_line, render_conversation_frame, role_header_line,
-    wrap_text,
+    COPY_BADGE, ConversationAction, assistant_header_line, render_conversation_frame,
+    role_header_line, wrap_text,
 };
 use crate::ui::{apply_line_hover_bg, apply_selected_line};
 
@@ -163,8 +163,9 @@ fn push_turn_lines(
     width: usize,
     markdown_cache: &mut MarkdownCache,
     selected: bool,
-) {
+) -> Option<(usize, usize, usize)> {
     let marker = if selected { "▌" } else { " " };
+    let mut copy_badge = None;
     if turn.has_wake() {
         lines.push(Line::from(vec![
             Span::styled(
@@ -210,14 +211,11 @@ fn push_turn_lines(
             end_time,
             duration: None,
         });
-        let (header, _) = assistant_header_line(
-            " ",
-            "Bot",
-            Color::Green,
-            width,
-            meta.as_ref(),
-            false,
-        );
+        let (header, badge, _) =
+            assistant_header_line(" ", "Bot", Color::Green, width, meta.as_ref(), false);
+        if let Some((col, badge_width)) = badge {
+            copy_badge = Some((lines.len(), col, badge_width));
+        }
         lines.push(header);
         for message in &messages {
             let marker = if message.status == "streaming" && turn.is_pending() {
@@ -263,6 +261,7 @@ fn push_turn_lines(
         push_wrapped_styled(lines, "  ! ", error, width, Style::default().fg(Color::Red));
     }
     lines.push(Line::from(""));
+    copy_badge
 }
 
 #[derive(Debug, Clone)]
@@ -276,6 +275,8 @@ struct BotChatLines {
     targets: Vec<Option<BotChatLineTarget>>,
     anchors: HashMap<usize, (usize, usize)>,
     collapsed_anchors: HashMap<String, (usize, usize)>,
+    /// `(line_index, turn_index, column, width)` of visible reply copy badges.
+    copy_headers: Vec<(usize, usize, usize, usize)>,
     entry_count: usize,
 }
 
@@ -286,6 +287,7 @@ impl BotChatLines {
             targets: Vec::new(),
             anchors: HashMap::new(),
             collapsed_anchors: HashMap::new(),
+            copy_headers: Vec::new(),
             entry_count: 0,
         }
     }
@@ -439,15 +441,24 @@ fn build_chat_lines(
                         let selected =
                             modal.selected_entry == Some(index) && modal.selected_collapsed.is_none();
                         let mut turn_lines = Vec::new();
-                        push_turn_lines(
+                        let copy_badge = push_turn_lines(
                             &mut turn_lines,
                             turn,
                             width,
                             &mut modal.markdown_cache,
                             selected,
                         );
+                        let line_base = out.lines.len();
                         for line in turn_lines {
                             out.push(line, Some(BotChatLineTarget::Entry(index)));
+                        }
+                        if let Some((relative_line, col, badge_width)) = copy_badge {
+                            out.copy_headers.push((
+                                line_base + relative_line,
+                                index,
+                                col,
+                                badge_width,
+                            ));
                         }
                         let count_lines = (out.lines.len() - child_start).max(1);
                         out.anchors.insert(index, (child_start, count_lines));
@@ -464,15 +475,19 @@ fn build_chat_lines(
                 let selected =
                     modal.selected_entry == Some(index) && modal.selected_collapsed.is_none();
                 let mut turn_lines = Vec::new();
-                push_turn_lines(
+                let copy_badge = push_turn_lines(
                     &mut turn_lines,
                     turn,
                     width,
                     &mut modal.markdown_cache,
                     selected,
                 );
+                let line_base = out.lines.len();
                 for line in turn_lines {
                     out.push(line, Some(BotChatLineTarget::Entry(index)));
+                }
+                if let Some((relative_line, col, badge_width)) = copy_badge {
+                    out.copy_headers.push((line_base + relative_line, index, col, badge_width));
                 }
                 let count_lines = (out.lines.len() - line_start).max(1);
                 out.anchors.insert(index, (line_start, count_lines));
@@ -2523,6 +2538,7 @@ pub fn render_bot_chat(
     }
     let total = built.lines.len();
     let end = (scroll + height).min(total);
+    let copy_headers = built.copy_headers.clone();
     let mut visible: Vec<Line<'static>> =
         built.lines.into_iter().skip(scroll).take(end.saturating_sub(scroll)).collect();
     let visible_targets: Vec<Option<BotChatLineTarget>> = built
@@ -2531,6 +2547,35 @@ pub fn render_bot_chat(
         .skip(scroll)
         .take(end.saturating_sub(scroll))
         .collect();
+    let mut copy_buttons = Vec::new();
+    for (line_index, turn_index, col, badge_width) in copy_headers {
+        if line_index < scroll || line_index >= end || col + badge_width > width {
+            continue;
+        }
+        let offset = line_index - scroll;
+        if hover_target == Some(ClickKind::BotCopyReply(turn_index))
+            && let Some(line) = visible.get_mut(offset)
+        {
+            for span in &mut line.spans {
+                if span.content == COPY_BADGE {
+                    span.style = span
+                        .style
+                        .bg(crate::ui::theme::active().hover_bg)
+                        .fg(crate::ui::theme::active().hover_fg)
+                        .add_modifier(Modifier::UNDERLINED);
+                }
+            }
+        }
+        copy_buttons.push((
+            Rect::new(
+                inner.x + col as u16,
+                inner.y + offset as u16,
+                badge_width as u16,
+                1,
+            ),
+            turn_index,
+        ));
+    }
     if let Some(ClickKind::BotChatCollapsed { key: hovered_key, .. }) = hover_target.as_ref() {
         for (offset, target) in visible_targets.iter().enumerate() {
             if let Some(BotChatLineTarget::Collapsed { key, .. }) = target
@@ -2597,7 +2642,14 @@ pub fn render_bot_chat(
             .hit_map
             .push(HitLayer::Overlay, *rect, ClickKind::FileLink(index));
     }
+    for (rect, turn_index) in &copy_buttons {
+        state
+            .layout
+            .hit_map
+            .push(HitLayer::Overlay, *rect, ClickKind::BotCopyReply(*turn_index));
+    }
     state.layout.file_links = file_links;
+    state.layout.bot_copy_buttons = copy_buttons;
     (tickets_rect, settings_rect)
 }
 
