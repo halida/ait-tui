@@ -1,6 +1,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
+use crate::client::protocol::TimelineEntry;
 use crate::state::timeline::{Row, TimelineMode, collapsed_segment_key, project_rows};
 use crate::state::{
     Action, AppState, BotAgentConfigField, BotEditorField, BotPane, ClickKind,
@@ -14,9 +15,13 @@ const PAGE_STEP: isize = PAGE_SCROLL_LINES as isize;
 
 pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
     state.user_input_rev = state.user_input_rev.wrapping_add(1);
+    state.sync_quota_resume_ui();
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let alt = key.modifiers.contains(KeyModifiers::ALT);
     let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+    let quota_editing = state.modal.is_none()
+        && state.mode == InputMode::Normal
+        && state.quota_resume_custom_edit_active();
 
     if state.modal.is_none() {
         if state
@@ -49,7 +54,7 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
         && state.mode == InputMode::Insert
         && state.active_bot().is_none_or(|modal| modal.view == BotPane::Chat)
         && state.active_file_tab().is_none();
-    if ctrl && key.code == KeyCode::Char('b') && !composer_editing {
+    if ctrl && key.code == KeyCode::Char('b') && !composer_editing && !quota_editing {
         state.sidebar_visible = !state.sidebar_visible;
         return Vec::new();
     }
@@ -57,6 +62,7 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
         && key.code == KeyCode::Char('k')
         && (state.modal.is_none() || matches!(state.modal, Some(Modal::CommandCenter(_))))
         && !composer_editing
+        && !quota_editing
     {
         return state.toggle_command_center();
     }
@@ -65,7 +71,12 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
             modal.view == BotPane::MemoryEdit
                 || (modal.view == BotPane::TicketDetail && modal.tickets.is_text_input_active())
         });
-    if ctrl && key.code == KeyCode::Char('w') && state.modal.is_none() && !bot_text_input {
+    if ctrl
+        && key.code == KeyCode::Char('w')
+        && state.modal.is_none()
+        && !bot_text_input
+        && !quota_editing
+    {
         return state.archive_current();
     }
     if ctrl && key.code == KeyCode::Char('c') {
@@ -109,8 +120,11 @@ pub fn handle_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
         return handle_file_search_key(state, key);
     }
 
-    if ctrl && key.code == KeyCode::Char('h') && state.mode == InputMode::Normal {
+    if ctrl && key.code == KeyCode::Char('h') && state.mode == InputMode::Normal && !quota_editing {
         return state.toggle_history_panel();
+    }
+    if quota_editing && let Some(actions) = state.handle_quota_custom_key(key) {
+        return actions;
     }
 
     match state.mode {
@@ -167,6 +181,9 @@ fn insert_paste_multiline(composer: &mut Composer, text: &str) {
 pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
     state.user_input_rev = state.user_input_rev.wrapping_add(1);
     if state.modal.is_none() {
+        if state.mode == InputMode::Normal && state.paste_quota_custom_time(text) {
+            return Vec::new();
+        }
         if state.mode == InputMode::Normal && state.sidebar_visible && state.focus == Focus::Sidebar
         {
             if state.is_task_board_open() {
@@ -431,6 +448,11 @@ fn toggle_selected_tool(state: &mut AppState) -> Vec<Action> {
     if entries.is_empty() {
         return Vec::new();
     }
+    let is_quota_notice =
+        |entry: &TimelineEntry| entry.item_type() == "error" && entry.quota_failure_id().is_some();
+    let expandable_entry = |entry: &TimelineEntry| {
+        matches!(entry.item_type(), "tool_call" | "reasoning") || is_quota_notice(entry)
+    };
     if state.timeline_mode == TimelineMode::Conversation {
         let rows = project_rows(&entries, TimelineMode::Conversation, false);
         let selected_collapsed = state
@@ -475,16 +497,20 @@ fn toggle_selected_tool(state: &mut AppState) -> Vec<Action> {
                 view.expanded.remove(&key);
                 return Vec::new();
             }
-            if matches!(
-                entries[selected].item_type(),
-                "tool_call" | "reasoning"
-            ) {
+            if expandable_entry(&entries[selected]) {
                 let entry_key = entries[selected].entry_key();
                 if !view.expanded.remove(&entry_key) {
                     view.expanded.insert(entry_key);
                 }
             }
             return Vec::new();
+        }
+        if expandable_entry(&entries[selected]) {
+            let entry_key = entries[selected].entry_key();
+            let view = state.view_mut(&agent_id);
+            if !view.expanded.remove(&entry_key) {
+                view.expanded.insert(entry_key);
+            }
         }
         return Vec::new();
     }
@@ -493,9 +519,7 @@ fn toggle_selected_tool(state: &mut AppState) -> Vec<Action> {
         .selected_entry
         .unwrap_or(entries.len() - 1)
         .min(entries.len() - 1);
-    let expandable = |index: usize| {
-        matches!(entries[index].item_type(), "tool_call" | "reasoning")
-    };
+    let expandable = |index: usize| expandable_entry(&entries[index]);
     let target = expandable(start).then_some(start).or_else(|| {
         (0..=start)
             .rev()

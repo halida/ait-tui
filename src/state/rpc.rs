@@ -102,6 +102,17 @@ pub enum RequestKind {
         range: crate::usage::UsageRange,
         from: i64,
     },
+    QuotaResumeList {
+        workspace_id: String,
+    },
+    QuotaResumeCreate {
+        workspace_id: String,
+        failure_id: String,
+    },
+    QuotaResumeDelete {
+        failure_id: String,
+        schedule_id: String,
+    },
 }
 
 impl RequestKind {
@@ -384,6 +395,15 @@ impl AppState {
         let method = pending.method.clone();
         let context = Some(&pending);
         let mut actions = Vec::new();
+        let quota_resume_request = matches!(
+            pending.kind,
+            RequestKind::QuotaResumeList { .. }
+                | RequestKind::QuotaResumeCreate { .. }
+                | RequestKind::QuotaResumeDelete { .. }
+        );
+        if quota_resume_request {
+            self.handle_quota_request_error(&pending, error, code, message);
+        }
 
         match &pending.kind {
             RequestKind::ForkContext | RequestKind::ForkCreate => {
@@ -537,7 +557,10 @@ impl AppState {
             | RequestKind::SettingsProviderCatalogList
             | RequestKind::SettingsProviderCatalogModels { .. }
             | RequestKind::SettingsHostUsageList
-            | RequestKind::SettingsHostUsageLedger { .. } => {}
+            | RequestKind::SettingsHostUsageLedger { .. }
+            | RequestKind::QuotaResumeList { .. }
+            | RequestKind::QuotaResumeCreate { .. }
+            | RequestKind::QuotaResumeDelete { .. } => {}
         }
 
         if method.starts_with("provider.") {
@@ -566,7 +589,7 @@ impl AppState {
             self.handle_bot_provider_error(&pending.host_id, &method, error);
             self.handle_bot_agent_config_provider_error(&pending.host_id, &method, error);
         }
-        if SCHEDULE_METHODS.contains(&method.as_str()) {
+        if SCHEDULE_METHODS.contains(&method.as_str()) && !quota_resume_request {
             self.handle_schedule_rpc_error(&pending.host_id, &method, error);
         }
         self.handle_history_rpc_error(&pending.host_id, &method, error);
@@ -2136,6 +2159,12 @@ impl AppState {
                 self.handle_agent_refresh_result(host_id, &result)
             }
             SCHEDULE_LIST_METHOD => {
+                if let Some(RequestKind::QuotaResumeList { workspace_id }) =
+                    context.map(|ctx| &ctx.kind)
+                {
+                    let workspace_id = workspace_id.clone();
+                    return self.handle_quota_list_result(host_id, &workspace_id, &result);
+                }
                 self.handle_schedule_list_result(host_id, &result);
                 Vec::new()
             }
@@ -2148,11 +2177,42 @@ impl AppState {
                 Vec::new()
             }
             SCHEDULE_DELETE_METHOD => {
+                if let Some(RequestKind::QuotaResumeDelete {
+                    failure_id,
+                    schedule_id,
+                }) = context.map(|ctx| &ctx.kind)
+                {
+                    let failure_id = failure_id.clone();
+                    let schedule_id = schedule_id.clone();
+                    return self.handle_quota_delete_result(
+                        host_id,
+                        &failure_id,
+                        &schedule_id,
+                        &result,
+                    );
+                }
                 self.handle_schedule_delete_result(host_id, &result);
                 Vec::new()
             }
-            SCHEDULE_CREATE_METHOD
-            | SCHEDULE_UPDATE_METHOD
+            SCHEDULE_CREATE_METHOD => {
+                if let Some(RequestKind::QuotaResumeCreate {
+                    workspace_id,
+                    failure_id,
+                }) = context.map(|ctx| &ctx.kind)
+                {
+                    let workspace_id = workspace_id.clone();
+                    let failure_id = failure_id.clone();
+                    return self.handle_quota_create_result(
+                        host_id,
+                        &workspace_id,
+                        &failure_id,
+                        &result,
+                    );
+                }
+                self.handle_schedule_mutation_result(host_id, method, &result);
+                Vec::new()
+            }
+            SCHEDULE_UPDATE_METHOD
             | SCHEDULE_PAUSE_METHOD
             | SCHEDULE_RESUME_METHOD
             | SCHEDULE_RUN_ONCE_METHOD => {

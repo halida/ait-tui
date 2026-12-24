@@ -1218,6 +1218,7 @@ impl AppState {
                 return;
             };
             schedule.host_id = host_id.to_owned();
+            self.sync_schedule_into_quota_caches(host_id, &schedule);
             let summary = schedule.without_runs();
             let is_update = method == schedules::SCHEDULE_UPDATE_METHOD;
             let mut closed_form = false;
@@ -1314,7 +1315,7 @@ impl AppState {
 
     pub(super) fn handle_schedule_delete_result(&mut self, host_id: &str, result: &Value) {
         let payload = schedules::ScheduleDeletePayload::from_value(result);
-        let mut removed = false;
+        let mut removed_id = None;
         if let Some(modal) = self.schedules_panel_mut() {
             let pending = modal.take_pending_by_method(host_id, schedules::SCHEDULE_DELETE_METHOD);
             if let Some(error) = payload.error {
@@ -1342,9 +1343,10 @@ impl AppState {
             } else if modal.view == SchedulesView::ConfirmDelete {
                 modal.view = SchedulesView::List;
             }
-            removed = true;
+            removed_id = Some(schedule_id);
         }
-        if removed {
+        if let Some(schedule_id) = removed_id {
+            self.remove_schedule_from_quota_caches(host_id, &schedule_id);
             self.status_message = "已删除计划".to_owned();
         }
     }
@@ -2431,6 +2433,7 @@ impl AppState {
 
     pub(super) fn clear_schedule_host_state(&mut self, host_id: &str) {
         self.host_registry.remove(host_id);
+        self.clear_quota_host_state(host_id);
     }
 
     pub(super) fn mark_schedule_agents_loaded(&mut self, host_id: &str) {

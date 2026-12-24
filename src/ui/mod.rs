@@ -10,6 +10,7 @@ pub mod markdown;
 pub mod modal;
 pub mod permission;
 pub mod question;
+pub mod quota_resume;
 pub mod schedules;
 pub mod settings;
 pub mod sidebar;
@@ -39,6 +40,7 @@ pub fn draw(frame: &mut Frame, state: &mut AppState) {
 
 fn draw_with_active_theme(frame: &mut Frame, state: &mut AppState) {
     state.sync_synthetic_agents();
+    state.sync_quota_resume_ui();
     state.layout = UiLayout::default();
     let area = frame.area();
     if area.width < 20 || area.height < 8 {
@@ -253,9 +255,22 @@ fn draw_with_active_theme(frame: &mut Frame, state: &mut AppState) {
         } else {
             0
         };
-        let [timeline_area, permission_area, composer_area] = Layout::vertical([
+        let quota_view = state.current_quota_resume_view();
+        let quota_desired = quota_view
+            .as_ref()
+            .map(quota_resume::height_for_view)
+            .unwrap_or(0);
+        let quota_available = below_tabs_area
+            .height
+            .saturating_sub(permission_height)
+            .saturating_sub(4)
+            .saturating_sub(3);
+        let quota_height = quota_desired.min(quota_available);
+        let quota_height = if quota_height >= 3 { quota_height } else { 0 };
+        let [timeline_area, permission_area, quota_area, composer_area] = Layout::vertical([
             Constraint::Min(3),
             Constraint::Length(permission_height),
+            Constraint::Length(quota_height),
             Constraint::Length(4),
         ])
         .areas(below_tabs_area);
@@ -265,6 +280,11 @@ fn draw_with_active_theme(frame: &mut Frame, state: &mut AppState) {
         if permission_height > 0 {
             state.layout.permission_bar = Some(permission_area);
             render_permission(frame, permission_area, state);
+        }
+        if quota_height > 0
+            && let Some(view) = quota_view.as_ref()
+        {
+            quota_resume::render(frame, quota_area, state, view);
         }
         state.layout.composer = Some(composer_area);
         let composer_title = match state.mode {

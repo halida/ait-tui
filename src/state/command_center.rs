@@ -983,6 +983,7 @@ mod tests {
             input_queue: None,
             last_usage: None,
             prompt_suggestion: None,
+            quota_failure: None,
             rewind: Default::default(),
         }
     }

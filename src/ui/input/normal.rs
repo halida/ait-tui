@@ -82,6 +82,23 @@ pub(super) fn handle_normal_key(
             _ => {}
         }
     }
+    if !ctrl && !alt && state.current_quota_resume_view().is_some() {
+        match key.code {
+            KeyCode::Char('e') => return state.submit_quota_resume(),
+            KeyCode::Char('E') => return state.toggle_quota_custom_edit(),
+            KeyCode::Char('x') if state.quota_resume_has_reservation() => {
+                return state.cancel_quota_resume();
+            }
+            KeyCode::Char('r')
+                if state
+                    .current_quota_resume_view()
+                    .is_some_and(|view| view.list_error.is_some()) =>
+            {
+                return state.retry_quota_list();
+            }
+            _ => {}
+        }
+    }
     if ctrl && key.code == KeyCode::Char('y') && !state.is_file_tab_active() {
         return state.copy_current_agent_id();
     }

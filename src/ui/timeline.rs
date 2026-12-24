@@ -6,6 +6,7 @@ use ratatui::widgets::{Block, Paragraph};
 use unicode_width::UnicodeWidthChar;
 
 use crate::client::protocol::{AgentSnapshot, TimelineEntry};
+use crate::quota::item_quota_failure_id;
 use crate::state::timeline::{
     ItemCategory, Row, Timeline, TimelineLineTarget as LineTarget, TimelineMode, TurnEndMeta,
     assistant_turn_end_meta, collapsed_segment_key, entry_is_expanded, item_category,
@@ -785,6 +786,32 @@ fn render_entry_header(
     let kind = item_type(&entry.item);
     let role = item_role_label(&entry.item);
     let role_color = entry_role_color(kind);
+    if kind == "error" && item_quota_failure_id(&entry.item).is_some() {
+        let hint = if expanded {
+            "收起"
+        } else {
+            "查看原始错误"
+        };
+        let header_text = format!(
+            "{selection_marker}[{role}] {}  <Enter {hint}>",
+            crate::state::QUOTA_PAUSED_LABEL
+        );
+        let wrapped = wrap_limited(&header_text, width.max(1), 2);
+        for (line_index, text) in wrapped.into_iter().enumerate() {
+            let prefix = if line_index == 0 { "" } else { " " };
+            header.push(Line::from(Span::styled(
+                format!("{prefix}{text}"),
+                Style::default()
+                    .fg(role_color)
+                    .add_modifier(if line_index == 0 {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            )));
+        }
+        return (header, None, None);
+    }
     if compact_key_event {
         let text = item_text(&entry.item);
         let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -894,12 +921,25 @@ fn render_entry_body(
     markdown_cache: &mut MarkdownCache,
 ) -> Vec<Line<'static>> {
     let mut body = Vec::new();
-    if compact_key_event {
+    let kind = item_type(&entry.item);
+    let quota_notice = kind == "error" && item_quota_failure_id(&entry.item).is_some();
+    if compact_key_event && !quota_notice {
         return body;
     }
-    let kind = item_type(&entry.item);
     let role_color = entry_role_color(kind);
     match kind {
+        "error" if quota_notice => {
+            if expanded {
+                let text = item_text(&entry.item);
+                let wrapped = wrap_limited(&text, width.saturating_sub(2).max(1), 300);
+                for line in wrapped {
+                    body.push(Line::from(Span::styled(
+                        format!("  {line}"),
+                        Style::default().fg(role_color),
+                    )));
+                }
+            }
+        }
         "user_message" | "assistant_message" => {
             let text = item_text(&entry.item);
             if !text.trim().is_empty() {

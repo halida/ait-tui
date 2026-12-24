@@ -731,6 +731,19 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             Vec::new()
         }
         ClickKind::QueuedStatus => state.open_queued_messages_modal(),
+        ClickKind::QuotaResumeConfirm => state.submit_quota_resume(),
+        ClickKind::QuotaResumeCustom => {
+            let was_editing = state
+                .current_quota_resume_view()
+                .is_some_and(|view| view.custom_edit);
+            let actions = state.toggle_quota_custom_edit();
+            if !was_editing {
+                state.mode = InputMode::Normal;
+            }
+            actions
+        }
+        ClickKind::QuotaResumeCancel => state.cancel_quota_resume(),
+        ClickKind::QuotaResumeRetry => state.retry_quota_list(),
         ClickKind::ComposerAutocompleteRow(index) => {
             state.apply_composer_autocomplete_index(index);
             Vec::new()

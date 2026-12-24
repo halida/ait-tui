@@ -49,6 +49,10 @@ pub(crate) fn help_left_sections() -> &'static [HelpSection] {
                 ("i / a", "进入 Composer 输入模式"),
                 (",", "打开设置弹窗（宽屏双栏 / 窄屏单栏，应用本地设置）"),
                 ("x / r", "取消运行 / 刷新列表与 Timeline"),
+                (
+                    "e / E（额度上限卡片显示时）",
+                    "自动继续 / 指定本地时间（详见「额度上限自动继续」）",
+                ),
                 ("s / v", "侧栏分组 Status·Project·Host / Timeline 全部·对话"),
                 ("m / t / M", "Model / Thinking / Mode 选择器"),
                 ("c / C", "子 Agent 列表 / 上下文与费用详情"),
@@ -168,6 +172,47 @@ pub(crate) fn help_left_sections() -> &'static [HelpSection] {
                 (
                     "点击 / 滚轮",
                     "打开详情·运行记录 / 左栏滚轮滚动计划·详情·表单",
+                ),
+            ],
+        },
+        HelpSection {
+            title: "额度上限自动继续（输入框上方卡片）",
+            entries: &[
+                (
+                    "显示条件",
+                    "当前 Agent 状态 error 且 runtimeInfo.extra.quotaFailure 有效；无设置开关；旧 daemon 无此字段不显示，缺 schedule 能力提示升级 aitd",
+                ),
+                (
+                    "e",
+                    "按默认时间（服务方重置 + 2 分钟）安排一次自动继续；列表未加载/加载失败/已有预约/提交中不重复发送",
+                ),
+                (
+                    "E · 输入时间",
+                    "有可靠重置时间时切换指定本地时间输入（YYYY-MM-DD HH:mm）；无重置时间直接显示输入框，Esc 收起",
+                ),
+                (
+                    "输入时间中",
+                    "字符/粘贴/编辑键输入（仅数字 - : 空格 T）；Enter 或 Ctrl+S 确认，Esc 返回",
+                ),
+                (
+                    "x（仅已有预约）",
+                    "取消自动继续预约；无预约时 x 仍为取消/停止当前 Agent",
+                ),
+                (
+                    "r（列表加载失败）",
+                    "重试 schedule.list.request；其他情况下 r 仍刷新列表与 Timeline",
+                ),
+                (
+                    "鼠标",
+                    "点击卡片按钮 [e]/[E]/[Enter]/[Esc]/[x]/[r]，hover 高亮；列表加载前/失败/提交中按钮受门禁",
+                ),
+                (
+                    "失败 / 断开",
+                    "创建·取消失败内联显示并保留编辑，可手动重试；不自动循环重试；断开清除并重新加载，到时未恢复不会循环",
+                ),
+                (
+                    "Timeline 错误",
+                    "带 quotaFailureId 的错误显示「因额度上限暂停」；选中后 Enter/Space 展开/收起原始错误说明",
                 ),
             ],
         },

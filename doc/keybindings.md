@@ -92,7 +92,8 @@
 | `B` | 在左侧栏切换全局 Bot 目录（替换 Workspace 列表，不覆盖右侧 Timeline/Composer；跨本机与在线主机列出所有 Workspace Bot）；`j/k`、`PgUp/PgDn`、`g/G`、滚轮浏览，`Enter`/点击在右侧打开对应 Workspace 的 Bot Tab，`r` 刷新，`B`/`Esc`/`W` 返回 Workspace 列表 |
 | `K` | 在左侧栏打开/切换任务看板（Task Board；替换 Workspace 列表，不覆盖右侧 Timeline/Composer；`K`/`Esc`/`W` 或再次点击 `任务` 返回 Workspace 列表；列表选择与动作键见 3.23，也可从 Command Center「打开任务看板（Task Board）」执行） |
 | `A` | 打开归档当前 Workspace 的确认弹窗（需已选中真实 Workspace） |
-| `x` | 取消当前运行中的 Agent |
+| `x` | 取消当前运行中的 Agent（若当前 Agent 有自动继续预约则取消预约） |
+| `e` / `E` | 额度上限卡片：按默认恢复时间自动继续 / 切换指定本地时间输入（仅当前 Agent 因额度耗尽暂停且卡片显示时，详见 3.27） |
 | `y` / `d` | 有待审批权限时：普通权限同意/拒绝（按权限 `actions` 选动作，回退仅 `behavior`）；Question 表单类权限 `y` 打开答题弹窗、`d` 不直接拒绝并提示在弹窗内作答/忽略；无待审批且当前 Tab（Agent 或 Bot Chat）等待用户确认（非 running/initializing/error/failed/closed）时：直接快速回复 `yes, continue` / `no, deny`，无需按 `i` 进入输入且不改动草稿；Insert、Modal、Bot 子视图不触发 |
 | `p` | 跳到下一个有待审批的 Agent（当前 Agent 有多条待审批时先在当前 Agent 内轮换） |
 | `P` | 打开当前待审批权限的详情弹窗（`Modal::PermissionDetail`；若当前为 Question 类权限则直接打开 `Modal::Question`） |
@@ -665,3 +666,20 @@ Normal 下选中带 `messageId` 的 Assistant 消息按 `F` 或点击标题行�
 | 帮助面板文案与弹窗渲染 | `src/ui/modal.rs` |
 | Tab 栏/时间线/侧边栏渲染 | `src/ui/mod.rs`、`src/ui/sidebar.rs`、`src/ui/timeline.rs` |
 | 任务看板模型/状态/左栏渲染 | `src/task_board.rs`、`src/state/task_board.rs`、`src/ui/task_board.rs` |
+
+### 3.27 额度上限自动继续（Quota Resume，对齐 ait ADR-1034）
+
+当当前 Agent Tab（普通 Agent，非文件/Bot 合成 Tab）状态为 `error`、未归档且 `AgentSnapshot.runtimeInfo.extra.quotaFailure` 含有效 `{id, resetsAt?, window?}` 时，在输入框正上方（权限条之后、Composer 之前）显示「因额度上限暂停」卡片。默认恢复时间为服务方 `resetsAt` + 2 分钟（`RESET_GRACE_MS`）；`resetsAt` 缺失、无效或已过期时卡片直接显示本地时间输入框。确认后调用现有 `schedule.create.request`，携带 `quotaFailureId`、固定原 Agent、一次性绝对时间（`cadence: {type:"once", at}`）、`maxRuns: 1`、名称「自动继续」与继续未完成工作的提示词；已有同一中断预约时卡片显示「自动继续已预约」与下次时间，可取消（`schedule.delete.request`）。设备重启/切换后通过 `schedule.list.request` 恢复预约状态；存在未结束预约时每 5 秒刷新列表，预约结算或中断失效后自动消失；届时额度仍未恢复不会自动循环重试。无独立设置开关，失败自动按当前状态出现；共享访客等无权限场景由 daemon 拒绝并在卡片内联报错。
+
+旧 daemon / 能力门禁：ait 的 #1034 没有新增 RPC 方法或能力名；只有新 daemon 才会在 Agent 快照写入 `runtimeInfo.extra.quotaFailure`，旧 daemon 无该字段时卡片不出现。若收到有效失败事实但当前主机握手未声明 `schedule.list.request` + `schedule.create.request` + `schedule.delete.request`，卡片只读显示「当前主机不支持自动继续（请升级 aitd）」，不发请求。失败/断连时清除对应主机缓存与提交锁定；单次操作失败在卡片内联显示错误并可手动重新确认/取消（不自动循环重试创建或取消）；重复确认/取消与列表加载中均被门禁阻止。
+
+| 按键 / 鼠标 | 动作 |
+|---|---|
+| `e` | 未预约且列表已加载：按默认时间（重置 + 2 分钟）或当前自定义输入确认创建自动继续；提交中/已有预约/列表加载中或加载失败不重复发送 |
+| `E` | 切换指定本地时间输入（`YYYY-MM-DD HH:mm`，预填默认时间向上取整到分钟）；再次按或 `Esc` 收起（无重置时间时打开输入框） |
+| 输入时间中 | 仅接受数字 `- : 空格 T` 与粘贴过滤；编辑键/Backspace/方向键/Home/End 可用；`Enter` 或 `Ctrl+S` 校验并提交，`Ctrl+U` 清空；`Esc` 返回；其他键被消费，避免误触全局快捷键 |
+| `x`（仅已有预约） | 取消自动继续预约（`schedule.delete.request`）；无预约时 `x` 仍为停止/取消当前 Agent |
+| `r`（列表加载失败） | 重试 `schedule.list.request`；其他情况下 `r` 仍为刷新列表与 Timeline |
+| 点击卡片按钮 | `[e] HH:MM 继续` / `[Enter] 确认` / `[E] 指定时间` / `[Esc] 返回` / `[x] 取消预约` / `[r] 重试加载计划`，hover 高亮；卡片点击不改变输入内容 |
+| Timeline 错误条目 | 带 `quotaFailureId` 的 `error` 条目折叠显示「因额度上限暂停」；选中后 `Enter` / `Space` 展开/收起原始错误说明（`v` 切换对话视图时同样保留可展开） |
+| 鼠标 / 窄屏 | 卡片 bordered 紧凑排版，按钮与文本按宽度截断不溢出；终端高度不足时卡片自动隐藏以保留 Timeline 与 Composer；失败文字内联折行截断，列表失败优先保留重试按钮 |

@@ -14,6 +14,7 @@ mod online;
 #[cfg(test)]
 mod perf_tests;
 mod question;
+mod quota;
 mod rewind;
 mod schedules;
 mod settings;
@@ -619,12 +620,15 @@ async fn tui_loop(
             let share_changed = state.poll_share_file();
             let question_changed = state.poll_question_timeout();
             let permission_changed = state.poll_permission_detail_timeout();
-            let poll_changed = share_changed || question_changed || permission_changed;
+            let (quota_actions, quota_redraw) = state.poll_quota_resume();
+            let poll_changed =
+                share_changed || question_changed || permission_changed || quota_redraw;
             let mut actions = state.poll_bot();
             actions.extend(state.poll_usage());
             actions.extend(state.poll_command_center());
             actions.extend(state.poll_composer_autocomplete());
             actions.extend(state.poll_notifications());
+            actions.extend(quota_actions);
             let has_actions = !actions.is_empty();
             let mut online_changed = false;
             let quit = run_actions(

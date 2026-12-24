@@ -912,6 +912,10 @@ pub struct AgentSnapshot {
     pub last_usage: Option<AgentUsage>,
     /// Follow-up prompt predicted by the provider (`runtimeInfo.extra.promptSuggestion`).
     pub prompt_suggestion: Option<String>,
+    /// Durable subscription-quota interruption fact (`runtimeInfo.extra.quotaFailure`).
+    /// Older daemons omit this; malformed facts are ignored so the resume bar
+    /// stays hidden instead of offering an invalid continuation.
+    pub quota_failure: Option<crate::quota::QuotaFailure>,
     /// Rewind capability flags from `capabilities.supportsRewind*`.
     pub rewind: crate::rewind::RewindCapabilities,
 }
@@ -977,6 +981,12 @@ impl AgentSnapshot {
             .and_then(|ri| ri.get("extra"))
             .and_then(|extra| extra.get("promptSuggestion"))
             .and_then(crate::autocomplete::read_prompt_suggestion);
+        let quota_failure = value
+            .get("runtimeInfo")
+            .and_then(|ri| ri.get("extra"))
+            .and_then(|extra| extra.get("quotaFailure"))
+            .filter(|failure| failure.is_object())
+            .and_then(crate::quota::QuotaFailure::from_value);
         Some(Self {
             id,
             provider: val_str(value, "provider").unwrap_or_default(),
@@ -1006,6 +1016,7 @@ impl AgentSnapshot {
                 .map(AgentInputQueue::from_value),
             last_usage: value.get("lastUsage").and_then(AgentUsage::from_value),
             prompt_suggestion,
+            quota_failure,
             rewind: crate::rewind::RewindCapabilities::from_agent_value(value),
         })
     }
@@ -1168,6 +1179,14 @@ impl TimelineEntry {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
+    }
+
+    /// Quota interruption identity carried by a terminal error entry.
+    pub fn quota_failure_id(&self) -> Option<&str> {
+        if self.item_type() != "error" {
+            return None;
+        }
+        crate::quota::item_quota_failure_id(&self.item)
     }
 }
 
@@ -2339,6 +2358,83 @@ mod tests {
         }))
         .expect("entry");
         assert_eq!(no_id.message_id(), None);
+    }
+
+    #[test]
+    fn agent_snapshot_parses_quota_failure_fact_and_timeline_quota_failure_id() {
+        let failure_id = "22222222-2222-4222-8222-222222222222";
+        let with_failure = AgentSnapshot::from_value(&json!({
+            "id": "a1",
+            "provider": "claude",
+            "cwd": "/repo",
+            "status": "error",
+            "runtimeInfo": {
+                "extra": {
+                    "quotaFailure": {
+                        "id": failure_id,
+                        "resetsAt": "2030-01-01T09:00:12Z",
+                        "window": "5h"
+                    }
+                }
+            }
+        }))
+        .expect("agent");
+        let failure = with_failure.quota_failure.expect("quota failure");
+        assert_eq!(failure.id, failure_id);
+        assert_eq!(failure.window.as_deref(), Some("5h"));
+        assert_eq!(
+            failure.reset_ms(),
+            Some(crate::schedules::parse_iso_ms("2030-01-01T09:00:12Z").unwrap())
+        );
+
+        let no_reset = AgentSnapshot::from_value(&json!({
+            "id": "a2",
+            "provider": "codex",
+            "cwd": "/repo",
+            "status": "error",
+            "runtimeInfo": {"extra": {"quotaFailure": {"id": failure_id}}}
+        }))
+        .expect("agent");
+        assert!(no_reset.quota_failure.unwrap().reset_ms().is_none());
+
+        // Old daemons omit the fact; malformed facts are ignored safely.
+        for payload in [
+            json!({"id": "a3", "provider": "codex", "cwd": "/repo", "status": "error"}),
+            json!({"id": "a4", "provider": "codex", "cwd": "/repo", "status": "error",
+                   "runtimeInfo": {"extra": {"quotaFailure": {"id": "bad"}}}}),
+            json!({"id": "a5", "provider": "codex", "cwd": "/repo", "status": "error",
+                   "runtimeInfo": {"extra": {"quotaFailure": {"id": failure_id, "resetsAt": "soon"}}}}),
+            json!({"id": "a6", "provider": "codex", "cwd": "/repo", "status": "error",
+                   "runtimeInfo": {"extra": {"quotaFailure": {"id": failure_id, "window": "123456789"}}}}),
+        ] {
+            let agent = AgentSnapshot::from_value(&payload).expect("agent");
+            assert!(agent.quota_failure.is_none(), "payload: {payload}");
+        }
+
+        let entry = TimelineEntry::from_item(
+            "claude".to_owned(),
+            json!({"type": "error", "message": "You've hit your session limit", "quotaFailureId": failure_id}),
+            "2030-01-01T09:00:00Z".to_owned(),
+            Some("turn-1".to_owned()),
+            7,
+        );
+        assert_eq!(entry.quota_failure_id(), Some(failure_id));
+        let ordinary = TimelineEntry::from_item(
+            "claude".to_owned(),
+            json!({"type": "error", "message": "boom"}),
+            "2030-01-01T09:00:00Z".to_owned(),
+            None,
+            8,
+        );
+        assert_eq!(ordinary.quota_failure_id(), None);
+        let non_error = TimelineEntry::from_item(
+            "claude".to_owned(),
+            json!({"type": "assistant_message", "text": "ok", "quotaFailureId": failure_id}),
+            "2030-01-01T09:00:00Z".to_owned(),
+            None,
+            9,
+        );
+        assert_eq!(non_error.quota_failure_id(), None);
     }
 
     #[test]

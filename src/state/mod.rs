@@ -19,6 +19,7 @@ mod pending_agent;
 mod permission;
 mod queued_messages;
 mod question;
+mod quota_resume;
 mod reply_copy;
 mod model_selector;
 mod rpc;
@@ -50,6 +51,7 @@ pub use pending_agent::*;
 pub use permission::*;
 pub use queued_messages::*;
 pub use question::*;
+pub use quota_resume::*;
 pub use model_selector::*;
 pub use rpc::*;
 pub use schedules::*;
@@ -357,6 +359,8 @@ pub struct AppState {
     pub local_server_id: String,
     /// Cached provider quota data shared by the Usage modal and status badge.
     pub usage: UsageState,
+    /// Quota-exhaustion continuation card state (per failure fact).
+    pub quota_resume: QuotaResumeState,
     /// Mutually-exclusive left sidebar panel (Workspaces / TaskBoard / History
     /// / Schedules / BotDirectory).
     pub sidebar_panel: SidebarPanel,
@@ -456,6 +460,7 @@ impl AppState {
             }],
             local_server_id: String::new(),
             usage: UsageState::default(),
+            quota_resume: QuotaResumeState::default(),
             sidebar_panel: SidebarPanel::Workspaces,
             command_center_recent: crate::command_center::RecentHistory::default(),
             modal: None,
