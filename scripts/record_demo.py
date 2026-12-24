@@ -326,14 +326,41 @@ class MockAitd:
                         "provider": "codex",
                         "name": "shell",
                         "kind": "tool",
+                        "title": "Run cargo test",
+                        "description": "运行 billing-api 限流测试套件",
                         "detail": {
                             "type": "shell",
                             "command": "cargo test -p billing-api rate_limit",
+                            "cwd": "/workspace/billing-api",
                         },
+                        "actions": [
+                            {
+                                "id": "allow",
+                                "label": "允许执行",
+                                "behavior": "allow",
+                                "variant": "primary",
+                                "intent": "allow",
+                            },
+                            {
+                                "id": "deny",
+                                "label": "拒绝",
+                                "behavior": "deny",
+                                "variant": "danger",
+                                "intent": "deny",
+                            },
+                        ],
                         "ownerAgentId": "ag-rate",
                     }
                 ],
                 "updatedAt": "2026-12-19T11:12:00Z",
+                "lastUsage": {
+                    "inputTokens": 48000,
+                    "cachedInputTokens": 30000,
+                    "outputTokens": 4200,
+                    "totalCostUsd": 0.18,
+                    "contextWindowMaxTokens": 200000,
+                    "contextWindowUsedTokens": 84000,
+                },
             },
             "ag-sql": {
                 "id": "ag-sql",
@@ -350,6 +377,19 @@ class MockAitd:
                 "requiresAttention": False,
                 "pendingPermissions": [],
                 "updatedAt": "2026-12-19T11:06:00Z",
+                "runtimeInfo": {
+                    "extra": {
+                        "promptSuggestion": "生成索引变更 SQL 与回滚脚本"
+                    }
+                },
+                "lastUsage": {
+                    "inputTokens": 26000,
+                    "cachedInputTokens": 14000,
+                    "outputTokens": 1800,
+                    "totalCostUsd": 0.08,
+                    "contextWindowMaxTokens": 200000,
+                    "contextWindowUsedTokens": 61000,
+                },
             },
             "ag-chart": {
                 "id": "ag-chart",
@@ -382,6 +422,58 @@ class MockAitd:
                 "requiresAttention": False,
                 "pendingPermissions": [],
                 "updatedAt": "2026-12-19T11:09:00Z",
+                "lastUsage": {
+                    "inputTokens": 21000,
+                    "cachedInputTokens": 9000,
+                    "outputTokens": 1400,
+                    "totalCostUsd": 0.05,
+                    "contextWindowMaxTokens": 200000,
+                    "contextWindowUsedTokens": 48000,
+                },
+            },
+            # Subagents stay hidden from tabs by default (parentAgentId) and
+            # are opened explicitly through the Subagents picker (`c`).
+            "ag-rate-docs": {
+                "id": "ag-rate-docs",
+                "provider": "codex",
+                "cwd": "/workspace/billing-api",
+                "workspaceId": "ws-billing",
+                "parentAgentId": "ag-rate",
+                "model": "gpt-5.3-codex",
+                "effectiveThinkingOptionId": "medium",
+                "thinkingOptionId": "medium",
+                "currentModeId": "code",
+                "availableModes": self.default_modes,
+                "status": "idle",
+                "title": "补写限流文档",
+                "requiresAttention": False,
+                "pendingPermissions": [],
+                "updatedAt": "2026-12-19T11:10:00Z",
+                "lastUsage": {
+                    "inputTokens": 12000,
+                    "cachedInputTokens": 6000,
+                    "outputTokens": 900,
+                    "totalCostUsd": 0.03,
+                    "contextWindowMaxTokens": 200000,
+                    "contextWindowUsedTokens": 22000,
+                },
+            },
+            "ag-rate-bench": {
+                "id": "ag-rate-bench",
+                "provider": "claude",
+                "cwd": "/workspace/billing-api",
+                "workspaceId": "ws-billing",
+                "parentAgentId": "ag-rate",
+                "model": "claude-sonnet-4-5",
+                "effectiveThinkingOptionId": "low",
+                "thinkingOptionId": "low",
+                "currentModeId": "code",
+                "availableModes": self.default_modes,
+                "status": "running",
+                "title": "复核基准结果",
+                "requiresAttention": False,
+                "pendingPermissions": [],
+                "updatedAt": "2026-12-19T11:11:30Z",
             },
         }
 
@@ -505,11 +597,157 @@ class MockAitd:
                     },
                 ),
             ],
+            "ag-rate-docs": [
+                self._entry(
+                    "codex",
+                    1,
+                    "t0",
+                    {
+                        "type": "user_message",
+                        "text": "把滑动窗口的配置项和调参建议写进限流文档。",
+                    },
+                ),
+                self._entry(
+                    "codex",
+                    2,
+                    "t0",
+                    {
+                        "type": "assistant_message",
+                        "text": "已补充 **窗口大小**、**突发容量** 与配置示例，并添加迁移注意事项。",
+                    },
+                ),
+            ],
+            "ag-rate-bench": [
+                self._entry(
+                    "claude",
+                    1,
+                    "t0",
+                    {
+                        "type": "user_message",
+                        "text": "复核基准数据并检查是否存在异常抖动。",
+                    },
+                ),
+                self._entry(
+                    "claude",
+                    2,
+                    "t0",
+                    {
+                        "type": "assistant_message",
+                        "text": "已复核 32 并发样本：`p99` 稳定，无异常抖动，建议保留当前默认参数。",
+                    },
+                ),
+            ],
         }
         self.seq_counter: dict[str, int] = {k: len(v) for k, v in self.timelines.items()}
         self.queued_messages: dict[str, list[str]] = {}
         self.new_agent_idx = 0
+        self.bot_active = True
+        self.bot_turns: list[dict[str, Any]] = self._initial_bot_turns()
         self.thread = threading.Thread(target=self._serve, daemon=True)
+
+    def _initial_bot_turns(self) -> list[dict[str, Any]]:
+        created = now_iso()
+        return [
+            {
+                "id": "bot-t0",
+                "conversationId": "bot-conv-1",
+                "messageId": "bot-m0",
+                "sequence": 0,
+                "generation": 1,
+                "text": "生成本次发布摘要",
+                "status": "completed",
+                "delivery": "delivered",
+                "createdAt": created,
+            },
+            {
+                "id": "bot-t1",
+                "conversationId": "bot-conv-1",
+                "messageId": "bot-m1",
+                "sequence": 1,
+                "generation": 1,
+                "text": "汇总昨晚 CI 与主要变更",
+                "status": "completed",
+                "delivery": "delivered",
+                "createdAt": created,
+                "messages": [
+                    {
+                        "id": "bot-a1",
+                        "text": "已完成 **发布摘要**：\n\n- CI 全绿（`312 passed`）\n- 合并 4 个 PR，重点为限流滑动窗口与文件预览\n- 建议补充 `retry_after` 文档说明",
+                        "status": "completed",
+                    },
+                    {
+                        "id": "bot-a2",
+                        "text": "详细变更已整理到 `docs/release-notes.md`，可随时 review。",
+                        "status": "completed",
+                    },
+                ],
+            },
+            {
+                "id": "bot-t2",
+                "conversationId": "bot-conv-1",
+                "messageId": "bot-m2",
+                "sequence": 2,
+                "generation": 1,
+                "status": "completed",
+                "delivery": "delivered",
+                "createdAt": created,
+                "silent": True,
+                "wake": {
+                    "notifications": [
+                        {
+                            "id": "bot-n2",
+                            "kind": "workspace_changed",
+                            "title": "工作区事件：billing-api 有新提交",
+                            "summary": "docs/release-notes.md 已更新",
+                        }
+                    ]
+                },
+                "messages": [
+                    {
+                        "id": "bot-a3",
+                        "text": "NO_REPLY",
+                        "status": "completed",
+                    }
+                ],
+            },
+        ]
+
+    def _bot_view(self) -> dict[str, Any]:
+        return {
+            "workspaceId": "ws-billing",
+            "execution": {
+                "provider": "codex",
+                "model": "gpt-5.4",
+                "modeId": "code",
+                "thinking": "high",
+            },
+            "builtinChannelId": "chan-1",
+            "state": {
+                "kind": "active" if self.bot_active else "paused",
+                "reason": "user",
+            },
+            "permissions": {
+                "groups": [
+                    "observe",
+                    "create_agents",
+                    "manage_agents",
+                    "stop",
+                    "schedules",
+                ],
+                "modes": {},
+                "manageScope": "bot",
+                "agentConfigs": [
+                    {
+                        "provider": "codex",
+                        "model": "gpt-5.4",
+                        "modeId": "code",
+                        "thinkingOptionId": "high",
+                    }
+                ],
+            },
+            "wakeScope": "own",
+            "createdAt": now_iso(),
+        }
 
     @staticmethod
     def _entry(provider: str, seq: int, turn_id: str, item: dict[str, Any]) -> dict[str, Any]:
@@ -607,7 +845,7 @@ class MockAitd:
                 {
                     "type": "server_info",
                     "connection_id": "demo-conn-1",
-                    "info": {"version": "0.9.0-demo", "host": "demo-host"},
+                    "info": {"version": "0.3.25", "host": "demo-host"},
                     "negotiated_capabilities": msg.get("capabilities", []),
                 }
             )
@@ -665,6 +903,233 @@ class MockAitd:
         if method == "provider.models.list.request":
             provider = params.get("provider", "codex")
             reply({"provider": provider, "models": self.models_by_provider.get(provider, [])})
+            return
+
+        if method == "directory.suggestions.request":
+            entries = [
+                {"path": "docs/webhooks/signature.md", "kind": "file"},
+                {"path": "src/middleware/rate_limit.rs", "kind": "file"},
+                {"path": "tests/rate_limit.rs", "kind": "file"},
+            ]
+            reply({"entries": entries, "error": None})
+            return
+
+        if method == "agent.commands.list.request":
+            reply(
+                {
+                    "commands": [
+                        {
+                            "name": "review",
+                            "description": "Review current changes",
+                            "source": "builtin",
+                        },
+                        {
+                            "name": "compact",
+                            "description": "Compact conversation context",
+                            "source": "builtin",
+                        },
+                    ]
+                }
+            )
+            return
+
+        if method == "fs.explorer.request":
+            cwd = params.get("cwd", "/workspace/billing-api")
+            path = params.get("path", "docs/webhooks/signature.md")
+            content = self._demo_file_content(path)
+            reply(
+                {
+                    "cwd": cwd,
+                    "path": path,
+                    "file": {
+                        "path": path,
+                        "kind": "text",
+                        "encoding": "utf-8",
+                        "content": content,
+                        "mimeType": "text/markdown"
+                        if path.endswith(".md")
+                        else "text/x-rust",
+                        "size": len(content.encode("utf-8")),
+                        "modifiedAt": now_iso(),
+                        "revision": "rev-file-1",
+                    },
+                    "error": None,
+                }
+            )
+            return
+
+        if method == "fs.file.subscribe.request":
+            cwd = params.get("cwd", "/workspace/billing-api")
+            path = params.get("path", "docs/webhooks/signature.md")
+            content = self._demo_file_content(path)
+            reply(
+                {
+                    "subscriptionId": "sub-file-1",
+                    "initial": {
+                        "status": "ready",
+                        "cwd": cwd,
+                        "path": path,
+                        "size": len(content.encode("utf-8")),
+                        "modifiedAt": now_iso(),
+                        "revision": "rev-file-1",
+                    },
+                }
+            )
+            return
+
+        if method == "fs.file.unsubscribe.request":
+            reply({"ok": True})
+            return
+
+        if method == "agent.get.request":
+            agent_id = params.get("agentId", "")
+            if agent_id == "bot-session-1":
+                reply(
+                    {
+                        "agent": {
+                            "id": "bot-session-1",
+                            "provider": "codex",
+                            "cwd": "/workspace/billing-api",
+                            "workspaceId": "ws-billing",
+                            "status": "idle",
+                            "title": "Bot: billing-api",
+                            "pendingPermissions": [],
+                            "lastUsage": {
+                                "inputTokens": 31000,
+                                "cachedInputTokens": 18000,
+                                "outputTokens": 2600,
+                                "totalCostUsd": 0.11,
+                                "contextWindowMaxTokens": 200000,
+                                "contextWindowUsedTokens": 76000,
+                            },
+                        }
+                    }
+                )
+                return
+            with self.lock:
+                agent = self.agents.get(agent_id)
+                if agent:
+                    reply({"agent": dict(agent)})
+                else:
+                    reply({"error": "agent not found"})
+            return
+
+        if method == "bot.get.request":
+            reply({"workspaceId": params.get("workspaceId", "ws-billing"), "bot": self._bot_view()})
+            return
+
+        if method == "bot.conversation.open.request":
+            reply(
+                {
+                    "conversation": {
+                        "id": "bot-conv-1",
+                        "channelId": "chan-1",
+                        "peer": "local",
+                        "generation": 1,
+                        "nextSequence": 3,
+                        "sessionAgentId": "bot-session-1",
+                    }
+                }
+            )
+            return
+
+        if method == "bot.conversation.list.request":
+            reply(
+                {
+                    "conversations": [
+                        {
+                            "id": "bot-conv-1",
+                            "channelId": "chan-1",
+                            "peer": "local",
+                            "generation": 1,
+                            "nextSequence": 3,
+                            "sessionAgentId": "bot-session-1",
+                        }
+                    ]
+                }
+            )
+            return
+
+        if method == "bot.history.get.request":
+            after = params.get("afterSequence", 0)
+            turns = [
+                dict(turn)
+                for turn in self.bot_turns
+                if turn.get("sequence", 0) > after
+            ]
+            reply({"turns": turns})
+            return
+
+        if method == "bot.turn.get.request":
+            turn_id = params.get("turnId", "")
+            turn = next((t for t in self.bot_turns if t.get("id") == turn_id), None)
+            reply({"turn": turn})
+            return
+
+        if method == "bot.memory.get.request":
+            reply(
+                {
+                    "text": "记住在发布前检查 CI、变更摘要与回滚脚本；优先用中文汇报。",
+                    "revision": "mem-rev-1",
+                }
+            )
+            return
+
+        if method == "bot.channel.list.request":
+            reply(
+                {
+                    "channels": [
+                        {
+                            "id": "chan-1",
+                            "config": {"kind": "builtin"},
+                            "enabled": True,
+                            "access": "same",
+                        },
+                        {
+                            "id": "chan-2",
+                            "config": {"kind": "webhook"},
+                            "enabled": False,
+                            "access": "observe",
+                        },
+                    ]
+                }
+            )
+            return
+
+        if method == "bot.ticket.list.request":
+            reply(
+                {
+                    "tickets": [
+                        {
+                            "id": "ticket-1",
+                            "title": "补充发布说明",
+                            "status": "open",
+                            "waiting": {
+                                "reason": "blocked",
+                                "agentId": "ag-rate-docs",
+                                "since": "2026-12-24T06:40:00Z",
+                                "question": "是否需要同时更新中文与英文文档？",
+                            },
+                            "createdAt": "2026-12-24T06:35:00Z",
+                            "updatedAt": "2026-12-24T06:40:00Z",
+                        }
+                    ]
+                }
+            )
+            return
+
+        if method == "bot.pause.request":
+            self.bot_active = False
+            reply({"bot": self._bot_view()})
+            return
+
+        if method == "bot.resume.request":
+            self.bot_active = True
+            reply({"bot": self._bot_view()})
+            return
+
+        if method == "bot.update.request":
+            reply({"bot": self._bot_view()})
             return
 
         if method == "agent.permission.resolve.request":
@@ -780,15 +1245,29 @@ class MockAitd:
                     "requiresAttention": False,
                     "pendingPermissions": [],
                     "updatedAt": now_iso(),
+                    "lastUsage": {
+                        "inputTokens": 18000,
+                        "cachedInputTokens": 9000,
+                        "outputTokens": 1200,
+                        "totalCostUsd": 0.04,
+                        "contextWindowMaxTokens": 200000,
+                        "contextWindowUsedTokens": 36000,
+                    },
                 }
                 self.agents[agent_id] = agent
                 self.timelines[agent_id] = []
                 self.seq_counter[agent_id] = 0
-            reply({"agentId": agent_id, "agent": agent})
-            self._push_agent_update(agent_id)
-            threading.Thread(
-                target=self._run_new_agent_turn, args=(agent_id, prompt), daemon=True
-            ).start()
+
+            def create_flow() -> None:
+                # Delay the response so the placeholder "启动中" Tab is visible.
+                time.sleep(1.4)
+                reply({"agentId": agent_id, "agent": agent})
+                self._push_agent_update(agent_id)
+                threading.Thread(
+                    target=self._run_new_agent_turn, args=(agent_id, prompt), daemon=True
+                ).start()
+
+            threading.Thread(target=create_flow, daemon=True).start()
             return
 
         if method == "agent.update.request":
@@ -805,10 +1284,41 @@ class MockAitd:
 
         reply({"ok": True})
 
+    @staticmethod
+    def _demo_file_content(path: str) -> str:
+        if path.endswith(".md"):
+            return (
+                "# Webhook 签名校验\n\n"
+                "所有回调使用 **HMAC-SHA256** 校验请求来源与完整性。\n\n"
+                "## 校验步骤\n\n"
+                "1. 读取 `X-Ait-Signature` 与 `X-Ait-Timestamp`\n"
+                "2. 使用共享密钥计算摘要并恒定时间比较\n"
+                "3. 拒绝时间戳偏差超过 5 分钟的请求\n\n"
+                "```rust\n"
+                "let expected = hmac_sha256(secret, format!(\"{timestamp}.{body}\"));\n"
+                "verify_constant_time(&expected, signature)?;\n"
+                "```\n"
+            )
+        return (
+            "pub struct SlidingWindow {\n"
+            "    limit: u64,\n"
+            "    window_secs: u64,\n"
+            "}\n\n"
+            "impl SlidingWindow {\n"
+            "    pub fn allow(&mut self, tenant: &str, now: u64) -> bool {\n"
+            "        self.prune(now);\n"
+            "        let hits = self.hits_for(tenant);\n"
+            "        if hits >= self.limit { return false; }\n"
+            "        self.record(tenant, now);\n"
+            "        true\n"
+            "    }\n"
+            "}\n"
+        )
+
     # -- Scripted async flows ------------------------------------------------
 
     def _run_after_permission(self, agent_id: str) -> None:
-        time.sleep(0.5)
+        time.sleep(0.6)
         self._append_and_push(
             agent_id,
             "t0",
@@ -832,18 +1342,24 @@ class MockAitd:
                 },
             },
         )
-        time.sleep(0.5)
-        for chunk in [
-            "6 项限流单测全部通过，",
-            "无数据竞争与窗口漂移。",
-            "如需压测对比我可以继续补充 benchmark。",
-        ]:
-            self._append_and_push(
-                agent_id,
-                "t0",
-                {"type": "assistant_message", "text": chunk},
-            )
-            time.sleep(0.35)
+        time.sleep(0.7)
+        self._append_and_push(
+            agent_id,
+            "t0",
+            {
+                "type": "assistant_message",
+                "text": (
+                    "6 项限流单测全部通过。\n\n"
+                    "### 变更摘要\n\n"
+                    "- **滑动窗口**：`60s` 窗口内按租户限流\n"
+                    "- **并发验证**：32 并发无数据竞争与窗口漂移\n"
+                    "- **后续建议**：补充基准对比并更新限流文档\n\n"
+                    "```rust\n"
+                    "let limiter = SlidingWindow::new(60, 120);\n"
+                    "```"
+                ),
+            },
+        )
         with self.lock:
             self.agents[agent_id]["status"] = "idle"
             self.workspaces["ws-billing"]["status"] = "attention"
@@ -865,7 +1381,7 @@ class MockAitd:
             {"agentId": agent_id, "event": {"type": "turn_started"}},
         )
         self._append_and_push(agent_id, "t1", {"type": "user_message", "text": text})
-        time.sleep(0.45)
+        time.sleep(0.55)
 
         for chunk in [
             "正在为滑动窗口与令牌桶编写 Criterion 基准测试，",
@@ -895,18 +1411,28 @@ class MockAitd:
                 },
             },
         )
-        time.sleep(0.5)
+        time.sleep(0.6)
 
-        for chunk in [
-            "基准对比已完成：32 并发下滑动窗口 P50 为 1.21 µs，",
-            "较令牌桶下降 16.5%。",
-            "正在生成完整火焰图报告并检查剩余边界用例…",
-        ]:
-            self._append_and_push(agent_id, "t1", {"type": "assistant_message", "text": chunk})
-            time.sleep(0.4)
+        self._append_and_push(
+            agent_id,
+            "t1",
+            {
+                "type": "assistant_message",
+                "text": (
+                    "### 基准结果\n\n"
+                    "较令牌桶 **P50 下降 16.5%**（1.21 µs vs 1.45 µs），"
+                    "32 并发下无异常抖动。\n\n"
+                    "| 实现 | P50 | 变化 |\n"
+                    "| --- | --- | --- |\n"
+                    "| 令牌桶 | 1.45 µs | 基线 |\n"
+                    "| 滑动窗口 | 1.21 µs | **-16.5%** |\n\n"
+                    "后续将等待排队消息并继续处理。"
+                ),
+            },
+        )
 
-        # Stay running long enough so chapter 4 can demonstrate Ctrl+J queueing
-        time.sleep(8.5)
+        # Stay running long enough for the queue/model chapters.
+        time.sleep(12.5)
 
         with self.lock:
             queued = self.queued_messages.pop(agent_id, [])
@@ -918,19 +1444,26 @@ class MockAitd:
 
         if queued:
             qtext = queued[0]
-            time.sleep(0.3)
+            time.sleep(0.4)
             self._push_event(
                 "agent_stream",
                 {"agentId": agent_id, "event": {"type": "turn_started"}},
             )
             self._append_and_push(agent_id, "t2", {"type": "user_message", "text": qtext})
-            time.sleep(0.5)
+            time.sleep(0.6)
             self._append_and_push(
                 agent_id,
                 "t2",
                 {
                     "type": "assistant_message",
-                    "text": "已从环境变量 BILLING_RATE_LIMIT_RPS / BURST 读取限流阈值并更新默认配置。",
+                    "text": (
+                        "已从环境变量 `BILLING_RATE_LIMIT_RPS` / `BILLING_RATE_LIMIT_BURST` "
+                        "读取限流阈值并更新默认配置。\n\n"
+                        "| 参数 | 默认值 | 环境变量 |\n"
+                        "| --- | --- | --- |\n"
+                        "| RPS | `120` | `BILLING_RATE_LIMIT_RPS` |\n"
+                        "| Burst | `240` | `BILLING_RATE_LIMIT_BURST` |"
+                    ),
                 },
             )
             self._push_event(
@@ -968,13 +1501,17 @@ class MockAitd:
                 },
             },
         )
-        time.sleep(0.45)
+        time.sleep(0.5)
         self._append_and_push(
             agent_id,
             "t0",
             {
                 "type": "assistant_message",
-                "text": "已比对 OpenAPI 3.1 文档：发现 1 处差异（RATE_LIMITED 缺少 retry_after 字段说明），已准备修复补丁。",
+                "text": (
+                    "已比对 OpenAPI 3.1 文档：\n\n"
+                    "- 发现 1 处差异：`RATE_LIMITED` 缺少 `retry_after` 字段说明\n"
+                    "- 已准备修复补丁，可在文件预览 Tab 中查看 `docs/webhooks/signature.md`"
+                ),
             },
         )
         with self.lock:
@@ -1089,6 +1626,21 @@ def main() -> None:
     env["COLORTERM"] = "truecolor"
     env["LC_ALL"] = "C.UTF-8"
     env["LANG"] = "C.UTF-8"
+    # Isolate preferences/runtime files so the recording is deterministic and
+    # never touches the developer's real ~/.config/ait-tui settings. An empty
+    # runtime dir with no DISPLAY/TMUX also makes clipboard delivery fall back
+    # to a successful OSC 52 write instead of depending on local tools.
+    config_dir = ROOT / "target" / "demo-config"
+    runtime_dir = ROOT / "target" / "demo-runtime"
+    for directory in (config_dir, runtime_dir):
+        if directory.exists():
+            shutil.rmtree(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+    runtime_dir.chmod(0o700)
+    env["XDG_CONFIG_HOME"] = str(config_dir)
+    env["XDG_RUNTIME_DIR"] = str(runtime_dir)
+    for key in ("TMUX", "DISPLAY", "WAYLAND_DISPLAY", "NO_COLOR"):
+        env.pop(key, None)
 
     if LOG_PATH.exists():
         LOG_PATH.unlink()
@@ -1134,127 +1686,270 @@ def main() -> None:
     reader = threading.Thread(target=reader_loop, daemon=True)
     reader.start()
 
+    def mouse_move(col: int, row: int) -> None:
+        send_keys(master_fd, f"\x1b[<35;{col};{row}M")
+
+    def mouse_click(col: int, row: int) -> None:
+        send_keys(master_fd, f"\x1b[<0;{col};{row}M")
+        time.sleep(0.08)
+        send_keys(master_fd, f"\x1b[<0;{col};{row}m")
+
     try:
         # Wait for initial handshake & agent list
         mock.client_ready.wait(timeout=8.0)
-        time.sleep(1.0)
+        time.sleep(1.2)
 
-        # ---- Chapter 1: 全局总览与多任务导航 ----
+        # ---- Chapter 1: overview and new visuals ----
         recorder.mark_chapter(
             "overview",
-            "1. 全局总览与多任务导航",
-            "按 Status / Project 分组浏览多个 Workspace，快速切换 Agent Tab 并一眼识别待审批与运行状态。",
-            ["s 切换分组", "j / k 移动侧栏", "l / h 切换 Tab"],
+            "1. 全局总览与新版界面",
+            "一次浏览多 Workspace 与 Agent Tab：粗框标记当前焦点，顶栏汇总真实进程与工作中数量，鼠标悬停可点击项显示高亮与快捷键徽标。",
+            ["Tab 切焦点", "s 切换分组", "l / h 切 Tab", "悬停显示 [S] / [K]"],
         )
-        time.sleep(1.8)
-        send_keys(master_fd, "s")  # Status -> Project
-        time.sleep(2.2)
-        send_keys(master_fd, "s")  # Project -> Status
+        time.sleep(1.2)
+        send_keys(master_fd, "\t")  # Focus Sidebar: thick frame moves
+        time.sleep(1.1)
+        send_keys(master_fd, "\t")  # Focus Timeline again
+        time.sleep(0.5)
+        send_keys(master_fd, "s")  # Status -> Project grouping
         time.sleep(1.4)
-        send_keys(master_fd, "l")  # Switch to 2nd Agent tab in billing-api
-        time.sleep(1.8)
-        send_keys(master_fd, "j")  # Move sidebar to web-console
-        time.sleep(2.0)
+        send_keys(master_fd, "s")  # Project -> Host grouping
+        time.sleep(1.4)
+        mouse_move(21, 3)  # hover 计划 menu -> [S]
+        time.sleep(1.4)
+        mouse_move(9, 3)  # hover 任务 menu -> [K]
+        time.sleep(1.2)
+        mouse_move(100, 10)  # move away clears hover/badge
+        time.sleep(0.4)
+        send_keys(master_fd, "l")  # switch to idle ag-sql (prompt suggestion + usage)
+        time.sleep(1.7)
+        send_keys(master_fd, "h")  # back to ag-rate with pending permission
+        time.sleep(1.1)
 
-        # ---- Chapter 2: 权限审批闭环 ----
+        # ---- Chapter 2: permission detail and approval ----
         recorder.mark_chapter(
             "permission",
-            "2. 权限审批闭环",
-            "在任意 Workspace 按 p 一键跳到待审批 Agent，核对命令后按 y 放行，实时看到测试结果回流。",
-            ["p 跳到待审批", "y 允许执行"],
+            "2. 权限审批与命令详情",
+            "按 p 跳到待审批 Agent；按 P 展开只读命令与 cwd 详情，Esc 返回后按 y 放行，工具执行结果实时回流。",
+            ["p 跳到待审批", "P 权限详情", "y 允许执行"],
         )
-        send_keys(master_fd, "p")  # Jump straight to pending permission in billing-api
-        time.sleep(2.8)
-        send_keys(master_fd, "y")  # Allow cargo test
-        time.sleep(3.8)  # Wait for tool_call + streaming reply + turn_completed
+        send_keys(master_fd, "p")
+        time.sleep(1.4)
+        send_keys(master_fd, "P")
+        time.sleep(2.0)
+        send_keys(master_fd, "\x1b")
+        time.sleep(0.5)
+        send_keys(master_fd, "y")
+        time.sleep(3.4)
 
-        # ---- Chapter 3: 发任务与实时流式对话 ----
+        # ---- Chapter 3: Markdown streaming and reply copy ----
         recorder.mark_chapter(
             "streaming",
-            "3. 发任务与实时流式对话",
-            "按 i 进入 Composer 输入中文任务，实时呈现盲文工作动画、Thinking 摘要，并按 Enter 展开工具调用详情。",
-            ["i 输入", "Enter 发送", "Tab 切焦点", "Enter 展开工具"],
+            "3. Markdown 流式对话与复制回复",
+            "按 i 输入任务，实时显示工作动画与工具结果；Timeline 原生渲染 Markdown 标题、列表与代码块，Normal 下按 Y 或点击 [复制] 复制原始回复，Ctrl+Y 复制 Agent ID。",
+            ["i 输入 · Enter 发送", "Enter 展开工具调用", "Y / [复制] 复制回复", "Ctrl+Y 复制 Agent ID"],
         )
         send_keys(master_fd, "i")
+        time.sleep(0.3)
+        type_text(master_fd, "在滑动窗口基础上补充基准对比，并记录 P50 提升", delay=0.055)
+        time.sleep(0.3)
+        send_keys(master_fd, "\r")
+        time.sleep(2.9)
+        send_keys(master_fd, "\x1b")
+        time.sleep(0.4)
+        send_keys(master_fd, "\t")
+        time.sleep(0.3)
+        send_keys(master_fd, "\r")  # expand tool call
+        time.sleep(1.5)
+        send_keys(master_fd, "\r")  # collapse
         time.sleep(0.5)
-        type_text(master_fd, "加上滑动窗口基准测试并输出对比结果", delay=0.09)
-        time.sleep(0.6)
-        send_keys(master_fd, "\r")  # Send
-        time.sleep(3.5)  # Watch spinner + reasoning + tool_call + streaming reply
-        send_keys(master_fd, "\x1b")  # Esc -> Normal
-        time.sleep(0.4)
-        send_keys(master_fd, "\t")  # Focus Timeline
-        time.sleep(0.4)
-        send_keys(master_fd, "\r")  # Expand latest tool_call (cargo bench)
-        time.sleep(2.6)
-        send_keys(master_fd, "\r")  # Collapse back
-        time.sleep(0.9)
+        send_keys(master_fd, "]")  # select final assistant reply
+        time.sleep(0.5)
+        send_keys(master_fd, "Y")  # copy raw reply Markdown
+        time.sleep(1.0)
+        send_keys(master_fd, "\x19")  # Ctrl+Y copies full Agent ID
+        time.sleep(1.0)
 
-        # ---- Chapter 4: 运行中排队与热切模型 ----
+        # ---- Chapter 4: queue and live model switching ----
         recorder.mark_chapter(
             "queue-model",
             "4. 运行中排队与热切模型",
-            "Agent 运行中按 Ctrl+J 排队下一轮消息而不打断当前工作；按 m / t 实时过滤切换模型与 Thinking 档位。",
-            ["Ctrl+J 运行中排队", "m 切换模型", "t 切换 Thinking"],
+            "Agent 运行时按 Ctrl+J 暂存下一轮消息，Q 查看排队详情；按 m / t 实时搜索并切换模型与 Thinking 档位，完成回合后自动继续处理排队消息。",
+            ["Ctrl+J 暂存排队", "Q 排队详情", "m 搜索模型", "t 切换 Thinking"],
         )
         send_keys(master_fd, "i")
-        time.sleep(0.4)
-        type_text(master_fd, "顺便把限流阈值抽成环境变量", delay=0.09)
-        time.sleep(0.6)
-        send_keys(master_fd, "\x0a")  # Ctrl+J -> queue
-        time.sleep(1.5)
-        send_keys(master_fd, "\x1b")  # Esc -> Normal
-        time.sleep(0.5)
-        send_keys(master_fd, "m")  # Open Model picker
-        time.sleep(0.8)
-        type_text(master_fd, "5.4", delay=0.14)  # Filter to GPT-5.4
-        time.sleep(1.1)
-        send_keys(master_fd, "\r")  # Confirm model
-        time.sleep(1.2)
-        send_keys(master_fd, "t")  # Open Thinking picker
-        time.sleep(0.8)
-        send_keys(master_fd, "\x1b[B")  # Down arrow -> High
-        time.sleep(0.9)
-        send_keys(master_fd, "\r")  # Confirm thinking
-        time.sleep(1.6)
-
-        # ---- Chapter 5: 新建 Agent 与 Tab 管理 ----
-        recorder.mark_chapter(
-            "tabs",
-            "5. 新建 Agent 与 Tab 管理",
-            "按 n 秒开并行 Agent，按 R 重命名 Tab，按 Ctrl+B 折叠侧边栏进入全宽专注阅读模式。",
-            ["n 新建 Agent", "Ctrl+S 提交", "R 重命名 Tab", "Ctrl+B 折叠侧栏"],
-        )
-        send_keys(master_fd, "n")  # Open NewAgent modal (focused on Prompt)
-        time.sleep(0.9)
-        type_text(master_fd, "检查错误码是否与 OpenAPI 一致", delay=0.085)
-        time.sleep(0.8)
-        send_keys(master_fd, "\x13")  # Ctrl+S submit
-        time.sleep(2.4)
-        send_keys(master_fd, "R")  # Rename Tab modal
-        time.sleep(0.7)
-        send_keys(master_fd, "\x15")  # Ctrl+U clear default title
+        time.sleep(0.25)
+        type_text(master_fd, "顺便把限流阈值抽成环境变量", delay=0.06)
         time.sleep(0.3)
-        type_text(master_fd, "核对错误码", delay=0.1)
-        time.sleep(0.6)
-        send_keys(master_fd, "\r")  # Confirm rename
-        time.sleep(1.3)
+        send_keys(master_fd, "\x0a")  # Ctrl+J queue
+        time.sleep(0.8)
+        send_keys(master_fd, "\x1b")
+        time.sleep(0.4)
+        send_keys(master_fd, "Q")
+        time.sleep(1.4)
+        send_keys(master_fd, "\x1b")
+        time.sleep(0.5)
+        send_keys(master_fd, "m")
+        time.sleep(0.8)
+        type_text(master_fd, "5.4", delay=0.12)
+        time.sleep(0.8)
+        send_keys(master_fd, "\r")
+        time.sleep(1.0)
+        send_keys(master_fd, "t")
+        time.sleep(0.8)
+        send_keys(master_fd, "\x1b[B")
+        time.sleep(0.5)
+        send_keys(master_fd, "\r")
+        time.sleep(2.2)
+
+        # ---- Chapter 5: subagents picker j/k and view-only close ----
+        recorder.mark_chapter(
+            "subagents",
+            "5. Subagents 列表与视图",
+            "子 Agent 默认不自动占用 Tab：按 c 打开 Subagents 列表，用 j/k 选择并回车显式打开；↳ Tab 关闭仅退出视图回到父 Agent。",
+            ["c 打开 Subagents", "j/k 选择", "Enter 打开", "Ctrl+W 关闭视图"],
+        )
+        send_keys(master_fd, "c")
+        time.sleep(1.4)
+        send_keys(master_fd, "j")
+        time.sleep(0.7)
+        send_keys(master_fd, "k")
+        time.sleep(0.5)
+        send_keys(master_fd, "\r")
+        time.sleep(2.3)
+        send_keys(master_fd, "\x17")  # Ctrl+W close subagent view
+        time.sleep(1.2)
+
+        # ---- Chapter 6: new agent placeholder and tab management ----
+        recorder.mark_chapter(
+            "new-agent",
+            "6. 新建 Agent 占位 Tab 与 Tab 管理",
+            "按 n 打开新建 Agent，默认聚焦全局模型搜索；Tab 到 Prompt 输入任务后 Ctrl+S 立即进入启动中占位 Tab，绑定完成后可 R 重命名、Ctrl+B 折叠侧栏专注阅读。",
+            ["n 新建", "Tab 切到 Prompt", "Ctrl+S 立即占位", "R 重命名 · Ctrl+B 折叠侧栏"],
+        )
+        send_keys(master_fd, "n")
+        time.sleep(1.1)
+        send_keys(master_fd, "\t")  # Search -> Prompt
+        time.sleep(0.3)
+        type_text(master_fd, "检查错误码是否与 OpenAPI 一致", delay=0.06)
+        time.sleep(0.3)
+        send_keys(master_fd, "\x13")  # Ctrl+S submit
+        time.sleep(1.0)  # placeholder tab visible before delayed response binds
+        time.sleep(2.7)
+        send_keys(master_fd, "R")
+        time.sleep(0.8)
+        send_keys(master_fd, "\x15")  # Ctrl+U clear title
+        time.sleep(0.2)
+        type_text(master_fd, "核对错误码", delay=0.08)
+        time.sleep(0.3)
+        send_keys(master_fd, "\r")
+        time.sleep(1.0)
         send_keys(master_fd, "\x02")  # Ctrl+B hide sidebar
-        time.sleep(2.4)
-        send_keys(master_fd, "\x02")  # Ctrl+B restore sidebar
+        time.sleep(1.5)
+        send_keys(master_fd, "\x02")  # restore
+        time.sleep(0.9)
+
+        # ---- Chapter 7: task board ----
+        recorder.mark_chapter(
+            "task-board",
+            "7. 任务看板 Task Board",
+            "按 K 在左栏打开任务看板：按 Needs action / Running / Review / Done 四泳道聚合 Workspace 与 Agent，j/k 选择任务，Enter 直达对应 Agent Tab，W 回到工作区。",
+            ["K 打开/切换任务看板", "j/k 选择任务", "Enter 跳转 Agent", "W 返回工作区"],
+        )
+        send_keys(master_fd, "K")
+        time.sleep(2.0)
+        send_keys(master_fd, "j")
+        time.sleep(0.7)
+        send_keys(master_fd, "k")
+        time.sleep(0.5)
+        send_keys(master_fd, "W")
+        time.sleep(1.1)
+
+        # ---- Chapter 8: command center and file preview tab ----
+        recorder.mark_chapter(
+            "command-center-file",
+            "8. 命令面板与文件预览 Tab",
+            "Normal 按 / 打开全局搜索与命令面板，防抖搜索当前工作区文件；进入 [文件] 范围回车即可打开只读文件预览 Tab，v 在 Markdown 渲染/源码间切换。",
+            ["/ 打开命令面板", "Tab 切换 [文件]", "Enter 打开文件 Tab", "v 切换渲染/源码"],
+        )
+        send_keys(master_fd, "/")
+        time.sleep(0.9)
+        type_text(master_fd, "webhooks", delay=0.075)
+        time.sleep(1.4)
+        send_keys(master_fd, "\t")
+        time.sleep(0.8)
+        send_keys(master_fd, "\r")
+        time.sleep(1.8)
+        send_keys(master_fd, "v")
+        time.sleep(1.3)
+        send_keys(master_fd, "v")
+        time.sleep(1.0)
+        send_keys(master_fd, "\x17")
         time.sleep(1.0)
 
-        # ---- Chapter 6: 帮助图例与收尾 ----
+        # ---- Chapter 9: settings modal and theme preview ----
+        recorder.mark_chapter(
+            "settings",
+            "9. 设置弹窗与主题预览",
+            "按 , 打开居中设置弹窗，应用分组与本地偏好持久化；在外观中预览 Light 主题立即重绘全界面，Esc 可还原后关闭。",
+            [", 打开设置", "j / Enter 进入外观", "↑/↓ 预览配色主题", "Esc 取消并关闭"],
+        )
+        send_keys(master_fd, ",")
+        time.sleep(1.5)
+        send_keys(master_fd, "j")
+        time.sleep(0.8)
+        send_keys(master_fd, "\r")
+        time.sleep(0.9)
+        send_keys(master_fd, "\r")
+        time.sleep(0.8)
+        send_keys(master_fd, "\x1b[B")  # preview Light theme
+        time.sleep(2.1)
+        send_keys(master_fd, "\x1b")  # cancel preview (restores Default)
+        time.sleep(0.8)
+        send_keys(master_fd, "\x1b")  # close settings
+        time.sleep(0.8)
+
+        # ---- Chapter 10: Bot tab, reply copy and enable switch ----
+        recorder.mark_chapter(
+            "bot",
+            "10. Bot Tab、复制回复与开启开关",
+            "按 b 打开当前 Workspace 的 Bot Tab：回复支持 Markdown、[复制] 与本地时间；v 折叠工作区唤醒事件；s 进入设置，Space 切换 [✓] 开启 Bot（暂停/恢复）。",
+            ["b 打开 Bot Tab", "v 折叠唤醒", "[/] 选择 · Y 复制回复", "s 设置 · Space 开启/关闭"],
+        )
+        send_keys(master_fd, "b")
+        time.sleep(2.1)
+        send_keys(master_fd, "v")
+        time.sleep(1.2)
+        send_keys(master_fd, "v")
+        time.sleep(0.8)
+        send_keys(master_fd, "[")  # select Bot reply turn
+        time.sleep(0.6)
+        send_keys(master_fd, "Y")  # copy Bot reply raw Markdown
+        time.sleep(1.2)
+        send_keys(master_fd, "s")
+        time.sleep(1.9)
+        send_keys(master_fd, " ")  # pause Bot
+        time.sleep(1.4)
+        send_keys(master_fd, " ")  # resume Bot
+        time.sleep(1.6)
+        send_keys(master_fd, "\x17")  # close Bot Tab view only
+        time.sleep(1.0)
+
+        # ---- Chapter 11: help and color legend ----
         recorder.mark_chapter(
             "help",
-            "6. 帮助图例与收尾",
-            "随时按 ? 查看按界面区域分组的完整快捷键表与状态颜色图例，零门槛上手。",
-            ["? 打开帮助面板", "Esc 关闭"],
+            "11. 帮助面板与颜色图例",
+            "按 ? 打开按界面区域分组的完整快捷键表，PgUp/PgDn 翻页到颜色图例；Esc 关闭。",
+            ["? 打开帮助", "PgUp/PgDn 翻页", "Esc 关闭"],
         )
         send_keys(master_fd, "?")
-        time.sleep(4.5)
-        send_keys(master_fd, "\x1b")  # Close help
         time.sleep(1.5)
+        send_keys(master_fd, "\x1b[6~")
+        time.sleep(1.3)
+        send_keys(master_fd, "\x1b[6~")
+        time.sleep(1.3)
+        send_keys(master_fd, "\x1b")
+        time.sleep(0.8)
 
         # Quit cleanly
         send_keys(master_fd, "\x11")  # Ctrl+Q
@@ -1287,7 +1982,6 @@ def main() -> None:
     print(f"Saved {CAST_PATH} ({CAST_PATH.stat().st_size} bytes), duration={recorder.elapsed():.1f}s")
     print(f"Saved {CHAPTERS_PATH} ({len(recorder.chapters)} chapters)")
     print(f"Preview: python3 -m http.server 8765 -d {SITE_DIR.relative_to(ROOT)}")
-
 
 if __name__ == "__main__":
     main()
