@@ -4558,6 +4558,7 @@
                 },
                 ..Default::default()
             },
+            ..Default::default()
         };
         state.sidebar_panel = SidebarPanel::BotDirectory(BotDirectoryState {
             rows: vec![

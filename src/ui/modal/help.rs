@@ -111,7 +111,7 @@ pub(crate) fn help_left_sections() -> &'static [HelpSection] {
                 ),
                 (
                     "B",
-                    "全局 Bot 目录（j/k · PgUp/PgDn · g/G · Enter · r · B/Esc）",
+                    "全局 Bot 目录（按最近对话/任务更新倒序；j/k · PgUp/PgDn · g/G · Enter · r · B/Esc）",
                 ),
                 (
                     "底栏 [ , 设置 ]",

@@ -1181,12 +1181,14 @@
                     workspace_id: "w1".to_owned(),
                     workspace_title: "workspace-1".to_owned(),
                     bot: bot("w1"),
+                    ..Default::default()
                 },
                 BotDirectoryEntry {
                     host_label: "Local".to_owned(),
                     workspace_id: "w2".to_owned(),
                     workspace_title: "workspace-2".to_owned(),
                     bot: bot("w2"),
+                    ..Default::default()
                 },
             ],
             selected: 0,
@@ -1895,6 +1897,7 @@
                     workspace_id: format!("w{index:02}"),
                     workspace_title: format!("ws-{index:02}"),
                     bot: Default::default(),
+                    ..Default::default()
                 })
                 .collect(),
             ..Default::default()

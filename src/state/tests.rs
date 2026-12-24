@@ -3119,14 +3119,34 @@
         assert!(state.sidebar_visible);
         assert_eq!(state.focus, Focus::Sidebar);
 
-        // Local active bot response queues the next local workspace.
+        // Local active bot response queues the next local workspace and the
+        // supported activity lookup (this host declares conversation list only).
         let actions = state.on_rpc_result(BOT_GET_METHOD, json!({"bot": bot_view_json("active")}));
-        assert!(matches!(
-            actions.as_slice(),
-            [Action::Rpc(RpcRequest { method, params, .. })]
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, params, .. })
                 if method == BOT_GET_METHOD && params["workspaceId"] == "w3"
-        ));
-        // Remote paused bot response.
+        )));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == BOT_CONVERSATION_LIST_METHOD && params["workspaceId"] == "w1"
+        )));
+        assert!(!actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, .. }) if method == BOT_TICKET_LIST_METHOD
+        )));
+        let conversation_request_id = actions
+            .iter()
+            .find(|action| matches!(
+                action,
+                Action::Rpc(RpcRequest { method, params, .. })
+                    if method == BOT_CONVERSATION_LIST_METHOD && params["workspaceId"] == "w1"
+            ))
+            .and_then(|action| action.rpc_request_id())
+            .expect("conversation activity request id")
+            .to_owned();
+        // Remote paused bot response (core capabilities only: no activity RPC).
         let actions = state.on_rpc_result_for_host(
             BOT_GET_METHOD,
             json!({"bot": {
@@ -3139,9 +3159,19 @@
             "node-1",
         );
         assert!(actions.is_empty());
-        // Empty workspace response finishes loading.
+        // Empty workspace response still waits for the local activity lookup.
         let actions = state.on_rpc_result(BOT_GET_METHOD, json!({"bot": null}));
         assert!(actions.is_empty());
+        assert!(matches!(state.bot_directory(), Some(dir) if dir.loading && !dir.loaded));
+        let _ = state.on_client_event(ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: BOT_CONVERSATION_LIST_METHOD.to_owned(),
+            request_id: conversation_request_id,
+            result: json!({"conversations": [{
+                "id": "conv-1",
+                "lastActivityAt": "2026-12-22T10:00:00Z"
+            }]}),
+        });
         let Some(dir) = state.bot_directory() else {
             panic!("directory state");
         };
@@ -3149,9 +3179,14 @@
         assert_eq!(dir.rows.len(), 2);
         assert_eq!(dir.rows[0].workspace_id, "w1");
         assert_eq!(dir.rows[0].host_label, "Local");
+        assert_eq!(
+            dir.rows[0].activity_at.as_deref(),
+            Some("2026-12-22T10:00:00Z")
+        );
         assert_eq!(dir.rows[1].workspace_id, "w2");
         assert_eq!(dir.rows[1].host_label, "Remote");
         assert_eq!(dir.rows[1].workspace_title, "remote-workspace");
+        assert_eq!(dir.rows[1].activity_at, None);
         assert!(dir.rows[1].bot.state.is_paused());
 
         state.move_bot_directory_selection(1);
@@ -3185,6 +3220,492 @@
         assert!(state.toggle_bot_directory().is_empty());
         assert!(!state.is_bot_directory_open());
     }
+    fn bot_directory_activity_state(with_activity_caps: bool) -> AppState {
+        let mut state = bot_test_state();
+        state.workspaces = vec![
+            Workspace {
+                id: "w1".to_owned(),
+                name: "alpha".to_owned(),
+                workspace_directory: "/tmp/w1".to_owned(),
+                ..Default::default()
+            },
+            Workspace {
+                id: "w2".to_owned(),
+                name: "beta".to_owned(),
+                workspace_directory: "/tmp/w2".to_owned(),
+                ..Default::default()
+            },
+            Workspace {
+                id: "w3".to_owned(),
+                name: "gamma".to_owned(),
+                workspace_directory: "/tmp/w3".to_owned(),
+                ..Default::default()
+            },
+        ];
+        let mut caps: Vec<String> = crate::bot::BOT_CORE_CAPABILITIES
+            .iter()
+            .map(|method| (*method).to_owned())
+            .collect();
+        if with_activity_caps {
+            caps.push(BOT_CONVERSATION_LIST_METHOD.to_owned());
+            caps.push(BOT_TICKET_LIST_METHOD.to_owned());
+        }
+        state.host_registry.set_capabilities(LOCAL_HOST_ID, caps);
+        state
+    }
+
+    fn bot_directory_bot_json(workspace_id: &str, kind: &str) -> serde_json::Value {
+        json!({
+            "workspaceId": workspace_id,
+            "execution": {"provider": "codex", "model": "gpt-5", "modeId": null, "thinking": null},
+            "builtinChannelId": format!("chan-{workspace_id}"),
+            "state": {"kind": kind},
+            "createdAt": "t"
+        })
+    }
+
+    fn deliver_bot_rpc_result(
+        state: &mut AppState,
+        action: &Action,
+        result: serde_json::Value,
+    ) -> Vec<Action> {
+        let (host_id, method, request_id) = match action {
+            Action::Rpc(RpcRequest {
+                host_id,
+                method,
+                request_id,
+                ..
+            }) => (host_id.clone(), method.clone(), request_id.clone()),
+            _ => panic!("not an RPC action"),
+        };
+        state.on_client_event(ClientEvent::RpcResult {
+            host_id,
+            method,
+            request_id,
+            result,
+        })
+    }
+
+    fn take_directory_rpc(
+        actions: Vec<Action>,
+        method: &str,
+        workspace_id: &str,
+    ) -> (Action, Vec<Action>) {
+        let mut found = None;
+        let mut rest = Vec::new();
+        for action in actions {
+            let matches = matches!(
+                &action,
+                Action::Rpc(RpcRequest { method: m, params, .. })
+                    if m == method && params["workspaceId"] == workspace_id
+            );
+            if matches && found.is_none() {
+                found = Some(action);
+            } else {
+                rest.push(action);
+            }
+        }
+        (
+            found.unwrap_or_else(|| panic!("missing {method} for {workspace_id}")),
+            rest,
+        )
+    }
+
+    #[test]
+    fn bot_directory_sorts_by_latest_conversation_or_ticket_activity_and_tracks_selection() {
+        let mut state = bot_directory_activity_state(true);
+        let actions = state.open_bot_directory();
+        let get_w1 = actions[0].clone();
+        let actions = deliver_bot_rpc_result(
+            &mut state,
+            &get_w1,
+            json!({"bot": bot_directory_bot_json("w1", "active")}),
+        );
+        let (conv_w1, rest) =
+            take_directory_rpc(actions, BOT_CONVERSATION_LIST_METHOD, "w1");
+        let (ticket_w1, rest) = take_directory_rpc(rest, BOT_TICKET_LIST_METHOD, "w1");
+        assert_eq!(
+            ticket_w1
+                .rpc_params()
+                .and_then(|params| params.get("includeClosed")),
+            Some(&json!(true))
+        );
+        let get_w2 = rest
+            .into_iter()
+            .find(|action| matches!(
+                action,
+                Action::Rpc(RpcRequest { method, params, .. })
+                    if method == BOT_GET_METHOD && params["workspaceId"] == "w2"
+            ))
+            .expect("w2 bot.get");
+        assert_eq!(state.bot_directory().unwrap().rows[0].activity_pending, 2);
+        assert!(state.bot_directory().unwrap().loading);
+
+        let actions = deliver_bot_rpc_result(
+            &mut state,
+            &get_w2,
+            json!({"bot": bot_directory_bot_json("w2", "paused")}),
+        );
+        let (conv_w2, rest) =
+            take_directory_rpc(actions, BOT_CONVERSATION_LIST_METHOD, "w2");
+        let (ticket_w2, rest) = take_directory_rpc(rest, BOT_TICKET_LIST_METHOD, "w2");
+        let get_w3 = rest
+            .into_iter()
+            .find(|action| matches!(
+                action,
+                Action::Rpc(RpcRequest { method, params, .. })
+                    if method == BOT_GET_METHOD && params["workspaceId"] == "w3"
+            ))
+            .expect("w3 bot.get");
+        let actions = deliver_bot_rpc_result(
+            &mut state,
+            &get_w3,
+            json!({"bot": bot_directory_bot_json("w3", "active")}),
+        );
+        let (conv_w3, rest) =
+            take_directory_rpc(actions, BOT_CONVERSATION_LIST_METHOD, "w3");
+        let (ticket_w3, _) = take_directory_rpc(rest, BOT_TICKET_LIST_METHOD, "w3");
+        let ids: Vec<String> = state
+            .bot_directory()
+            .unwrap()
+            .rows
+            .iter()
+            .map(|entry| entry.workspace_id.clone())
+            .collect();
+        assert_eq!(ids, ["w1", "w3", "w2"]);
+
+        // w1 is selected by default; it must stay selected as rows reorder.
+        deliver_bot_rpc_result(
+            &mut state,
+            &conv_w3,
+            json!({"conversations": [{
+                "id": "c3", "lastActivityAt": "2026-12-22T05:00:00Z"
+            }]}),
+        );
+        deliver_bot_rpc_result(
+            &mut state,
+            &ticket_w3,
+            json!({"tickets": [{
+                "id": "t3", "title": "T", "status": "open",
+                "createdAt": "2026-12-22T01:00:00Z", "updatedAt": "2026-12-22T04:00:00Z"
+            }]}),
+        );
+        deliver_bot_rpc_result(
+            &mut state,
+            &conv_w2,
+            json!({"conversations": [
+                {"id": "c2a", "lastActivityAt": "2026-12-22T01:00:00Z"},
+                {"id": "c2b", "lastActivityAt": "2026-12-22T11:30:00+08:00"}
+            ]}),
+        );
+        deliver_bot_rpc_result(&mut state, &ticket_w2, json!({"tickets": []}));
+        deliver_bot_rpc_result(
+            &mut state,
+            &conv_w1,
+            json!({"conversations": [{
+                "id": "c1", "lastActivityAt": "2026-12-22T02:00:00Z"
+            }]}),
+        );
+        deliver_bot_rpc_result(
+            &mut state,
+            &ticket_w1,
+            json!({"tickets": [{
+                "id": "t1", "title": "T", "status": "open",
+                "createdAt": "2026-12-22T01:00:00Z", "updatedAt": "2026-12-22T03:00:00Z"
+            }]}),
+        );
+        let dir = state.bot_directory().expect("directory");
+        assert!(dir.loaded && !dir.loading);
+        let ids: Vec<&str> = dir
+            .rows
+            .iter()
+            .map(|entry| entry.workspace_id.as_str())
+            .collect();
+        // w3=05:00Z (conversation), w2=03:30Z (offset conversation, paused
+        // beats active w1=03:00Z from ticket updatedAt, max of both sources).
+        assert_eq!(ids, ["w3", "w2", "w1"]);
+        assert_eq!(dir.selected, 2, "selection follows w1 after reordering");
+        assert_eq!(
+            crate::schedules::parse_iso_ms(dir.rows[1].activity_at.as_deref().unwrap()),
+            crate::schedules::parse_iso_ms("2026-12-22T03:30:00Z")
+        );
+        let actions = state.select_bot_directory_entry(1);
+        assert!(matches!(state.active_bot(), Some(modal) if modal.workspace_id == "w2"));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == BOT_GET_METHOD && params["workspaceId"] == "w2"
+        )));
+    }
+
+    #[test]
+    fn bot_directory_activity_missing_capabilities_survive_and_fall_back_stably() {
+        // Old daemon: core Bot capabilities only -> no activity RPCs, stable
+        // fallback order (active first, then host/title/id).
+        let mut state = bot_directory_activity_state(false);
+        let actions = state.open_bot_directory();
+        let mut action = actions[0].clone();
+        for (workspace_id, kind) in [("w1", "active"), ("w2", "paused"), ("w3", "active")] {
+            let next = deliver_bot_rpc_result(
+                &mut state,
+                &action,
+                json!({"bot": bot_directory_bot_json(workspace_id, kind)}),
+            );
+            assert!(
+                !next.iter().any(|action| matches!(
+                    action,
+                    Action::Rpc(RpcRequest { method, .. })
+                        if method == BOT_CONVERSATION_LIST_METHOD
+                            || method == BOT_TICKET_LIST_METHOD
+                )),
+                "unsupported activity methods must not be requested"
+            );
+            if let Some(next_get) = next.into_iter().find(|action| matches!(
+                action,
+                Action::Rpc(RpcRequest { method, .. }) if method == BOT_GET_METHOD
+            )) {
+                action = next_get;
+            }
+        }
+        let dir = state.bot_directory().expect("directory");
+        assert!(dir.loaded && !dir.loading);
+        let ids: Vec<&str> = dir
+            .rows
+            .iter()
+            .map(|entry| entry.workspace_id.as_str())
+            .collect();
+        assert_eq!(ids, ["w1", "w3", "w2"]);
+
+        // Activity-capable host: equal timestamps tie-break by existing order,
+        // missing fields stay missing, and failed lookups are silent.
+        let mut state = bot_directory_activity_state(true);
+        state.status_message = "keep me".to_owned();
+        let actions = state.open_bot_directory();
+        let mut next_get = Some(actions[0].clone());
+        let mut activity = Vec::new();
+        for (workspace_id, kind) in [("w1", "active"), ("w2", "paused"), ("w3", "active")] {
+            let get = next_get.take().expect("next bot.get");
+            let actions = deliver_bot_rpc_result(
+                &mut state,
+                &get,
+                json!({"bot": bot_directory_bot_json(workspace_id, kind)}),
+            );
+            next_get = actions
+                .iter()
+                .find(|action| matches!(
+                    action,
+                    Action::Rpc(RpcRequest { method, .. }) if method == BOT_GET_METHOD
+                ))
+                .cloned();
+            activity.extend(actions.into_iter().filter(|action| matches!(
+                action,
+                Action::Rpc(RpcRequest { method, .. })
+                    if method == BOT_CONVERSATION_LIST_METHOD || method == BOT_TICKET_LIST_METHOD
+            )));
+        }
+        assert!(next_get.is_none());
+        let (conv_w1, rest) =
+            take_directory_rpc(activity, BOT_CONVERSATION_LIST_METHOD, "w1");
+        let (ticket_w1, rest) = take_directory_rpc(rest, BOT_TICKET_LIST_METHOD, "w1");
+        let (conv_w2, rest) =
+            take_directory_rpc(rest, BOT_CONVERSATION_LIST_METHOD, "w2");
+        let (ticket_w2, rest) = take_directory_rpc(rest, BOT_TICKET_LIST_METHOD, "w2");
+        let (conv_w3, rest) =
+            take_directory_rpc(rest, BOT_CONVERSATION_LIST_METHOD, "w3");
+        let (ticket_w3, _) = take_directory_rpc(rest, BOT_TICKET_LIST_METHOD, "w3");
+
+        deliver_bot_rpc_result(
+            &mut state,
+            &conv_w1,
+            json!({"conversations": [{"id": "c1", "lastActivityAt": "2026-12-22T09:00:00Z"}]}),
+        );
+        deliver_bot_rpc_result(&mut state, &ticket_w1, json!({"tickets": []}));
+        deliver_bot_rpc_result(
+            &mut state,
+            &conv_w3,
+            json!({"conversations": [{"id": "c3", "lastActivityAt": "2026-12-22T09:00:00Z"}]}),
+        );
+        deliver_bot_rpc_result(&mut state, &ticket_w3, json!({"tickets": []}));
+        let conv_w2_id = conv_w2.rpc_request_id().expect("conv w2 id").to_owned();
+        let _ = state.on_client_event(ClientEvent::RpcError {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: BOT_CONVERSATION_LIST_METHOD.to_owned(),
+            request_id: Some(conv_w2_id),
+            code: "Unavailable".to_owned(),
+            message: "boom".to_owned(),
+        });
+        deliver_bot_rpc_result(
+            &mut state,
+            &ticket_w2,
+            json!({"tickets": [{"id": "t2", "title": "T", "status": "open",
+                "createdAt": "2026-12-22T01:00:00Z", "updatedAt": ""}]}),
+        );
+        let dir = state.bot_directory().expect("directory");
+        assert!(dir.loaded && !dir.loading);
+        assert!(dir.errors.is_empty(), "activity errors stay silent");
+        assert_eq!(state.status_message, "keep me");
+        let ids: Vec<&str> = dir
+            .rows
+            .iter()
+            .map(|entry| entry.workspace_id.as_str())
+            .collect();
+        assert_eq!(ids, ["w1", "w3", "w2"]);
+        assert_eq!(dir.rows[2].activity_at, None);
+    }
+
+    #[test]
+    fn bot_directory_refresh_reloads_activity_and_resorts() {
+        let mut state = bot_directory_activity_state(true);
+        let mut action = state.open_bot_directory()[0].clone();
+        let mut activity = Vec::new();
+        for (workspace_id, kind) in [("w1", "active"), ("w2", "active"), ("w3", "active")] {
+            let actions = deliver_bot_rpc_result(
+                &mut state,
+                &action,
+                json!({"bot": bot_directory_bot_json(workspace_id, kind)}),
+            );
+            if let Some(get) = actions.iter().find(|action| matches!(
+                action,
+                Action::Rpc(RpcRequest { method, .. }) if method == BOT_GET_METHOD
+            )) {
+                action = get.clone();
+            }
+            activity.extend(actions.into_iter().filter(|action| matches!(
+                action,
+                Action::Rpc(RpcRequest { method, .. })
+                    if method == BOT_CONVERSATION_LIST_METHOD || method == BOT_TICKET_LIST_METHOD
+            )));
+        }
+        for action in &activity {
+            let is_w1 = matches!(
+                action,
+                Action::Rpc(RpcRequest { method, params, .. })
+                    if method == BOT_CONVERSATION_LIST_METHOD && params["workspaceId"] == "w1"
+            );
+            let is_ticket = matches!(
+                action,
+                Action::Rpc(RpcRequest { method, .. }) if method == BOT_TICKET_LIST_METHOD
+            );
+            let result = if is_w1 {
+                json!({"conversations": [{"id": "c1", "lastActivityAt": "2026-12-23T10:00:00Z"}]})
+            } else if is_ticket {
+                json!({"tickets": []})
+            } else {
+                json!({"conversations": []})
+            };
+            deliver_bot_rpc_result(&mut state, action, result);
+        }
+        let dir = state.bot_directory().expect("directory");
+        assert_eq!(dir.rows[0].workspace_id, "w1");
+        assert!(dir.loaded && !dir.loading);
+
+        // Refresh starts a fresh pull and re-sorts with the new activity.
+        let actions = state.refresh_bot_directory();
+        assert_eq!(actions.len(), 1);
+        let mut action = actions[0].clone();
+        let mut activity = Vec::new();
+        for (workspace_id, kind) in [("w1", "active"), ("w2", "active"), ("w3", "active")] {
+            let actions = deliver_bot_rpc_result(
+                &mut state,
+                &action,
+                json!({"bot": bot_directory_bot_json(workspace_id, kind)}),
+            );
+            if let Some(get) = actions.iter().find(|action| matches!(
+                action,
+                Action::Rpc(RpcRequest { method, .. }) if method == BOT_GET_METHOD
+            )) {
+                action = get.clone();
+            }
+            activity.extend(actions.into_iter().filter(|action| matches!(
+                action,
+                Action::Rpc(RpcRequest { method, .. })
+                    if method == BOT_CONVERSATION_LIST_METHOD || method == BOT_TICKET_LIST_METHOD
+            )));
+        }
+        for action in &activity {
+            let workspace_id = action
+                .rpc_params()
+                .and_then(|params| params.get("workspaceId"))
+                .and_then(|value| value.as_str())
+                .unwrap_or_default();
+            let method = action.rpc_method().unwrap_or_default();
+            let result = if workspace_id == "w3" && method == BOT_CONVERSATION_LIST_METHOD {
+                json!({"conversations": [{"id": "c3", "lastActivityAt": "2026-12-23T12:00:00Z"}]})
+            } else if method == BOT_TICKET_LIST_METHOD {
+                json!({"tickets": []})
+            } else {
+                json!({"conversations": []})
+            };
+            deliver_bot_rpc_result(&mut state, action, result);
+        }
+        let dir = state.bot_directory().expect("directory");
+        assert!(dir.loaded && !dir.loading);
+        assert_eq!(dir.rows[0].workspace_id, "w3");
+        assert_eq!(
+            dir.rows[0].activity_at.as_deref(),
+            Some("2026-12-23T12:00:00Z")
+        );
+        assert_eq!(dir.rows[1].activity_at, None);
+    }
+
+    #[test]
+    fn bot_directory_refresh_ignores_stale_generation_responses() {
+        let mut state = bot_directory_activity_state(true);
+        let stale_get_w1 = state.open_bot_directory()[0].clone();
+        let actions = deliver_bot_rpc_result(
+            &mut state,
+            &stale_get_w1,
+            json!({"bot": bot_directory_bot_json("w1", "active")}),
+        );
+        let stale_get_w2 = actions
+            .iter()
+            .find(|action| matches!(
+                action,
+                Action::Rpc(RpcRequest { method, params, .. })
+                    if method == BOT_GET_METHOD && params["workspaceId"] == "w2"
+            ))
+            .expect("stale w2 bot.get")
+            .clone();
+        let stale_conv_w1 = actions
+            .iter()
+            .find(|action| matches!(
+                action,
+                Action::Rpc(RpcRequest { method, params, .. })
+                    if method == BOT_CONVERSATION_LIST_METHOD && params["workspaceId"] == "w1"
+            ))
+            .expect("stale w1 conversation")
+            .clone();
+
+        // Refresh while the first generation still has responses in flight.
+        let actions = state.refresh_bot_directory();
+        assert_eq!(actions.len(), 1);
+        let fresh_get_w1 = actions[0].clone();
+        let _ = deliver_bot_rpc_result(
+            &mut state,
+            &stale_get_w2,
+            json!({"bot": bot_directory_bot_json("w2", "active")}),
+        );
+        assert!(
+            state.bot_directory().unwrap().rows.is_empty(),
+            "stale get must not create a row"
+        );
+        let _ = deliver_bot_rpc_result(
+            &mut state,
+            &stale_conv_w1,
+            json!({"conversations": [{"id": "old", "lastActivityAt": "2026-12-23T23:00:00Z"}]}),
+        );
+        let _ = deliver_bot_rpc_result(
+            &mut state,
+            &fresh_get_w1,
+            json!({"bot": bot_directory_bot_json("w1", "active")}),
+        );
+        let dir = state.bot_directory().expect("directory");
+        assert_eq!(dir.rows.len(), 1);
+        assert_eq!(dir.rows[0].workspace_id, "w1");
+        assert_eq!(dir.rows[0].activity_at, None);
+        assert_eq!(dir.rows[0].activity_pending, 2);
+    }
+
     #[test]
     fn bot_tab_is_preserved_per_workspace_and_routes_responses_after_switching() {
         let mut state = bot_test_state();

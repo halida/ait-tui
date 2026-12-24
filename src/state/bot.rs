@@ -202,12 +202,18 @@ pub fn bot_chat_rows(
     rows
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct BotDirectoryEntry {
+    pub host_id: String,
     pub host_label: String,
     pub workspace_id: String,
     pub workspace_title: String,
     pub bot: BotView,
+    /// Newest of the Bot's conversation `lastActivityAt` and ticket
+    /// `updatedAt`; `None` when both are missing or unsupported by the host.
+    pub activity_at: Option<String>,
+    /// Directory activity requests still waiting for a response for this row.
+    pub activity_pending: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -221,6 +227,60 @@ pub struct BotDirectoryState {
     pub inflight: HashMap<String, String>,
     pub errors: Vec<String>,
     pub queried_workspaces: usize,
+    /// Generation token copied into in-flight RPC kinds for stale-response guards.
+    pub generation: u64,
+}
+
+fn compare_bot_directory_entries(
+    left: &BotDirectoryEntry,
+    right: &BotDirectoryEntry,
+) -> std::cmp::Ordering {
+    let time_order = right
+        .activity_at
+        .as_deref()
+        .and_then(crate::schedules::parse_iso_ms)
+        .cmp(
+            &left
+                .activity_at
+                .as_deref()
+                .and_then(crate::schedules::parse_iso_ms),
+        );
+    let left_paused = !left.bot.state.is_active();
+    let right_paused = !right.bot.state.is_active();
+    time_order
+        .then_with(|| left_paused.cmp(&right_paused))
+        .then_with(|| left.host_label.cmp(&right.host_label))
+        .then_with(|| left.host_id.cmp(&right.host_id))
+        .then_with(|| left.workspace_title.cmp(&right.workspace_title))
+        .then_with(|| left.workspace_id.cmp(&right.workspace_id))
+}
+
+fn sort_bot_directory_rows(dir: &mut BotDirectoryState) {
+    let selected_key = dir
+        .rows
+        .get(dir.selected)
+        .map(|entry| (entry.host_id.clone(), entry.workspace_id.clone()));
+    dir.rows.sort_by(compare_bot_directory_entries);
+    if let Some((host_id, workspace_id)) = selected_key
+        && let Some(index) = dir
+            .rows
+            .iter()
+            .position(|entry| entry.host_id == host_id && entry.workspace_id == workspace_id)
+    {
+        dir.selected = index;
+        return;
+    }
+    if dir.selected >= dir.rows.len() {
+        dir.selected = dir.rows.len().saturating_sub(1);
+    }
+}
+
+fn refresh_bot_directory_loading(dir: &mut BotDirectoryState) {
+    let loading = !dir.pending.is_empty()
+        || !dir.inflight.is_empty()
+        || dir.rows.iter().any(|entry| entry.activity_pending > 0);
+    dir.loading = loading;
+    dir.loaded = !loading;
 }
 
 impl BotModal {
@@ -583,7 +643,12 @@ impl AppState {
     }
 
     pub fn open_bot_directory(&mut self) -> Vec<Action> {
-        let mut dir = BotDirectoryState::default();
+        self.bot_directory_generation = self.bot_directory_generation.wrapping_add(1);
+        let generation = self.bot_directory_generation;
+        let mut dir = BotDirectoryState {
+            generation,
+            ..Default::default()
+        };
         let mut host_order: Vec<String> = vec![LOCAL_HOST_ID.to_owned()];
         for host in &self.hosts {
             if !host_order.contains(&host.id) {
@@ -624,8 +689,7 @@ impl AppState {
                 dir.pending.push_back((host_id.clone(), workspace_id));
             }
         }
-        dir.loading = !dir.pending.is_empty();
-        dir.loaded = dir.pending.is_empty();
+        refresh_bot_directory_loading(&mut dir);
         self.sidebar_visible = true;
         self.focus = Focus::Sidebar;
         self.sidebar_panel = SidebarPanel::BotDirectory(dir);
@@ -650,14 +714,17 @@ impl AppState {
                 dir.inflight.insert(host_id.clone(), workspace_id.clone());
                 specs.push((host_id, workspace_id));
             }
-            dir.loading = !(dir.pending.is_empty() && dir.inflight.is_empty());
-            dir.loaded = !dir.loading;
+            refresh_bot_directory_loading(dir);
         }
+        let generation = self.bot_directory().map_or(0, |dir| dir.generation);
         specs
             .into_iter()
             .map(|(host_id, workspace_id)| {
                 let params = json!({ "workspaceId": workspace_id.clone() });
-                let kind = RequestKind::BotDirectoryGet { workspace_id };
+                let kind = RequestKind::BotDirectoryGet {
+                    workspace_id,
+                    generation,
+                };
                 self.bot_request_action_kind(&host_id, BOT_GET_METHOD, params, kind)
             })
             .collect()
@@ -719,16 +786,29 @@ impl AppState {
         result: &Value,
         context: Option<&PendingRequest>,
     ) -> Vec<Action> {
+        let host_id = effective_host_id(host_id).to_owned();
+        let stale_generation = context
+            .and_then(|ctx| match &ctx.kind {
+                RequestKind::BotDirectoryGet { generation, .. } => Some(*generation),
+                _ => None,
+            })
+            .is_some_and(|generation| {
+                self.bot_directory()
+                    .is_some_and(|dir| dir.generation != generation)
+            });
+        if stale_generation {
+            return Vec::new();
+        }
         let context_workspace = context.and_then(|ctx| ctx.workspace_id.clone());
         let workspace_id = self.bot_directory_mut().and_then(|dir| {
             if let Some(workspace_id) = context_workspace {
-                if dir.inflight.get(host_id) == Some(&workspace_id) {
-                    dir.inflight.remove(host_id)
+                if dir.inflight.get(&host_id) == Some(&workspace_id) {
+                    dir.inflight.remove(&host_id)
                 } else {
                     None
                 }
             } else {
-                dir.inflight.remove(host_id)
+                dir.inflight.remove(&host_id)
             }
         });
         let bot = result
@@ -743,36 +823,159 @@ impl AppState {
             .iter()
             .find(|workspace| workspace.id == workspace_id)
             .cloned();
-        let host_label = self.host_display_label(host_id);
+        let host_label = self.host_display_label(&host_id);
+        let has_bot = bot.is_some();
         let entry = bot.map(|bot| BotDirectoryEntry {
+            host_id: host_id.clone(),
             host_label,
             workspace_title: workspace
                 .as_ref()
                 .map(|workspace| workspace.display_name().to_owned())
                 .unwrap_or_else(|| workspace_id.clone()),
-            workspace_id,
+            workspace_id: workspace_id.clone(),
             bot,
+            activity_at: None,
+            activity_pending: 0,
         });
         if let Some(dir) = self.bot_directory_mut() {
             if let Some(entry) = entry {
                 dir.rows.push(entry);
-                dir.rows.sort_by(|left, right| {
-                    let left_paused = !left.bot.state.is_active();
-                    let right_paused = !right.bot.state.is_active();
-                    left_paused
-                        .cmp(&right_paused)
-                        .then_with(|| left.host_label.cmp(&right.host_label))
-                        .then_with(|| left.workspace_title.cmp(&right.workspace_title))
-                        .then_with(|| left.workspace_id.cmp(&right.workspace_id))
-                });
-                if dir.selected >= dir.rows.len() {
-                    dir.selected = dir.rows.len().saturating_sub(1);
-                }
+                sort_bot_directory_rows(dir);
             }
-            dir.loading = !(dir.pending.is_empty() && dir.inflight.is_empty());
-            dir.loaded = !dir.loading;
+            refresh_bot_directory_loading(dir);
         }
-        self.bot_directory_next_actions()
+        let mut actions = self.bot_directory_next_actions();
+        if has_bot {
+            actions.extend(self.bot_directory_activity_actions(&host_id, &workspace_id));
+            if let Some(dir) = self.bot_directory_mut() {
+                refresh_bot_directory_loading(dir);
+            }
+        }
+        actions
+    }
+
+    /// Queue the per-Workspace activity lookups (`bot.conversation.list` and
+    /// `bot.ticket.list`) supported by the host. Missing capabilities simply
+    /// skip that source so old daemons fall back to the stable metadata sort.
+    fn bot_directory_activity_actions(
+        &mut self,
+        host_id: &str,
+        workspace_id: &str,
+    ) -> Vec<Action> {
+        let host_id = effective_host_id(host_id).to_owned();
+        let Some(generation) = self.bot_directory().map(|dir| dir.generation) else {
+            return Vec::new();
+        };
+        let mut requests: Vec<(&'static str, Value, RequestKind)> = Vec::new();
+        if self.bot_host_supports(&host_id, BOT_CONVERSATION_LIST_METHOD) {
+            requests.push((
+                BOT_CONVERSATION_LIST_METHOD,
+                json!({ "workspaceId": workspace_id }),
+                RequestKind::BotDirectoryConversations {
+                    workspace_id: workspace_id.to_owned(),
+                    generation,
+                },
+            ));
+        }
+        if self.bot_host_supports(&host_id, BOT_TICKET_LIST_METHOD) {
+            requests.push((
+                BOT_TICKET_LIST_METHOD,
+                json!({
+                    "workspaceId": workspace_id,
+                    "includeClosed": true,
+                    "limit": BOT_TICKET_WITH_CLOSED_LIMIT,
+                }),
+                RequestKind::BotDirectoryTickets {
+                    workspace_id: workspace_id.to_owned(),
+                    generation,
+                },
+            ));
+        }
+        if requests.is_empty() {
+            return Vec::new();
+        }
+        let Some(entry) = self.bot_directory_mut().and_then(|dir| {
+            dir.rows
+                .iter_mut()
+                .find(|entry| entry.host_id == host_id && entry.workspace_id == workspace_id)
+        }) else {
+            return Vec::new();
+        };
+        entry.activity_pending = entry.activity_pending.saturating_add(requests.len());
+        requests
+            .into_iter()
+            .map(|(method, params, kind)| {
+                self.bot_request_action_kind(&host_id, method, params, kind)
+            })
+            .collect()
+    }
+
+    fn finish_bot_directory_activity(
+        &mut self,
+        host_id: &str,
+        workspace_id: &str,
+        generation: u64,
+        latest: Option<String>,
+    ) {
+        let host_id = effective_host_id(host_id);
+        let Some(dir) = self.bot_directory_mut() else {
+            return;
+        };
+        if dir.generation != generation {
+            return;
+        }
+        let Some(entry) = dir
+            .rows
+            .iter_mut()
+            .find(|entry| entry.host_id == host_id && entry.workspace_id == workspace_id)
+        else {
+            return;
+        };
+        if entry.activity_pending == 0 {
+            return;
+        }
+        entry.activity_pending -= 1;
+        if let Some(latest) = latest {
+            entry.activity_at =
+                crate::bot::merge_activity_timestamp(entry.activity_at.as_deref(), &latest);
+        }
+        sort_bot_directory_rows(dir);
+        refresh_bot_directory_loading(dir);
+    }
+
+    pub(crate) fn handle_bot_directory_activity_result(
+        &mut self,
+        host_id: &str,
+        method: &str,
+        result: &Value,
+        context: Option<&PendingRequest>,
+    ) -> Option<Vec<Action>> {
+        let kind = context.map(|ctx| &ctx.kind)?;
+        match (method, kind) {
+            (
+                BOT_CONVERSATION_LIST_METHOD,
+                RequestKind::BotDirectoryConversations {
+                    workspace_id,
+                    generation,
+                },
+            ) => {
+                let latest = crate::bot::latest_conversation_activity(result);
+                self.finish_bot_directory_activity(host_id, workspace_id, *generation, latest);
+                Some(Vec::new())
+            }
+            (
+                BOT_TICKET_LIST_METHOD,
+                RequestKind::BotDirectoryTickets {
+                    workspace_id,
+                    generation,
+                },
+            ) => {
+                let latest = crate::bot::latest_ticket_activity(result);
+                self.finish_bot_directory_activity(host_id, workspace_id, *generation, latest);
+                Some(Vec::new())
+            }
+            _ => None,
+        }
     }
 
     pub fn refresh_bot_modal(&mut self) -> Vec<Action> {
@@ -2452,6 +2655,32 @@ impl AppState {
         text: &str,
         context: Option<&PendingRequest>,
     ) -> Vec<Action> {
+        if let Some(ctx) = context {
+            let directory_activity = match (method, &ctx.kind) {
+                (
+                    BOT_CONVERSATION_LIST_METHOD,
+                    RequestKind::BotDirectoryConversations {
+                        workspace_id,
+                        generation,
+                    },
+                )
+                | (
+                    BOT_TICKET_LIST_METHOD,
+                    RequestKind::BotDirectoryTickets {
+                        workspace_id,
+                        generation,
+                    },
+                ) => Some((workspace_id.as_str(), *generation)),
+                _ => None,
+            };
+            if let Some((workspace_id, generation)) = directory_activity {
+                // Optional activity metadata is best-effort: a failure keeps
+                // the Bot listed with the stable fallback ordering and does
+                // not surface as a blocking directory error.
+                self.finish_bot_directory_activity(host_id, workspace_id, generation, None);
+                return Vec::new();
+            }
+        }
         let directory_get = method == BOT_GET_METHOD
             && (context
                 .is_some_and(|ctx| matches!(ctx.kind, RequestKind::BotDirectoryGet { .. }))
@@ -2460,6 +2689,18 @@ impl AppState {
                         .bot_directory()
                         .is_some_and(|dir| dir.inflight.contains_key(host_id))));
         if directory_get {
+            let stale_generation = context
+                .and_then(|ctx| match &ctx.kind {
+                    RequestKind::BotDirectoryGet { generation, .. } => Some(*generation),
+                    _ => None,
+                })
+                .is_some_and(|generation| {
+                    self.bot_directory()
+                        .is_some_and(|dir| dir.generation != generation)
+                });
+            if stale_generation {
+                return Vec::new();
+            }
             let context_workspace = context.and_then(|ctx| ctx.workspace_id.clone());
             let workspace_id = self.bot_directory_mut().and_then(|dir| {
                 if let Some(workspace_id) = context_workspace {
@@ -2477,8 +2718,7 @@ impl AppState {
             {
                 dir.errors
                     .push(format!("{workspace_id}: 加载 Bot 失败（{text}）"));
-                dir.loading = !(dir.pending.is_empty() && dir.inflight.is_empty());
-                dir.loaded = !dir.loading;
+                refresh_bot_directory_loading(dir);
             }
             return self.bot_directory_next_actions();
         }
@@ -2574,6 +2814,11 @@ impl AppState {
         result: &Value,
         context: Option<&PendingRequest>,
     ) -> Vec<Action> {
+        if let Some(actions) =
+            self.handle_bot_directory_activity_result(host_id, method, result, context)
+        {
+            return actions;
+        }
         let directory_get = method == BOT_GET_METHOD
             && (context
                 .is_some_and(|ctx| matches!(ctx.kind, RequestKind::BotDirectoryGet { .. }))

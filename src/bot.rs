@@ -548,6 +548,59 @@ impl BotView {
     }
 }
 
+/// Keep the newer of two ISO-8601 activity timestamps.
+///
+/// Invalid or empty values are ignored so a malformed older daemon field can
+/// never move the activity time backwards or make sorting unstable.
+pub fn merge_activity_timestamp(current: Option<&str>, candidate: &str) -> Option<String> {
+    let candidate = candidate.trim();
+    if candidate.is_empty() {
+        return current
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned);
+    }
+    let Some(current) = current.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Some(candidate.to_owned());
+    };
+    let newer = match (
+        crate::schedules::parse_iso_ms(current),
+        crate::schedules::parse_iso_ms(candidate),
+    ) {
+        (Some(current_ms), Some(candidate_ms)) => candidate_ms > current_ms,
+        (None, Some(_)) => true,
+        (Some(_), None) => false,
+        (None, None) => candidate > current,
+    };
+    Some(if newer {
+        candidate.to_owned()
+    } else {
+        current.to_owned()
+    })
+}
+
+/// Latest turn admission time across a `bot.conversation.list.request` result.
+pub fn latest_conversation_activity(result: &Value) -> Option<String> {
+    array_values(result.get("conversations"))
+        .into_iter()
+        .filter_map(BotConversation::from_value)
+        .filter_map(|conversation| conversation.last_activity_at)
+        .fold(None, |latest, timestamp| {
+            merge_activity_timestamp(latest.as_deref(), &timestamp)
+        })
+}
+
+/// Latest `updatedAt` across a `bot.ticket.list.request` result.
+pub fn latest_ticket_activity(result: &Value) -> Option<String> {
+    array_values(result.get("tickets"))
+        .into_iter()
+        .filter_map(BotTicketSummary::from_value)
+        .map(|ticket| ticket.updated_at)
+        .fold(None, |latest, timestamp| {
+            merge_activity_timestamp(latest.as_deref(), &timestamp)
+        })
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BotConversation {
     pub id: String,
@@ -1421,6 +1474,48 @@ mod tests {
         assert_eq!(after(52), 1);
         assert_eq!(after(101), 50);
         assert_eq!(after(151), 100);
+    }
+
+    #[test]
+    fn activity_timestamps_pick_newest_conversation_and_ticket_values() {
+        assert_eq!(
+            merge_activity_timestamp(Some("2026-12-22T10:00:00Z"), ""),
+            Some("2026-12-22T10:00:00Z".to_owned())
+        );
+        assert_eq!(
+            merge_activity_timestamp(None, " 2026-12-22T10:00:00Z "),
+            Some("2026-12-22T10:00:00Z".to_owned())
+        );
+        assert_eq!(
+            merge_activity_timestamp(Some("2026-12-22T10:00:00Z"), "2026-12-22T11:00:00+08:00"),
+            Some("2026-12-22T10:00:00Z".to_owned()),
+            "offset timestamps compare chronologically, not lexicographically"
+        );
+        assert_eq!(
+            latest_conversation_activity(&json!({
+                "conversations": [
+                    {"id": "c1", "lastActivityAt": "2026-12-22T09:00:00Z"},
+                    {"id": "c2", "lastActivityAt": null},
+                    {"id": "c3", "lastActivityAt": "2026-12-22T18:00:00+08:00"}
+                ]
+            })),
+            Some("2026-12-22T18:00:00+08:00".to_owned())
+        );
+        assert_eq!(
+            latest_conversation_activity(&json!({"conversations": []})),
+            None
+        );
+        assert_eq!(
+            latest_ticket_activity(&json!({
+                "tickets": [
+                    {"id": "t1", "title": "A", "status": "open",
+                     "createdAt": "2026-12-22T01:00:00Z", "updatedAt": "2026-12-22T08:00:00Z"},
+                    {"id": "t2", "title": "B", "status": "done",
+                     "createdAt": "2026-12-22T02:00:00Z", "updatedAt": "2026-12-22T09:30:00Z"}
+                ]
+            })),
+            Some("2026-12-22T09:30:00Z".to_owned())
+        );
     }
 
     #[test]

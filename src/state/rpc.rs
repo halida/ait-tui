@@ -48,6 +48,15 @@ pub enum RequestKind {
     },
     BotDirectoryGet {
         workspace_id: String,
+        generation: u64,
+    },
+    BotDirectoryConversations {
+        workspace_id: String,
+        generation: u64,
+    },
+    BotDirectoryTickets {
+        workspace_id: String,
+        generation: u64,
     },
     BotTab {
         workspace_id: String,
@@ -478,6 +487,8 @@ impl AppState {
                 }
             }
             RequestKind::BotDirectoryGet { .. }
+            | RequestKind::BotDirectoryConversations { .. }
+            | RequestKind::BotDirectoryTickets { .. }
             | RequestKind::BotTab { .. }
             | RequestKind::BotSessionSnapshot { .. }
             | RequestKind::BotThinkingUpdate { .. }
@@ -708,8 +719,12 @@ impl AppState {
                 "Attachment upload failed ({error}); draft restored"
             ));
         }
-        if !matches!(pending.kind, RequestKind::BotSessionSnapshot { .. })
-            && !host_settings_error
+        if !matches!(
+            pending.kind,
+            RequestKind::BotSessionSnapshot { .. }
+                | RequestKind::BotDirectoryConversations { .. }
+                | RequestKind::BotDirectoryTickets { .. }
+        ) && !host_settings_error
             && !provider_settings_error
         {
             if matches!(pending.kind, RequestKind::NewAgentCreate { .. }) {
@@ -1128,6 +1143,9 @@ impl AppState {
                 if let Some(dir) = self.bot_directory_mut() {
                     dir.pending.clear();
                     dir.inflight.clear();
+                    for entry in &mut dir.rows {
+                        entry.activity_pending = 0;
+                    }
                     dir.loading = false;
                     dir.loaded = true;
                 }

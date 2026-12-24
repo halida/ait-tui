@@ -80,7 +80,8 @@ use crate::bot::{
     BOT_MESSAGE_SEND_METHOD, BOT_NOTIFICATIONS_LIST_METHOD, BOT_PAUSE_METHOD,
     BOT_PERMISSIONS_UPDATE_METHOD, BOT_REMOVE_METHOD, BOT_RESUME_METHOD, BOT_SETUP_METHOD,
     BOT_TICKET_ANSWER_METHOD, BOT_TICKET_GET_METHOD, BOT_TICKET_LIST_METHOD,
-    BOT_TICKET_UPDATE_METHOD, BOT_TURN_CANCEL_METHOD, BOT_TURN_GET_METHOD, BOT_UPDATE_METHOD,
+    BOT_TICKET_UPDATE_METHOD, BOT_TICKET_WITH_CLOSED_LIMIT, BOT_TURN_CANCEL_METHOD,
+    BOT_TURN_GET_METHOD, BOT_UPDATE_METHOD,
     BotChannel, BotConversation, BotExecution, BotTurn, BotView, BotWakeScope,
     PROVIDER_FEATURES_LIST_METHOD, PROVIDER_MODES_LIST_METHOD,
 };
@@ -394,6 +395,9 @@ pub struct AppState {
     /// Clickable region currently under the mouse, resolved from `layout.hit_map`.
     pub hover_target: Option<ClickKind>,
     pub animation_tick: u64,
+    /// Monotonic token for each Bot directory open/refresh so stale responses
+    /// from an earlier pull cannot overwrite the current rows/activity.
+    bot_directory_generation: u64,
     /// Monotonic counter bumped on active user input (key/paste/click/scroll);
     /// lets background responses avoid stealing focus after the user moved on.
     pub user_input_rev: u64,
@@ -479,6 +483,7 @@ impl AppState {
             hover_pos: None,
             hover_target: None,
             animation_tick: 0,
+            bot_directory_generation: 0,
             user_input_rev: 0,
             pending_new_agent_fallback: VecDeque::new(),
             should_quit: false,
