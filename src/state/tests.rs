@@ -585,6 +585,79 @@
     }
 
     #[test]
+    fn new_agent_placeholder_blocks_pickers_share_and_slash_autocomplete() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces.push(Workspace {
+            id: "w1".to_owned(),
+            name: "w1".to_owned(),
+            workspace_directory: "/tmp/w".to_owned(),
+            ..Default::default()
+        });
+        state.selected_workspace = Some("w1".to_owned());
+        state.host_registry.set_capabilities(
+            LOCAL_HOST_ID,
+            vec![
+                crate::autocomplete::AGENT_COMMANDS_LIST_METHOD.to_owned(),
+                crate::command_center::DIRECTORY_SUGGESTIONS_METHOD.to_owned(),
+            ],
+        );
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [{
+                    "agent": {"id": "a1", "provider": "codex", "model": "gpt-5",
+                              "cwd": "/tmp/w", "workspaceId": "w1", "status": "idle",
+                              "title": "current", "pendingPermissions": []}
+                }]
+            }),
+        );
+        state.open_new_agent_modal();
+        if let Some(Modal::NewAgent(modal)) = &mut state.modal {
+            modal.prompt.set_text("kickoff");
+        }
+        let create = state.submit_new_agent_modal();
+        assert!(create
+            .iter()
+            .any(|action| action.rpc_method() == Some("agent.create.request")));
+        let placeholder = state
+            .selected_agent
+            .clone()
+            .expect("placeholder tab selected");
+        assert!(is_pending_agent_tab_id(&placeholder));
+
+        state.composer.set_text("keep this draft");
+        for actions in [
+            state.open_thinking_picker(),
+            state.open_mode_picker(),
+            state.open_share_file_modal(),
+        ] {
+            assert!(actions.is_empty());
+            assert!(state.modal.is_none());
+            assert!(
+                state.status_message.contains("启动中"),
+                "unexpected status: {}",
+                state.status_message
+            );
+        }
+        assert!(state.copy_current_agent_id().is_empty());
+        assert!(
+            state.status_message.contains("暂无可复制"),
+            "{}",
+            state.status_message
+        );
+
+        // Slash-command completion must not send an empty agentId request (or
+        // any request) while the Agent is still starting; the draft stays intact.
+        state.mode = InputMode::Insert;
+        state.composer.set_text("/");
+        let autocomplete = state.sync_composer_autocomplete();
+        assert!(autocomplete.is_empty(), "{autocomplete:?}");
+        assert!(!state.composer_autocomplete_visible());
+        assert_eq!(state.composer.text(), "/");
+        assert_eq!(state.selected_agent.as_deref(), Some(placeholder.as_str()));
+    }
+
+    #[test]
     fn new_agent_switch_away_and_close_placeholder_and_failure_edges() {
         let mut state = AppState::new("ws://test/v1/ws".to_owned());
         state.workspaces = vec![

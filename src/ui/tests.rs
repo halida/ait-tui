@@ -1008,7 +1008,7 @@
                         && params["text"] == "follow up after this turn"
                         && params["activeTurnBehavior"] == "steer"
             ),
-            "Ctrl+Enter 在运行中应按默认 steer 发送: {actions:?}"
+            "空闲 Agent 下 Ctrl+J 等同普通发送: {actions:?}"
         );
         assert_eq!(state.status_message, "Sending message…");
         assert!(state.composer.is_empty());
@@ -1613,6 +1613,13 @@
         for entry in [
             "Ctrl+Q / Ctrl+C",
             "Ctrl+K / /",
+            "Ctrl+H",
+            "历史面板（Normal；Insert Composer 中 Backspace）",
+            "Ctrl+Y / 右上角 ID",
+            "复制当前 Agent 完整 ID 到剪贴板",
+            "Y / [复制]",
+            "复制选中的 Assistant / Bot 回复原始 Markdown 内容",
+            "开启·关闭 Bot",
             "h / l",
             "Alt+h / l",
             "重命名当前 Tab",
@@ -1670,6 +1677,12 @@
             assert!(
                 flat.contains(&flatten_help(entry)),
                 "help missing entry {entry}"
+            );
+        }
+        for stale in ["Ctrl+Enter 暂存", "Ctrl+Enter 发送", "Ctrl+Enter/J"] {
+            assert!(
+                !flat.contains(&flatten_help(stale)),
+                "help still advertises removed Composer shortcut {stale}"
             );
         }
 
@@ -10017,7 +10030,7 @@ fn modal_row_rect(modal: &crate::state::ModalLayout, y: u16) -> Rect {
         let too_narrow = render_buffer(&mut state, 21, 20);
         assert!(!squash_text(&buffer_text(&too_narrow)).contains("[复制]"));
 
-        // Badge renders across all themes and NO_COLOR.
+        // Badge renders across all themes.
         for id in crate::ui::theme::ThemeId::ALL {
             state.sidebar_visible = true;
             state.settings.appearance.theme = id.as_str().to_owned();

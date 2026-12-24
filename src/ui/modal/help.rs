@@ -391,7 +391,7 @@ pub(crate) fn help_right_sections() -> &'static [HelpSection] {
                 ("b / B", "打开当前 Workspace Bot Tab / 左栏全局 Bot 目录"),
                 (
                     "Chat i/a · Enter · Shift+Enter · Esc",
-                    "输入 / 发送（Ctrl+Enter 发送）/ 换行 / 退出",
+                    "输入 / 发送 / 换行 / 退出",
                 ),
                 (
                     "Chat y/d · x · Space · c",

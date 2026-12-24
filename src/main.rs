@@ -1085,14 +1085,7 @@ async fn dispatch_action(
         }
         Action::CopyText { text } => {
             let copy = clipboard::copy_text(&text);
-            if copy.is_ok() {
-                if state.status_message.trim().is_empty() {
-                    state.status_message = "已复制到剪贴板".to_owned();
-                }
-            } else {
-                state.status_message =
-                    clipboard::failure_message(&copy, clipboard::in_tmux());
-            }
+            apply_copy_status(&copy, clipboard::in_tmux(), &mut state.status_message);
             false
         }
         Action::Notify {
@@ -1121,6 +1114,20 @@ async fn dispatch_action(
                 .await;
             false
         }
+    }
+}
+
+/// Apply a clipboard delivery result to the status line. Success keeps an
+/// existing actionable status (e.g. which ID/reply was copied); only an empty
+/// status gets the generic confirmation. Failures replace it with the
+/// actionable backend hint (tmux vs terminal/OSC 52).
+fn apply_copy_status(result: &clipboard::CopyResult, in_tmux: bool, status: &mut String) {
+    if result.is_ok() {
+        if status.trim().is_empty() {
+            *status = "已复制到剪贴板".to_owned();
+        }
+    } else {
+        *status = clipboard::failure_message(result, in_tmux);
     }
 }
 
@@ -1494,5 +1501,42 @@ mod tests {
         assert!(tick_needs_redraw(false, true, false, false));
         assert!(tick_needs_redraw(false, false, true, false));
         assert!(tick_needs_redraw(false, false, false, true));
+    }
+
+    #[test]
+    fn copy_status_preserves_success_status_and_reports_failure_hints() {
+        let ok = clipboard::CopyResult {
+            method: Some(clipboard::CopyMethod::Osc52),
+            error: None,
+        };
+        let mut status = "Agent ID 已复制到剪贴板: agent-1".to_owned();
+        apply_copy_status(&ok, false, &mut status);
+        assert_eq!(
+            status, "Agent ID 已复制到剪贴板: agent-1",
+            "success must keep the specific status hint"
+        );
+        let mut empty = "   ".to_owned();
+        apply_copy_status(&ok, true, &mut empty);
+        assert_eq!(empty, "已复制到剪贴板");
+
+        let failed = clipboard::CopyResult {
+            method: None,
+            error: Some("wl-copy: exit 1; tmux: no server; OSC 52: stdout closed".to_owned()),
+        };
+        let mut tmux_status = "回复内容已复制到剪贴板".to_owned();
+        apply_copy_status(&failed, true, &mut tmux_status);
+        assert!(
+            tmux_status.starts_with("复制失败：")
+                && tmux_status.contains("set -g set-clipboard on"),
+            "tmux failure must replace the optimistic status: {tmux_status}"
+        );
+        let mut plain_status = String::new();
+        apply_copy_status(&failed, false, &mut plain_status);
+        assert!(
+            plain_status.contains("复制失败：")
+                && plain_status.contains("OSC 52")
+                && plain_status.contains("wl-copy"),
+            "plain failure must be actionable: {plain_status}"
+        );
     }
 }
