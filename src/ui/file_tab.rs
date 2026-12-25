@@ -35,7 +35,9 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::client::LOCAL_HOST_ID;
 use crate::file_tab::{FileEncoding, FileExplorerFile, FileKind, format_file_size};
-use crate::state::{AppState, FileLoadState, FileViewMode, Focus, effective_host_id};
+use crate::state::{
+    AppState, ClickKind, FileLoadState, FileViewMode, Focus, HitLayer, effective_host_id,
+};
 use crate::ui::composer::{cursor_line_spans, display_width};
 use crate::ui::markdown::render_markdown_with_limits;
 use crate::ui::sidebar::fit_text;
@@ -728,13 +730,54 @@ pub fn render_file_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
     };
     let title = format!(" {rel_path} [{mode_tag}{wrap_tag}{stale_tag}{loading_tag}] ");
 
-    let block = Block::bordered()
+    let copyable = state
+        .active_file_tab()
+        .is_some_and(|tab| tab.can_copy_content());
+    let copy_hovered = state.is_hovered(&ClickKind::FileCopyContent);
+    let copy_label = " [复制] ";
+    let copy_width = display_width(copy_label);
+    let mut copy_rect = None;
+    let mut block = Block::bordered()
         .border_type(crate::ui::focus::focus_border_type(focused))
-        .title(Span::styled(
+        .border_style(crate::ui::focus::focus_border_style(focused));
+    if inner_width >= copy_width {
+        let title_budget = inner_width.saturating_sub(copy_width + 1);
+        if title_budget > 0 {
+            block = block.title(Span::styled(
+                fit_text(&title, title_budget),
+                crate::ui::focus::focus_title_style(focused),
+            ));
+        }
+        let mut action_style = if copyable {
+            Style::default()
+                .fg(theme::active().accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme::active().dim)
+        };
+        if copy_hovered {
+            action_style.bg = Some(theme::active().hover_bg);
+            action_style.fg = Some(theme::active().hover_fg);
+        }
+        let cursor_x = area
+            .x
+            .saturating_add(area.width.saturating_sub(1))
+            .saturating_sub(copy_width as u16);
+        copy_rect = Some(Rect::new(cursor_x, area.y, copy_width as u16, 1));
+        block = block.title_top(Line::from(Span::styled(copy_label, action_style)).right_aligned());
+    } else {
+        block = block.title(Span::styled(
             fit_text(&title, inner_width),
             crate::ui::focus::focus_title_style(focused),
-        ))
-        .border_style(crate::ui::focus::focus_border_style(focused));
+        ));
+    }
+    state.layout.file_copy_button = copy_rect;
+    if let Some(rect) = copy_rect {
+        state
+            .layout
+            .hit_map
+            .push(HitLayer::Overlay, rect, ClickKind::FileCopyContent);
+    }
     let (block, _) = with_bottom_titles(block, area, &status_message, pos_hint, false, false);
     let inner = block.inner(area);
     frame.render_widget(block, area);

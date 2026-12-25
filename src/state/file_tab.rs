@@ -215,6 +215,48 @@ impl FileTabState {
         }
     }
 
+    /// Raw file source content suitable for copying to the clipboard.
+    ///
+    /// Refuses loading/failed, stale, in-flight refresh, non-text/binary/image,
+    /// empty, and visibly truncated payloads so a click never silently copies
+    /// empty, outdated, or partial content.
+    pub fn copyable_content(&self) -> Result<&str, String> {
+        if self.request_inflight || matches!(self.load_state, FileLoadState::Loading) {
+            return Err("文件尚未加载完成，暂无可复制内容".to_owned());
+        }
+        if self.stale {
+            return Err("文件内容已在后台更新，请按 r 刷新后再复制".to_owned());
+        }
+        let FileLoadState::Loaded(file) = &self.load_state else {
+            return match &self.load_state {
+                FileLoadState::Error(error) => Err(format!("文件加载失败，无法复制：{error}")),
+                _ => Err("文件尚未加载完成，暂无可复制内容".to_owned()),
+            };
+        };
+        match file.kind {
+            FileKind::Image => return Err("图片文件不支持复制文本内容".to_owned()),
+            FileKind::Binary => return Err("二进制文件不支持复制文本内容".to_owned()),
+            FileKind::Text => {}
+        }
+        if file.encoding != FileEncoding::Utf8 {
+            return Err("非 UTF-8 文本文件暂不支持复制".to_owned());
+        }
+        let Some(content) = file.content.as_deref() else {
+            return Err("文件内容不可复制".to_owned());
+        };
+        if content.is_empty() {
+            return Err("文件内容为空，暂无可复制内容".to_owned());
+        }
+        if file.size > content.len() as u64 {
+            return Err("文件内容可能被截断，无法复制完整内容".to_owned());
+        }
+        Ok(content)
+    }
+
+    pub fn can_copy_content(&self) -> bool {
+        self.copyable_content().is_ok()
+    }
+
     pub fn bump_revision(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
@@ -926,6 +968,27 @@ impl AppState {
                     tab.bump_revision();
                 }
                 self.sync_synthetic_agents();
+                Vec::new()
+            }
+        }
+    }
+
+    /// Copy the active file tab's raw source content (not rendered/guttered
+    /// display text) through the shared clipboard action path.
+    pub fn copy_active_file_content(&mut self) -> Vec<Action> {
+        let Some(tab) = self.active_file_tab() else {
+            self.status_message = "当前没有打开的文件 Tab".to_owned();
+            return Vec::new();
+        };
+        let rel_path = tab.rel_path.clone();
+        let content = tab.copyable_content().map(str::to_owned);
+        match content {
+            Ok(text) => {
+                self.status_message = format!("文件内容已复制到剪贴板: {rel_path}");
+                vec![Action::CopyText { text }]
+            }
+            Err(reason) => {
+                self.status_message = reason;
                 Vec::new()
             }
         }
@@ -1804,5 +1867,232 @@ mod tests {
             "src/other.rs".to_owned(),
         );
         assert!(!state.active_file_tab().unwrap().wrap);
+    }
+
+    fn loaded_file(
+        path: &str,
+        kind: FileKind,
+        encoding: FileEncoding,
+        content: Option<&str>,
+        size: u64,
+    ) -> FileExplorerFile {
+        FileExplorerFile {
+            path: path.to_owned(),
+            kind,
+            encoding,
+            content: content.map(str::to_owned),
+            mime_type: None,
+            size,
+            modified_at: "2026-12-25T00:00:00Z".to_owned(),
+            revision: Some("rev-1".to_owned()),
+        }
+    }
+
+    fn open_text_file(state: &mut AppState, path: &str, content: &str) -> String {
+        let _ = state.open_file_tab(
+            "ws_1".to_owned(),
+            LOCAL_HOST_ID.to_owned(),
+            "/repo".to_owned(),
+            path.to_owned(),
+        );
+        state.on_rpc_result(
+            FS_EXPLORER_METHOD,
+            json!({
+                "cwd": "/repo",
+                "path": path,
+                "mode": "file",
+                "file": {
+                    "path": path,
+                    "kind": "text",
+                    "encoding": "utf-8",
+                    "content": content,
+                    "size": content.len(),
+                    "modifiedAt": "2026-12-25T00:00:00Z",
+                    "revision": "rev-1"
+                },
+                "error": null
+            }),
+        );
+        state.selected_agent.clone().expect("selected file tab")
+    }
+
+    #[test]
+    fn file_tab_copy_copies_raw_source_in_any_view_mode() {
+        let mut state = setup_state();
+        assert!(state.copy_active_file_content().is_empty());
+        assert!(state.status_message.contains("没有打开的文件"));
+
+        let raw = "# Title\n\n**bold** and `code`\n";
+        let tab_id = open_text_file(&mut state, "doc/guide.md", raw);
+        assert_eq!(state.selected_agent.as_deref(), Some(tab_id.as_str()));
+        let actions = state.copy_active_file_content();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::CopyText { text }] if text == raw
+        ));
+        assert!(state.status_message.contains("已复制到剪贴板"));
+        assert!(state.status_message.contains("doc/guide.md"));
+
+        // Source mode (with line-number gutter on screen) still copies raw source.
+        state.active_file_tab_mut().unwrap().toggle_view_mode();
+        let actions = state.copy_active_file_content();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::CopyText { text }] if text == raw
+        ));
+    }
+
+    #[test]
+    fn file_tab_copy_rejects_unloaded_error_binary_empty_stale_and_truncated() {
+        let mut state = setup_state();
+        let _ = state.open_file_tab(
+            "ws_1".to_owned(),
+            LOCAL_HOST_ID.to_owned(),
+            "/repo".to_owned(),
+            "state.txt".to_owned(),
+        );
+        let tab_id = state.selected_agent.clone().expect("file tab selected");
+
+        // Initial loading request is still in flight.
+        assert!(state.copy_active_file_content().is_empty());
+        assert!(
+            state.status_message.contains("尚未加载"),
+            "{}",
+            state.status_message
+        );
+
+        let cases: Vec<(FileExplorerFile, bool, bool, &str)> = vec![
+            (
+                loaded_file("state.txt", FileKind::Text, FileEncoding::Utf8, None, 0),
+                false,
+                false,
+                "不可复制",
+            ),
+            (
+                loaded_file("state.txt", FileKind::Text, FileEncoding::Utf8, Some(""), 0),
+                false,
+                false,
+                "为空",
+            ),
+            (
+                loaded_file("state.txt", FileKind::Binary, FileEncoding::None, None, 12),
+                false,
+                false,
+                "二进制",
+            ),
+            (
+                loaded_file(
+                    "state.txt",
+                    FileKind::Image,
+                    FileEncoding::Base64,
+                    Some("aGk="),
+                    2,
+                ),
+                false,
+                false,
+                "图片",
+            ),
+            (
+                loaded_file(
+                    "state.txt",
+                    FileKind::Text,
+                    FileEncoding::Base64,
+                    Some("aGk="),
+                    2,
+                ),
+                false,
+                false,
+                "非 UTF-8",
+            ),
+            (
+                loaded_file(
+                    "state.txt",
+                    FileKind::Text,
+                    FileEncoding::Utf8,
+                    Some("short"),
+                    64,
+                ),
+                false,
+                false,
+                "截断",
+            ),
+            (
+                loaded_file(
+                    "state.txt",
+                    FileKind::Text,
+                    FileEncoding::Utf8,
+                    Some("fresh"),
+                    5,
+                ),
+                true,
+                false,
+                "后台更新",
+            ),
+            (
+                loaded_file(
+                    "state.txt",
+                    FileKind::Text,
+                    FileEncoding::Utf8,
+                    Some("fresh"),
+                    5,
+                ),
+                false,
+                true,
+                "尚未加载完成",
+            ),
+        ];
+        for (file, stale, inflight, expected) in cases {
+            {
+                let tab = state.file_tabs.get_mut(&tab_id).unwrap();
+                tab.load_state = FileLoadState::Loaded(file);
+                tab.stale = stale;
+                tab.request_inflight = inflight;
+            }
+            let actions = state.copy_active_file_content();
+            assert!(actions.is_empty(), "expected no copy for {expected}");
+            assert!(
+                state.status_message.contains(expected),
+                "expected status containing {expected:?}, got {:?}",
+                state.status_message
+            );
+        }
+
+        // Error state reports the failure instead of copying stale content.
+        {
+            let tab = state.file_tabs.get_mut(&tab_id).unwrap();
+            tab.load_state = FileLoadState::Error("文件不存在或无法访问".to_owned());
+            tab.stale = false;
+            tab.request_inflight = false;
+        }
+        let actions = state.copy_active_file_content();
+        assert!(actions.is_empty());
+        assert!(
+            state.status_message.contains("加载失败"),
+            "{}",
+            state.status_message
+        );
+        assert!(
+            state.status_message.contains("文件不存在"),
+            "{}",
+            state.status_message
+        );
+
+        // Oversized files arrive as an explorer error; never copy partial/empty text.
+        {
+            let tab = state.file_tabs.get_mut(&tab_id).unwrap();
+            tab.load_state =
+                FileLoadState::Error(friendly_file_error("File exceeds maxBytes limit (524288)"));
+        }
+        let actions = state.copy_active_file_content();
+        assert!(
+            actions.is_empty(),
+            "oversized file must not copy: {actions:?}"
+        );
+        assert!(
+            state.status_message.contains("过大"),
+            "{}",
+            state.status_message
+        );
+        assert!(!state.status_message.contains("已复制到剪贴板"));
     }
 }

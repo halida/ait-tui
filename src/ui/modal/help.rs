@@ -258,6 +258,10 @@ pub(crate) fn help_left_sections() -> &'static [HelpSection] {
                     "v / r / e",
                     "Markdown 渲染·源码 / 刷新 / 本地外部编辑器",
                 ),
+                (
+                    "Ctrl+Y / [复制]",
+                    "复制文件原始内容（Y 同效；右上角按钮，未加载·错误·二进制·空·已变更·截断时提示）",
+                ),
                 ("Ctrl+W / ×", "关闭文件 Tab 并取消订阅"),
             ],
         },

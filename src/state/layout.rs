@@ -135,6 +135,8 @@ pub enum ClickKind {
     TimelineCopyReply(usize),
     /// Copy button on a Bot Chat reply header.
     BotCopyReply(usize),
+    /// Top-right `[复制]` button on a File Preview frame.
+    FileCopyContent,
     /// Clickable file link in conversation text; indexes `UiLayout::file_links`.
     FileLink(usize),
     OnlineChoice(usize),
@@ -280,6 +282,7 @@ impl ClickKind {
             ClickKind::TimelineRewind(_) => "z",
             ClickKind::TimelineFork(_) => "F",
             ClickKind::TimelineCopyReply(_) | ClickKind::BotCopyReply(_) => "Y",
+            ClickKind::FileCopyContent => "Ctrl+Y",
             ClickKind::FileLink(_) => return None,
             ClickKind::OnlineChoice(_) | ClickKind::PickerChoice(_) => "Enter",
             ClickKind::CommandCenterScope => "Tab",
@@ -438,6 +441,8 @@ pub struct UiLayout {
     pub bot_tickets_button: Option<Rect>,
     /// Top-right `[<agent id>]` copy button on an Agent conversation frame.
     pub agent_id_button: Option<Rect>,
+    /// Top-right `[复制]` button on the active File Preview frame.
+    pub file_copy_button: Option<Rect>,
     pub bot_agent_config_add: Option<Rect>,
     pub bot_agent_config_edit_btns: Vec<(Rect, usize)>,
     pub bot_agent_config_remove_btns: Vec<(Rect, usize)>,

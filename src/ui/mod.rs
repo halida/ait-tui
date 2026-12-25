@@ -1543,7 +1543,7 @@ fn render_status(frame: &mut Frame, area: Rect, state: &mut AppState) {
             " [j/k]选任务 [Enter/o]打开 [x]停止 [Space]已读 [a]归档 [c]子任务 [Tab]主机 [p]项目 [s]排序 [/]搜索 [Esc/q]返回 "
         }
         InputMode::Normal if state.is_file_tab_active() => {
-            " [j/k/↑↓]滚动 [←/→]横滚 [w]折行 [/]搜索 [:]跳行 [n/N]匹配 [v]源码/MD [r]刷新 [e]编辑 [Ctrl+W]关闭 "
+            " [j/k/↑↓]滚动 [←/→]横滚 [w]折行 [/]搜索 [:]跳行 [n/N]匹配 [v]源码/MD [r]刷新 [e]编辑 [Ctrl+Y]复制 [Ctrl+W]关闭 "
         }
         InputMode::Normal if running => {
             " [i]输入 [j/k]工作区 [H/L]切Tab [s]分组 [n]新建 [x/Ctrl+C]停止 [b]侧栏 [r]刷新 [?]帮助 [q]退出 "

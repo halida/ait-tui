@@ -10381,3 +10381,263 @@ fn modal_row_rect(modal: &crate::state::ModalLayout, y: u16) -> Rect {
             [Action::CopyText { text }] if text == "hi back\n\nsecond part"
         ));
     }
+    #[test]
+    fn file_tab_copy_button_hover_click_narrow_keyboard_and_priority() {
+        use crate::file_tab::{FS_EXPLORER_METHOD, FS_FILE_SUBSCRIBE_METHOD};
+        use crate::state::{Action, ClickKind, FileLoadState, Focus, InputMode};
+        use crossterm::event::{
+            KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        };
+
+        fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }
+        }
+        fn load_file(state: &mut AppState, path: &str, content: &str) {
+            let _ = state.open_file_tab(
+                "wks_1".to_owned(),
+                LOCAL_HOST_ID.to_owned(),
+                "/tmp/ait".to_owned(),
+                path.to_owned(),
+            );
+            state.on_rpc_result(
+                FS_EXPLORER_METHOD,
+                json!({
+                    "cwd": "/tmp/ait",
+                    "path": path,
+                    "mode": "file",
+                    "file": {
+                        "path": path,
+                        "kind": "text",
+                        "encoding": "utf-8",
+                        "content": content,
+                        "size": content.len(),
+                        "modifiedAt": "2026-12-25T00:00:00Z",
+                        "revision": "rev-1"
+                    },
+                    "error": null
+                }),
+            );
+        }
+        let rect_overlaps = |a: Rect, b: Rect| {
+            a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+        };
+
+        let mut state = sample_state();
+        state.host_registry.set_capabilities(
+            LOCAL_HOST_ID,
+            vec![
+                FS_EXPLORER_METHOD.to_owned(),
+                FS_FILE_SUBSCRIBE_METHOD.to_owned(),
+            ],
+        );
+        state.focus = Focus::Timeline;
+        state.mode = InputMode::Normal;
+        state.sidebar_visible = false;
+        let raw_md = "# Title\n\n**bold** and `code`\nline2\n";
+        let long_path = "docs/very/long/path/example.md";
+        load_file(&mut state, long_path, raw_md);
+        let first_tab = state.selected_agent.clone().expect("file tab selected");
+
+        let buf = render_buffer(&mut state, 120, 36);
+        let text = buffer_text(&buf);
+        assert!(squash_text(&text).contains("[复制]"), "{text}");
+        let rect = state.layout.file_copy_button.expect("file copy rect");
+        let rendered_btn: String = (rect.x..rect.x + rect.width)
+            .map(|x| buf[(x, rect.y)].symbol())
+            .collect();
+        assert_eq!(squash_text(&rendered_btn), "[复制]");
+        let timeline = state.layout.timeline.expect("file frame");
+        assert_eq!(
+            rect.y, timeline.y,
+            "copy button sits on the frame title row"
+        );
+        assert!(rect.x > timeline.x);
+        assert!(rect.x + rect.width < timeline.x + timeline.width);
+        assert!(
+            state
+                .layout
+                .tab_close_buttons
+                .iter()
+                .all(|(close, _)| !rect_overlaps(*close, rect)),
+            "file copy button must not overlap tab close targets"
+        );
+
+        // Hover target + highlight match the Agent top-right copy button.
+        input::handle_mouse(&mut state, mouse(MouseEventKind::Moved, rect.x + 1, rect.y));
+        assert_eq!(state.hover_target, Some(ClickKind::FileCopyContent));
+        assert_eq!(ClickKind::FileCopyContent.shortcut_hint(), Some("Ctrl+Y"));
+        let hover_buf = render_buffer(&mut state, 120, 36);
+        assert_eq!(
+            hover_buf[(rect.x + 1, rect.y)].bg,
+            crate::ui::theme::Theme::default().hover_bg
+        );
+        assert_eq!(
+            hover_buf[(rect.x + 1, rect.y)].fg,
+            crate::ui::theme::Theme::default().hover_fg
+        );
+
+        // Clicking copies raw Markdown source (not rendered/guttered display text).
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), rect.x + 1, rect.y),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::CopyText { text }] if text == raw_md
+        ));
+        assert!(state.status_message.contains("已复制到剪贴板"));
+        assert_eq!(state.selected_agent.as_deref(), Some(first_tab.as_str()));
+        assert_eq!(state.mode, InputMode::Normal);
+
+        // Clicking elsewhere on the frame title does not trigger copy.
+        state.status_message.clear();
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                timeline.x + 2,
+                timeline.y,
+            ),
+        );
+        assert!(actions.is_empty(), "{actions:?}");
+        assert!(!state.status_message.contains("已复制"));
+
+        // Real tab close hit targets still close the file tab when clicked.
+        let (close_rect, close_id) = state
+            .layout
+            .tab_close_buttons
+            .iter()
+            .find(|(_, id)| id == &first_tab)
+            .cloned()
+            .expect("file tab close button");
+        assert!(!rect_overlaps(close_rect, rect));
+        assert!(matches!(
+            state
+                .layout
+                .hit_map
+                .hit_test(
+                    ratatui::layout::Position::new(close_rect.x, close_rect.y),
+                    false
+                )
+                .map(|target| target.kind.clone()),
+            Some(ClickKind::TabClose(id)) if id == close_id
+        ));
+
+        // Source mode copies the same raw source; Ctrl+Y and Y both copy it.
+        let _ = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE),
+        );
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::CopyText { text }] if text == raw_md
+        ));
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('Y'), KeyModifiers::SHIFT),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::CopyText { text }] if text == raw_md
+        ));
+
+        // Typing `y` into file search edits the query instead of copying.
+        state.open_file_tab_search();
+        state.status_message.clear();
+        let actions = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+        );
+        assert!(actions.is_empty());
+        assert_eq!(state.active_file_tab().unwrap().search_input.text(), "y");
+        assert!(!state.status_message.contains("已复制"));
+        let _ = input::handle_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+
+        // Narrow terminal + long path keep the button visible and clickable.
+        let narrow = render_buffer(&mut state, 20, 12);
+        let narrow_text = buffer_text(&narrow);
+        assert!(
+            squash_text(&narrow_text).contains("[复制]"),
+            "{narrow_text}"
+        );
+        let narrow_rect = state
+            .layout
+            .file_copy_button
+            .expect("narrow file copy rect");
+        assert!(narrow_rect.width > 0 && narrow_rect.x + narrow_rect.width <= 20);
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                narrow_rect.x + 1,
+                narrow_rect.y,
+            ),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::CopyText { text }] if text == raw_md
+        ));
+
+        // A second file tab copies its own content; switching tabs switches source.
+        let second_raw = "fn other() {}\n";
+        load_file(&mut state, "src/other.rs", second_raw);
+        let second_tab = state.selected_agent.clone().expect("second file tab");
+        assert_ne!(second_tab, first_tab);
+        render_buffer(&mut state, 120, 36);
+        let rect = state.layout.file_copy_button.expect("second copy rect");
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), rect.x + 1, rect.y),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::CopyText { text }] if text == second_raw
+        ));
+        let _ = state.select_agent(first_tab.clone());
+        render_buffer(&mut state, 120, 36);
+        let rect = state
+            .layout
+            .file_copy_button
+            .expect("first copy rect again");
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), rect.x + 1, rect.y),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::CopyText { text }] if text == raw_md
+        ));
+
+        // Non-copyable states keep the disabled button visible but refuse the
+        // copy with an explicit status hint.
+        {
+            let tab = state.file_tabs.get_mut(&first_tab).unwrap();
+            tab.load_state = FileLoadState::Error("not loaded".to_owned());
+            tab.request_inflight = false;
+        }
+        render_buffer(&mut state, 120, 36);
+        let disabled_rect = state.layout.file_copy_button.expect("disabled copy rect");
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                disabled_rect.x + 1,
+                disabled_rect.y,
+            ),
+        );
+        assert!(actions.is_empty(), "{actions:?}");
+        assert!(
+            state.status_message.contains("加载失败"),
+            "{}",
+            state.status_message
+        );
+    }

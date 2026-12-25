@@ -1542,11 +1542,22 @@ mod tests {
         let mut empty = "   ".to_owned();
         apply_copy_status(&ok, true, &mut empty);
         assert_eq!(empty, "已复制到剪贴板");
+        let mut file_ok = "文件内容已复制到剪贴板: src/lib.rs".to_owned();
+        apply_copy_status(&ok, false, &mut file_ok);
+        assert_eq!(file_ok, "文件内容已复制到剪贴板: src/lib.rs");
 
         let failed = clipboard::CopyResult {
             method: None,
             error: Some("wl-copy: exit 1; tmux: no server; OSC 52: stdout closed".to_owned()),
         };
+        let mut file_failed = "文件内容已复制到剪贴板: src/lib.rs".to_owned();
+        apply_copy_status(&failed, false, &mut file_failed);
+        assert!(
+            file_failed.starts_with("复制失败：")
+                && file_failed.contains("wl-copy")
+                && !file_failed.contains("已复制到剪贴板"),
+            "file copy failure must replace optimistic status with actionable hint: {file_failed}"
+        );
         let mut tmux_status = "回复内容已复制到剪贴板".to_owned();
         apply_copy_status(&failed, true, &mut tmux_status);
         assert!(
