@@ -171,7 +171,7 @@ ait-tui/
 │                           │ ! PERMISSION REQUIRED: bash `cargo test`                    │
 │                           │   [y] Allow   [n] Deny   [Tab] Focus                        │
 │                           ├─────────────────────────────────────────────────────────────┤
-│                           │ > 输入消息... (Enter 发送, Shift+Enter 换行, Esc 返回导航)    │
+│                           │ > 输入消息... (Enter 发送, Alt+Enter 换行, Esc 返回导航)    │
 └─ [i]输入 [j/k]移动 [Tab]切焦点 [n]新建 [x]取消 [b]侧栏 [r]刷新 [?]帮助 [q]退出 ──────────┘
 ```
 
@@ -192,7 +192,7 @@ ait-tui/
   - `q`：退出
 - **Insert 模式（Composer）**：
   - `Enter`：发送消息（空消息不发送）
-  - `Shift+Enter` / `Alt+Enter`：换行
+  - `Alt+Enter`：换行（无需 tmux 配置；`Shift+Enter` 在支持 CSI-u 时可选）
   - `Esc`：退回 Normal 模式
 
 ---

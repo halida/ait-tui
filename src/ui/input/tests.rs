@@ -53,19 +53,19 @@
     }
 
     #[test]
-    fn shift_enter_and_alt_enter_insert_newlines_at_cursor_without_sending() {
+    fn alt_enter_primary_newline_at_cursor_and_legacy_sequences_without_sending() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+        // Alt+Enter is the primary newline binding. Legacy terminals and
+        // tmux with extended-keys off deliver ESC CR, while Kitty terminals
+        // deliver CSI 13;3u; crossterm parses both as Enter+ALT.
         let mut state = state_in_insert();
         state.composer.set_text_and_cursor("head\ntail", 4);
         let status_before = state.status_message.clone();
-        let actions = handle_key(
-            &mut state,
-            KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),
-        );
+        let actions = handle_key(&mut state, KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
         assert!(
             actions.is_empty(),
-            "Shift+Enter must insert a newline instead of sending: {actions:?}"
+            "Alt+Enter must insert a newline instead of sending: {actions:?}"
         );
         assert_eq!(state.mode, InputMode::Insert);
         assert_eq!(state.composer.text(), "head\n\ntail");
@@ -80,15 +80,24 @@
         assert_eq!(state.composer.text(), "head\nx\ntail");
         assert_eq!(state.composer.cursor(), 6);
 
-        // Alt+Enter is the fallback for terminals/tmux that cannot report
-        // Shift+Enter and must also stay a newline without sending.
-        let actions = handle_key(
-            &mut state,
-            KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT),
-        );
+        // Old tmux collapses Alt+Shift+Enter to ESC CR as well, so it arrives
+        // as Enter+ALT and must also stay a newline without sending.
+        let actions = handle_key(&mut state, KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
         assert!(actions.is_empty(), "Alt+Enter must not send: {actions:?}");
         assert_eq!(state.composer.text(), "head\nx\n\ntail");
         assert_eq!(state.composer.cursor(), 7);
+
+        // Shift+Enter stays supported where the terminal/tmux forwards CSI-u
+        // (crossterm yields Enter+SHIFT), but is no longer required.
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),
+        );
+        assert!(
+            actions.is_empty(),
+            "Shift+Enter must insert a newline instead of sending: {actions:?}"
+        );
+        assert_eq!(state.composer.text(), "head\nx\n\n\ntail");
 
         // Plain Enter still sends the complete multiline draft unchanged.
         let actions = handle_key(
@@ -101,7 +110,7 @@
                 [Action::Rpc(RpcRequest { method, params, .. })]
                     if method == "agent.message.send.request"
                         && params["agentId"] == "agent-1"
-                        && params["text"] == "head\nx\n\ntail"
+                        && params["text"] == "head\nx\n\n\ntail"
             ),
             "plain Enter must send the multiline draft: {actions:?}"
         );
@@ -126,7 +135,7 @@
         assert_eq!(state.composer.text(), "start\npaste 1\npaste 2");
         assert_eq!(state.mode, InputMode::Insert);
 
-        // Cursor movement spans the Shift+Enter line and pasted lines.
+        // Cursor movement spans the newline and pasted lines.
         let end = state.composer.cursor();
         handle_key(&mut state, KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
         let up = state.composer.cursor();
@@ -3358,6 +3367,34 @@
             state.status_message,
             "Bot 会话尚未启动，暂无可复制的 Agent ID"
         );
+    }
+
+    #[test]
+    fn bot_chat_alt_enter_inserts_newline_without_sending_or_queueing() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut state = bot_input_state();
+        state.active_bot_mut().unwrap().turns.push(crate::bot::BotTurn {
+            id: "turn-running".to_owned(),
+            conversation_id: "conv-1".to_owned(),
+            sequence: 1,
+            generation: 0,
+            status: "running".to_owned(),
+            ..Default::default()
+        });
+        state.sync_synthetic_agents();
+        state.mode = InputMode::Insert;
+        state.composer.set_text_and_cursor("head\ntail", 4);
+        let status_before = state.status_message.clone();
+        let actions = handle_key(&mut state, KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+        assert!(
+            actions.is_empty(),
+            "Alt+Enter must not send/queue: {actions:?}"
+        );
+        assert_eq!(state.composer.text(), "head\n\ntail");
+        assert_eq!(state.composer.cursor(), 5);
+        assert_eq!(state.mode, InputMode::Insert);
+        assert_eq!(state.status_message, status_before);
     }
 
     #[test]

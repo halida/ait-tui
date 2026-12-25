@@ -1021,6 +1021,48 @@
     }
 
     #[test]
+    fn composer_insert_title_and_status_show_alt_enter_without_tmux_config() {
+        let compact = |text: &str| {
+            text.chars()
+                .filter(|ch| !ch.is_whitespace())
+                .collect::<String>()
+        };
+        let mut state = sample_state();
+        state.selected_agent = Some("agent-1".to_owned());
+        state.mode = InputMode::Insert;
+        for (width, height) in [(160, 40), (80, 24)] {
+            let rendered = render_text(&mut state, width, height);
+            let flat = compact(&rendered);
+            assert!(
+                !flat.contains("Shift/Alt+Enter") && !flat.contains("extended-keys"),
+                "Composer UI at {width}x{height} must not require Shift+Enter/tmux config:\n{rendered}"
+            );
+            assert!(
+                flat.contains("Alt+Enter"),
+                "Composer UI at {width}x{height} should show Alt+Enter newline hint:\n{rendered}"
+            );
+        }
+        let wide = render_text(&mut state, 160, 40);
+        let wide_flat = compact(&wide);
+        assert!(
+            wide_flat.contains(&compact(
+                "Composer · Insert (Enter 发送 · Ctrl+J 暂存 · Alt+Enter 换行 · Esc 返回)"
+            )),
+            "Composer Insert title should promote Alt+Enter:\n{wide}"
+        );
+        assert!(
+            wide_flat.contains(&compact("[Alt+Enter]换行")),
+            "running Insert status bar should show Alt+Enter:\n{wide}"
+        );
+        state.agents[0].status = "idle".to_owned();
+        let idle = render_text(&mut state, 160, 40);
+        assert!(
+            compact(&idle).contains(&compact("[Alt+Enter]换行")),
+            "idle Insert status bar should show Alt+Enter:\n{idle}"
+        );
+    }
+
+    #[test]
     fn ctrl_j_queues_running_agent_message_and_shows_hint_when_running() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -1629,10 +1671,7 @@
             "1-9",
             "Ctrl+W",
             "PgUp / PgDn",
-            "Shift+Enter",
-            "Alt+Enter",
-            "extended-keys on + csi-u",
-            "Shift/Alt+Enter",
+            "Enter / Alt+Enter",
             "Ctrl+J",
             "暂存消息到下一轮",
             "新建 Workspace",
@@ -1685,7 +1724,14 @@
                 "help missing entry {entry}"
             );
         }
-        for stale in ["Ctrl+Enter 暂存", "Ctrl+Enter 发送", "Ctrl+Enter/J"] {
+        for stale in [
+            "Ctrl+Enter 暂存",
+            "Ctrl+Enter 发送",
+            "Ctrl+Enter/J",
+            "Shift+Enter",
+            "Shift/Alt+Enter",
+            "extended-keys on + csi-u",
+        ] {
             assert!(
                 !flat.contains(&flatten_help(stale)),
                 "help still advertises removed Composer shortcut {stale}"

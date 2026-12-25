@@ -77,14 +77,20 @@ fn tmux_protocol_only_enables_modify_other_keys_when_supported() {
     protocol.write_disable(&mut out).unwrap();
     assert_eq!(out, b"\x1b[<1u");
 
+    // Host default tmux (extended-keys off + xterm format) must also keep
+    // Kitty-only so Alt+Enter/ESC CR/Ctrl+J stay intact.
+    let default_legacy = "extended-keys off\nextended-keys-format xterm\n";
+    let protocol = from_tmux_options(true, Some(default_legacy));
+    assert!(!protocol.requests_modify_other_keys());
+
     // Unknown tmux options (missing binary/older tmux/error) also degrade.
     let protocol = from_tmux_options(true, None);
     assert!(!protocol.requests_modify_other_keys());
 }
 
 #[test]
-fn help_hint_documents_tmux_config_and_alt_enter_fallback() {
+fn help_hint_uses_alt_enter_without_tmux_config() {
     assert!(COMPOSER_NEWLINE_HINT.contains("Alt+Enter"));
-    assert!(COMPOSER_NEWLINE_HINT.contains("extended-keys on"));
-    assert!(COMPOSER_NEWLINE_HINT.contains("csi-u"));
+    assert!(!COMPOSER_NEWLINE_HINT.contains("extended-keys"));
+    assert!(!COMPOSER_NEWLINE_HINT.contains("csi-u"));
 }

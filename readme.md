@@ -122,7 +122,7 @@ ait-tui --url ws://127.0.0.1:7316/v1/ws
 | 按键 | 动作 |
 |---|---|
 | `i` / `a` | 进入 Composer 输入模式 |
-| `Enter` / `Shift+Enter` | 发送消息 / 输入换行（`Shift+Enter` 需终端支持键盘增强协议或 tmux `extended-keys on` + `extended-keys-format csi-u`；无法区分时用 `Alt+Enter` 换行） |
+| `Enter` / `Alt+Enter` | 发送消息 / 输入换行（`Alt+Enter` 无需 tmux 配置；`Shift+Enter` 在终端与 tmux 均支持 CSI-u 时可选） |
 | `Ctrl+J` | Agent / Bot Chat 运行中时暂存消息到下一轮（排队，不打断当前轮；底部提示 `Message queued [Q]`，点击或 Normal 按 `Q` 查看详情） |
 | `Ctrl+Y` | 复制当前 Agent 完整 ID（Bot Tab 复制隐藏会话 `sessionAgentId`，未启动时提示暂无可复制 Agent ID） |
 | `Y` / `[复制]` | 复制选中的 Assistant / Bot 回复原始 Markdown 内容（Bot 多条消息以空行连接；与时间戳左侧 `[复制]` 按钮共用） |

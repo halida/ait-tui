@@ -385,7 +385,7 @@ pub(crate) fn help_right_sections() -> &'static [HelpSection] {
             entries: &[
                 ("i / a", "进入 Insert 输入模式"),
                 (
-                    "Enter / Shift+Enter · Alt+Enter",
+                    "Enter / Alt+Enter",
                     crate::keyboard::COMPOSER_NEWLINE_HINT,
                 ),
                 (
@@ -435,7 +435,7 @@ pub(crate) fn help_right_sections() -> &'static [HelpSection] {
             entries: &[
                 ("b / B", "打开当前 Workspace Bot Tab / 左栏全局 Bot 目录"),
                 (
-                    "Chat i/a · Enter · Shift/Alt+Enter · Esc",
+                    "Chat i/a · Enter · Alt+Enter · Esc",
                     "输入 / 发送 / 换行 / 退出",
                 ),
                 (

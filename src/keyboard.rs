@@ -1,5 +1,12 @@
 //! Terminal keyboard enhancement negotiation.
 //!
+//! Composer Insert uses Alt+Enter as the default newline binding. It needs
+//! no terminal or tmux configuration: legacy terminals and tmux with
+//! `extended-keys off` send `ESC CR` (`1b 0d`), which crossterm parses as
+//! Enter+ALT, while terminals honoring the Kitty protocol send `CSI 13;3u`.
+//! Shift+Enter remains supported opportunistically when the terminal and
+//! multiplexer both forward CSI-u (`CSI 13;2u`), but is not relied upon.
+//!
 //! Kitty/foot/WezTerm/Alacritty/Ghostty understand the Kitty keyboard
 //! protocol push (`CSI > 1 u`), which makes modified Enter/BackTab/etc.
 //! unambiguous. tmux does not speak that push; instead panes must request
@@ -8,15 +15,13 @@
 //! `set -s extended-keys-format csi-u`). crossterm 0.28 only parses CSI-u,
 //! not tmux's legacy `CSI 27;mod;code~` xterm form, so modifyOtherKeys is
 //! requested only when tmux is configured to emit CSI-u. Everything else
-//! keeps the existing Kitty request and uses Alt+Enter as the newline
-//! fallback.
+//! keeps the existing Kitty request; Alt+Enter still works there.
 
 use std::io::{self, Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub(crate) const COMPOSER_NEWLINE_HINT: &str =
-    "发送（补全时应用）/ 换行（tmux 需 extended-keys on + csi-u；否则用 Alt+Enter）";
+pub(crate) const COMPOSER_NEWLINE_HINT: &str = "发送（补全时应用）/ 换行（Alt+Enter）";
 const TMUX_COMMAND_TIMEOUT: Duration = Duration::from_millis(300);
 
 const KITTY_ENABLE: &str = "\x1b[>1u";
