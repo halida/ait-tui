@@ -732,8 +732,8 @@ pub fn render_file_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
 
     let copyable = state
         .active_file_tab()
-        .is_some_and(|tab| tab.can_copy_content());
-    let copy_hovered = state.is_hovered(&ClickKind::FileCopyContent);
+        .is_some_and(|tab| tab.can_copy_path());
+    let copy_hovered = state.is_hovered(&ClickKind::FileCopyPath);
     let copy_label = " [复制] ";
     let copy_width = display_width(copy_label);
     let mut copy_rect = None;
@@ -776,7 +776,7 @@ pub fn render_file_tab(frame: &mut Frame, area: Rect, state: &mut AppState) {
         state
             .layout
             .hit_map
-            .push(HitLayer::Overlay, rect, ClickKind::FileCopyContent);
+            .push(HitLayer::Overlay, rect, ClickKind::FileCopyPath);
     }
     let (block, _) = with_bottom_titles(block, area, &status_message, pos_hint, false, false);
     let inner = block.inner(area);

@@ -101,13 +101,13 @@ pub(super) fn handle_normal_key(
     }
     if ctrl && key.code == KeyCode::Char('y') {
         if state.is_file_tab_active() {
-            return state.copy_active_file_content();
+            return state.copy_active_file_path();
         }
         return state.copy_current_agent_id();
     }
     if !ctrl && !alt && key.code == KeyCode::Char('Y') {
         if state.is_file_tab_active() {
-            return state.copy_active_file_content();
+            return state.copy_active_file_path();
         }
         return state.copy_selected_reply();
     }

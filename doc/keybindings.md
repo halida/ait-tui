@@ -476,7 +476,7 @@ Normal 下按 `S` 或点击侧栏顶部 `计划` 菜单在左侧栏打开（替�
 
 > 语法高亮主题（`two-face`）、Markdown 默认预览模式与默认软换行可在设置 → 外观 / 编辑器与查看器配置；切换语法/配色主题清空文件预览渲染缓存。
 
-通过 Command Center 搜索文件并 `Enter`/点击打开，合成为 `file-tab:<workspace_id>:<rel_path>` 接入现有 Tab 栏（支持 `h/l`、`1-9`、`Alt+h/l`、`Ctrl+W`/点击 `×` 关闭；同工作区同名文件自动补父目录消歧；关闭时取消 `fs.file.unsubscribe.request` 订阅）。激活时隐藏 Composer 与权限条；文本/代码由 `two-face`（`syntect-fancy`）+ `syntect-tui` 高亮，Markdown 默认由 `tui-markdown` 渲染，二维视口/滚动条由 `tui-scrollview` 提供；支持 `fs.file.subscribe.request` / `fs.file.update` 自动刷新（后台标记 stale 切回刷新，旧 daemon 降级手动 `r` 刷新）；文件预览框右上角提供 `[复制]` 按钮（hover 高亮、窄屏保留），复制原始文件内容。
+通过 Command Center 搜索文件并 `Enter`/点击打开，合成为 `file-tab:<workspace_id>:<rel_path>` 接入现有 Tab 栏（支持 `h/l`、`1-9`、`Alt+h/l`、`Ctrl+W`/点击 `×` 关闭；同工作区同名文件自动补父目录消歧；关闭时取消 `fs.file.unsubscribe.request` 订阅）。激活时隐藏 Composer 与权限条；文本/代码由 `two-face`（`syntect-fancy`）+ `syntect-tui` 高亮，Markdown 默认由 `tui-markdown` 渲染，二维视口/滚动条由 `tui-scrollview` 提供；支持 `fs.file.subscribe.request` / `fs.file.update` 自动刷新（后台标记 stale 切回刷新，旧 daemon 降级手动 `r` 刷新）；文件预览框右上角提供 `[复制]` 按钮（hover 高亮、窄屏保留），复制当前文件的完整路径标识。
 
 | 按键 | 动作 |
 |---|---|
@@ -491,7 +491,7 @@ Normal 下按 `S` 或点击侧栏顶部 `计划` 菜单在左侧栏打开（替�
 | `v` | Markdown 渲染 / 源码视图切换（`.md`/`.markdown`/`.mdx` 默认渲染） |
 | `r` | 手动刷新文件内容 |
 | `e` | 仅本地主机文件：暂停 TUI 并按 `$VISUAL`→`$EDITOR`→`nvim`→`vim`→`vi` 启动外部编辑器（退出后自动恢复 TUI 并刷新）；远端主机提示仅支持本地编辑 |
-| `Ctrl+Y` / `Y` / 右上角 `[复制]` | 复制当前打开的文件的原始内容到剪贴板（源码原文，不含行号/Markdown 渲染）；右上角 `[复制]` 外观、hover 高亮与点击行为同 Agent ID 复制按钮，窄屏/长路径下保持可见可点；未加载、加载失败、二进制/图片、空文件、后台已变更、刷新中或内容疑似截断时拒绝并提示状态栏 |
+| `Ctrl+Y` / `Y` / 右上角 `[复制]` | 复制当前文件的完整路径标识到剪贴板（按 Tab 标题展示语义：工作区相对路径、`~/` 或绝对路径；标题截断仍复制完整路径，不复制源码/行号/日志/渲染）；右上角 `[复制]` 外观、hover 高亮与点击行为同 Agent ID 复制按钮，窄屏/长路径下保持可见可点；未加载/刷新中、加载失败、二进制/图片仍可复制路径，无路径（空/空白）时不复制并提示状态栏 |
 | `Ctrl+W` / 点击 `×` | 关闭文件 Tab 并取消文件订阅 |
 
 ### 3.19 Modal — Context Window（当前 Agent 上下文与费用）

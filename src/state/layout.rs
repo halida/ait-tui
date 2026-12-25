@@ -136,7 +136,7 @@ pub enum ClickKind {
     /// Copy button on a Bot Chat reply header.
     BotCopyReply(usize),
     /// Top-right `[复制]` button on a File Preview frame.
-    FileCopyContent,
+    FileCopyPath,
     /// Clickable file link in conversation text; indexes `UiLayout::file_links`.
     FileLink(usize),
     OnlineChoice(usize),
@@ -282,7 +282,7 @@ impl ClickKind {
             ClickKind::TimelineRewind(_) => "z",
             ClickKind::TimelineFork(_) => "F",
             ClickKind::TimelineCopyReply(_) | ClickKind::BotCopyReply(_) => "Y",
-            ClickKind::FileCopyContent => "Ctrl+Y",
+            ClickKind::FileCopyPath => "Ctrl+Y",
             ClickKind::FileLink(_) => return None,
             ClickKind::OnlineChoice(_) | ClickKind::PickerChoice(_) => "Enter",
             ClickKind::CommandCenterScope => "Tab",

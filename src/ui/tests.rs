@@ -10469,8 +10469,8 @@ fn modal_row_rect(modal: &crate::state::ModalLayout, y: u16) -> Rect {
 
         // Hover target + highlight match the Agent top-right copy button.
         input::handle_mouse(&mut state, mouse(MouseEventKind::Moved, rect.x + 1, rect.y));
-        assert_eq!(state.hover_target, Some(ClickKind::FileCopyContent));
-        assert_eq!(ClickKind::FileCopyContent.shortcut_hint(), Some("Ctrl+Y"));
+        assert_eq!(state.hover_target, Some(ClickKind::FileCopyPath));
+        assert_eq!(ClickKind::FileCopyPath.shortcut_hint(), Some("Ctrl+Y"));
         let hover_buf = render_buffer(&mut state, 120, 36);
         assert_eq!(
             hover_buf[(rect.x + 1, rect.y)].bg,
@@ -10481,16 +10481,21 @@ fn modal_row_rect(modal: &crate::state::ModalLayout, y: u16) -> Rect {
             crate::ui::theme::Theme::default().hover_fg
         );
 
-        // Clicking copies raw Markdown source (not rendered/guttered display text).
+        // Clicking copies the full display path, not the file source/gutter text.
         let actions = input::handle_mouse(
             &mut state,
             mouse(MouseEventKind::Down(MouseButton::Left), rect.x + 1, rect.y),
         );
         assert!(matches!(
             actions.as_slice(),
-            [Action::CopyText { text }] if text == raw_md
+            [Action::CopyText { text }] if text == long_path
         ));
-        assert!(state.status_message.contains("已复制到剪贴板"));
+        assert!(
+            state.status_message.contains("文件路径已复制到剪贴板"),
+            "{}",
+            state.status_message
+        );
+        assert!(state.status_message.contains(long_path));
         assert_eq!(state.selected_agent.as_deref(), Some(first_tab.as_str()));
         assert_eq!(state.mode, InputMode::Normal);
 
@@ -10528,7 +10533,7 @@ fn modal_row_rect(modal: &crate::state::ModalLayout, y: u16) -> Rect {
             Some(ClickKind::TabClose(id)) if id == close_id
         ));
 
-        // Source mode copies the same raw source; Ctrl+Y and Y both copy it.
+        // Source mode copies the same full path; Ctrl+Y and Y both copy it.
         let _ = input::handle_key(
             &mut state,
             KeyEvent::new(KeyCode::Char('v'), KeyModifiers::NONE),
@@ -10539,7 +10544,7 @@ fn modal_row_rect(modal: &crate::state::ModalLayout, y: u16) -> Rect {
         );
         assert!(matches!(
             actions.as_slice(),
-            [Action::CopyText { text }] if text == raw_md
+            [Action::CopyText { text }] if text == long_path
         ));
         let actions = input::handle_key(
             &mut state,
@@ -10547,7 +10552,7 @@ fn modal_row_rect(modal: &crate::state::ModalLayout, y: u16) -> Rect {
         );
         assert!(matches!(
             actions.as_slice(),
-            [Action::CopyText { text }] if text == raw_md
+            [Action::CopyText { text }] if text == long_path
         ));
 
         // Typing `y` into file search edits the query instead of copying.
@@ -10562,12 +10567,17 @@ fn modal_row_rect(modal: &crate::state::ModalLayout, y: u16) -> Rect {
         assert!(!state.status_message.contains("已复制"));
         let _ = input::handle_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
 
-        // Narrow terminal + long path keep the button visible and clickable.
+        // Narrow terminal truncates the displayed title but still copies the
+        // full path; the button stays visible and clickable.
         let narrow = render_buffer(&mut state, 20, 12);
         let narrow_text = buffer_text(&narrow);
         assert!(
             squash_text(&narrow_text).contains("[复制]"),
             "{narrow_text}"
+        );
+        assert!(
+            !narrow_text.contains(long_path),
+            "narrow title should be truncated: {narrow_text}"
         );
         let narrow_rect = state
             .layout
@@ -10584,10 +10594,10 @@ fn modal_row_rect(modal: &crate::state::ModalLayout, y: u16) -> Rect {
         );
         assert!(matches!(
             actions.as_slice(),
-            [Action::CopyText { text }] if text == raw_md
+            [Action::CopyText { text }] if text == long_path
         ));
 
-        // A second file tab copies its own content; switching tabs switches source.
+        // A second file tab copies its own path; switching tabs switches source.
         let second_raw = "fn other() {}\n";
         load_file(&mut state, "src/other.rs", second_raw);
         let second_tab = state.selected_agent.clone().expect("second file tab");
@@ -10600,7 +10610,7 @@ fn modal_row_rect(modal: &crate::state::ModalLayout, y: u16) -> Rect {
         );
         assert!(matches!(
             actions.as_slice(),
-            [Action::CopyText { text }] if text == second_raw
+            [Action::CopyText { text }] if text == "src/other.rs"
         ));
         let _ = state.select_agent(first_tab.clone());
         render_buffer(&mut state, 120, 36);
@@ -10614,18 +10624,37 @@ fn modal_row_rect(modal: &crate::state::ModalLayout, y: u16) -> Rect {
         );
         assert!(matches!(
             actions.as_slice(),
-            [Action::CopyText { text }] if text == raw_md
+            [Action::CopyText { text }] if text == long_path
         ));
 
-        // Non-copyable states keep the disabled button visible but refuse the
-        // copy with an explicit status hint.
+        // Error/loading/binary states still copy the path; only a missing path
+        // is refused with an explicit status hint.
         {
             let tab = state.file_tabs.get_mut(&first_tab).unwrap();
             tab.load_state = FileLoadState::Error("not loaded".to_owned());
             tab.request_inflight = false;
         }
         render_buffer(&mut state, 120, 36);
-        let disabled_rect = state.layout.file_copy_button.expect("disabled copy rect");
+        let error_rect = state.layout.file_copy_button.expect("error copy rect");
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(
+                MouseEventKind::Down(MouseButton::Left),
+                error_rect.x + 1,
+                error_rect.y,
+            ),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::CopyText { text }] if text == long_path
+        ));
+
+        {
+            let tab = state.file_tabs.get_mut(&first_tab).unwrap();
+            tab.rel_path = "   ".to_owned();
+        }
+        render_buffer(&mut state, 120, 36);
+        let disabled_rect = state.layout.file_copy_button.expect("empty path copy rect");
         let actions = input::handle_mouse(
             &mut state,
             mouse(
@@ -10636,8 +10665,9 @@ fn modal_row_rect(modal: &crate::state::ModalLayout, y: u16) -> Rect {
         );
         assert!(actions.is_empty(), "{actions:?}");
         assert!(
-            state.status_message.contains("加载失败"),
+            state.status_message.contains("路径为空"),
             "{}",
             state.status_message
         );
+        assert!(!state.status_message.contains("已复制到剪贴板"));
     }

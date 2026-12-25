@@ -523,10 +523,10 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
             state.mode = InputMode::Normal;
             state.copy_agent_id(&agent_id)
         }
-        ClickKind::FileCopyContent => {
+        ClickKind::FileCopyPath => {
             state.mode = InputMode::Normal;
             state.focus = Focus::Timeline;
-            state.copy_active_file_content()
+            state.copy_active_file_path()
         }
         ClickKind::BotTicketsButton | ClickKind::BotSettingsTickets => {
             state.mode = InputMode::Normal;
