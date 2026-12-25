@@ -194,9 +194,46 @@ pub(super) fn composer_field_line(
 pub(super) fn render_new_workspace(
     frame: &mut Frame,
     area: Rect,
-    modal: &NewWorkspaceModal,
+    modal: &mut NewWorkspaceModal,
+    hover: Option<&ClickKind>,
 ) -> ModalLayout {
-    let rect = centered_rect(area, 78, 14);
+    let show_suggestions = modal.kind == WorkspaceKind::Directory
+        && modal.field == WorkspaceField::Path
+        && !modal.pending;
+    let dir_status: Option<(String, Style)> = if show_suggestions {
+        if modal.dir_loading {
+            Some((
+                "Searching directories…".to_owned(),
+                Style::default().fg(Color::DarkGray),
+            ))
+        } else if let Some(error) = &modal.dir_error {
+            Some((format!("! {error}"), Style::default().fg(Color::Red)))
+        } else if let Some(notice) = &modal.dir_notice {
+            Some((notice.clone(), Style::default().fg(Color::DarkGray)))
+        } else if modal.dir_entries.is_empty() && modal.dir_last_requested.is_some() {
+            Some((
+                "No matching directories".to_owned(),
+                Style::default().fg(Color::DarkGray),
+            ))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let desired_list_rows = if show_suggestions {
+        modal
+            .dir_entries
+            .len()
+            .min(crate::state::WORKSPACE_DIRECTORY_VISIBLE_ROWS)
+    } else {
+        0
+    };
+    let fields_len = modal.fields().len();
+    let fixed_count = fields_len + usize::from(modal.error.is_some()) + 1;
+    let status_count = usize::from(dir_status.is_some());
+    let desired_height = (fixed_count + status_count + desired_list_rows + 2).max(14);
+    let rect = centered_rect(area, 78, desired_height.min(u16::MAX as usize) as u16);
     let layout = ModalLayout {
         rect,
         ..Default::default()
@@ -216,6 +253,17 @@ pub(super) fn render_new_workspace(
         return layout;
     }
     let width = inner.width as usize;
+    let mut layout = layout;
+    let mut list_capacity = 0usize;
+    if show_suggestions && !modal.dir_entries.is_empty() {
+        list_capacity = (inner.height as usize)
+            .saturating_sub(fixed_count + status_count)
+            .min(desired_list_rows);
+        if list_capacity > 0 {
+            modal.ensure_directory_selection_visible(list_capacity);
+        }
+    }
+    let field = modal.field;
     let label_style = |focused: bool| {
         if focused {
             Style::default()
@@ -235,31 +283,27 @@ pub(super) fn render_new_workspace(
         }
     };
     let mut lines: Vec<Line<'static>> = Vec::new();
-    let field_marker = |field: WorkspaceField| {
-        if modal.field == field {
-            "❯"
-        } else {
-            " "
-        }
+    let field_marker = |marker_field: WorkspaceField| {
+        if field == marker_field { "❯" } else { " " }
     };
     lines.push(Line::from(vec![
         Span::styled(
             format!("{} Host      ", field_marker(WorkspaceField::Host)),
-            label_style(modal.field == WorkspaceField::Host),
+            label_style(field == WorkspaceField::Host),
         ),
         Span::styled(
             format!("◀ {} ▶", modal.selected_host_label()),
-            value_style(modal.field == WorkspaceField::Host),
+            value_style(field == WorkspaceField::Host),
         ),
     ]));
     lines.push(Line::from(vec![
         Span::styled(
             format!("{} Kind      ", field_marker(WorkspaceField::Kind)),
-            label_style(modal.field == WorkspaceField::Kind),
+            label_style(field == WorkspaceField::Kind),
         ),
         Span::styled(
             format!("◀ {} ▶", modal.kind.label()),
-            value_style(modal.field == WorkspaceField::Kind),
+            value_style(field == WorkspaceField::Kind),
         ),
     ]));
 
@@ -271,12 +315,9 @@ pub(super) fn render_new_workspace(
         WorkspaceKind::Directory => "(existing folder)",
         WorkspaceKind::Worktree => "(existing repository)",
     };
-    let path_focused = modal.field == WorkspaceField::Path;
+    let path_focused = field == WorkspaceField::Path;
     lines.push(composer_field_line(
-        format!(
-            "{} {path_label:<9} ",
-            field_marker(WorkspaceField::Path)
-        ),
+        format!("{} {path_label:<9} ", field_marker(WorkspaceField::Path)),
         label_style(path_focused),
         &modal.path,
         path_focused,
@@ -284,16 +325,41 @@ pub(super) fn render_new_workspace(
         value_style(path_focused),
         width,
     ));
+    if show_suggestions {
+        if let Some((status, style)) = &dir_status {
+            lines.push(Line::from(Span::styled(
+                fit_text(&format!("  {status}"), width),
+                *style,
+            )));
+        }
+        if !modal.dir_entries.is_empty() && list_capacity > 0 {
+            let len = modal.dir_entries.len();
+            let scroll = modal.dir_scroll.min(len.saturating_sub(list_capacity));
+            let end = (scroll + list_capacity).min(len);
+            for index in scroll..end {
+                let entry = &modal.dir_entries[index];
+                let selected = index == modal.dir_selected;
+                let hovered = matches!(
+                    hover,
+                    Some(ClickKind::NewWorkspaceDirectorySuggestion(hovered))
+                        if *hovered == index
+                );
+                let row_y = inner.y + lines.len() as u16;
+                layout.new_workspace_dir_rows.push((row_y, index));
+                lines.push(directory_suggestion_line(entry, selected, hovered, width));
+            }
+        }
+    }
 
     if modal.kind == WorkspaceKind::Worktree {
         lines.push(Line::from(vec![
             Span::styled(
                 format!("{} Action    ", field_marker(WorkspaceField::Action)),
-                label_style(modal.field == WorkspaceField::Action),
+                label_style(field == WorkspaceField::Action),
             ),
             Span::styled(
                 format!("◀ {} ▶", modal.action.label()),
-                value_style(modal.field == WorkspaceField::Action),
+                value_style(field == WorkspaceField::Action),
             ),
         ]));
         let branch_label = match modal.action {
@@ -304,12 +370,9 @@ pub(super) fn render_new_workspace(
             WorktreeAction::BranchOff => "(generated if empty)",
             WorktreeAction::Checkout => "(existing branch name)",
         };
-        let branch_focused = modal.field == WorkspaceField::Branch;
+        let branch_focused = field == WorkspaceField::Branch;
         lines.push(composer_field_line(
-            format!(
-                "{} {branch_label} ",
-                field_marker(WorkspaceField::Branch)
-            ),
+            format!("{} {branch_label} ", field_marker(WorkspaceField::Branch)),
             label_style(branch_focused),
             &modal.branch,
             branch_focused,
@@ -318,12 +381,9 @@ pub(super) fn render_new_workspace(
             width,
         ));
         if modal.action == WorktreeAction::BranchOff {
-            let base_focused = modal.field == WorkspaceField::BaseBranch;
+            let base_focused = field == WorkspaceField::BaseBranch;
             lines.push(composer_field_line(
-                format!(
-                    "{} Base      ",
-                    field_marker(WorkspaceField::BaseBranch)
-                ),
+                format!("{} Base      ", field_marker(WorkspaceField::BaseBranch)),
                 label_style(base_focused),
                 &modal.base_branch,
                 base_focused,
@@ -334,7 +394,7 @@ pub(super) fn render_new_workspace(
         }
     }
 
-    let title_focused = modal.field == WorkspaceField::Title;
+    let title_focused = field == WorkspaceField::Title;
     lines.push(composer_field_line(
         format!("{} Title     ", field_marker(WorkspaceField::Title)),
         label_style(title_focused),
@@ -353,6 +413,8 @@ pub(super) fn render_new_workspace(
     }
     let hint = if modal.pending {
         "Creating workspace…"
+    } else if show_suggestions {
+        "Ctrl+N/P·PgUp/PgDn 选目录  Enter 填入  Tab/↑↓ 切字段  Ctrl+S 创建  Esc 取消"
     } else {
         "Tab/↑↓ 切字段  ←/→ 切换  Enter 下一步/提交  Ctrl+S 创建  Esc 取消"
     };
@@ -370,3 +432,57 @@ pub(super) fn render_new_workspace(
     layout
 }
 
+fn directory_suggestion_line(
+    entry: &crate::state::WorkspaceDirectorySuggestion,
+    selected: bool,
+    hovered: bool,
+    width: usize,
+) -> Line<'static> {
+    let marker = if selected { "› " } else { "  " };
+    let mut spans = vec![Span::styled(
+        marker.to_owned(),
+        Style::default()
+            .fg(if selected {
+                Color::White
+            } else {
+                Color::DarkGray
+            })
+            .add_modifier(if selected {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            }),
+    )];
+    let mut used = display_width(marker);
+    let name_text = if entry.name == "/" {
+        "/".to_owned()
+    } else {
+        format!("{}/", entry.name.trim_end_matches('/'))
+    };
+    let name_budget = width.saturating_sub(used);
+    let clipped_name = fit_text(&name_text, name_budget);
+    used += display_width(&clipped_name);
+    spans.push(Span::styled(
+        clipped_name,
+        Style::default().fg(Color::White).add_modifier(if selected {
+            Modifier::BOLD
+        } else {
+            Modifier::empty()
+        }),
+    ));
+    let remaining = width.saturating_sub(used);
+    if remaining > 3 {
+        let clipped_path = fit_text(&format!("  {}", entry.path), remaining);
+        spans.push(Span::styled(
+            clipped_path,
+            Style::default().fg(Color::DarkGray),
+        ));
+    }
+    let mut line = Line::from(spans);
+    if selected {
+        apply_selected_line(&mut line, width);
+    } else if hovered {
+        apply_line_hover_bg(&mut line, width, false);
+    }
+    line
+}

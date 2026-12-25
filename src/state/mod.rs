@@ -27,6 +27,7 @@ mod schedules;
 mod scroll;
 mod settings;
 mod task_board;
+mod workspace_directory;
 #[cfg(test)]
 mod refactor_guard_tests;
 #[cfg(test)]
@@ -58,6 +59,7 @@ pub use schedules::*;
 pub use scroll::*;
 pub use settings::*;
 pub use task_board::*;
+pub use workspace_directory::*;
 
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
@@ -388,6 +390,8 @@ pub struct AppState {
     pub(crate) pending_thinking: HashMap<String, PendingThinking>,
     /// Monotonic sequence for Git Diff compare-mode requests.
     git_diff_request_seq: u64,
+    /// Monotonic sequence for Workspace Directory suggestion generations.
+    workspace_directory_seq: u64,
     /// Preserved in-flight PermissionDetail state keyed by `(agent_id, request_id)`.
     permission_detail_preserved: HashMap<(String, String), PreservedPermissionDetail>,
     pub status_message: String,
@@ -480,6 +484,7 @@ impl AppState {
             pending_requests: HashMap::new(),
             pending_thinking: HashMap::new(),
             git_diff_request_seq: 0,
+            workspace_directory_seq: 0,
             permission_detail_preserved: HashMap::new(),
             status_message: "Connecting…".to_owned(),
             layout: UiLayout::default(),

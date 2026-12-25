@@ -320,17 +320,29 @@ pub(crate) fn help_left_sections() -> &'static [HelpSection] {
             entries: &[
                 (
                     "Tab / Shift+Tab · ↑/↓",
-                    "切换字段 Host/Kind/Path/Action/Branch/Base/Title",
+                    "切换字段 Host/Kind/Path/Action/Branch/Base/Title（建议列表不占用 ↑/↓）",
                 ),
                 (
                     "←/→ · Space · Enter",
                     "切换主机·类型·Action；文本字段 Enter 下一字段",
                 ),
                 (
+                    "Directory Path 输入",
+                    "打开预填目录时直接列出其子目录；编辑时按父目录+末尾匹配列目录（directory.suggestions.request 防抖；仅目录；旧 daemon/离线/不存在时降级纯文本并提示）",
+                ),
+                (
+                    "Path 建议：Ctrl+N / Ctrl+P · PgUp/PgDn · 滚轮",
+                    "上下/翻页选择目录建议（点击行或 Enter 填入）",
+                ),
+                (
+                    "Path 建议：Enter / 点击",
+                    "填入所选目录并追加 / 进入下一层刷新（无候选时 Enter 仍为下一字段）",
+                ),
+                (
                     "Ctrl+S / Ctrl+Enter / Alt+Enter",
                     "提交创建（Directory / Worktree）",
                 ),
-                ("Esc / Enter(末字段)", "取消 / 创建"),
+                ("Esc / Enter(末字段且无候选)", "取消 / 创建"),
             ],
         },
         HelpSection {

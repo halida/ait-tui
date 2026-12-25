@@ -356,6 +356,22 @@ pub struct NewWorkspaceModal {
     pub error: Option<String>,
     pub pending: bool,
     pub idempotency_key: String,
+    /// Directory Path suggestions (Directory kind only).
+    pub dir_entries: Vec<WorkspaceDirectorySuggestion>,
+    pub dir_selected: usize,
+    pub dir_scroll: usize,
+    pub dir_visible_rows: usize,
+    pub dir_loading: bool,
+    pub dir_error: Option<String>,
+    pub dir_notice: Option<String>,
+    pub dir_generation: u64,
+    pub dir_query_key: Option<WorkspaceDirectoryQueryKey>,
+    pub dir_last_requested: Option<WorkspaceDirectoryQueryKey>,
+    pub dir_inflight: Option<WorkspaceDirectoryInFlight>,
+    pub dir_debounce_ticks: Option<u8>,
+    /// Prefilled existing directory path on modal open: browse it as a
+    /// directory until the user edits Path (instead of matching a partial name).
+    pub dir_prefilled_path: Option<String>,
 }
 
 impl NewWorkspaceModal {
@@ -378,7 +394,11 @@ impl NewWorkspaceModal {
             return;
         }
         let len = self.hosts.len() as isize;
-        self.host_idx = (self.host_idx as isize + delta).rem_euclid(len) as usize;
+        let next = (self.host_idx as isize + delta).rem_euclid(len) as usize;
+        if next != self.host_idx {
+            self.host_idx = next;
+            self.reset_directory_suggestions();
+        }
         self.error = None;
     }
 
@@ -419,14 +439,24 @@ impl NewWorkspaceModal {
             (current + 1) % fields.len()
         };
         self.field = fields[next];
+        if self.kind == WorkspaceKind::Directory && self.field != WorkspaceField::Path {
+            self.dir_debounce_ticks = None;
+            if self.dir_inflight.is_none() {
+                self.dir_loading = false;
+            }
+        }
         self.error = None;
     }
 
     pub fn toggle_kind(&mut self) {
-        self.kind = match self.kind {
+        let next = match self.kind {
             WorkspaceKind::Directory => WorkspaceKind::Worktree,
             WorkspaceKind::Worktree => WorkspaceKind::Directory,
         };
+        if next != self.kind {
+            self.kind = next;
+            self.reset_directory_suggestions();
+        }
         if !self.fields().contains(&self.field) {
             self.field = WorkspaceField::Path;
         }
@@ -967,7 +997,8 @@ impl AppState {
             })
             .unwrap_or_default();
         if !path.is_empty() {
-            modal.path.set_text(path);
+            modal.path.set_text(path.clone());
+            modal.dir_prefilled_path = Some(path);
         }
         modal.hosts = self.hosts.clone();
         if modal.hosts.is_empty() {
@@ -988,6 +1019,7 @@ impl AppState {
             .unwrap_or(0);
         self.modal = Some(Modal::NewWorkspace(modal));
         self.mode = InputMode::Normal;
+        let _ = self.sync_new_workspace_directory_suggestions();
         Vec::new()
     }
 
@@ -1064,6 +1096,7 @@ impl AppState {
         if let Some(Modal::NewWorkspace(modal)) = &mut self.modal {
             modal.pending = true;
             modal.error = None;
+            modal.dir_debounce_ticks = None;
         }
         self.status_message = "Creating workspace…".to_owned();
         vec![self.issue_host_rpc(

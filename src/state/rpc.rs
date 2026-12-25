@@ -87,6 +87,11 @@ pub enum RequestKind {
         cwd: String,
         query: String,
     },
+    NewWorkspaceDirectorySuggestions {
+        cwd: String,
+        query: String,
+        generation: u64,
+    },
     GitDiff {
         seq: u64,
     },
@@ -571,6 +576,7 @@ impl AppState {
                     modal.file_error = Some(error.to_owned());
                 }
             }
+            RequestKind::NewWorkspaceDirectorySuggestions { .. } => {}
             RequestKind::GitDiff { seq } => {
                 if let Some(Modal::GitDiff(modal)) = self.modal.as_mut()
                     && effective_host_id(&modal.host_id) == host
@@ -641,7 +647,12 @@ impl AppState {
         }
         self.handle_history_rpc_error(&pending.host_id, &method, error);
         if method == crate::command_center::DIRECTORY_SUGGESTIONS_METHOD {
-            if matches!(pending.kind, RequestKind::CommandCenterFileSearch { .. }) {
+            if matches!(
+                pending.kind,
+                RequestKind::NewWorkspaceDirectorySuggestions { .. }
+            ) {
+                self.on_new_workspace_directory_suggestions_error(&pending.host_id, error, context);
+            } else if matches!(pending.kind, RequestKind::CommandCenterFileSearch { .. }) {
                 self.on_directory_suggestions_error(&pending.host_id, error.to_owned(), context);
             } else if matches!(pending.kind, RequestKind::ComposerFileSearch { .. }) {
                 self.on_composer_directory_suggestions_error(
@@ -649,6 +660,8 @@ impl AppState {
                     error.to_owned(),
                     context,
                 );
+            } else if matches!(self.modal, Some(Modal::NewWorkspace(_))) {
+                self.on_new_workspace_directory_suggestions_error(&pending.host_id, error, context);
             } else if matches!(self.modal, Some(Modal::CommandCenter(_))) {
                 self.on_directory_suggestions_error(&pending.host_id, error.to_owned(), context);
             } else {
@@ -1130,6 +1143,7 @@ impl AppState {
             ClientEvent::Disconnected { host_id, reason } => {
                 let disconnected_host = effective_host_id(&host_id).to_owned();
                 let disconnected_message = format!("Host disconnected: {reason}");
+                self.on_workspace_directory_host_disconnected(&host_id);
                 self.handle_question_host_disconnected(&host_id, &reason);
                 self.handle_permission_detail_host_disconnected(&host_id, &reason);
                 let pending = self.drain_pending_requests_for_host(&host_id);
@@ -2204,6 +2218,16 @@ impl AppState {
                     }
                     Some(RequestKind::ComposerFileSearch { .. }) => {
                         self.on_composer_directory_suggestions_result(host_id, result, context);
+                    }
+                    Some(RequestKind::NewWorkspaceDirectorySuggestions { .. }) => {
+                        self.on_new_workspace_directory_suggestions_result(
+                            host_id, result, context,
+                        );
+                    }
+                    _ if matches!(self.modal, Some(Modal::NewWorkspace(_))) => {
+                        self.on_new_workspace_directory_suggestions_result(
+                            host_id, result, context,
+                        );
                     }
                     _ if matches!(self.modal, Some(Modal::CommandCenter(_))) => {
                         self.on_directory_suggestions_result(host_id, result, context);

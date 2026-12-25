@@ -991,6 +991,204 @@
     }
 
     #[test]
+    fn new_workspace_directory_suggestions_render_hover_click_scroll_and_narrow() {
+        use crate::client::ClientEvent;
+        use crate::state::{Action, Modal};
+        use crossterm::event::{
+            KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        };
+
+        fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }
+        }
+
+        let mut state = sample_state();
+        state.host_registry.set_capabilities(
+            LOCAL_HOST_ID,
+            vec![crate::command_center::DIRECTORY_SUGGESTIONS_METHOD.to_owned()],
+        );
+        state.open_new_workspace_modal();
+        if let Some(Modal::NewWorkspace(modal)) = &mut state.modal {
+            modal.path.set_text("/home/proj");
+        }
+        state.sync_new_workspace_directory_suggestions();
+        let request = (0..5)
+            .find_map(|_| {
+                state
+                    .poll_new_workspace_directory_suggestions()
+                    .into_iter()
+                    .next()
+            })
+            .expect("suggestions request");
+        let (request_id, host_id, method, params) = match &request {
+            Action::Rpc(crate::state::RpcRequest {
+                request_id,
+                host_id,
+                method,
+                params,
+            }) => (request_id.clone(), host_id.clone(), method.clone(), params.clone()),
+            other => panic!("expected RPC, got {other:?}"),
+        };
+        assert_eq!(params["cwd"], "/home/");
+        assert_eq!(params["query"], "proj");
+        state.on_client_event(ClientEvent::RpcResult {
+            host_id,
+            method,
+            request_id,
+            result: json!({
+                "entries": [
+                    {"path": "projects", "kind": "directory"},
+                    {"path": "notes.txt", "kind": "file"},
+                    {"path": "prompts", "kind": "directory"}
+                ],
+                "directories": ["projects", "prompts"],
+                "error": null,
+                "requestId": "req-1"
+            }),
+        });
+
+        let text = render_text(&mut state, 120, 36);
+        assert!(text.contains("projects/"), "row missing:\n{text}");
+        assert!(text.contains("/home/projects/"), "full path missing:\n{text}");
+        assert!(!text.contains("notes.txt"), "files must not be listed:\n{text}");
+        let modal_layout = state.layout.modal.clone().expect("modal layout");
+        assert_eq!(modal_layout.new_workspace_dir_rows.len(), 2);
+        let (row_y, index) = modal_layout.new_workspace_dir_rows[0];
+        assert_eq!(index, 0);
+        assert!(modal_layout.rect.x + 2 < modal_layout.rect.right());
+        assert!(row_y >= modal_layout.rect.y && row_y < modal_layout.rect.bottom());
+
+        // Hover highlights the suggestion row and exposes its Enter shortcut.
+        let hover_x = modal_layout.rect.x + 2;
+        let _ = input::handle_mouse(&mut state, mouse(MouseEventKind::Moved, hover_x, row_y));
+        render(&mut state, 120, 36);
+        assert_eq!(
+            state.hover_target,
+            Some(crate::state::ClickKind::NewWorkspaceDirectorySuggestion(0))
+        );
+        assert_eq!(
+            crate::state::ClickKind::NewWorkspaceDirectorySuggestion(0).shortcut_hint(),
+            Some("Enter")
+        );
+
+        // Clicking applies the directory (with trailing slash), never submits.
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), hover_x, row_y),
+        );
+        assert!(actions.is_empty());
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::NewWorkspace(modal))
+                if modal.path.text() == "/home/projects/"
+                    && modal.path.cursor() == "/home/projects/".len()
+                    && !modal.pending
+                    && modal.dir_entries.is_empty()
+        ));
+        let child = (0..5)
+            .find_map(|_| {
+                state
+                    .poll_new_workspace_directory_suggestions()
+                    .into_iter()
+                    .next()
+            })
+            .expect("children request after click");
+        let (child_id, child_host, child_method, child_params) = match &child {
+            Action::Rpc(crate::state::RpcRequest {
+                request_id,
+                host_id,
+                method,
+                params,
+            }) => (request_id.clone(), host_id.clone(), method.clone(), params.clone()),
+            other => panic!("expected RPC, got {other:?}"),
+        };
+        assert_eq!(child_params["cwd"], "/home/projects/");
+        assert_eq!(child_params["query"], "");
+        state.on_client_event(ClientEvent::RpcResult {
+            host_id: child_host,
+            method: child_method,
+            request_id: child_id,
+            result: json!({
+                "entries": [
+                    {"path": "a", "kind": "directory"},
+                    {"path": "b", "kind": "directory"},
+                    {"path": "c", "kind": "directory"},
+                    {"path": "d", "kind": "directory"},
+                    {"path": "e", "kind": "directory"},
+                    {"path": "f", "kind": "directory"},
+                    {"path": "g", "kind": "directory"},
+                    {"path": "h", "kind": "directory"},
+                    {"path": "i", "kind": "directory"},
+                    {"path": "j", "kind": "directory"}
+                ],
+                "error": null
+            }),
+        });
+        render(&mut state, 120, 36);
+        // Wheel scroll moves suggestion selection on the open modal.
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::ScrollDown, hover_x, row_y),
+        );
+        let _ = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::ScrollDown, hover_x, row_y),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::NewWorkspace(modal)) if modal.dir_selected == 2
+        ));
+        // Keyboard navigation keeps selection visible in narrow/short terminals.
+        let _ = input::handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL),
+        );
+        for (width, height) in [(80, 24), (40, 12), (32, 10)] {
+            render(&mut state, width, height);
+            let modal_layout = state.layout.modal.clone().expect("modal layout");
+            assert!(modal_layout.rect.right() <= width);
+            assert!(modal_layout.rect.bottom() <= height);
+            if width >= 40 && height >= 12 {
+                assert!(
+                    modal_layout
+                        .new_workspace_dir_rows
+                        .iter()
+                        .any(|(_, index)| *index == 3),
+                    "selected row must stay visible at {width}x{height}: {:?}",
+                    modal_layout.new_workspace_dir_rows
+                );
+                let text = render_text(&mut state, width, height);
+                assert!(text.contains("d/"), "row missing at {width}x{height}:\n{text}");
+            }
+        }
+
+        // Old daemon (no capability) degrades to plain input with a notice.
+        let mut old = sample_state();
+        old.open_new_workspace_modal();
+        if let Some(Modal::NewWorkspace(modal)) = &mut old.modal {
+            modal.path.set_text("/home/legacy");
+        }
+        old.sync_new_workspace_directory_suggestions();
+        assert!(old.poll_new_workspace_directory_suggestions().is_empty());
+        let text = render_text(&mut old, 80, 24);
+        let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+        assert!(compact.contains("不支持目录建议"), "{text}");
+        let _ = input::handle_key(
+            &mut old,
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            &old.modal,
+            Some(Modal::NewWorkspace(modal)) if modal.path.text() == "/home/legacyx"
+        ));
+    }
+
+    #[test]
     fn ctrl_enter_sends_without_queueing_running_agent_message() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 

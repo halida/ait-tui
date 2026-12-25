@@ -89,6 +89,15 @@ fn register_modal_hits(
                 );
             }
         }
+        Modal::NewWorkspace(_) => {
+            for (y, index) in &layout.new_workspace_dir_rows {
+                push(
+                    hit_map,
+                    ClickKind::NewWorkspaceDirectorySuggestion(*index),
+                    Some(modal_row_rect(layout, *y)),
+                );
+            }
+        }
         Modal::NewAgent(_) => {
             push(hit_map, ClickKind::NewAgentSearchArea, layout.search_area);
             for (y, index) in &layout.search_rows {
@@ -260,12 +269,18 @@ fn render_modal_inner(
     if matches!(state.modal, Some(Modal::Online(_))) {
         return Some(render_online(frame, area, state));
     }
+    if matches!(state.modal, Some(Modal::NewWorkspace(_))) {
+        let hover = state.hover_target.clone();
+        if let Some(Modal::NewWorkspace(modal)) = &mut state.modal {
+            return Some(render_new_workspace(frame, area, modal, hover.as_ref()));
+        }
+    }
     let modal = state.modal.as_ref()?;
     match modal {
         Modal::Help => None,
         Modal::Settings(_) => None,
         Modal::NewAgent(modal) => Some(render_new_agent(frame, area, modal, state)),
-        Modal::NewWorkspace(modal) => Some(render_new_workspace(frame, area, modal)),
+        Modal::NewWorkspace(_) => None,
         Modal::ArchiveWorkspace(modal) => Some(render_archive_workspace(frame, area, modal)),
         Modal::ShareFile(modal) => {
             Some(render_share_file(frame, area, modal, state.hover_target.as_ref()))

@@ -36,6 +36,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             if matches!(state.modal, Some(Modal::Settings(_))) {
                 return crate::ui::input::settings::handle_settings_mouse_wheel(state, -3, pos);
             }
+            if matches!(state.modal, Some(Modal::NewWorkspace(_))) {
+                state.move_new_workspace_directory_selection(-1);
+                return Vec::new();
+            }
             if matches!(state.modal, Some(Modal::Help)) {
                 state.scroll_help(-3);
                 return Vec::new();
@@ -166,6 +170,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
         MouseEventKind::ScrollDown => {
             if matches!(state.modal, Some(Modal::Settings(_))) {
                 return crate::ui::input::settings::handle_settings_mouse_wheel(state, 3, pos);
+            }
+            if matches!(state.modal, Some(Modal::NewWorkspace(_))) {
+                state.move_new_workspace_directory_selection(1);
+                return Vec::new();
             }
             if matches!(state.modal, Some(Modal::Help)) {
                 state.scroll_help(3);
@@ -379,6 +387,9 @@ fn handle_left_click(state: &mut AppState, pos: Position) -> Vec<Action> {
 
 fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
     match kind {
+        ClickKind::NewWorkspaceDirectorySuggestion(index) => {
+            state.apply_new_workspace_directory_suggestion(index)
+        }
         ClickKind::SidebarWorkspaces => {
             state.modal = None;
             state.focus = Focus::Sidebar;

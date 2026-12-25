@@ -268,9 +268,12 @@ Normal 下按 `N` 打开。默认类型为 `Directory` 并预填当前 Workspace
 | `Tab` / `Shift+Tab`、`↑` / `↓` | 在 Host / Kind / Path / Action / Branch / Base / Title 间切换焦点（跳过当前类型不适用字段） |
 | `←` / `→`、`Space`、`Enter` | 焦点在 Host 时切换主机（`←` 上一个、其余下一个，循环）；在 Kind 或 Action 时切换选项 |
 | 文本编辑键 / 粘贴 | 编辑当前文本字段（`Composer::apply_edit_key`）；Host/Kind/Action 为切换字段不接收粘贴；`Ctrl+A/E/U` 同样可用 |
-| `Enter` | 文本字段上切到下一字段；最后一个字段上直接创建 |
-| `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 提交创建 |
-| `Esc` | 取消并关闭弹窗 |
+| `Enter` | 文本字段上切到下一字段；最后一个字段上直接创建；**Directory Path 建议列表有候选时改为应用所选目录**（追加 `/` 并继续列出其子目录） |
+| `Ctrl+N` / `Ctrl+P`、`PgUp` / `PgDn`、滚轮 | Directory Path 字段移动/翻页选择目录建议（`↑`/`↓` 仍切字段，不冲突）；点击建议行或 `Enter` 应用并进入下一层刷新 |
+| `Ctrl+S` / `Ctrl+Enter` / `Alt+Enter` | 提交创建（仍走原 `workspace.create.request` 校验/幂等键/错误保留弹窗） |
+| `Esc` | 取消并关闭弹窗（清理未返回建议/列表状态） |
+
+**Directory Path 目录建议**：当 `Kind = Directory` 且焦点在 `Path` 输入时，向所选 Host 发 `directory.suggestions.request`（`includeFiles: false`、`includeDirectories: true`、`limit: 50`，防抖 1 tick；daemon 侧 `cwd` 决定搜索根，`query` 以 `/` 结尾/为空时只列直接子目录，fuzzy 匹配结果由 daemon 排序）。打开弹窗若预填当前目录路径，先把它当作目录直接列出其子目录（`cwd = 路径/`、`query = 空`），编辑 Path 后改为拆分父目录与末尾查询补全（`cwd = 父目录前缀`、`query = 末尾匹配`）。建议行显示可辨识目录名与完整路径（窄屏截断仍保留名称），仅列目录不列文件；响应按 Host、当前路径与单调 generation 路由，输入/切换 Host/Kind/关闭弹窗后旧响应丢弃，不阻塞输入与原有编辑/粘贴/方向键。鼠标点击或 `Enter` 应用后在路径末尾保留/追加 `/` 并以该目录为父目录刷新下一层；`Ctrl+N/P` 与 `PgUp/PgDn`/滚轮移动选中且保持可见（最多 8 行后滚动）。空路径不请求并清空建议；不存在的目录/无匹配显示 `No matching directories`；无权限/daemon 错误/主机离线/旧 daemon 缺少 `directory.suggestions.request` 能力时优雅降级为纯文本输入并显示提示，提交仍可用（提交前校验/路由/幂等键不变）。
 
 ### 3.10 Workspace Bot Tab
 

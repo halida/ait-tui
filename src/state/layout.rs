@@ -14,6 +14,8 @@ pub struct ModalLayout {
     pub picker_rows: Vec<(u16, usize)>,
     /// Visible Command Center rows: `(y, flat_item_index)`.
     pub command_center_rows: Vec<(u16, usize)>,
+    /// Visible New Workspace Directory suggestion rows: `(y, entry_index)`.
+    pub new_workspace_dir_rows: Vec<(u16, usize)>,
     pub command_center_scope: Option<Rect>,
     pub prompt_area: Option<Rect>,
     /// Question modal click regions.
@@ -144,6 +146,7 @@ pub enum ClickKind {
     CommandCenterSearch,
     CommandCenterScope,
     CommandCenterRow(usize),
+    NewWorkspaceDirectorySuggestion(usize),
     NewAgentSearchArea,
     NewAgentSearchRow(usize),
     NewAgentProviderRow(usize),
@@ -287,6 +290,7 @@ impl ClickKind {
             ClickKind::OnlineChoice(_) | ClickKind::PickerChoice(_) => "Enter",
             ClickKind::CommandCenterScope => "Tab",
             ClickKind::CommandCenterRow(_) => "Enter",
+            ClickKind::NewWorkspaceDirectorySuggestion(_) => "Enter",
             ClickKind::CommandCenterSearch
             | ClickKind::NewAgentSearchArea
             | ClickKind::NewAgentPrompt

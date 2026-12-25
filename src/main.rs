@@ -647,6 +647,7 @@ async fn tui_loop(
             actions.extend(state.poll_usage());
             actions.extend(state.poll_command_center());
             actions.extend(state.poll_composer_autocomplete());
+            actions.extend(state.poll_new_workspace_directory_suggestions());
             actions.extend(state.poll_notifications());
             actions.extend(quota_actions);
             let has_actions = !actions.is_empty();

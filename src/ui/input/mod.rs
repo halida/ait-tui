@@ -4,9 +4,9 @@ use ratatui::layout::{Position, Rect};
 use crate::client::protocol::TimelineEntry;
 use crate::state::timeline::{Row, TimelineMode, collapsed_segment_key, project_rows};
 use crate::state::{
-    Action, AppState, BotAgentConfigField, BotEditorField, BotPane, ClickKind,
-    Focus, HistoryFocus, InputMode, Modal, ModalFocus, PAGE_SCROLL_LINES, QuestionFocus,
-    ScheduleField, SchedulesView, SidebarPanelKind, TaskBoardFocus, WorkspaceField,
+    Action, AppState, BotAgentConfigField, BotEditorField, BotPane, ClickKind, Focus, HistoryFocus,
+    InputMode, Modal, ModalFocus, PAGE_SCROLL_LINES, QuestionFocus, ScheduleField, SchedulesView,
+    SidebarPanelKind, TaskBoardFocus, WorkspaceField, WorkspaceKind,
 };
 use crate::ui::composer::Composer;
 
@@ -262,6 +262,7 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
     if matches!(state.modal, Some(Modal::Settings(_))) {
         return crate::ui::input::settings::handle_settings_paste(state, text);
     }
+    let mut new_workspace_paste = false;
     match &mut state.modal {
         Some(Modal::Online(modal)) => {
             if awaiting {
@@ -285,6 +286,7 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
             {
                 insert_paste_single_line(modal.active_composer_mut(), text);
                 modal.error = None;
+                new_workspace_paste = true;
             }
         }
         Some(Modal::NewAgent(modal)) => {
@@ -360,6 +362,9 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
             | Modal::GitDiff(_),
         )
         | None => {}
+    }
+    if new_workspace_paste && matches!(state.modal, Some(Modal::NewWorkspace(_))) {
+        let _ = state.sync_new_workspace_directory_suggestions();
     }
     Vec::new()
 }

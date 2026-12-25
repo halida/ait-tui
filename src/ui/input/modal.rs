@@ -528,31 +528,68 @@ pub(super) fn handle_new_workspace_key(
     if (ctrl && matches!(key.code, KeyCode::Char('s') | KeyCode::Enter))
         || (alt && key.code == KeyCode::Enter)
     {
-        return state.submit_new_workspace_modal();
+        let actions = state.submit_new_workspace_modal();
+        let _ = state.sync_new_workspace_directory_suggestions();
+        return actions;
+    }
+    let dir_suggestions_active = matches!(
+        &state.modal,
+        Some(Modal::NewWorkspace(modal))
+            if modal.kind == WorkspaceKind::Directory
+                && modal.field == WorkspaceField::Path
+                && !modal.pending
+                && !modal.dir_entries.is_empty()
+    );
+    let dir_suggestions_area = matches!(
+        &state.modal,
+        Some(Modal::NewWorkspace(modal))
+            if modal.kind == WorkspaceKind::Directory
+                && modal.field == WorkspaceField::Path
+                && !modal.pending
+    );
+    if dir_suggestions_area && ctrl && !alt && key.code == KeyCode::Char('n') {
+        state.move_new_workspace_directory_selection(1);
+        return Vec::new();
+    }
+    if dir_suggestions_area && ctrl && !alt && key.code == KeyCode::Char('p') {
+        state.move_new_workspace_directory_selection(-1);
+        return Vec::new();
+    }
+    if dir_suggestions_area && !ctrl && !alt && key.code == KeyCode::PageDown {
+        state.move_new_workspace_directory_page(true);
+        return Vec::new();
+    }
+    if dir_suggestions_area && !ctrl && !alt && key.code == KeyCode::PageUp {
+        state.move_new_workspace_directory_page(false);
+        return Vec::new();
     }
     match key.code {
         KeyCode::Tab => {
             if let Some(Modal::NewWorkspace(modal)) = &mut state.modal {
                 modal.cycle_field(false);
             }
+            let _ = state.sync_new_workspace_directory_suggestions();
             return Vec::new();
         }
         KeyCode::BackTab => {
             if let Some(Modal::NewWorkspace(modal)) = &mut state.modal {
                 modal.cycle_field(true);
             }
+            let _ = state.sync_new_workspace_directory_suggestions();
             return Vec::new();
         }
         KeyCode::Up => {
             if let Some(Modal::NewWorkspace(modal)) = &mut state.modal {
                 modal.cycle_field(true);
             }
+            let _ = state.sync_new_workspace_directory_suggestions();
             return Vec::new();
         }
         KeyCode::Down => {
             if let Some(Modal::NewWorkspace(modal)) = &mut state.modal {
                 modal.cycle_field(false);
             }
+            let _ = state.sync_new_workspace_directory_suggestions();
             return Vec::new();
         }
         _ => {}
@@ -561,7 +598,7 @@ pub(super) fn handle_new_workspace_key(
         Some(Modal::NewWorkspace(modal)) => modal.field,
         _ => return Vec::new(),
     };
-    match field {
+    let actions = match field {
         WorkspaceField::Host => match key.code {
             KeyCode::Left => {
                 if let Some(Modal::NewWorkspace(modal)) = &mut state.modal {
@@ -596,6 +633,21 @@ pub(super) fn handle_new_workspace_key(
             _ => Vec::new(),
         },
         _ => match key.code {
+            KeyCode::Enter
+                if dir_suggestions_active
+                    && matches!(
+                        &state.modal,
+                        Some(Modal::NewWorkspace(modal))
+                            if modal.kind == WorkspaceKind::Directory
+                                && modal.field == WorkspaceField::Path
+                    ) =>
+            {
+                let index = match &state.modal {
+                    Some(Modal::NewWorkspace(modal)) => modal.dir_selected,
+                    _ => 0,
+                };
+                return state.apply_new_workspace_directory_suggestion(index);
+            }
             KeyCode::Enter => {
                 let last = matches!(
                     &state.modal,
@@ -619,9 +671,12 @@ pub(super) fn handle_new_workspace_key(
                 Vec::new()
             }
         },
+    };
+    if matches!(state.modal, Some(Modal::NewWorkspace(_))) {
+        let _ = state.sync_new_workspace_directory_suggestions();
     }
+    actions
 }
-
 pub(super) fn handle_archive_workspace_key(state: &mut AppState, key: KeyEvent) -> Vec<Action> {
     let pending = matches!(&state.modal, Some(Modal::ArchiveWorkspace(modal)) if modal.pending);
     if pending {
