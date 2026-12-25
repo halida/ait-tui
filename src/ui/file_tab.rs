@@ -1383,6 +1383,35 @@ mod tests {
     }
 
     #[test]
+    fn external_file_read_error_renders_path_and_reason() {
+        let mut state = sample_file_state();
+        let tilde_path = "~/Dropbox/projects/my_agents/doc/cloudflare-pages.md";
+        let _ = state.open_file_link(&crate::file_links::FileLinkTarget {
+            path: tilde_path.to_owned(),
+            line: None,
+        });
+        state.on_rpc_result(
+            FS_EXPLORER_METHOD,
+            json!({
+                "cwd": "~",
+                "path": "Dropbox/projects/my_agents/doc/cloudflare-pages.md",
+                "mode": "file",
+                "file": null,
+                "error": "No such file or directory (os error 2)"
+            }),
+        );
+        let screen = render_to_string(&mut state, 120, 36);
+        assert!(screen.contains("无法预览文件"), "{screen}");
+        assert!(screen.contains(tilde_path), "{screen}");
+        assert!(screen.contains("文件不存在"), "{screen}");
+        assert!(
+            state.status_message.contains("无法预览文件"),
+            "{}",
+            state.status_message
+        );
+    }
+
+    #[test]
     fn scrolling_and_goto_line_do_not_rebuild_highlight_or_markdown_cache() {
         let mut state = sample_file_state();
         let _ = state.open_file_tab(

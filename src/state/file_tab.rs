@@ -13,7 +13,7 @@ use crate::file_tab::{
     FS_EXPLORER_METHOD, FS_FILE_SUBSCRIBE_METHOD, FS_FILE_UNSUBSCRIBE_METHOD, FileEncoding,
     FileExplorerFile, FileKind, FileVersion, disambiguate_file_titles,
     explorer_file_request_params, file_subscribe_request_params, file_unsubscribe_request_params,
-    is_markdown_path, normalize_rel_path, parse_file_explorer_response,
+    is_markdown_path, normalize_rel_path, normalize_tab_path, parse_file_explorer_response,
     parse_file_subscribe_response, parse_file_update_event,
 };
 use crate::ui::composer::Composer;
@@ -25,8 +25,34 @@ pub const FILE_TAB_ID_PREFIX: &str = "file-tab:";
 static NEXT_CACHE_EPOCH: AtomicU64 = AtomicU64::new(1);
 
 pub fn file_tab_id(workspace_id: &str, rel_path: &str) -> String {
-    let normalized = normalize_rel_path(rel_path);
+    let normalized = normalize_tab_path(rel_path);
     format!("{FILE_TAB_ID_PREFIX}{workspace_id}:{normalized}")
+}
+
+/// Map common daemon filesystem errors to a user-facing hint while keeping the
+/// original diagnostic in parentheses for troubleshooting.
+pub fn friendly_file_error(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "无法读取文件".to_owned();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let hint = if lower.contains("access outside of workspace")
+        || lower.contains("access to daemon state")
+    {
+        "路径超出目标 daemon 允许范围"
+    } else if lower.contains("forbidden") || lower.contains("permission denied") {
+        "目标主机拒绝访问该路径（可能超出共享工作区范围）"
+    } else if lower.contains("no such file or directory") || lower.contains("not found") {
+        "文件不存在或无法访问"
+    } else if lower.contains("requested path is not a file") || lower.contains("is a directory") {
+        "目标不是可预览的普通文件（可能是目录）"
+    } else if lower.contains("too large") || lower.contains("exceeds maxbytes") {
+        "文件过大，超出预览上限"
+    } else {
+        return trimmed.to_owned();
+    };
+    format!("{hint}（{trimmed}）")
 }
 
 pub fn is_file_tab_id(tab_id: &str) -> bool {
@@ -51,8 +77,14 @@ pub struct FileTabState {
     pub id: String,
     pub workspace_id: String,
     pub host_id: String,
+    /// Workspace/agent cwd used for workspace-relative links and fallback.
     pub cwd: String,
+    /// Logical path for tab identity/display: workspace-relative, `~/...`, or `/...`.
     pub rel_path: String,
+    /// Scope `cwd` sent to the target daemon (`fs.explorer.request` / subscribe).
+    pub request_cwd: String,
+    /// Path relative to `request_cwd` sent to the target daemon.
+    pub request_path: String,
     pub load_state: FileLoadState,
     pub subscription_id: Option<String>,
     pub subscribe_supported: bool,
@@ -97,7 +129,9 @@ impl FileTabState {
         rel_path: String,
         subscribe_supported: bool,
     ) -> Self {
-        let rel_path = normalize_rel_path(&rel_path);
+        let rel_path = normalize_tab_path(&rel_path);
+        let request_cwd = cwd.clone();
+        let request_path = normalize_rel_path(&rel_path);
         let id = file_tab_id(&workspace_id, &rel_path);
         let view_mode = if is_markdown_path(&rel_path) {
             FileViewMode::RenderedMarkdown
@@ -110,6 +144,8 @@ impl FileTabState {
             host_id,
             cwd,
             rel_path,
+            request_cwd,
+            request_path,
             load_state: FileLoadState::Loading,
             subscription_id: None,
             subscribe_supported,
@@ -147,6 +183,13 @@ impl FileTabState {
         if wrap {
             self.scroll_x = 0;
         }
+        self
+    }
+
+    /// Override the daemon request scope for external file links.
+    pub fn with_request_scope(mut self, request_cwd: String, request_path: String) -> Self {
+        self.request_cwd = request_cwd.trim().to_owned();
+        self.request_path = normalize_rel_path(&request_path);
         self
     }
 
@@ -335,6 +378,13 @@ impl FileTabState {
     }
 
     pub fn full_local_path(&self) -> PathBuf {
+        if let Some(rest) = self.rel_path.strip_prefix("~/") {
+            let home = std::env::var_os("HOME")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("~"));
+            return home.join(rest);
+        }
         let rel = PathBuf::from(&self.rel_path);
         if rel.is_absolute() {
             rel
@@ -429,8 +479,34 @@ impl AppState {
         cwd: String,
         rel_path: String,
     ) -> Vec<Action> {
+        let request_cwd = cwd.trim().to_owned();
+        let request_path = normalize_rel_path(&rel_path);
+        self.open_file_tab_scoped(
+            workspace_id,
+            host_id,
+            cwd,
+            rel_path,
+            request_cwd,
+            request_path,
+        )
+    }
+
+    /// Open/focus a file tab with an explicit target-daemon request scope.
+    /// Workspace-local links use the workspace cwd as scope; external links use
+    /// `~` or `/` so the target host resolves them without reading locally.
+    fn open_file_tab_scoped(
+        &mut self,
+        workspace_id: String,
+        host_id: String,
+        cwd: String,
+        rel_path: String,
+        request_cwd: String,
+        request_path: String,
+    ) -> Vec<Action> {
         let host_id = effective_host_id(&host_id).to_owned();
-        let rel_path = normalize_rel_path(&rel_path);
+        let rel_path = normalize_tab_path(&rel_path);
+        let request_cwd = request_cwd.trim().to_owned();
+        let request_path = normalize_rel_path(&request_path);
         let tab_id = file_tab_id(&workspace_id, &rel_path);
 
         let mut actions = Vec::new();
@@ -443,6 +519,7 @@ impl AppState {
             if needs_refresh {
                 actions.extend(self.refresh_file_tab(&tab_id));
             }
+            self.status_message = format!("打开文件: {rel_path}");
             return actions;
         }
 
@@ -457,7 +534,8 @@ impl AppState {
             rel_path.clone(),
             subscribe_supported,
         )
-        .with_default_wrap(wrap_default);
+        .with_default_wrap(wrap_default)
+        .with_request_scope(request_cwd.clone(), request_path.clone());
         if markdown_default_source && tab.is_markdown() {
             tab.view_mode = FileViewMode::Source;
         }
@@ -474,13 +552,13 @@ impl AppState {
         self.focus = Focus::Timeline;
 
         if explorer_supported {
-            let params = explorer_file_request_params(&cwd, &rel_path);
+            let params = explorer_file_request_params(&request_cwd, &request_path);
             let kind = RequestKind::FileExplorer {
                 tab_id: tab_id.clone(),
             };
             actions.push(self.routed_request(&host_id, FS_EXPLORER_METHOD, params, kind));
             if subscribe_supported {
-                let params = file_subscribe_request_params(&cwd, &rel_path);
+                let params = file_subscribe_request_params(&request_cwd, &request_path);
                 let kind = RequestKind::FileSubscribe {
                     tab_id: tab_id.clone(),
                 };
@@ -519,11 +597,13 @@ impl AppState {
                 return Vec::new();
             }
         };
-        let actions = self.open_file_tab(
+        let actions = self.open_file_tab_scoped(
             workspace_id.clone(),
             host_id,
             cwd,
             resolved.rel_path.clone(),
+            resolved.request_cwd.clone(),
+            resolved.request_path.clone(),
         );
         if let Some(line) = resolved.line {
             let tab_id = file_tab_id(&workspace_id, &resolved.rel_path);
@@ -546,8 +626,8 @@ impl AppState {
             return Vec::new();
         };
         let host_id = tab.host_id.clone();
-        let cwd = tab.cwd.clone();
-        let rel_path = tab.rel_path.clone();
+        let request_cwd = tab.request_cwd.clone();
+        let request_path = tab.request_path.clone();
         let has_subscription = tab.subscription_id.is_some();
         let explorer_supported = self.host_supports_method(&host_id, FS_EXPLORER_METHOD);
         let subscribe_supported = self.host_supports_method(&host_id, FS_FILE_SUBSCRIBE_METHOD);
@@ -570,13 +650,13 @@ impl AppState {
             }
             tab.bump_revision();
         }
-        let params = explorer_file_request_params(&cwd, &rel_path);
+        let params = explorer_file_request_params(&request_cwd, &request_path);
         let kind = RequestKind::FileExplorer {
             tab_id: tab_id.to_owned(),
         };
         let mut actions = vec![self.routed_request(&host_id, FS_EXPLORER_METHOD, params, kind)];
         if subscribe_supported && !has_subscription {
-            let params = file_subscribe_request_params(&cwd, &rel_path);
+            let params = file_subscribe_request_params(&request_cwd, &request_path);
             let kind = RequestKind::FileSubscribe {
                 tab_id: tab_id.to_owned(),
             };
@@ -693,18 +773,24 @@ impl AppState {
                 .values()
                 .filter(|tab| {
                     effective_host_id(&tab.host_id) == host
-                        && tab.cwd == parsed.cwd
-                        && tab.rel_path == rel_path
+                        && tab.request_cwd == parsed.cwd
+                        && tab.request_path == rel_path
                 })
                 .map(|tab| tab.id.clone())
                 .collect(),
         };
+        let mut selected_error = None;
         for id in matched_ids {
+            let is_selected = self.selected_agent.as_deref() == Some(id.as_str());
             if let Some(tab) = self.file_tabs.get_mut(&id) {
                 tab.request_inflight = false;
                 tab.stale = false;
                 if let Some(err) = &parsed.error {
-                    tab.load_state = FileLoadState::Error(err.clone());
+                    let mapped = friendly_file_error(err);
+                    tab.load_state = FileLoadState::Error(mapped.clone());
+                    if is_selected {
+                        selected_error = Some((tab.rel_path.clone(), mapped));
+                    }
                 } else if let Some(file) = &parsed.file {
                     tab.load_state = FileLoadState::Loaded(file.clone());
                 } else {
@@ -714,6 +800,9 @@ impl AppState {
                 tab.content_version = tab.content_version.wrapping_add(1);
                 tab.bump_revision();
             }
+        }
+        if let Some((path, error)) = selected_error {
+            self.status_message = format!("无法预览文件 {path}：{error}");
         }
         self.sync_synthetic_agents();
     }
@@ -736,8 +825,8 @@ impl AppState {
         if let Some(RequestKind::FileSubscribe { tab_id }) = context.map(|ctx| &ctx.kind) {
             let bindable = self.file_tabs.get(tab_id).is_some_and(|tab| {
                 effective_host_id(&tab.host_id) == host
-                    && tab.cwd == cwd
-                    && tab.rel_path == rel_path
+                    && tab.request_cwd == cwd
+                    && tab.request_path == rel_path
             });
             if bindable {
                 if let Some(tab) = self.file_tabs.get_mut(tab_id) {
@@ -759,7 +848,9 @@ impl AppState {
             return Vec::new();
         }
         for tab in self.file_tabs.values_mut() {
-            if effective_host_id(&tab.host_id) == host && tab.cwd == cwd && tab.rel_path == rel_path
+            if effective_host_id(&tab.host_id) == host
+                && tab.request_cwd == cwd
+                && tab.request_path == rel_path
             {
                 tab.subscription_id = Some(parsed.subscription_id.clone());
                 tab.subscribe_supported = true;
@@ -1035,12 +1126,263 @@ mod tests {
         let selected = state.selected_agent.clone();
         let outside = FileLinkTarget {
             path: "/outside/x.rs".to_owned(),
-            line: None,
+            line: Some(2),
         };
         let actions = state.open_file_link(&outside);
-        assert!(actions.is_empty());
-        assert!(state.status_message.contains("不在当前工作区"));
-        assert_eq!(state.selected_agent, selected);
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == FS_EXPLORER_METHOD
+                    && params["cwd"] == "/"
+                    && params["path"] == "outside/x.rs"
+        )));
+        let outside_id = file_tab_id("ws_1", "/outside/x.rs");
+        assert_eq!(state.selected_agent.as_deref(), Some(outside_id.as_str()));
+        let tab = state.file_tabs.get(&outside_id).unwrap();
+        assert_eq!(tab.rel_path, "/outside/x.rs");
+        assert_eq!(tab.request_cwd, "/");
+        assert_eq!(tab.request_path, "outside/x.rs");
+        assert_eq!(tab.pending_jump_line, Some(2));
+        assert_ne!(state.selected_agent, selected);
+
+        // Re-clicking the same external file focuses the existing tab and
+        // reuses it without issuing duplicate explorer requests.
+        let reuse = state.open_file_link(&FileLinkTarget {
+            path: "/outside/x.rs".to_owned(),
+            line: None,
+        });
+        assert!(reuse.is_empty());
+
+        let tilde = FileLinkTarget {
+            path: "~/Dropbox/projects/my_agents/doc/cloudflare-pages.md".to_owned(),
+            line: Some(7),
+        };
+        let actions = state.open_file_link(&tilde);
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == FS_EXPLORER_METHOD
+                    && params["cwd"] == "~"
+                    && params["path"] == "Dropbox/projects/my_agents/doc/cloudflare-pages.md"
+        )));
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, params, .. })
+                if method == FS_FILE_SUBSCRIBE_METHOD
+                    && params["cwd"] == "~"
+                    && params["path"] == "Dropbox/projects/my_agents/doc/cloudflare-pages.md"
+        )));
+        let tilde_id = file_tab_id("ws_1", &tilde.path);
+        assert_eq!(state.selected_agent.as_deref(), Some(tilde_id.as_str()));
+        let tab = state.file_tabs.get(&tilde_id).unwrap();
+        assert_eq!(tab.rel_path, tilde.path);
+        assert_eq!(tab.request_cwd, "~");
+        assert_eq!(
+            tab.request_path,
+            "Dropbox/projects/my_agents/doc/cloudflare-pages.md"
+        );
+        assert_eq!(tab.pending_jump_line, Some(7));
+        assert_eq!(state.status_message, format!("打开文件: {}:7", tilde.path));
+    }
+
+    #[test]
+    fn external_file_tab_subscribe_refresh_and_error_mapping() {
+        let mut state = setup_state();
+        let tilde_path = "~/Dropbox/projects/my_agents/doc/cloudflare-pages.md";
+        let target = FileLinkTarget {
+            path: tilde_path.to_owned(),
+            line: Some(12),
+        };
+        let actions = state.open_file_link(&target);
+        let explorer_id = actions
+            .iter()
+            .find_map(|action| {
+                (action.rpc_method() == Some(FS_EXPLORER_METHOD))
+                    .then(|| action.rpc_request_id().expect("explorer id").to_owned())
+            })
+            .expect("explorer request");
+        let subscribe_id = actions
+            .iter()
+            .find_map(|action| {
+                (action.rpc_method() == Some(FS_FILE_SUBSCRIBE_METHOD))
+                    .then(|| action.rpc_request_id().expect("subscribe id").to_owned())
+            })
+            .expect("subscribe request");
+        let tab_id = file_tab_id("ws_1", tilde_path);
+
+        state.on_client_event(crate::client::ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: FS_FILE_SUBSCRIBE_METHOD.to_owned(),
+            request_id: subscribe_id,
+            result: json!({
+                "subscriptionId": "sub-ext",
+                "initial": {
+                    "status": "ready", "cwd": "~",
+                    "path": "Dropbox/projects/my_agents/doc/cloudflare-pages.md",
+                    "size": 10, "modifiedAt": "t", "revision": "r1"
+                }
+            }),
+        });
+        assert_eq!(
+            state.file_tabs[&tab_id].subscription_id.as_deref(),
+            Some("sub-ext")
+        );
+
+        state.on_client_event(crate::client::ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: FS_EXPLORER_METHOD.to_owned(),
+            request_id: explorer_id,
+            result: json!({
+                "cwd": "~",
+                "path": "Dropbox/projects/my_agents/doc/cloudflare-pages.md",
+                "mode": "file",
+                "file": {
+                    "path": "Dropbox/projects/my_agents/doc/cloudflare-pages.md",
+                    "kind": "text", "encoding": "utf-8",
+                    "content": "line1\nline2\nline3",
+                    "size": 17, "modifiedAt": "t", "revision": "r1"
+                },
+                "error": null
+            }),
+        });
+        assert!(matches!(
+            state.file_tabs[&tab_id].load_state,
+            FileLoadState::Loaded(_)
+        ));
+
+        // Manual/stale refresh keeps the external target-daemon scope.
+        state.file_tabs.get_mut(&tab_id).unwrap().stale = true;
+        let _ = state.select_agent("ag_1".to_owned());
+        let refresh_actions = state.refresh_file_tab(&tab_id);
+        assert!(refresh_actions.iter().any(|action| matches!(
+            action,
+            Action::Rpc(RpcRequest { method, params, host_id, .. })
+                if method == FS_EXPLORER_METHOD
+                    && host_id == LOCAL_HOST_ID
+                    && params["cwd"] == "~"
+                    && params["path"] == "Dropbox/projects/my_agents/doc/cloudflare-pages.md"
+        )));
+
+        // Explorer error result is mapped to a visible message.
+        state.on_rpc_result(
+            FS_EXPLORER_METHOD,
+            json!({
+                "cwd": "~",
+                "path": "Dropbox/projects/my_agents/doc/cloudflare-pages.md",
+                "mode": "file",
+                "file": null,
+                "error": "No such file or directory (os error 2)"
+            }),
+        );
+        let error = match &state.file_tabs[&tab_id].load_state {
+            FileLoadState::Error(error) => error.clone(),
+            other => panic!("expected error, got {other:?}"),
+        };
+        assert!(error.contains("文件不存在"), "{error}");
+        assert!(error.contains("No such file or directory"), "{error}");
+    }
+
+    #[test]
+    fn external_file_link_errors_and_failure_hints() {
+        assert!(
+            friendly_file_error("Access outside of workspace is not allowed").contains("允许范围")
+        );
+        assert!(friendly_file_error("Forbidden").contains("拒绝访问"));
+        assert!(
+            friendly_file_error("No such file or directory (os error 2)").contains("文件不存在")
+        );
+        assert!(friendly_file_error("Requested path is not a file").contains("目录"));
+        assert!(friendly_file_error("File is too large to display").contains("过大"));
+        assert_eq!(friendly_file_error("denied"), "denied");
+
+        let mut state = setup_state();
+        let target = FileLinkTarget {
+            path: "/outside/x.rs".to_owned(),
+            line: None,
+        };
+        let actions = state.open_file_link(&target);
+        let explorer_id = actions
+            .iter()
+            .find_map(|action| {
+                (action.rpc_method() == Some(FS_EXPLORER_METHOD))
+                    .then(|| action.rpc_request_id().expect("explorer id").to_owned())
+            })
+            .expect("explorer request");
+        let tab_id = file_tab_id("ws_1", "/outside/x.rs");
+        let _ = state.on_client_event(crate::client::ClientEvent::RpcError {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: FS_EXPLORER_METHOD.to_owned(),
+            request_id: Some(explorer_id),
+            code: "forbidden".to_owned(),
+            message: "Access outside of workspace is not allowed".to_owned(),
+        });
+        let error = match &state.file_tabs[&tab_id].load_state {
+            FileLoadState::Error(error) => error.clone(),
+            other => panic!("expected error, got {other:?}"),
+        };
+        assert!(error.contains("允许范围"), "{error}");
+        // RPC error path marks the tab selected and shows a status hint.
+        assert_eq!(state.selected_agent.as_deref(), Some(tab_id.as_str()));
+        assert!(
+            state.status_message.contains("无法预览文件"),
+            "{}",
+            state.status_message
+        );
+    }
+
+    #[test]
+    fn external_file_link_routes_to_target_remote_host_scope() {
+        let mut state = setup_state();
+        state.hosts.push(HostInfo {
+            id: "node-2".to_owned(),
+            label: "Remote".to_owned(),
+            server_id: "srv-2".to_owned(),
+            version: None,
+        });
+        state.host_registry.set_capabilities(
+            "node-2",
+            vec![
+                FS_EXPLORER_METHOD.to_owned(),
+                FS_FILE_SUBSCRIBE_METHOD.to_owned(),
+            ],
+        );
+        state.workspaces.push(Workspace {
+            id: "ws_remote".to_owned(),
+            name: "remote-app".to_owned(),
+            workspace_directory: "/srv/app".to_owned(),
+            host_id: "node-2".to_owned(),
+            ..Default::default()
+        });
+        state.agents.push(AgentSnapshot {
+            id: "ag_remote".to_owned(),
+            workspace_id: Some("ws_remote".to_owned()),
+            cwd: "/srv/app".to_owned(),
+            status: "idle".to_owned(),
+            host_id: "node-2".to_owned(),
+            ..Default::default()
+        });
+        state.selected_workspace = Some("ws_remote".to_owned());
+        state.selected_agent = Some("ag_remote".to_owned());
+
+        let actions = state.open_file_link(&FileLinkTarget {
+            path: "~/notes/remote.md".to_owned(),
+            line: Some(3),
+        });
+        let explorer = actions
+            .iter()
+            .find(|action| action.rpc_method() == Some(FS_EXPLORER_METHOD))
+            .expect("remote explorer");
+        assert!(matches!(
+            explorer,
+            Action::Rpc(RpcRequest { host_id, params, .. })
+                if host_id == "node-2"
+                    && params["cwd"] == "~"
+                    && params["path"] == "notes/remote.md"
+        ));
+        let tab_id = file_tab_id("ws_remote", "~/notes/remote.md");
+        assert_eq!(state.selected_agent.as_deref(), Some(tab_id.as_str()));
+        assert_eq!(state.file_tabs[&tab_id].host_id, "node-2");
+        assert_eq!(state.file_tabs[&tab_id].request_cwd, "~");
     }
 
     #[test]

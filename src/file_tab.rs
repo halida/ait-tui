@@ -248,6 +248,78 @@ pub fn normalize_rel_path(path: &str) -> String {
     parts.join("/")
 }
 
+/// Normalize an absolute path lexically: collapse duplicate separators and
+/// `.`, resolve `..` without climbing above `/`. Preserves the leading `/`.
+pub fn normalize_absolute_path(path: &str) -> String {
+    let replaced = path.trim().replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for part in replaced.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            segment => parts.push(segment),
+        }
+    }
+    format!("/{}", parts.join("/"))
+}
+
+/// Normalize a `~/...` path lexically without escaping the user home. Returns
+/// the normalized logical `~/...` path, or an error when it escapes `~` or has
+/// no remaining file component.
+pub fn normalize_home_path(path: &str) -> Result<String, String> {
+    let replaced = path.trim().replace('\\', "/");
+    let Some(rest) = replaced.strip_prefix("~/") else {
+        return Err("不是 ~ 相对路径".to_owned());
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in rest.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    return Err("文件路径超出用户主目录".to_owned());
+                }
+            }
+            segment => parts.push(segment),
+        }
+    }
+    if parts.is_empty() {
+        return Err("目标不是文件".to_owned());
+    }
+    Ok(format!("~/{}", parts.join("/")))
+}
+
+/// Normalize a logical file-tab path: workspace-relative paths keep the
+/// legacy `normalize_rel_path` form, while `~/...` and absolute `/...` paths
+/// keep their root so external paths remain distinct and display naturally.
+pub fn normalize_tab_path(path: &str) -> String {
+    let trimmed = path.trim().replace('\\', "/");
+    if let Some(rest) = trimmed.strip_prefix("~/") {
+        match normalize_home_path(&trimmed) {
+            Ok(normalized) => normalized,
+            Err(_) => {
+                let mut parts: Vec<&str> = Vec::new();
+                for part in rest.split('/') {
+                    match part {
+                        "" | "." => {}
+                        ".." => {
+                            parts.pop();
+                        }
+                        segment => parts.push(segment),
+                    }
+                }
+                format!("~/{}", parts.join("/"))
+            }
+        }
+    } else if trimmed.starts_with('/') {
+        normalize_absolute_path(&trimmed)
+    } else {
+        normalize_rel_path(&trimmed)
+    }
+}
+
 /// Human-readable file size string.
 pub fn format_file_size(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
@@ -667,5 +739,27 @@ mod tests {
         assert_eq!(normalize_rel_path("src\\state\\mod.rs"), "src/state/mod.rs");
         assert_eq!(normalize_rel_path("a/../b.rs"), "b.rs");
         assert_eq!(normalize_rel_path("a/../../b.rs"), "../b.rs");
+    }
+
+    #[test]
+    fn logical_path_normalization_preserves_external_roots() {
+        assert_eq!(normalize_absolute_path("/a//b/./c/../d.rs"), "/a/b/d.rs");
+        assert_eq!(normalize_absolute_path("/../a.rs"), "/a.rs");
+        assert_eq!(normalize_absolute_path("/"), "/");
+        assert_eq!(
+            normalize_home_path("~/Dropbox/./my_agents/../doc/a.md").unwrap(),
+            "~/Dropbox/doc/a.md"
+        );
+        assert!(normalize_home_path("~/../outside.md").is_err());
+        assert!(normalize_home_path("~/").is_err());
+        assert_eq!(normalize_tab_path("src/../src/lib.rs"), "src/lib.rs");
+        assert_eq!(
+            normalize_tab_path("~/Dropbox/../Dropbox/a.md"),
+            "~/Dropbox/a.md"
+        );
+        assert_eq!(
+            normalize_tab_path("/home/user/../user/a.md"),
+            "/home/user/a.md"
+        );
     }
 }

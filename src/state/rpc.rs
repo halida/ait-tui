@@ -494,13 +494,21 @@ impl AppState {
             | RequestKind::BotThinkingUpdate { .. }
             | RequestKind::BotWakeScopeUpdate { .. } => {}
             RequestKind::FileExplorer { tab_id } => {
+                let mapped = friendly_file_error(error);
+                let mut display = None;
                 if let Some(tab) = self.file_tabs.get_mut(tab_id)
                     && effective_host_id(&tab.host_id) == host
                     && tab.request_inflight
                 {
                     tab.request_inflight = false;
-                    tab.load_state = FileLoadState::Error(error.to_owned());
+                    tab.load_state = FileLoadState::Error(mapped.clone());
                     tab.bump_revision();
+                    display = Some(tab.rel_path.clone());
+                }
+                if let Some(display) = display
+                    && self.selected_agent.as_deref() == Some(tab_id.as_str())
+                {
+                    self.status_message = format!("无法预览文件 {display}：{mapped}");
                 }
                 self.sync_synthetic_agents();
             }
@@ -724,6 +732,7 @@ impl AppState {
             RequestKind::BotSessionSnapshot { .. }
                 | RequestKind::BotDirectoryConversations { .. }
                 | RequestKind::BotDirectoryTickets { .. }
+                | RequestKind::FileExplorer { .. }
         ) && !host_settings_error
             && !provider_settings_error
         {

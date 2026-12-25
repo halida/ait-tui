@@ -10,6 +10,8 @@
 use unicode_width::UnicodeWidthChar;
 use url::Url;
 
+use crate::file_tab::{normalize_absolute_path, normalize_home_path};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileLinkTarget {
     pub path: String,
@@ -27,7 +29,14 @@ pub struct ScannedFileLink {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedFileLink {
+    /// Logical path used as the File Tab identity and display text:
+    /// workspace-relative, `~/...`, or absolute `/...`.
     pub rel_path: String,
+    /// Scope `cwd` passed to the target daemon (`fs.explorer.request` /
+    /// `fs.file.subscribe.request`).
+    pub request_cwd: String,
+    /// Path relative to `request_cwd` passed to the target daemon.
+    pub request_path: String,
     pub line: Option<usize>,
 }
 
@@ -347,8 +356,11 @@ pub fn scan_file_links(text: &str) -> Vec<ScannedFileLink> {
         }
     }
     // `tui-markdown` renders `[label](destination)` as `label (destination)`.
-    // When the label itself is the same path, let it inherit the destination's
-    // line marker so clicking either half jumps to the same line.
+    // When the label itself names the same local path, let it inherit the
+    // destination's line marker so clicking either half jumps to the same line.
+    // A bare basename label also adopts an external destination path so
+    // `[cloudflare-pages.md](~/Dropbox/.../cloudflare-pages.md:12)` is clickable
+    // on both halves.
     for idx in 0..out.len().saturating_sub(1) {
         let left_end = out[idx].start_col + out[idx].width;
         let right_start = out[idx + 1].start_col;
@@ -363,10 +375,24 @@ pub fn scan_file_links(text: &str) -> Vec<ScannedFileLink> {
         if &text[open..close] != " (" || !text[after..].starts_with(')') {
             continue;
         }
-        if out[idx].target.line.is_none()
-            && same_path_label(&out[idx].target.path, &out[idx + 1].target.path)
-        {
-            out[idx].target.line = out[idx + 1].target.line;
+        let left_path = out[idx].target.path.clone();
+        let right_path = out[idx + 1].target.path.clone();
+        let same_path = same_path_label(&left_path, &right_path);
+        let basename_label = !left_path.contains('/')
+            && right_path
+                .rsplit('/')
+                .next()
+                .is_some_and(|name| name == left_path);
+        if same_path || basename_label {
+            if out[idx].target.line.is_none() {
+                out[idx].target.line = out[idx + 1].target.line;
+            }
+            if basename_label
+                && right_path != left_path
+                && (right_path.starts_with("~/") || right_path.starts_with('/'))
+            {
+                out[idx].target.path = right_path;
+            }
         }
     }
     out
@@ -414,43 +440,99 @@ fn normalize_workspace_relative(path: &str) -> Result<String, String> {
     Ok(parts.join("/"))
 }
 
-/// Resolves a scanned file link against the active workspace `cwd` into a
-/// workspace-relative path suitable for a File Tab.
-pub fn resolve_file_link(
-    target: &FileLinkTarget,
-    cwd: &str,
-) -> Result<ResolvedFileLink, String> {
+/// Resolves a scanned file link against the active workspace `cwd` into the
+/// logical File Tab path plus the daemon request scope. Workspace-local paths
+/// keep the workspace cwd as scope; `~/...` uses the target daemon's `~`
+/// expansion; external absolute paths (and `../` paths escaping the workspace)
+/// use `/` as the daemon scope so the target host resolves them explicitly.
+pub fn resolve_file_link(target: &FileLinkTarget, cwd: &str) -> Result<ResolvedFileLink, String> {
     let path = target.path.trim().replace('\\', "/");
     if path.is_empty() {
         return Err("文件路径为空".to_owned());
     }
+    let line = target.line;
     if path.starts_with("~/") {
-        return Err("不支持相对 home 的路径".to_owned());
+        let logical = normalize_home_path(&path)?;
+        let request_path = logical.strip_prefix("~/").unwrap_or_default().to_owned();
+        return Ok(ResolvedFileLink {
+            rel_path: logical,
+            request_cwd: "~".to_owned(),
+            request_path,
+            line,
+        });
     }
-    let cwd = normalize_cwd(cwd);
-    let relative = if path.starts_with('/') {
-        if cwd.is_empty() {
-            return Err("缺少工作区目录".to_owned());
-        }
-        let prefix = if cwd == "/" {
-            "/".to_owned()
-        } else {
-            format!("{cwd}/")
-        };
-        if path == cwd {
+    let cwd_norm = normalize_cwd(cwd);
+    if path.starts_with('/') {
+        let absolute = normalize_absolute_path(&path);
+        if absolute == "/" {
             return Err("目标不是文件".to_owned());
         }
-        match path.strip_prefix(&prefix) {
-            Some(rest) => rest.to_owned(),
-            None => return Err(format!("文件不在当前工作区 {cwd} 内")),
+        if !cwd_norm.is_empty() {
+            if absolute == cwd_norm {
+                return Err("目标不是文件".to_owned());
+            }
+            let prefix = if cwd_norm == "/" {
+                "/".to_owned()
+            } else {
+                format!("{cwd_norm}/")
+            };
+            if let Some(rel) = absolute.strip_prefix(&prefix) {
+                let rel_path = normalize_workspace_relative(rel)?;
+                return Ok(ResolvedFileLink {
+                    rel_path: rel_path.clone(),
+                    request_cwd: cwd_norm,
+                    request_path: rel_path,
+                    line,
+                });
+            }
         }
+        let request_path = absolute.trim_start_matches('/').to_owned();
+        if request_path.is_empty() {
+            return Err("目标不是文件".to_owned());
+        }
+        return Ok(ResolvedFileLink {
+            rel_path: absolute,
+            request_cwd: "/".to_owned(),
+            request_path,
+            line,
+        });
+    }
+    if cwd_norm.is_empty() {
+        let rel_path = normalize_workspace_relative(&path)?;
+        return Ok(ResolvedFileLink {
+            rel_path: rel_path.clone(),
+            request_cwd: cwd_norm,
+            request_path: rel_path,
+            line,
+        });
+    }
+    let combined = normalize_absolute_path(&format!("{}/{}", cwd_norm.trim_end_matches('/'), path));
+    if combined == cwd_norm {
+        return Err("目标不是文件".to_owned());
+    }
+    let prefix = if cwd_norm == "/" {
+        "/".to_owned()
     } else {
-        path
+        format!("{cwd_norm}/")
     };
-    let rel_path = normalize_workspace_relative(&relative)?;
+    if let Some(rel) = combined.strip_prefix(&prefix) {
+        let rel_path = normalize_workspace_relative(rel)?;
+        return Ok(ResolvedFileLink {
+            rel_path: rel_path.clone(),
+            request_cwd: cwd_norm,
+            request_path: rel_path,
+            line,
+        });
+    }
+    let request_path = combined.trim_start_matches('/').to_owned();
+    if request_path.is_empty() {
+        return Err("目标不是文件".to_owned());
+    }
     Ok(ResolvedFileLink {
-        rel_path,
-        line: target.line,
+        rel_path: combined,
+        request_cwd: "/".to_owned(),
+        request_path,
+        line,
     })
 }
 
@@ -559,6 +641,59 @@ mod tests {
     }
 
     #[test]
+    fn scans_external_paths_markdown_links_and_line_suffixes() {
+        assert_eq!(
+            targets("已将内容保存到：`~/Dropbox/projects/my_agents/doc/cloudflare-pages.md`"),
+            vec![FileLinkTarget {
+                path: "~/Dropbox/projects/my_agents/doc/cloudflare-pages.md".to_owned(),
+                line: None,
+            }]
+        );
+        assert_eq!(
+            targets("见 /home/halida/Dropbox/a.md:12-20 与 ~/notes/x.rs#L7-L20"),
+            vec![
+                FileLinkTarget {
+                    path: "/home/halida/Dropbox/a.md".to_owned(),
+                    line: Some(12),
+                },
+                FileLinkTarget {
+                    path: "~/notes/x.rs".to_owned(),
+                    line: Some(7),
+                },
+            ]
+        );
+        // tui-markdown renders `[label](destination)` as `label (destination)`.
+        let links = scan_file_links(
+            "cloudflare-pages.md (~/Dropbox/projects/my_agents/doc/cloudflare-pages.md:12)",
+        );
+        assert_eq!(links.len(), 2);
+        assert_eq!(
+            links[0].target.path,
+            "~/Dropbox/projects/my_agents/doc/cloudflare-pages.md"
+        );
+        assert_eq!(links[0].target.line, Some(12));
+        assert_eq!(links[1].target.path, links[0].target.path);
+        assert_eq!(links[1].target.line, Some(12));
+
+        let external_md = scan_file_links("notes.md (/tmp/external/notes.md#L9)");
+        assert_eq!(external_md.len(), 2);
+        assert_eq!(external_md[0].target.path, "/tmp/external/notes.md");
+        assert_eq!(external_md[0].target.line, Some(9));
+    }
+
+    #[test]
+    fn ignores_non_file_urls_and_markdown_web_links() {
+        assert!(targets(
+            "https://example.com/a/b.rs http://example.com/readme.md ftp://host/x.rs mailto:me@example.com ssh://host/a.py"
+        )
+        .is_empty());
+        assert!(
+            targets("see [site](https://example.com/a/b.rs) or [mail](mailto:me@example.com)")
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn resolves_links_against_workspace_cwd() {
         let target = FileLinkTarget {
             path: "src/main.rs".to_owned(),
@@ -566,27 +701,64 @@ mod tests {
         };
         let resolved = resolve_file_link(&target, "/repo").unwrap();
         assert_eq!(resolved.rel_path, "src/main.rs");
+        assert_eq!(resolved.request_cwd, "/repo");
+        assert_eq!(resolved.request_path, "src/main.rs");
         assert_eq!(resolved.line, Some(9));
 
         let absolute = FileLinkTarget {
             path: "/repo/docs/../README.md".to_owned(),
             line: None,
         };
-        assert_eq!(
-            resolve_file_link(&absolute, "/repo").unwrap().rel_path,
-            "README.md"
-        );
+        let resolved = resolve_file_link(&absolute, "/repo").unwrap();
+        assert_eq!(resolved.rel_path, "README.md");
+        assert_eq!(resolved.request_cwd, "/repo");
+        assert_eq!(resolved.request_path, "README.md");
 
         let outside = FileLinkTarget {
             path: "/other/file.rs".to_owned(),
-            line: None,
+            line: Some(3),
         };
-        assert!(resolve_file_link(&outside, "/repo").is_err());
+        let resolved = resolve_file_link(&outside, "/repo").unwrap();
+        assert_eq!(resolved.rel_path, "/other/file.rs");
+        assert_eq!(resolved.request_cwd, "/");
+        assert_eq!(resolved.request_path, "other/file.rs");
+        assert_eq!(resolved.line, Some(3));
+
+        let tilde = FileLinkTarget {
+            path: "~/Dropbox/projects/my_agents/doc/cloudflare-pages.md".to_owned(),
+            line: Some(42),
+        };
+        let resolved = resolve_file_link(&tilde, "/repo").unwrap();
+        assert_eq!(
+            resolved.rel_path,
+            "~/Dropbox/projects/my_agents/doc/cloudflare-pages.md"
+        );
+        assert_eq!(resolved.request_cwd, "~");
+        assert_eq!(
+            resolved.request_path,
+            "Dropbox/projects/my_agents/doc/cloudflare-pages.md"
+        );
+        assert_eq!(resolved.line, Some(42));
 
         let escaping = FileLinkTarget {
-            path: "../file.rs".to_owned(),
+            path: "../shared/file.rs".to_owned(),
             line: None,
         };
-        assert!(resolve_file_link(&escaping, "/repo").is_err());
+        let resolved = resolve_file_link(&escaping, "/repo/sub").unwrap();
+        assert_eq!(resolved.rel_path, "/repo/shared/file.rs");
+        assert_eq!(resolved.request_cwd, "/");
+        assert_eq!(resolved.request_path, "repo/shared/file.rs");
+
+        let escaping_home = FileLinkTarget {
+            path: "~/../etc/passwd".to_owned(),
+            line: None,
+        };
+        assert!(resolve_file_link(&escaping_home, "/repo").is_err());
+
+        let workspace_target = FileLinkTarget {
+            path: "/repo".to_owned(),
+            line: None,
+        };
+        assert!(resolve_file_link(&workspace_target, "/repo").is_err());
     }
 }

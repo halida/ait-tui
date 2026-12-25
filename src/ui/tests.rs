@@ -5165,6 +5165,99 @@
     }
 
     #[test]
+    fn timeline_external_file_links_click_with_target_daemon_scope() {
+        use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }
+        }
+
+        let mut state = sample_state();
+        state.host_registry.set_capabilities(
+            LOCAL_HOST_ID,
+            vec![
+                crate::file_tab::FS_EXPLORER_METHOD.to_owned(),
+                crate::file_tab::FS_FILE_SUBSCRIBE_METHOD.to_owned(),
+            ],
+        );
+        state
+            .timelines
+            .get_mut("agent-1")
+            .unwrap()
+            .entries
+            .push(TimelineEntry {
+                provider: "codex".to_owned(),
+                item: json!({
+                    "type": "assistant_message",
+                    "text": "新增 `~/Dropbox/projects/my_agents/doc/cloudflare-pages.md` 和 [notes](/tmp/external/notes.md:9)"
+                }),
+                timestamp: "t6".to_owned(),
+                turn_id: None,
+                seq_start: 6,
+                seq_end: 6,
+            });
+        render(&mut state, 140, 40);
+
+        let tilde_path = "~/Dropbox/projects/my_agents/doc/cloudflare-pages.md";
+        let (rect, _) = state
+            .layout
+            .file_links
+            .iter()
+            .find(|(_, target)| target.path == tilde_path)
+            .cloned()
+            .expect("tilde file link rect");
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), rect.x + 1, rect.y),
+        );
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            crate::state::Action::Rpc(crate::state::RpcRequest { method, params, .. })
+                if method == crate::file_tab::FS_EXPLORER_METHOD
+                    && params["cwd"] == "~"
+                    && params["path"] == "Dropbox/projects/my_agents/doc/cloudflare-pages.md"
+        )));
+        let tilde_tab = crate::state::file_tab_id("wks_1", tilde_path);
+        assert_eq!(state.selected_agent.as_deref(), Some(tilde_tab.as_str()));
+        assert_eq!(state.file_tabs.get(&tilde_tab).unwrap().request_cwd, "~");
+
+        // Back to the timeline and click the external absolute Markdown link.
+        state.selected_agent = Some("agent-1".to_owned());
+        state.focus = crate::state::Focus::Timeline;
+        render(&mut state, 140, 40);
+        let (rect, target) = state
+            .layout
+            .file_links
+            .iter()
+            .find(|(_, target)| target.path == "/tmp/external/notes.md")
+            .cloned()
+            .expect("external absolute file link rect");
+        assert_eq!(target.line, Some(9));
+        let actions = input::handle_mouse(
+            &mut state,
+            mouse(MouseEventKind::Down(MouseButton::Left), rect.x + 1, rect.y),
+        );
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            crate::state::Action::Rpc(crate::state::RpcRequest { method, params, .. })
+                if method == crate::file_tab::FS_EXPLORER_METHOD
+                    && params["cwd"] == "/"
+                    && params["path"] == "tmp/external/notes.md"
+        )));
+        let abs_tab = crate::state::file_tab_id("wks_1", "/tmp/external/notes.md");
+        assert_eq!(state.selected_agent.as_deref(), Some(abs_tab.as_str()));
+        assert_eq!(
+            state.file_tabs.get(&abs_tab).unwrap().pending_jump_line,
+            Some(9)
+        );
+    }
+
+    #[test]
     fn timeline_line_cache_hits_across_hover_scroll_tick_and_invalidates_on_layout_changes() {
         let generation = |state: &AppState| {
             state
@@ -5414,11 +5507,18 @@
                 id: "t1".to_owned(),
                 conversation_id: "conv-1".to_owned(),
                 text: "问题".to_owned(),
-                messages: vec![BotTurnMessage {
-                    id: "m1".to_owned(),
-                    text: "修改 [auth.rs](src/auth.rs:7)".to_owned(),
-                    status: "completed".to_owned(),
-                }],
+                messages: vec![
+                    BotTurnMessage {
+                        id: "m1".to_owned(),
+                        text: "修改 [auth.rs](src/auth.rs:7)".to_owned(),
+                        status: "completed".to_owned(),
+                    },
+                    BotTurnMessage {
+                        id: "m2".to_owned(),
+                        text: "外部 `~/Dropbox/projects/my_agents/doc/cloudflare-pages.md`".to_owned(),
+                        status: "completed".to_owned(),
+                    },
+                ],
                 status: "completed".to_owned(),
                 ..Default::default()
             }],
@@ -5457,6 +5557,37 @@
             state.file_tabs.get(&tab_id).unwrap().pending_jump_line,
             Some(7)
         );
+
+        // Bot Chat external tilde link also opens with target-daemon scope.
+        state.select_bot_tab();
+        render(&mut state, 140, 40);
+        let tilde_path = "~/Dropbox/projects/my_agents/doc/cloudflare-pages.md";
+        let (rect, _) = state
+            .layout
+            .file_links
+            .iter()
+            .find(|(_, target)| target.path == tilde_path)
+            .cloned()
+            .expect("bot chat external file link rect");
+        let actions = input::handle_mouse(
+            &mut state,
+            MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: rect.x + 1,
+                row: rect.y,
+                modifiers: KeyModifiers::NONE,
+            },
+        );
+        assert!(actions.iter().any(|action| matches!(
+            action,
+            crate::state::Action::Rpc(crate::state::RpcRequest { method, params, .. })
+                if method == crate::file_tab::FS_EXPLORER_METHOD
+                    && params["cwd"] == "~"
+                    && params["path"] == "Dropbox/projects/my_agents/doc/cloudflare-pages.md"
+        )));
+        let tilde_tab = crate::state::file_tab_id("wks_1", tilde_path);
+        assert_eq!(state.selected_agent.as_deref(), Some(tilde_tab.as_str()));
+        assert_eq!(state.file_tabs.get(&tilde_tab).unwrap().request_cwd, "~");
     }
 
     fn cursor_cell(state: &mut AppState, width: u16, height: u16, area: Rect) -> (u16, u16) {
