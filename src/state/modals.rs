@@ -270,6 +270,17 @@ pub struct OnlineModal {
 }
 
 #[derive(Debug, Clone, Default)]
+pub struct ContextUsageModal {
+    pub host_id: String,
+    pub target_agent_id: Option<String>,
+    pub supported: bool,
+    pub loading: bool,
+    pub data: Option<crate::client::protocol::AgentStatistics>,
+    pub error: Option<String>,
+    pub scroll: u16,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct UsageModal {
     pub supports_list: bool,
     pub supports_ledger: bool,
@@ -530,7 +541,7 @@ pub enum Modal {
     Picker(PickerModal),
     Online(OnlineModal),
     Usage(UsageModal),
-    ContextUsage,
+    ContextUsage(ContextUsageModal),
     QueuedMessages(QueuedMessagesModal),
     CommandCenter(Box<CommandCenterModal>),
     RenameAgent(RenameAgentModal),

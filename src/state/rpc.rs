@@ -43,6 +43,10 @@ pub enum RequestKind {
     AgentThinkingSet {
         agent_id: String,
     },
+    AgentStatistics {
+        host_id: String,
+        agent_id: String,
+    },
     NewWorkspace,
     ArchiveWorkspace {
         workspace_id: String,
@@ -514,6 +518,15 @@ impl AppState {
                     && let Some(agent) = self.agents.iter_mut().find(|a| a.id == *agent_id)
                 {
                     agent.thinking = entry.previous;
+                }
+            }
+            RequestKind::AgentStatistics { host_id, agent_id } => {
+                if let Some(Modal::ContextUsage(modal)) = &mut self.modal
+                    && effective_host_id(&modal.host_id) == effective_host_id(host_id)
+                    && modal.target_agent_id.as_deref() == Some(agent_id.as_str())
+                {
+                    modal.loading = false;
+                    modal.error = Some(error.to_owned());
                 }
             }
             RequestKind::SendMessage {
@@ -2337,6 +2350,25 @@ impl AppState {
             }
             crate::history::AGENT_HISTORY_METHOD => {
                 self.handle_history_result(host_id, &result);
+                Vec::new()
+            }
+            crate::client::protocol::AGENT_STATISTICS_GET_METHOD => {
+                let req_agent_id = context.and_then(|ctx| match &ctx.kind {
+                    RequestKind::AgentStatistics { agent_id, .. } => Some(agent_id.as_str()),
+                    _ => None,
+                });
+                if let Some(Modal::ContextUsage(modal)) = &mut self.modal
+                    && effective_host_id(&modal.host_id) == effective_host_id(host_id)
+                    && match req_agent_id {
+                        Some(req_id) => modal.target_agent_id.as_deref() == Some(req_id),
+                        None => true,
+                    }
+                {
+                    modal.data =
+                        Some(crate::client::protocol::AgentStatistics::from_value(&result));
+                    modal.loading = false;
+                    modal.error = None;
+                }
                 Vec::new()
             }
             crate::command_center::DIRECTORY_SUGGESTIONS_METHOD => {

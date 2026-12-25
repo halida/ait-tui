@@ -8434,3 +8434,158 @@
         );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
+
+    #[test]
+    fn context_usage_modal_fetches_statistics_refreshes_drops_stale_and_degrades() {
+        use crate::bot::{BotConversation, BotExecution, BotView};
+        use crate::client::protocol::AGENT_STATISTICS_GET_METHOD;
+
+        let mut state = thinking_test_state("claude", "sonnet", "low");
+        state
+            .host_registry
+            .set_capabilities(LOCAL_HOST_ID, vec![AGENT_STATISTICS_GET_METHOD.to_owned()]);
+
+        // 1. Supported regular agent opens modal and issues agent.statistics.get.request.
+        let actions = state.open_context_usage_modal();
+        let req_id = match actions.as_slice() {
+            [Action::Rpc(req)] => {
+                assert_eq!(req.method, AGENT_STATISTICS_GET_METHOD);
+                assert_eq!(req.params, json!({ "agentId": "a1" }));
+                req.request_id.clone()
+            }
+            other => panic!("expected statistics rpc, got {other:?}"),
+        };
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::ContextUsage(modal)) if modal.supported && modal.loading
+        ));
+
+        // 2. Response populates modal data and clears loading.
+        state.on_client_event(ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: AGENT_STATISTICS_GET_METHOD.to_owned(),
+            request_id: req_id,
+            result: json!({
+                "calls": 3,
+                "running": false,
+                "partial": false,
+                "inputTokens": 1000,
+                "cacheReadTokens": 4000,
+                "cacheWriteTokens": 0
+            }),
+        });
+        match &state.modal {
+            Some(Modal::ContextUsage(modal)) => {
+                assert!(!modal.loading);
+                assert!(modal.error.is_none());
+                assert_eq!(modal.data.as_ref().unwrap().calls, 3);
+            }
+            other => panic!("expected ContextUsage modal, got {other:?}"),
+        }
+
+        // 3. Refresh with r issues another request; error surfaces and clears loading.
+        let refresh = state.refresh_context_usage_modal();
+        let refresh_id = refresh[0].rpc_request_id().unwrap().to_owned();
+        state.on_client_event(ClientEvent::RpcError {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: AGENT_STATISTICS_GET_METHOD.to_owned(),
+            request_id: Some(refresh_id),
+            code: "internal".to_owned(),
+            message: "stats failed".to_owned(),
+        });
+        match &state.modal {
+            Some(Modal::ContextUsage(modal)) => {
+                assert!(!modal.loading);
+                assert!(modal.error.as_deref().is_some_and(|e| e.contains("stats failed")));
+            }
+            other => panic!("expected ContextUsage modal, got {other:?}"),
+        }
+
+        // 4. Bot tab uses conversation.session_agent_id; mismatched response is ignored.
+        state.bot_tabs.insert(
+            "w1".to_owned(),
+            BotModal {
+                host_id: LOCAL_HOST_ID.to_owned(),
+                workspace_id: "w1".to_owned(),
+                workspace_title: "w1".to_owned(),
+                supported: true,
+                view: BotPane::Chat,
+                loaded: true,
+                bot: Some(BotView {
+                    execution: BotExecution {
+                        provider: "claude".to_owned(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+                conversation: Some(BotConversation {
+                    id: "conv-1".to_owned(),
+                    session_agent_id: Some("bot-sess-9".to_owned()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        state.selected_agent = Some(bot_tab_id("w1"));
+        state.sync_synthetic_agents();
+        let bot_actions = state.open_context_usage_modal();
+        let bot_req_id = match bot_actions.as_slice() {
+            [Action::Rpc(req)] => {
+                assert_eq!(req.method, AGENT_STATISTICS_GET_METHOD);
+                assert_eq!(req.params, json!({ "agentId": "bot-sess-9" }));
+                req.request_id.clone()
+            }
+            other => panic!("expected bot statistics rpc, got {other:?}"),
+        };
+        // Inject a stale response registered for another agent id -> ignored.
+        state.pending_requests.insert(
+            "stale-req".to_owned(),
+            PendingRequest {
+                request_id: "stale-req".to_owned(),
+                host_id: LOCAL_HOST_ID.to_owned(),
+                method: AGENT_STATISTICS_GET_METHOD.to_owned(),
+                workspace_id: None,
+                agent_id: None,
+                kind: RequestKind::AgentStatistics {
+                    host_id: LOCAL_HOST_ID.to_owned(),
+                    agent_id: "other-agent".to_owned(),
+                },
+            },
+        );
+        state.on_client_event(ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: AGENT_STATISTICS_GET_METHOD.to_owned(),
+            request_id: "stale-req".to_owned(),
+            result: json!({ "calls": 99 }),
+        });
+        match &state.modal {
+            Some(Modal::ContextUsage(modal)) => {
+                assert!(modal.loading);
+                assert!(modal.data.is_none());
+            }
+            other => panic!("expected ContextUsage modal, got {other:?}"),
+        }
+        state.on_client_event(ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: AGENT_STATISTICS_GET_METHOD.to_owned(),
+            request_id: bot_req_id,
+            result: json!({ "calls": 7 }),
+        });
+        match &state.modal {
+            Some(Modal::ContextUsage(modal)) => {
+                assert!(!modal.loading);
+                assert_eq!(modal.data.as_ref().unwrap().calls, 7);
+            }
+            other => panic!("expected ContextUsage modal, got {other:?}"),
+        }
+
+        // 5. Legacy host without capability degrades silently without RPC.
+        state.host_registry.set_capabilities(LOCAL_HOST_ID, vec![]);
+        state.selected_agent = Some("a1".to_owned());
+        let legacy_actions = state.open_context_usage_modal();
+        assert!(legacy_actions.is_empty());
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::ContextUsage(modal)) if !modal.supported && !modal.loading
+        ));
+    }

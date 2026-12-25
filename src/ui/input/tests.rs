@@ -2519,7 +2519,7 @@
             &mut state,
             KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT),
         );
-        assert!(matches!(state.modal, Some(Modal::ContextUsage)));
+        assert!(matches!(state.modal, Some(Modal::ContextUsage(_))));
 
         // Esc / C closes modal.
         handle_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
@@ -2529,7 +2529,7 @@
             &mut state,
             KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT),
         );
-        assert!(matches!(state.modal, Some(Modal::ContextUsage)));
+        assert!(matches!(state.modal, Some(Modal::ContextUsage(_))));
         handle_key(
             &mut state,
             KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT),
@@ -2541,12 +2541,89 @@
             &mut state,
             KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT),
         );
-        assert!(matches!(state.modal, Some(Modal::ContextUsage)));
+        assert!(matches!(state.modal, Some(Modal::ContextUsage(_))));
         handle_key(
             &mut state,
             KeyEvent::new(KeyCode::Char('u'), KeyModifiers::NONE),
         );
         assert!(matches!(state.modal, Some(Modal::Usage(_))));
+    }
+
+    #[test]
+    fn context_usage_modal_r_refreshes_and_scroll_keys_update_offset() {
+        let mut state = AppState::new("ws://127.0.0.1:7316/v1/ws".to_owned());
+        state.host_registry.set_capabilities(
+            LOCAL_HOST_ID,
+            vec![crate::client::protocol::AGENT_STATISTICS_GET_METHOD.to_owned()],
+        );
+        state.workspaces.push(crate::client::protocol::Workspace {
+            id: "w1".to_owned(),
+            workspace_directory: "/tmp/w1".to_owned(),
+            ..Default::default()
+        });
+        state.selected_workspace = Some("w1".to_owned());
+        state.on_event(
+            "agent.update",
+            &serde_json::json!({
+                "kind": "upsert",
+                "agent": {
+                    "id": "a1",
+                    "provider": "claude",
+                    "workspaceId": "w1",
+                    "status": "idle",
+                    "title": "ctx-agent"
+                }
+            }),
+        );
+
+        let open_actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('C'), KeyModifiers::SHIFT),
+        );
+        assert!(open_actions.iter().any(|a| {
+            a.rpc_method() == Some(crate::client::protocol::AGENT_STATISTICS_GET_METHOD)
+        }));
+
+        let refresh_actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE),
+        );
+        assert!(refresh_actions.iter().any(|a| {
+            a.rpc_method() == Some(crate::client::protocol::AGENT_STATISTICS_GET_METHOD)
+        }));
+
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::ContextUsage(modal)) if modal.scroll == 1
+        ));
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::ContextUsage(modal)) if modal.scroll == 0
+        ));
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('G'), KeyModifiers::SHIFT),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::ContextUsage(modal)) if modal.scroll == u16::MAX
+        ));
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('g'), KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::ContextUsage(modal)) if modal.scroll == 0
+        ));
     }
 
     #[test]

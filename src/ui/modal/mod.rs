@@ -231,7 +231,7 @@ fn render_modal_inner(
     if matches!(state.modal, Some(Modal::Usage(_))) {
         return Some(crate::ui::usage::render_usage(frame, area, state));
     }
-    if matches!(state.modal, Some(Modal::ContextUsage)) {
+    if matches!(state.modal, Some(Modal::ContextUsage(_))) {
         return Some(render_context_usage(frame, area, state));
     }
     if matches!(state.modal, Some(Modal::QueuedMessages(_))) {
@@ -290,7 +290,7 @@ fn render_modal_inner(
         }
         Modal::Online(_) => None,
         Modal::Usage(_) => None,
-        Modal::ContextUsage => None,
+        Modal::ContextUsage(_) => None,
         Modal::QueuedMessages(_) => None,
         Modal::CommandCenter(_) => None,
         Modal::RenameAgent(modal) => Some(render_rename(frame, area, modal)),

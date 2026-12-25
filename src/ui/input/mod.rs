@@ -353,7 +353,7 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
             Modal::Help
             | Modal::Settings(_)
             | Modal::Usage(_)
-            | Modal::ContextUsage
+            | Modal::ContextUsage(_)
             | Modal::QueuedMessages(_)
             | Modal::ArchiveWorkspace(_)
             | Modal::ShareFile(_)

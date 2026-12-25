@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 /// (`ait-rust-single-v1`), raising the offered capabilities limit from 64 to 512.
 pub const SINGLE_CONNECTION_CAPABILITY: &str = "connection.single.v1";
 pub const AGENT_CONFIG_APPLY_METHOD: &str = "agent.config.apply.request";
+pub const AGENT_STATISTICS_GET_METHOD: &str = "agent.statistics.get.request";
 
 pub const CAPABILITIES: &[&str] = &[
     "server.info",
@@ -32,6 +33,7 @@ pub const CAPABILITIES: &[&str] = &[
     "agent.thinking.set.request",
     "agent.mode.set.request",
     AGENT_CONFIG_APPLY_METHOD,
+    AGENT_STATISTICS_GET_METHOD,
     "agent.permission.resolve.request",
     "agent.timeline.get.request",
     "agent.timeline.set_subscription.request",
@@ -818,6 +820,124 @@ fn val_non_neg_f64(value: &Value, key: &str) -> Option<f64> {
         Some(f)
     } else {
         None
+    }
+}
+
+/// Generation speed sample from `agent.statistics.get.response`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GenerationSample {
+    pub tokens: u64,
+    pub elapsed_ms: u64,
+    pub content_only: bool,
+    pub requests: u64,
+}
+
+impl GenerationSample {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let obj = value.as_object()?;
+        if obj.is_empty() {
+            return None;
+        }
+        Some(Self {
+            tokens: val_non_neg_u64(value, "tokens")?,
+            elapsed_ms: val_non_neg_u64(value, "elapsedMs")?,
+            content_only: val_bool(value, "contentOnly"),
+            requests: val_non_neg_u64(value, "requests").unwrap_or(0),
+        })
+    }
+}
+
+/// Parsed `agent.statistics.get.response` payload (aligned with `ait` #1171).
+/// Missing / `null` counters stay `None` instead of collapsing to `0`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AgentStatistics {
+    pub turn_id: Option<String>,
+    pub running: bool,
+    pub calls: u64,
+    pub partial: bool,
+    pub requests: Option<u64>,
+    pub input_tokens: Option<u64>,
+    pub cache_read_tokens: Option<u64>,
+    pub cache_write_tokens: Option<u64>,
+    pub cache_write_1h_tokens: Option<u64>,
+    pub child_tokens: Option<u64>,
+    pub child_partial: bool,
+    pub output_tokens: Option<u64>,
+    pub reasoning_tokens: Option<u64>,
+    pub reported_cost_usd: Option<f64>,
+    pub turn_requests: Option<u64>,
+    pub turn_output_tokens: Option<u64>,
+    pub duration_ms: Option<u64>,
+    pub first_text_ms: Option<u64>,
+    pub first_token_ms: Option<u64>,
+    pub request_duration_ms: Option<u64>,
+    pub generation: Option<GenerationSample>,
+}
+
+impl AgentStatistics {
+    pub fn from_value(value: &Value) -> Self {
+        let turn_id = val_str(value, "turnId")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        Self {
+            turn_id,
+            running: val_bool(value, "running"),
+            calls: val_non_neg_u64(value, "calls").unwrap_or(0),
+            partial: val_bool(value, "partial"),
+            requests: val_non_neg_u64(value, "requests"),
+            input_tokens: val_non_neg_u64(value, "inputTokens"),
+            cache_read_tokens: val_non_neg_u64(value, "cacheReadTokens"),
+            cache_write_tokens: val_non_neg_u64(value, "cacheWriteTokens"),
+            cache_write_1h_tokens: val_non_neg_u64(value, "cacheWrite1hTokens"),
+            child_tokens: val_non_neg_u64(value, "childTokens"),
+            child_partial: val_bool(value, "childPartial"),
+            output_tokens: val_non_neg_u64(value, "outputTokens"),
+            reasoning_tokens: val_non_neg_u64(value, "reasoningTokens"),
+            reported_cost_usd: val_non_neg_f64(value, "reportedCostUsd"),
+            turn_requests: val_non_neg_u64(value, "turnRequests"),
+            turn_output_tokens: val_non_neg_u64(value, "turnOutputTokens"),
+            duration_ms: val_non_neg_u64(value, "durationMs"),
+            first_text_ms: val_non_neg_u64(value, "firstTextMs"),
+            first_token_ms: val_non_neg_u64(value, "firstTokenMs"),
+            request_duration_ms: val_non_neg_u64(value, "requestDurationMs"),
+            generation: value.get("generation").and_then(GenerationSample::from_value),
+        }
+    }
+
+    pub fn total_prompt_tokens(&self) -> Option<u64> {
+        let input = self.input_tokens?;
+        let read = self.cache_read_tokens?;
+        let write = self.cache_write_tokens?;
+        input.checked_add(read)?.checked_add(write)
+    }
+
+    pub fn cache_hit_rate(&self) -> Option<f64> {
+        if self.partial {
+            return None;
+        }
+        let total = self.total_prompt_tokens()?;
+        if total == 0 {
+            return None;
+        }
+        let read = self.cache_read_tokens?;
+        Some(read as f64 / total as f64)
+    }
+
+    pub fn generation_tok_per_sec(&self) -> Option<f64> {
+        let sample = self.generation.as_ref()?;
+        if sample.elapsed_ms == 0 {
+            return None;
+        }
+        Some((sample.tokens as f64 * 1000.0) / sample.elapsed_ms as f64)
+    }
+
+    pub fn request_tok_per_sec(&self) -> Option<f64> {
+        let duration_ms = self.request_duration_ms.filter(|&ms| ms > 0)?;
+        let output = self.turn_output_tokens?;
+        if !self.turn_requests.is_some_and(|r| r > 0) {
+            return None;
+        }
+        Some((output as f64 * 1000.0) / duration_ms as f64)
     }
 }
 
@@ -2598,6 +2718,78 @@ mod tests {
             "plain text"
         );
         assert!(ProviderDiagnosticResult::from_value(&json!({"diagnostic": 1})).is_none());
+    }
+
+    #[test]
+    fn agent_statistics_parsing_calculations_and_capability() {
+        assert!(CAPABILITIES.contains(&AGENT_STATISTICS_GET_METHOD));
+
+        let full = AgentStatistics::from_value(&json!({
+            "turnId": "turn-1",
+            "running": false,
+            "calls": 4,
+            "partial": false,
+            "requests": 6,
+            "inputTokens": 2000,
+            "cacheReadTokens": 8000,
+            "cacheWriteTokens": 0,
+            "cacheWrite1hTokens": 0,
+            "childTokens": 500,
+            "childPartial": false,
+            "outputTokens": 1200,
+            "reasoningTokens": 300,
+            "reportedCostUsd": 0.1234,
+            "turnRequests": 2,
+            "turnOutputTokens": 400,
+            "durationMs": 5000,
+            "firstTextMs": 800,
+            "firstTokenMs": 450,
+            "requestDurationMs": 4000,
+            "generation": {
+                "tokens": 300,
+                "elapsedMs": 2000,
+                "contentOnly": true,
+                "requests": 1
+            }
+        }));
+        assert_eq!(full.turn_id.as_deref(), Some("turn-1"));
+        assert_eq!(full.calls, 4);
+        assert_eq!(full.cache_write_tokens, Some(0));
+        assert_eq!(full.total_prompt_tokens(), Some(10_000));
+        assert!((full.cache_hit_rate().unwrap() - 0.8).abs() < 1e-9);
+        assert!((full.generation_tok_per_sec().unwrap() - 150.0).abs() < 1e-9);
+        assert!((full.request_tok_per_sec().unwrap() - 100.0).abs() < 1e-9);
+
+        // null values stay None rather than 0, and partial disables cache hit rate.
+        let partial = AgentStatistics::from_value(&json!({
+            "turnId": null,
+            "running": true,
+            "calls": 2,
+            "partial": true,
+            "inputTokens": 100,
+            "cacheReadTokens": 900,
+            "cacheWriteTokens": 0,
+            "outputTokens": null,
+            "turnRequests": 0,
+            "turnOutputTokens": 200,
+            "requestDurationMs": 1000,
+            "generation": { "tokens": 100, "elapsedMs": 0, "contentOnly": false, "requests": 1 }
+        }));
+        assert_eq!(partial.turn_id, None);
+        assert_eq!(partial.output_tokens, None);
+        assert_eq!(partial.total_prompt_tokens(), Some(1000));
+        assert_eq!(partial.cache_hit_rate(), None);
+        assert_eq!(partial.generation_tok_per_sec(), None);
+        assert_eq!(partial.request_tok_per_sec(), None);
+
+        let missing = AgentStatistics::from_value(&json!({
+            "calls": 1,
+            "inputTokens": 100,
+            "cacheReadTokens": null,
+            "cacheWriteTokens": 0
+        }));
+        assert_eq!(missing.total_prompt_tokens(), None);
+        assert_eq!(missing.cache_hit_rate(), None);
     }
 
 }

@@ -529,15 +529,144 @@ pub(super) fn context_progress_bar(percent: f64, width: usize) -> String {
     bar
 }
 
-pub(super) fn render_context_usage(frame: &mut Frame, area: Rect, state: &AppState) -> ModalLayout {
+fn format_ms_seconds(ms: u64) -> String {
+    format!("{:.2} s", ms as f64 / 1000.0)
+}
+
+fn prompt_breakdown_bar(
+    fresh: u64,
+    cache_read: u64,
+    cache_write: u64,
+    width: usize,
+) -> Vec<Span<'static>> {
+    let total = fresh.saturating_add(cache_read).saturating_add(cache_write);
+    if total == 0 || width == 0 {
+        return Vec::new();
+    }
+    let scale = |val: u64| ((val as f64 / total as f64) * width as f64).round() as usize;
+    let mut read_w = scale(cache_read).min(width);
+    let mut write_w = scale(cache_write).min(width.saturating_sub(read_w));
+    let mut fresh_w = width.saturating_sub(read_w + write_w);
+    if fresh > 0 && fresh_w == 0 {
+        fresh_w = 1;
+        if read_w > write_w && read_w > 0 {
+            read_w -= 1;
+        } else {
+            write_w = write_w.saturating_sub(1);
+        }
+    }
+    let mut spans = Vec::new();
+    if fresh_w > 0 {
+        spans.push(Span::styled("█".repeat(fresh_w), Style::default().fg(Color::Yellow)));
+    }
+    if read_w > 0 {
+        spans.push(Span::styled("█".repeat(read_w), Style::default().fg(Color::Green)));
+    }
+    if write_w > 0 {
+        spans.push(Span::styled("█".repeat(write_w), Style::default().fg(Color::Cyan)));
+    }
+    spans
+}
+
+fn push_last_usage_details(
+    lines: &mut Vec<Line<'static>>,
+    usage: &crate::client::protocol::AgentUsage,
+    width: usize,
+) {
+    let mut detail_lines: Vec<Line<'static>> = Vec::new();
+    if let Some(cost) = usage.positive_cost_usd() {
+        detail_lines.push(Line::from(vec![
+            Span::styled("会话费用:   ", Style::default().fg(Color::Gray)),
+            Span::styled(
+                crate::usage::format_usd_cost(cost),
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]));
+    }
+    if let Some(input) = usage.input_tokens {
+        detail_lines.push(Line::from(Span::styled(
+            fit_text(
+                &format!(
+                    "Input:      {} ({})",
+                    crate::usage::format_count(input),
+                    format_grouped_u64(input),
+                ),
+                width,
+            ),
+            Style::default().fg(Color::White),
+        )));
+    }
+    if let Some(cached) = usage.cached_input_tokens {
+        let cache_rate = usage
+            .input_tokens
+            .filter(|&input| input > 0)
+            .map(|input| {
+                let ratio = (cached as f64 / input as f64).clamp(0.0, 1.0);
+                format!(" · 缓存 {}", crate::usage::format_cost_hit_rate(ratio))
+            })
+            .unwrap_or_default();
+        detail_lines.push(Line::from(Span::styled(
+            fit_text(
+                &format!(
+                    "Cached:     {} ({}){cache_rate}",
+                    crate::usage::format_count(cached),
+                    format_grouped_u64(cached),
+                ),
+                width,
+            ),
+            Style::default().fg(Color::Cyan),
+        )));
+    }
+    if let Some(output) = usage.output_tokens {
+        detail_lines.push(Line::from(Span::styled(
+            fit_text(
+                &format!(
+                    "Output:     {} ({})",
+                    crate::usage::format_count(output),
+                    format_grouped_u64(output),
+                ),
+                width,
+            ),
+            Style::default().fg(Color::White),
+        )));
+    }
+    if !detail_lines.is_empty() {
+        lines.push(Line::from(""));
+        lines.extend(detail_lines);
+    }
+}
+
+pub(super) fn render_context_usage(
+    frame: &mut Frame,
+    area: Rect,
+    state: &mut AppState,
+) -> ModalLayout {
     use crate::client::protocol::ContextWindowLevel;
 
-    let rect = centered_rect(area, 64, 17);
+    let (supported, loading, stats, error, scroll) = match &state.modal {
+        Some(Modal::ContextUsage(modal)) => (
+            modal.supported,
+            modal.loading,
+            modal.data.clone(),
+            modal.error.clone(),
+            modal.scroll,
+        ),
+        _ => (false, false, None, None, 0),
+    };
+    let desired_height = if supported { 24 } else { 17 };
+    let rect = centered_rect(area, 64, desired_height);
     let layout = ModalLayout {
         rect,
         ..Default::default()
     };
     frame.render_widget(Clear, rect);
+    let bottom_hint = if supported {
+        " Esc / C / q 关闭 · r 刷新 · ↑↓ 滚动 · u 账号额度 "
+    } else {
+        " Esc / C / q 关闭 · u 查看账号额度 Usage "
+    };
     let block = Block::bordered()
         .title(Span::styled(
             " Context Window · 当前 Agent 上下文与费用 ",
@@ -547,7 +676,7 @@ pub(super) fn render_context_usage(frame: &mut Frame, area: Rect, state: &AppSta
         ))
         .title_bottom(
             Line::from(Span::styled(
-                " Esc / C / q 关闭 · u 查看账号额度 Usage ",
+                bottom_hint,
                 Style::default().fg(Color::DarkGray),
             ))
             .right_aligned(),
@@ -647,72 +776,11 @@ pub(super) fn render_context_usage(frame: &mut Frame, area: Rect, state: &AppSta
                     Style::default().fg(Color::DarkGray),
                 )));
             }
-
-            let mut detail_lines: Vec<Line<'static>> = Vec::new();
-            if let Some(cost) = usage.positive_cost_usd() {
-                detail_lines.push(Line::from(vec![
-                    Span::styled("会话费用:   ", Style::default().fg(Color::Gray)),
-                    Span::styled(
-                        crate::usage::format_usd_cost(cost),
-                        Style::default()
-                            .fg(Color::Yellow)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                ]));
-            }
-            if let Some(input) = usage.input_tokens {
-                detail_lines.push(Line::from(Span::styled(
-                    fit_text(
-                        &format!(
-                            "Input:      {} ({})",
-                            crate::usage::format_count(input),
-                            format_grouped_u64(input),
-                        ),
-                        width,
-                    ),
-                    Style::default().fg(Color::White),
-                )));
-            }
-            if let Some(cached) = usage.cached_input_tokens {
-                let cache_rate = usage
-                    .input_tokens
-                    .filter(|&input| input > 0)
-                    .map(|input| {
-                        let ratio = (cached as f64 / input as f64).clamp(0.0, 1.0);
-                        format!(" · 缓存 {}", crate::usage::format_cost_hit_rate(ratio))
-                    })
-                    .unwrap_or_default();
-                detail_lines.push(Line::from(Span::styled(
-                    fit_text(
-                        &format!(
-                            "Cached:     {} ({}){cache_rate}",
-                            crate::usage::format_count(cached),
-                            format_grouped_u64(cached),
-                        ),
-                        width,
-                    ),
-                    Style::default().fg(Color::Cyan),
-                )));
-            }
-            if let Some(output) = usage.output_tokens {
-                detail_lines.push(Line::from(Span::styled(
-                    fit_text(
-                        &format!(
-                            "Output:     {} ({})",
-                            crate::usage::format_count(output),
-                            format_grouped_u64(output),
-                        ),
-                        width,
-                    ),
-                    Style::default().fg(Color::White),
-                )));
-            }
-            if !detail_lines.is_empty() {
-                lines.push(Line::from(""));
-                lines.extend(detail_lines);
+            if !supported {
+                push_last_usage_details(&mut lines, usage, width);
             }
         }
-        None => {
+        None if !supported => {
             lines.push(Line::from(Span::styled(
                 fit_text("当前 Agent 尚未上报上下文与费用数据。", width),
                 Style::default().fg(Color::Gray),
@@ -722,6 +790,254 @@ pub(super) fn render_context_usage(frame: &mut Frame, area: Rect, state: &AppSta
                 Style::default().fg(Color::DarkGray),
             )));
         }
+        None => {}
+    }
+
+    if supported {
+        if usage.is_some() {
+            lines.push(Line::from(""));
+        }
+        if loading && stats.is_none() {
+            lines.push(Line::from(Span::styled(
+                fit_text("加载会话统计中…", width),
+                Style::default().fg(Color::Gray),
+            )));
+        } else if let Some(err) = error.as_deref()
+            && stats.is_none()
+        {
+            lines.push(Line::from(Span::styled(
+                fit_text(&format!("会话统计加载失败: {err}（按 r 重试）"), width),
+                Style::default().fg(Color::Red),
+            )));
+            if let Some(usage) = usage {
+                push_last_usage_details(&mut lines, usage, width);
+            }
+        } else if let Some(stats) = &stats {
+            if stats.calls == 0 {
+                lines.push(Line::from(Span::styled(
+                    fit_text("当前会话暂无调用统计", width),
+                    Style::default().fg(Color::DarkGray),
+                )));
+            } else {
+                let prefix = if stats.partial { "≥ " } else { "" };
+                let header = if loading {
+                    "会话用量 (刷新中…)"
+                } else {
+                    "会话用量"
+                };
+                lines.push(Line::from(Span::styled(
+                    header,
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                )));
+                if stats.partial && !stats.running {
+                    lines.push(Line::from(Span::styled(
+                        fit_text("统计不完整（部分调用缺少完整记录）", width),
+                        Style::default().fg(Color::Yellow),
+                    )));
+                }
+                let req_part = stats
+                    .requests
+                    .map(|r| format!(" · 请求 {prefix}{}", format_grouped_u64(r)))
+                    .unwrap_or_default();
+                lines.push(Line::from(Span::styled(
+                    fit_text(
+                        &format!("调用:       {}{req_part}", format_grouped_u64(stats.calls)),
+                        width,
+                    ),
+                    Style::default().fg(Color::White),
+                )));
+
+                if let Some(total) = stats.total_prompt_tokens() {
+                    lines.push(Line::from(Span::styled(
+                        fit_text(
+                            &format!(
+                                "总输入:     {prefix}{} ({})",
+                                crate::usage::format_count(total),
+                                format_grouped_u64(total),
+                            ),
+                            width,
+                        ),
+                        Style::default().fg(Color::White),
+                    )));
+                    if !stats.partial
+                        && total > 0
+                        && let (Some(fresh), Some(read), Some(write)) = (
+                            stats.input_tokens,
+                            stats.cache_read_tokens,
+                            stats.cache_write_tokens,
+                        )
+                    {
+                        let bar_width = width.saturating_sub(14).clamp(10, 34);
+                        let mut bar_line = vec![Span::styled("            ", Style::default())];
+                        bar_line.extend(prompt_breakdown_bar(fresh, read, write, bar_width));
+                        lines.push(Line::from(bar_line));
+                    }
+                }
+                if let Some(input) = stats.input_tokens {
+                    lines.push(Line::from(Span::styled(
+                        fit_text(
+                            &format!(
+                                "Fresh Input: {prefix}{} ({})",
+                                crate::usage::format_count(input),
+                                format_grouped_u64(input),
+                            ),
+                            width,
+                        ),
+                        Style::default().fg(Color::Yellow),
+                    )));
+                }
+                if let Some(read) = stats.cache_read_tokens {
+                    let hit = stats
+                        .cache_hit_rate()
+                        .map(|rate| format!(" · 命中 {:.1}%", rate * 100.0))
+                        .unwrap_or_default();
+                    lines.push(Line::from(Span::styled(
+                        fit_text(
+                            &format!(
+                                "Cache Read:  {prefix}{} ({}){hit}",
+                                crate::usage::format_count(read),
+                                format_grouped_u64(read),
+                            ),
+                            width,
+                        ),
+                        Style::default().fg(Color::Green),
+                    )));
+                }
+                if let Some(write) = stats.cache_write_tokens {
+                    let h1 = stats
+                        .cache_write_1h_tokens
+                        .filter(|&v| v > 0)
+                        .map(|v| format!(" (1h: {})", crate::usage::format_count(v)))
+                        .unwrap_or_default();
+                    lines.push(Line::from(Span::styled(
+                        fit_text(
+                            &format!(
+                                "Cache Write: {prefix}{} ({}){h1}",
+                                crate::usage::format_count(write),
+                                format_grouped_u64(write),
+                            ),
+                            width,
+                        ),
+                        Style::default().fg(Color::Cyan),
+                    )));
+                }
+                if let Some(output) = stats.output_tokens {
+                    lines.push(Line::from(Span::styled(
+                        fit_text(
+                            &format!(
+                                "Output:      {prefix}{} ({})",
+                                crate::usage::format_count(output),
+                                format_grouped_u64(output),
+                            ),
+                            width,
+                        ),
+                        Style::default().fg(Color::White),
+                    )));
+                }
+                if let Some(reasoning) = stats.reasoning_tokens {
+                    lines.push(Line::from(Span::styled(
+                        fit_text(
+                            &format!(
+                                "Reasoning:   {prefix}{} ({})",
+                                crate::usage::format_count(reasoning),
+                                format_grouped_u64(reasoning),
+                            ),
+                            width,
+                        ),
+                        Style::default().fg(Color::Gray),
+                    )));
+                }
+                if let Some(cost) = stats.reported_cost_usd {
+                    lines.push(Line::from(vec![
+                        Span::styled("会话费用:    ", Style::default().fg(Color::Gray)),
+                        Span::styled(
+                            format!("{prefix}${cost:.4}"),
+                            Style::default()
+                                .fg(Color::Yellow)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                    ]));
+                }
+                if let Some(child) = stats.child_tokens {
+                    let child_prefix = if stats.running || stats.child_partial || stats.partial {
+                        "≥ "
+                    } else {
+                        ""
+                    };
+                    lines.push(Line::from(Span::styled(
+                        fit_text(
+                            &format!(
+                                "子 Agent:    {child_prefix}{} ({})",
+                                crate::usage::format_count(child),
+                                format_grouped_u64(child),
+                            ),
+                            width,
+                        ),
+                        Style::default().fg(Color::Magenta),
+                    )));
+                }
+
+                // Turn speed & latency section
+                let mut turn_lines: Vec<Line<'static>> = Vec::new();
+                if let (Some(sample), Some(tps)) =
+                    (stats.generation.as_ref(), stats.generation_tok_per_sec())
+                {
+                    let label = if sample.content_only {
+                        "正文速度"
+                    } else {
+                        "生成速度"
+                    };
+                    let partial_reqs = stats
+                        .turn_requests
+                        .filter(|&total_reqs| sample.requests < total_reqs)
+                        .map(|total_reqs| format!(" ({}/{total_reqs})", sample.requests))
+                        .unwrap_or_default();
+                    turn_lines.push(Line::from(Span::styled(
+                        fit_text(&format!("{label}:   ≈ {tps:.1} tok/s{partial_reqs}"), width),
+                        Style::default()
+                            .fg(Color::Green)
+                            .add_modifier(Modifier::BOLD),
+                    )));
+                } else if let Some(tps) = stats.request_tok_per_sec() {
+                    turn_lines.push(Line::from(Span::styled(
+                        fit_text(&format!("请求吞吐:   {tps:.1} tok/s"), width),
+                        Style::default()
+                            .fg(Color::Green)
+                            .add_modifier(Modifier::BOLD),
+                    )));
+                }
+                if let Some(ms) = stats.first_token_ms {
+                    turn_lines.push(Line::from(Span::styled(
+                        fit_text(&format!("首 Token:   {}", format_ms_seconds(ms)), width),
+                        Style::default().fg(Color::White),
+                    )));
+                }
+                if let Some(ms) = stats.first_text_ms {
+                    turn_lines.push(Line::from(Span::styled(
+                        fit_text(&format!("首文本:     {}", format_ms_seconds(ms)), width),
+                        Style::default().fg(Color::White),
+                    )));
+                }
+                if let Some(ms) = stats.duration_ms {
+                    turn_lines.push(Line::from(Span::styled(
+                        fit_text(&format!("总耗时:     {}", format_ms_seconds(ms)), width),
+                        Style::default().fg(Color::White),
+                    )));
+                }
+                if !turn_lines.is_empty() {
+                    lines.push(Line::from(""));
+                    lines.push(Line::from(Span::styled(
+                        if stats.running { "当前回合" } else { "最近回合" },
+                        Style::default()
+                            .fg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD),
+                    )));
+                    lines.extend(turn_lines);
+                }
+            }
+        }
     }
 
     let max_lines = inner.height as usize;
@@ -729,15 +1045,27 @@ pub(super) fn render_context_usage(frame: &mut Frame, area: Rect, state: &AppSta
         fit_text("说明: 此处为当前 Agent 上下文与费用；按 u 查看账号额度 Usage", width),
         Style::default().fg(Color::DarkGray),
     ));
-    if lines.len() + 2 <= max_lines {
-        lines.push(Line::from(""));
-        lines.push(footer);
-    } else if lines.len() < max_lines {
-        lines.push(footer);
-    } else {
-        lines.truncate(max_lines);
+    if !supported {
+        if lines.len() + 2 <= max_lines {
+            lines.push(Line::from(""));
+            lines.push(footer);
+        } else if lines.len() < max_lines {
+            lines.push(footer);
+        } else {
+            lines.truncate(max_lines);
+        }
+        frame.render_widget(Paragraph::new(lines), inner);
+        return layout;
     }
-    frame.render_widget(Paragraph::new(lines), inner);
+
+    lines.push(Line::from(""));
+    lines.push(footer);
+    let max_scroll = lines.len().saturating_sub(max_lines) as u16;
+    let clamped_scroll = scroll.min(max_scroll);
+    if let Some(Modal::ContextUsage(modal)) = &mut state.modal {
+        modal.scroll = clamped_scroll;
+    }
+    frame.render_widget(Paragraph::new(lines).scroll((clamped_scroll, 0)), inner);
     layout
 }
 

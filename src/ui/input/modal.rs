@@ -38,7 +38,7 @@ pub(super) fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, 
         return handle_usage_key(state, key);
     }
 
-    if matches!(state.modal, Some(Modal::ContextUsage)) {
+    if matches!(state.modal, Some(Modal::ContextUsage(_))) {
         match key.code {
             KeyCode::Esc | KeyCode::Char('C' | 'q') | KeyCode::Enter => {
                 state.modal = None;
@@ -48,8 +48,18 @@ pub(super) fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, 
                 state.modal = None;
                 return state.open_usage_modal();
             }
-            _ => return Vec::new(),
+            KeyCode::Char('r') => {
+                return state.refresh_context_usage_modal();
+            }
+            KeyCode::Up | KeyCode::Char('k') => state.scroll_context_usage(-1),
+            KeyCode::Down | KeyCode::Char('j') => state.scroll_context_usage(1),
+            KeyCode::PageUp => state.scroll_context_usage(-(PAGE_STEP)),
+            KeyCode::PageDown => state.scroll_context_usage(PAGE_STEP),
+            KeyCode::Home | KeyCode::Char('g') => state.context_usage_scroll_home(),
+            KeyCode::End | KeyCode::Char('G') => state.context_usage_scroll_end(),
+            _ => {}
         }
+        return Vec::new();
     }
 
     if matches!(state.modal, Some(Modal::QueuedMessages(_))) {

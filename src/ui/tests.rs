@@ -8037,7 +8037,7 @@
             &mut state,
             mouse(MouseEventKind::Down(MouseButton::Left), rect.x + 1, rect.y),
         );
-        assert!(matches!(state.modal, Some(Modal::ContextUsage)));
+        assert!(matches!(state.modal, Some(Modal::ContextUsage(_))));
         let squash = |text: &str| -> String {
             text.chars().filter(|ch| !ch.is_whitespace()).collect()
         };
@@ -9585,7 +9585,7 @@ fn modal_row_rect(modal: &crate::state::ModalLayout, y: u16) -> Rect {
 
         // `C` opens ContextUsage for the Bot snapshot.
         let _ = input::handle_key(&mut state, KeyEvent::new(KeyCode::Char('C'), KeyModifiers::NONE));
-        assert!(matches!(state.modal, Some(Modal::ContextUsage)));
+        assert!(matches!(state.modal, Some(Modal::ContextUsage(_))));
         state.modal = None;
 
         // Prompt suggestion is shown in Insert and accepted with Tab.
@@ -10885,4 +10885,71 @@ fn modal_row_rect(modal: &crate::state::ModalLayout, y: u16) -> Rect {
             state.status_message
         );
         assert!(!state.status_message.contains("已复制到剪贴板"));
+    }
+
+    #[test]
+    fn context_usage_modal_renders_agent_statistics_and_clamps_scroll() {
+        use crate::client::protocol::{AGENT_STATISTICS_GET_METHOD, AgentStatistics};
+
+        let mut state = sample_state();
+        state
+            .host_registry
+            .set_capabilities(LOCAL_HOST_ID, vec![AGENT_STATISTICS_GET_METHOD.to_owned()]);
+        state.modal = Some(Modal::ContextUsage(crate::state::ContextUsageModal {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            target_agent_id: state.selected_agent.clone(),
+            supported: true,
+            loading: false,
+            data: Some(AgentStatistics::from_value(&serde_json::json!({
+                "turnId": "t1",
+                "running": false,
+                "calls": 5,
+                "partial": false,
+                "requests": 8,
+                "inputTokens": 2000,
+                "cacheReadTokens": 8000,
+                "cacheWriteTokens": 0,
+                "outputTokens": 1500,
+                "reasoningTokens": 300,
+                "reportedCostUsd": 0.0425,
+                "childTokens": 600,
+                "turnRequests": 2,
+                "turnOutputTokens": 400,
+                "durationMs": 4200,
+                "firstTokenMs": 350,
+                "firstTextMs": 720,
+                "generation": {
+                    "tokens": 300,
+                    "elapsedMs": 2000,
+                    "contentOnly": true,
+                    "requests": 1
+                }
+            }))),
+            error: None,
+            scroll: 0,
+        }));
+
+        let text = render_text(&mut state, 100, 34);
+        let flat: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+        assert!(flat.contains("会话用量"), "{text}");
+        assert!(text.contains("80.0%"), "{text}");
+        assert!(text.contains("$0.0425"), "{text}");
+        assert!(flat.contains("正文速度"), "{text}");
+        assert!(text.contains("150.0 tok/s"), "{text}");
+        assert!(text.contains("(1/2)"), "{text}");
+        assert!(text.contains("4.20 s"), "{text}");
+        assert!(flat.contains("r刷新"), "{text}");
+
+        // Small height clamps End scroll to the actual content bounds.
+        if let Some(Modal::ContextUsage(modal)) = &mut state.modal {
+            modal.scroll = u16::MAX;
+        }
+        let _ = render_text(&mut state, 80, 18);
+        match &state.modal {
+            Some(Modal::ContextUsage(modal)) => {
+                assert!(modal.scroll < u16::MAX, "scroll should be clamped");
+                assert!(modal.scroll > 0, "short viewport should allow scrolling");
+            }
+            other => panic!("expected ContextUsage modal, got {other:?}"),
+        }
     }

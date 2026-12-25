@@ -317,10 +317,7 @@ pub(super) fn handle_normal_key(
         KeyCode::Char('t') => state.open_thinking_picker(),
         KeyCode::Char('M') => state.open_mode_picker(),
         KeyCode::Char('c') => state.open_subagents_picker(),
-        KeyCode::Char('C') if !alt => {
-            state.open_context_usage_modal();
-            Vec::new()
-        }
+        KeyCode::Char('C') if !alt => state.open_context_usage_modal(),
         KeyCode::Char('h' | 'H') => state.move_agent_tab(-1),
         KeyCode::Char('l' | 'L') => state.move_agent_tab(1),
         KeyCode::Char('R') if !alt && state.is_bot_tab_active() => {

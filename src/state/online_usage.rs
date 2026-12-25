@@ -18,12 +18,93 @@ pub struct UsageState {
 }
 
 impl AppState {
-    pub fn open_context_usage_modal(&mut self) {
-        if self.current_agent().is_none() {
+    pub fn open_context_usage_modal(&mut self) -> Vec<Action> {
+        let Some(agent) = self.current_agent() else {
             self.status_message = "No agent selected".to_owned();
-            return;
+            return Vec::new();
+        };
+        let (host_id, target_agent_id) = if let Some(bot_modal) = self.active_bot() {
+            let host_id = effective_host_id(&bot_modal.host_id).to_owned();
+            let target = bot_modal
+                .conversation
+                .as_ref()
+                .and_then(|c| c.session_agent_id.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            (host_id, target)
+        } else {
+            let host_id = effective_host_id(&agent.host_id).to_owned();
+            let target = (!is_pending_agent_tab_id(&agent.id)
+                && !is_file_tab_id(&agent.id)
+                && !is_bot_tab_id(&agent.id))
+            .then(|| agent.id.clone());
+            (host_id, target)
+        };
+        let supported = target_agent_id.is_some()
+            && self.supports_method_for_host(
+                &host_id,
+                crate::client::protocol::AGENT_STATISTICS_GET_METHOD,
+            );
+        let modal = ContextUsageModal {
+            host_id: host_id.clone(),
+            target_agent_id: target_agent_id.clone(),
+            supported,
+            loading: supported,
+            ..Default::default()
+        };
+        self.modal = Some(Modal::ContextUsage(modal));
+        if supported && let Some(agent_id) = target_agent_id {
+            vec![self.request_agent_statistics(&host_id, &agent_id)]
+        } else {
+            Vec::new()
         }
-        self.modal = Some(Modal::ContextUsage);
+    }
+
+    pub fn refresh_context_usage_modal(&mut self) -> Vec<Action> {
+        let (host_id, agent_id) = match &mut self.modal {
+            Some(Modal::ContextUsage(modal)) if modal.supported => {
+                let Some(agent_id) = modal.target_agent_id.clone() else {
+                    return Vec::new();
+                };
+                modal.loading = true;
+                modal.error = None;
+                (modal.host_id.clone(), agent_id)
+            }
+            _ => return Vec::new(),
+        };
+        vec![self.request_agent_statistics(&host_id, &agent_id)]
+    }
+
+    fn request_agent_statistics(&mut self, host_id: &str, agent_id: &str) -> Action {
+        self.issue_host_rpc(
+            host_id,
+            crate::client::protocol::AGENT_STATISTICS_GET_METHOD,
+            json!({ "agentId": agent_id }),
+            RequestKind::AgentStatistics {
+                host_id: effective_host_id(host_id).to_owned(),
+                agent_id: agent_id.to_owned(),
+            },
+        )
+    }
+
+    pub fn scroll_context_usage(&mut self, delta: isize) {
+        if let Some(Modal::ContextUsage(modal)) = &mut self.modal {
+            let next = (modal.scroll as isize + delta).max(0);
+            modal.scroll = next.min(u16::MAX as isize) as u16;
+        }
+    }
+
+    pub fn context_usage_scroll_home(&mut self) {
+        if let Some(Modal::ContextUsage(modal)) = &mut self.modal {
+            modal.scroll = 0;
+        }
+    }
+
+    pub fn context_usage_scroll_end(&mut self) {
+        if let Some(Modal::ContextUsage(modal)) = &mut self.modal {
+            modal.scroll = u16::MAX;
+        }
     }
 
     pub fn open_usage_modal(&mut self) -> Vec<Action> {

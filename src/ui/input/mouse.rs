@@ -52,6 +52,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
                 state.scroll_queued_messages(-3);
                 return Vec::new();
             }
+            if matches!(state.modal, Some(Modal::ContextUsage(_))) {
+                state.scroll_context_usage(-3);
+                return Vec::new();
+            }
             if let Some(Modal::GitDiff(modal)) = &mut state.modal {
                 let on_files = state
                     .layout
@@ -185,6 +189,10 @@ pub fn handle_mouse(state: &mut AppState, mouse: MouseEvent) -> Vec<Action> {
             }
             if matches!(state.modal, Some(Modal::QueuedMessages(_))) {
                 state.scroll_queued_messages(3);
+                return Vec::new();
+            }
+            if matches!(state.modal, Some(Modal::ContextUsage(_))) {
+                state.scroll_context_usage(3);
                 return Vec::new();
             }
             if let Some(Modal::GitDiff(modal)) = &mut state.modal {
@@ -743,8 +751,7 @@ fn execute_click_target(state: &mut AppState, kind: ClickKind) -> Vec<Action> {
         }
         ClickKind::ComposerContextUsage => {
             state.mode = InputMode::Normal;
-            state.open_context_usage_modal();
-            Vec::new()
+            state.open_context_usage_modal()
         }
         ClickKind::QueuedStatus => state.open_queued_messages_modal(),
         ClickKind::QuotaResumeConfirm => state.submit_quota_resume(),
