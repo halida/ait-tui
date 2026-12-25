@@ -34,6 +34,7 @@ pub const CAPABILITIES: &[&str] = &[
     "agent.timeline.get.request",
     "agent.timeline.set_subscription.request",
     crate::autocomplete::AGENT_COMMANDS_LIST_METHOD,
+    crate::autocomplete::AGENT_COMMANDS_LIST_V2_METHOD,
     "provider.available.list.request",
     "provider.models.list.request",
     crate::bot::PROVIDER_MODES_LIST_METHOD,
@@ -2215,6 +2216,7 @@ mod tests {
     #[test]
     fn agent_snapshot_parses_prompt_suggestion_and_capabilities_include_commands() {
         assert!(CAPABILITIES.contains(&crate::autocomplete::AGENT_COMMANDS_LIST_METHOD));
+        assert!(CAPABILITIES.contains(&crate::autocomplete::AGENT_COMMANDS_LIST_V2_METHOD));
         assert!(CAPABILITIES.contains(&crate::command_center::DIRECTORY_SUGGESTIONS_METHOD));
 
         let with_suggestion = AgentSnapshot::from_value(&json!({

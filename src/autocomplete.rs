@@ -6,6 +6,14 @@ use serde_json::Value;
 use crate::command_center::{MatchScore, describe_file_path, score_text_fields};
 
 pub const AGENT_COMMANDS_LIST_METHOD: &str = "agent.commands.list.request";
+pub const AGENT_COMMANDS_LIST_V2_METHOD: &str = "agent.commands.list.v2.request";
+
+pub fn is_agent_commands_list_method(method: &str) -> bool {
+    matches!(
+        method,
+        AGENT_COMMANDS_LIST_METHOD | AGENT_COMMANDS_LIST_V2_METHOD
+    )
+}
 pub const COMPOSER_FILE_SUGGESTIONS_LIMIT: usize = 50;
 pub const MAX_PROMPT_SUGGESTION_CHARS: usize = 2000;
 pub const MAX_PROMPT_GHOST_CHARS: usize = 160;

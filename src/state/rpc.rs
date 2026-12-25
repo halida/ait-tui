@@ -672,8 +672,8 @@ impl AppState {
                 );
             }
         }
-        if method == crate::autocomplete::AGENT_COMMANDS_LIST_METHOD {
-            self.on_agent_commands_list_error(&pending.host_id, error.to_owned());
+        if crate::autocomplete::is_agent_commands_list_method(&method) {
+            self.on_agent_commands_list_error(&pending.host_id, code, error.to_owned());
         }
         if method.starts_with("bot.") {
             actions.extend(self.handle_bot_rpc_error(
@@ -2238,7 +2238,7 @@ impl AppState {
                 }
                 Vec::new()
             }
-            crate::autocomplete::AGENT_COMMANDS_LIST_METHOD => {
+            method if crate::autocomplete::is_agent_commands_list_method(method) => {
                 self.on_agent_commands_list_result(host_id, result);
                 Vec::new()
             }

@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 use crate::autocomplete::{
-    AGENT_COMMANDS_LIST_METHOD, ActiveTrigger, AgentSlashCommand, AutocompleteItem,
-    AutocompleteMode, COMPOSER_FILE_SUGGESTIONS_LIMIT, WorkspaceSuggestionEntry,
+    AGENT_COMMANDS_LIST_METHOD, AGENT_COMMANDS_LIST_V2_METHOD, ActiveTrigger, AgentSlashCommand,
+    AutocompleteItem, AutocompleteMode, COMPOSER_FILE_SUGGESTIONS_LIMIT, WorkspaceSuggestionEntry,
     apply_file_mention_replacement, apply_slash_command_replacement, filter_and_rank_commands,
     find_active_trigger, parse_agent_commands_response, parse_workspace_suggestions,
 };
@@ -69,8 +69,18 @@ impl ComposerAutocompleteContext {
 }
 
 impl AppState {
+    pub fn agent_commands_list_method(&self, host_id: &str) -> Option<&'static str> {
+        if self.supports_method_for_host(host_id, AGENT_COMMANDS_LIST_V2_METHOD) {
+            Some(AGENT_COMMANDS_LIST_V2_METHOD)
+        } else if self.supports_method_for_host(host_id, AGENT_COMMANDS_LIST_METHOD) {
+            Some(AGENT_COMMANDS_LIST_METHOD)
+        } else {
+            None
+        }
+    }
+
     pub fn host_supports_agent_commands(&self, host_id: &str) -> bool {
-        self.supports_method_for_host(host_id, AGENT_COMMANDS_LIST_METHOD)
+        self.agent_commands_list_method(host_id).is_some()
     }
 
     fn composer_autocomplete_context(&self) -> Option<ComposerAutocompleteContext> {
@@ -195,7 +205,20 @@ impl AppState {
         };
         match trigger {
             ActiveTrigger::Command(_) => {
-                ctx.can_query_commands() && self.host_supports_agent_commands(&ctx.host_id)
+                if !ctx.can_query_commands() || !self.host_supports_agent_commands(&ctx.host_id) {
+                    return false;
+                }
+                if let Some(cached) = self
+                    .composer_autocomplete
+                    .commands_cache
+                    .get(&ctx.cache_key)
+                    && !cached.loading
+                    && cached.error.is_none()
+                    && cached.commands.is_empty()
+                {
+                    return false;
+                }
+                true
             }
             ActiveTrigger::File(_) => {
                 self.host_supports_directory_suggestions(&ctx.host_id) && !ctx.cwd.trim().is_empty()
@@ -337,9 +360,12 @@ impl AppState {
             ActiveTrigger::Command(_) => {
                 self.composer_autocomplete.file_pending_debounce_ticks = None;
                 self.composer_autocomplete.file_loading = false;
-                if !ctx.can_query_commands() || !self.host_supports_agent_commands(&ctx.host_id) {
+                if !ctx.can_query_commands() {
                     return Vec::new();
                 }
+                let Some(method) = self.agent_commands_list_method(&ctx.host_id) else {
+                    return Vec::new();
+                };
                 let needs_fetch = match self
                     .composer_autocomplete
                     .commands_cache
@@ -375,7 +401,7 @@ impl AppState {
                 }
                 vec![self.issue_host_rpc(
                     &ctx.host_id,
-                    AGENT_COMMANDS_LIST_METHOD,
+                    method,
                     params,
                     RequestKind::Generic,
                 )]
@@ -500,7 +526,12 @@ impl AppState {
         }
     }
 
-    pub(super) fn on_agent_commands_list_error(&mut self, host_id: &str, message: String) {
+    pub(super) fn on_agent_commands_list_error(
+        &mut self,
+        host_id: &str,
+        code: &str,
+        message: String,
+    ) {
         let host_id = effective_host_id(host_id);
         let agent_id = self
             .composer_autocomplete
@@ -526,7 +557,12 @@ impl AppState {
             .or_default();
         entry.host_id = host_id.to_owned();
         entry.loading = false;
-        entry.error = Some(message);
+        if code == "unsupported_capability" {
+            entry.commands.clear();
+            entry.error = None;
+        } else {
+            entry.error = Some(message);
+        }
         entry.fetched_tick = self.animation_tick;
     }
 
@@ -987,6 +1023,159 @@ mod tests {
         assert_eq!(
             state.composer_autocomplete.file_entries[0].path,
             "tests/new.rs"
+        );
+    }
+
+    #[test]
+    fn slash_command_prefers_v2_when_both_v1_and_v2_supported() {
+        let mut state =
+            test_state_with_agent(&[AGENT_COMMANDS_LIST_METHOD, AGENT_COMMANDS_LIST_V2_METHOD]);
+        state.composer.set_text("/");
+        let actions = state.sync_composer_autocomplete();
+        assert_eq!(actions.len(), 1);
+        let request_id = match &actions[0] {
+            Action::Rpc(RpcRequest {
+                request_id,
+                method,
+                params,
+                ..
+            }) => {
+                assert_eq!(method, AGENT_COMMANDS_LIST_V2_METHOD);
+                assert_eq!(params["agentId"], "agent-1");
+                request_id.clone()
+            }
+            other => panic!("unexpected action: {other:?}"),
+        };
+        let _ = state.on_client_event(crate::client::ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: AGENT_COMMANDS_LIST_V2_METHOD.to_owned(),
+            request_id,
+            result: json!({
+                "agentId": "agent-1",
+                "commands": [
+                    { "name": "compact", "description": "Compact history", "argumentHint": "" }
+                ],
+                "error": null
+            }),
+        });
+        assert!(state.composer_autocomplete_visible());
+        let view = state.composer_autocomplete_view().expect("view");
+        assert_eq!(view.items.len(), 1);
+        assert!(!view.loading);
+        assert!(view.error.is_none());
+    }
+
+    #[test]
+    fn slash_command_falls_back_to_v1_when_only_v1_supported() {
+        let mut state = test_state_with_agent(&[AGENT_COMMANDS_LIST_METHOD]);
+        state.composer.set_text("/");
+        let actions = state.sync_composer_autocomplete();
+        assert_eq!(actions.len(), 1);
+        match &actions[0] {
+            Action::Rpc(RpcRequest { method, .. }) => {
+                assert_eq!(method, AGENT_COMMANDS_LIST_METHOD);
+            }
+            other => panic!("unexpected action: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn v1_unsupported_capability_silently_caches_empty_hides_and_skips_refetch() {
+        let mut state = test_state_with_agent(&[AGENT_COMMANDS_LIST_METHOD]);
+        state.composer.set_text("/");
+        let actions = state.sync_composer_autocomplete();
+        assert_eq!(actions.len(), 1);
+        let request_id = actions[0].rpc_request_id().expect("request id").to_owned();
+
+        let _ = state.on_client_event(crate::client::ClientEvent::RpcError {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: AGENT_COMMANDS_LIST_METHOD.to_owned(),
+            request_id: Some(request_id),
+            code: "unsupported_capability".to_owned(),
+            message: "Capability was not negotiated".to_owned(),
+        });
+
+        let cached = state
+            .composer_autocomplete
+            .commands_cache
+            .get("agent-1")
+            .expect("cached entry");
+        assert!(!cached.loading);
+        assert!(cached.error.is_none());
+        assert!(cached.commands.is_empty());
+        assert!(!state.composer_autocomplete_visible());
+        assert!(state.composer_autocomplete_view().is_none());
+
+        state.composer.insert_char('c');
+        let next_actions = state.sync_composer_autocomplete();
+        assert!(next_actions.is_empty(), "should not refetch on subsequent input");
+        assert!(!state.composer_autocomplete_visible());
+    }
+
+    #[test]
+    fn v2_empty_commands_hides_popup_while_unmatched_filter_stays_visible() {
+        let mut state =
+            test_state_with_agent(&[AGENT_COMMANDS_LIST_METHOD, AGENT_COMMANDS_LIST_V2_METHOD]);
+        state.composer.set_text("/");
+        let actions = state.sync_composer_autocomplete();
+        let request_id = actions[0].rpc_request_id().expect("request id").to_owned();
+
+        let _ = state.on_client_event(crate::client::ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: AGENT_COMMANDS_LIST_V2_METHOD.to_owned(),
+            request_id,
+            result: json!({
+                "agentId": "agent-1",
+                "commands": [],
+                "error": null
+            }),
+        });
+        assert!(!state.composer_autocomplete_visible());
+        assert!(state.composer_autocomplete_view().is_none());
+
+        // When commands exist but query matches none, popup stays visible for "No matching commands".
+        state.on_agent_commands_list_result(
+            LOCAL_HOST_ID,
+            json!({
+                "agentId": "agent-1",
+                "commands": [
+                    { "name": "compact", "description": "Compact history", "argumentHint": "" }
+                ],
+                "error": null
+            }),
+        );
+        state.composer.set_text("/zzz");
+        let _ = state.sync_composer_autocomplete();
+        assert!(state.composer_autocomplete_visible());
+        let view = state.composer_autocomplete_view().expect("filtered view");
+        assert!(view.items.is_empty());
+        assert!(!view.loading);
+        assert!(view.error.is_none());
+    }
+
+    #[test]
+    fn non_unsupported_capability_error_preserves_error_display() {
+        let mut state =
+            test_state_with_agent(&[AGENT_COMMANDS_LIST_METHOD, AGENT_COMMANDS_LIST_V2_METHOD]);
+        state.composer.set_text("/");
+        let actions = state.sync_composer_autocomplete();
+        let request_id = actions[0].rpc_request_id().expect("request id").to_owned();
+
+        let _ = state.on_client_event(crate::client::ClientEvent::RpcError {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: AGENT_COMMANDS_LIST_V2_METHOD.to_owned(),
+            request_id: Some(request_id),
+            code: "agent_io".to_owned(),
+            message: "Command catalog failed".to_owned(),
+        });
+
+        assert!(state.composer_autocomplete_visible());
+        let view = state.composer_autocomplete_view().expect("error view");
+        assert!(!view.loading);
+        assert!(
+            view.error
+                .as_deref()
+                .is_some_and(|e| e.contains("agent_io") && e.contains("Command catalog failed"))
         );
     }
 }
