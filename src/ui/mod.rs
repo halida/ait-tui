@@ -289,7 +289,7 @@ fn draw_with_active_theme(frame: &mut Frame, state: &mut AppState) {
         state.layout.composer = Some(composer_area);
         let composer_title = match state.mode {
             InputMode::Insert => {
-                "Composer · Insert (Enter 发送 · Ctrl+J 暂存 · Shift+Enter 换行 · Esc 返回)"
+                "Composer · Insert (Enter 发送 · Ctrl+J 暂存 · Shift/Alt+Enter 换行 · Esc 返回)"
                     .to_owned()
             }
             InputMode::Normal if state.current_agent_awaiting_confirmation() => {
@@ -1527,9 +1527,11 @@ fn render_status(frame: &mut Frame, area: Rect, state: &mut AppState) {
     let running = state.current_agent_running();
     let hints = match state.mode {
         InputMode::Insert if running => {
-            " [Enter]发送 [Ctrl+J]暂存 [Shift+Enter]换行 [Esc]导航 [Ctrl+C]停止Agent [Ctrl+Q]退出 "
+            " [Enter]发送 [Ctrl+J]暂存 [Shift/Alt+Enter]换行 [Esc]导航 [Ctrl+C]停止Agent [Ctrl+Q]退出 "
         }
-        InputMode::Insert => " [Enter]发送 [Ctrl+J]暂存 [Shift+Enter]换行 [Esc]导航 [Ctrl+Q]退出 ",
+        InputMode::Insert => {
+            " [Enter]发送 [Ctrl+J]暂存 [Shift/Alt+Enter]换行 [Esc]导航 [Ctrl+Q]退出 "
+        }
         InputMode::Normal if state.focus == Focus::Sidebar && state.is_bot_directory_open() => {
             " [j/k]选择Bot [Enter]打开Bot [r]刷新 [B/Esc]返回工作区 [Tab]切焦点 [?]帮助 [q]退出 "
         }

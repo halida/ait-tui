@@ -9,6 +9,7 @@ mod file_links;
 mod fork;
 mod git_diff;
 mod history;
+mod keyboard;
 mod notify;
 mod online;
 #[cfg(test)]
@@ -32,8 +33,7 @@ use anyhow::Result;
 use clap::Parser;
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event,
-    EventStream, KeyEventKind, KeyboardEnhancementFlags, MouseEvent, MouseEventKind,
-    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    EventStream, KeyEventKind, MouseEvent, MouseEventKind,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -76,51 +76,67 @@ async fn run_tui(cfg: config::ResolvedConfig, logger: Logger) -> Result<()> {
     state.init_user_settings_from_default_path();
     state.online_saved = online::load_saved_entry();
     state.command_center_recent = command_center::load_recent();
-    let terminal = init_terminal()?;
+    let keyboard = keyboard::detect();
+    let terminal = init_terminal(keyboard)?;
     let mut terminal = terminal;
-    let mut guard = TerminalGuard { active: true };
+    let mut guard = TerminalGuard {
+        active: true,
+        keyboard,
+    };
 
-    let result = tui_loop(&mut terminal, &mut state, &client, &mut rx, &ev_tx, &logger).await;
+    let result = tui_loop(
+        &mut terminal,
+        &mut state,
+        &client,
+        &mut rx,
+        &ev_tx,
+        &logger,
+        keyboard,
+    )
+    .await;
 
     guard.active = false;
-    restore_terminal();
+    restore_terminal(keyboard);
     task.abort();
     result
 }
 
 struct TerminalGuard {
     active: bool,
+    keyboard: keyboard::KeyboardProtocol,
 }
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         if self.active {
-            restore_terminal();
+            restore_terminal(self.keyboard);
         }
     }
 }
 
-fn init_terminal() -> Result<Terminal<CrosstermBackend<std::io::Stdout>>> {
+fn init_terminal(
+    keyboard: keyboard::KeyboardProtocol,
+) -> Result<Terminal<CrosstermBackend<std::io::Stdout>>> {
     enable_raw_mode()?;
     let mut stdout = std::io::stdout();
     execute!(
         stdout,
         EnterAlternateScreen,
         EnableMouseCapture,
-        EnableBracketedPaste,
-        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        EnableBracketedPaste
     )?;
+    keyboard.write_enable(&mut stdout)?;
     let backend = CrosstermBackend::new(stdout);
     let terminal = Terminal::new(backend)?;
     Ok(terminal)
 }
 
-fn restore_terminal() {
+fn restore_terminal(keyboard: keyboard::KeyboardProtocol) {
     let _ = disable_raw_mode();
     let mut stdout = std::io::stdout();
+    let _ = keyboard.write_disable(&mut stdout);
     let _ = execute!(
         stdout,
-        PopKeyboardEnhancementFlags,
         DisableBracketedPaste,
         DisableMouseCapture,
         LeaveAlternateScreen,
@@ -128,16 +144,19 @@ fn restore_terminal() {
     );
 }
 
-fn reenter_terminal(terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>) {
+fn reenter_terminal(
+    terminal: &mut Terminal<CrosstermBackend<std::io::Stdout>>,
+    keyboard: keyboard::KeyboardProtocol,
+) {
     let _ = enable_raw_mode();
     let mut stdout = std::io::stdout();
     let _ = execute!(
         stdout,
         EnterAlternateScreen,
         EnableMouseCapture,
-        EnableBracketedPaste,
-        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        EnableBracketedPaste
     );
+    let _ = keyboard.write_enable(&mut stdout);
     let _ = terminal.clear();
 }
 
@@ -543,6 +562,7 @@ async fn tui_loop(
     rx: &mut tokio::sync::mpsc::Receiver<ClientEvent>,
     ev_tx: &tokio::sync::mpsc::Sender<ClientEvent>,
     logger: &Logger,
+    keyboard: keyboard::KeyboardProtocol,
 ) -> Result<()> {
     let mut events: Option<EventStream> = Some(EventStream::new());
     let mut next_tick = Instant::now();
@@ -583,10 +603,10 @@ async fn tui_loop(
                 &req,
                 |(ev, _)| {
                     **ev = None;
-                    restore_terminal();
+                    restore_terminal(keyboard);
                 },
                 |(ev, term)| {
-                    reenter_terminal(term);
+                    reenter_terminal(term, keyboard);
                     **ev = Some(EventStream::new());
                 },
                 spawn_external_editor,

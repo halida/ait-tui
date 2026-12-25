@@ -53,6 +53,112 @@
     }
 
     #[test]
+    fn shift_enter_and_alt_enter_insert_newlines_at_cursor_without_sending() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut state = state_in_insert();
+        state.composer.set_text_and_cursor("head\ntail", 4);
+        let status_before = state.status_message.clone();
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),
+        );
+        assert!(
+            actions.is_empty(),
+            "Shift+Enter must insert a newline instead of sending: {actions:?}"
+        );
+        assert_eq!(state.mode, InputMode::Insert);
+        assert_eq!(state.composer.text(), "head\n\ntail");
+        assert_eq!(state.composer.cursor(), 5);
+        assert_eq!(state.status_message, status_before);
+
+        // Typing continues at the inserted newline and preserves later lines.
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+        );
+        assert_eq!(state.composer.text(), "head\nx\ntail");
+        assert_eq!(state.composer.cursor(), 6);
+
+        // Alt+Enter is the fallback for terminals/tmux that cannot report
+        // Shift+Enter and must also stay a newline without sending.
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT),
+        );
+        assert!(actions.is_empty(), "Alt+Enter must not send: {actions:?}");
+        assert_eq!(state.composer.text(), "head\nx\n\ntail");
+        assert_eq!(state.composer.cursor(), 7);
+
+        // Plain Enter still sends the complete multiline draft unchanged.
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        assert!(
+            matches!(
+                actions.as_slice(),
+                [Action::Rpc(RpcRequest { method, params, .. })]
+                    if method == "agent.message.send.request"
+                        && params["agentId"] == "agent-1"
+                        && params["text"] == "head\nx\n\ntail"
+            ),
+            "plain Enter must send the multiline draft: {actions:?}"
+        );
+        assert_eq!(state.composer.text(), "");
+    }
+
+    #[test]
+    fn shift_enter_newline_composes_with_multiline_paste_and_plain_enter() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+        let mut state = state_in_insert();
+        state.composer.set_text("start");
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),
+        );
+        assert!(actions.is_empty());
+        assert_eq!(state.composer.text(), "start\n");
+
+        let actions = handle_paste(&mut state, "paste 1\r\npaste 2");
+        assert!(actions.is_empty());
+        assert_eq!(state.composer.text(), "start\npaste 1\npaste 2");
+        assert_eq!(state.mode, InputMode::Insert);
+
+        // Cursor movement spans the Shift+Enter line and pasted lines.
+        let end = state.composer.cursor();
+        handle_key(&mut state, KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+        let up = state.composer.cursor();
+        assert!(up < end);
+        handle_key(&mut state, KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(state.composer.cursor(), end);
+
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        assert!(
+            matches!(
+                actions.as_slice(),
+                [Action::Rpc(RpcRequest { method, params, .. })]
+                    if method == "agent.message.send.request"
+                        && params["agentId"] == "agent-1"
+                        && params["text"] == "start\npaste 1\npaste 2"
+            ),
+            "plain Enter must send the pasted multiline draft: {actions:?}"
+        );
+
+        // Enter on an empty draft still performs no send.
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+        );
+        assert!(actions.is_empty());
+        assert_eq!(state.status_message, "Empty message not sent");
+    }
+
+    #[test]
     fn composer_insert_line_editing_shortcuts_and_ctrl_b_conflict() {
         let mut state = state_in_insert();
         let ctrl = |code| KeyEvent::new(code, KeyModifiers::CONTROL);
