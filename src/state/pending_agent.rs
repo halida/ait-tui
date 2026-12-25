@@ -137,6 +137,7 @@ impl AppState {
             .filter(|error| !error.trim().is_empty())
         {
             let actions = self.remove_pending_agent_tab(tab_id, true);
+            self.pending_cached_model_checks.retain(|c| c.tab_id != tab_id);
             self.status_message = format!("Create agent failed: {error}");
             return actions;
         }
@@ -153,6 +154,7 @@ impl AppState {
             });
         let Some(agent_id) = agent_id else {
             let actions = self.remove_pending_agent_tab(tab_id, true);
+            self.pending_cached_model_checks.retain(|c| c.tab_id != tab_id);
             self.status_message = "Create agent failed: missing agent id".to_owned();
             return actions;
         };

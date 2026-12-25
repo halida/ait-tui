@@ -16,6 +16,10 @@ pub struct RpcRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RequestKind {
     Generic,
+    ModelCatalogRefresh,
+    ModelCatalogModels {
+        provider: String,
+    },
     ForkContext,
     ForkCreate,
     NewAgentCreate {
@@ -597,6 +601,8 @@ impl AppState {
                 }
             }
             RequestKind::Generic
+            | RequestKind::ModelCatalogRefresh
+            | RequestKind::ModelCatalogModels { .. }
             | RequestKind::HostEventsSubscribe
             | RequestKind::HostConfigGet
             | RequestKind::HostConfigSet { .. }
@@ -623,6 +629,14 @@ impl AppState {
             {
                 modal.providers_loading = false;
                 modal.models_loading = false;
+                if method == "provider.available.list.request" {
+                    modal.providers_refreshing = false;
+                } else if method == "provider.models.list.request" {
+                    modal.models_refreshing = false;
+                } else {
+                    modal.providers_refreshing = false;
+                    modal.models_refreshing = false;
+                }
                 if modal.providers.is_empty() && modal.models.is_empty() {
                     modal.error = Some(error.to_owned());
                 } else if modal.models.is_empty() {
@@ -849,10 +863,13 @@ impl AppState {
     }
 
     pub(crate) fn fetch_models_action(&mut self, provider: String) -> Action {
+        let kind = RequestKind::ModelCatalogModels {
+            provider: provider.clone(),
+        };
         self.issue_local_rpc(
             "provider.models.list.request",
             json!({ "provider": provider }),
-            RequestKind::Generic,
+            kind,
         )
     }
 
@@ -860,7 +877,7 @@ impl AppState {
         self.issue_local_rpc(
             "provider.available.list.request",
             json!({}),
-            RequestKind::Generic,
+            RequestKind::ModelCatalogRefresh,
         )
     }
 
@@ -1061,6 +1078,9 @@ impl AppState {
                     implemented
                 };
                 self.clear_bot_catalog_cache_for_host(LOCAL_HOST_ID);
+                self.catalog_providers_fresh = false;
+                self.catalog_models_fresh.clear();
+                self.pending_cached_model_checks.clear();
                 self.record_schedule_host_capabilities(LOCAL_HOST_ID.to_owned(), local_capabilities);
                 let version = server_info
                     .get("version")
@@ -1117,6 +1137,9 @@ impl AppState {
                 self.usage.last_request_tick = None;
                 if let Some(action) = self.request_usage_list(false) {
                     actions.push(action);
+                }
+                if self.supports_method_for_host(LOCAL_HOST_ID, "provider.available.list.request") {
+                    actions.push(self.fetch_providers_action());
                 }
                 let local_file_tabs: Vec<String> = self
                     .file_tabs
@@ -1510,19 +1533,57 @@ impl AppState {
             "provider.available.list.request" => {
                 let parsed = ProvidersResult::from_value(&result);
                 let local = effective_host_id(host_id) == LOCAL_HOST_ID;
-                if local && !parsed.providers.is_empty() {
-                    self.provider_list_cache = Some(parsed.providers.clone());
+                let is_catalog_refresh = matches!(
+                    context.map(|pending| &pending.kind),
+                    Some(RequestKind::ModelCatalogRefresh)
+                );
+                if local {
+                    self.catalog_providers_fresh = true;
+                    if !parsed.providers.is_empty() {
+                        self.provider_list_cache = Some(parsed.providers.clone());
+                        self.persist_model_catalog_cache();
+                    }
                 }
                 let mut actions: Vec<Action> = Vec::new();
+                let mut new_agent_open_non_fork = false;
                 if local
                     && let Some(Modal::NewAgent(modal)) = &mut self.modal
                     && modal.fork.is_none()
                 {
+                    new_agent_open_non_fork = true;
+                    let had_cached_providers = !modal.providers.is_empty();
+                    let prev_provider = modal.desired_provider.clone();
                     modal.set_providers(parsed.providers.clone(), &self.provider_models_cache);
+                    modal.providers_refreshing = false;
+                    if had_cached_providers
+                        && !prev_provider.is_empty()
+                        && !parsed
+                            .providers
+                            .iter()
+                            .any(|p| p.provider == prev_provider && p.available)
+                    {
+                        modal.error = Some(format!(
+                            "缓存中的 Provider {prev_provider} 已不可用或不存在"
+                        ));
+                    }
+                    if !modal.models.is_empty()
+                        && parsed
+                            .providers
+                            .iter()
+                            .any(|p| p.provider == modal.desired_provider && p.available)
+                    {
+                        modal.models_refreshing = true;
+                    }
+                }
+                if local
+                    && (new_agent_open_non_fork
+                        || is_catalog_refresh
+                        || !self.pending_cached_model_checks.is_empty())
+                {
                     // Background-refresh models for every available provider
-                    // so global search and the model list stay fresh; cached
-                    // lists remain visible until each response replaces them.
-                    let providers_to_fetch: Vec<String> = modal
+                    // so global search, disk cache, and post-submit checks
+                    // stay fresh; cached lists remain visible until replaced.
+                    let providers_to_fetch: Vec<String> = parsed
                         .providers
                         .iter()
                         .filter(|provider| provider.available)
@@ -1540,6 +1601,31 @@ impl AppState {
                             continue;
                         }
                         actions.push(self.fetch_models_action(provider));
+                    }
+                }
+                if local {
+                    let mut missing_provider: Option<String> = None;
+                    let mut remaining =
+                        Vec::with_capacity(self.pending_cached_model_checks.len());
+                    for mut check in std::mem::take(&mut self.pending_cached_model_checks) {
+                        let available = parsed
+                            .providers
+                            .iter()
+                            .any(|p| p.provider == check.provider && p.available);
+                        if !available {
+                            missing_provider = Some(check.provider);
+                            continue;
+                        }
+                        check.provider_checked = true;
+                        if check.model.is_some() {
+                            remaining.push(check);
+                        }
+                    }
+                    self.pending_cached_model_checks = remaining;
+                    if let Some(provider) = missing_provider {
+                        self.status_message = format!(
+                            "提示：所选 Provider {provider} 在最新列表中已缺失或不可用"
+                        );
                     }
                 }
                 actions.extend(self.apply_bot_provider_list(host_id, &parsed.providers));
@@ -1565,6 +1651,28 @@ impl AppState {
                 if local && parsed.error.is_none() && !parsed.provider.is_empty() {
                     self.provider_models_cache
                         .insert(parsed.provider.clone(), parsed.models.clone());
+                    self.catalog_models_fresh.insert(parsed.provider.clone());
+                    self.persist_model_catalog_cache();
+                    let mut missing_model: Option<(String, String)> = None;
+                    let mut remaining =
+                        Vec::with_capacity(self.pending_cached_model_checks.len());
+                    for check in std::mem::take(&mut self.pending_cached_model_checks) {
+                        if check.provider == parsed.provider {
+                            if let Some(model_id) = check.model
+                                && !parsed.models.iter().any(|m| m.id == model_id)
+                            {
+                                missing_model = Some((check.provider, model_id));
+                            }
+                            continue;
+                        }
+                        remaining.push(check);
+                    }
+                    self.pending_cached_model_checks = remaining;
+                    if let Some((provider, model_id)) = missing_model {
+                        self.status_message = format!(
+                            "提示：所选模型 {provider}/{model_id} 在最新模型列表中已缺失"
+                        );
+                    }
                 }
                 let picker_agent_model = match &self.modal {
                     Some(Modal::Picker(picker)) => self
@@ -1651,6 +1759,7 @@ impl AppState {
                         };
                         if is_current {
                             modal.models_loading = false;
+                            modal.models_refreshing = false;
                             if let Some(error) = parsed.error {
                                 // A failed background refresh keeps the
                                 // cached list visible; only surface the error
@@ -1660,7 +1769,11 @@ impl AppState {
                                     modal.model_idx = 0;
                                 }
                             } else {
-                                modal.models_error = None;
+                                let had_models = !modal.models.is_empty();
+                                let prev_model = modal.desired_model.clone();
+                                let missing_cached_model = had_models
+                                    && !prev_model.is_empty()
+                                    && !parsed.models.iter().any(|m| m.id == prev_model);
                                 modal.models = parsed.models;
                                 modal.model_idx = modal
                                     .models
@@ -1670,6 +1783,9 @@ impl AppState {
                                 if let Some(model) = modal.models.get(modal.model_idx) {
                                     modal.desired_model = model.id.clone();
                                 }
+                                modal.models_error = missing_cached_model.then(|| {
+                                    format!("缓存中的模型 {prev_model} 已不存在，请重新选择")
+                                });
                             }
                         }
                     }

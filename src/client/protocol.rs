@@ -701,7 +701,8 @@ impl PendingPermission {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SelectOption {
     pub id: String,
     pub label: String,
@@ -1246,7 +1247,8 @@ impl TimelinePage {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ProviderInfo {
     pub provider: String,
     pub available: bool,
@@ -1462,7 +1464,8 @@ impl ProviderDiagnosticResult {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ModelInfo {
     pub id: String,
     pub label: String,

@@ -13,6 +13,8 @@ pub enum ModalFocus {
 pub struct NewAgentModal {
     pub selector: ModelSelectorState,
     pub models_error: Option<String>,
+    pub providers_refreshing: bool,
+    pub models_refreshing: bool,
     pub focus: ModalFocus,
     pub prompt: Composer,
     pub error: Option<String>,
@@ -1221,6 +1223,7 @@ impl AppState {
                 models_loading,
                 ..Default::default()
             },
+            providers_refreshing: has_cached_providers,
             // 默认聚焦全局模型搜索：打开即可按名称搜索模型；Tab 进入 Prompt。
             focus: ModalFocus::Search,
             ..Default::default()
@@ -1228,6 +1231,7 @@ impl AppState {
         if let Some(providers) = self.provider_list_cache.clone() {
             modal.set_providers(providers, &self.provider_models_cache);
         }
+        modal.models_refreshing = !modal.models.is_empty();
         self.modal = Some(Modal::NewAgent(modal));
         // Always refresh providers in the background; the cached list stays
         // on screen until the response replaces it.
@@ -1405,8 +1409,8 @@ impl AppState {
         self.focus = Focus::Timeline;
         self.status_message = format!("Creating agent with {provider_name}…");
         let mut config = json!({ "provider": provider_name, "cwd": cwd });
-        if let Some(model) = model.filter(|m| !m.trim().is_empty()) {
-            config["model"] = Value::String(model);
+        if let Some(model_id) = model.as_deref().filter(|m| !m.trim().is_empty()) {
+            config["model"] = Value::String(model_id.to_owned());
         }
         let mut params = json!({
             "config": config,
@@ -1418,6 +1422,25 @@ impl AppState {
         if !prompt.trim().is_empty() {
             params["initialPrompt"] = Value::String(prompt);
             params["clientMessageId"] = Value::String(uuid::Uuid::new_v4().to_string());
+        }
+        let needs_provider_check = !self.catalog_providers_fresh;
+        let normalized_model = model
+            .filter(|m| !m.trim().is_empty());
+        let needs_model_check =
+            normalized_model.is_some() && !self.catalog_models_fresh.contains(&provider_name);
+        if needs_provider_check || needs_model_check {
+            self.pending_cached_model_checks.push(PendingCachedModelCheck {
+                tab_id: pending_tab_id.clone(),
+                provider: provider_name.clone(),
+                model: normalized_model,
+                provider_checked: self.catalog_providers_fresh,
+            });
+            if self.catalog_providers_fresh
+                && needs_model_check
+                && !self.has_inflight_models_request(&provider_name)
+            {
+                actions.push(self.fetch_models_action(provider_name.clone()));
+            }
         }
         self.pending_new_agent_fallback.push_back(pending_tab_id.clone());
         actions.push(self.issue_local_rpc(

@@ -10,6 +10,7 @@ mod fork;
 mod git_diff;
 mod history;
 mod keyboard;
+mod model_catalog_cache;
 mod notify;
 mod online;
 #[cfg(test)]
@@ -76,6 +77,9 @@ async fn run_tui(cfg: config::ResolvedConfig, logger: Logger) -> Result<()> {
     state.init_user_settings_from_default_path();
     state.online_saved = online::load_saved_entry();
     state.command_center_recent = command_center::load_recent();
+    if let Some(path) = model_catalog_cache::default_model_catalog_cache_path() {
+        state.init_model_catalog_cache(path);
+    }
     let keyboard = keyboard::detect();
     let terminal = init_terminal(keyboard)?;
     let mut terminal = terminal;

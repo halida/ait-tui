@@ -8102,3 +8102,335 @@
             state.status_message
         );
     }
+
+    fn temp_catalog_cache_path(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir()
+            .join(format!(
+                "ait-tui-state-catalog-{name}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4()
+            ))
+            .join("model-catalog-cache.json")
+    }
+
+    fn seed_catalog_cache_file(
+        path: &std::path::Path,
+        providers: Vec<crate::client::protocol::ProviderInfo>,
+        models: Vec<(&str, Vec<crate::client::protocol::ModelInfo>)>,
+    ) {
+        let mut map = HashMap::new();
+        for (provider, list) in models {
+            map.insert(provider.to_owned(), list);
+        }
+        let cache = crate::model_catalog_cache::ModelCatalogCache {
+            version: crate::model_catalog_cache::MODEL_CATALOG_CACHE_VERSION,
+            providers,
+            models: map,
+        };
+        crate::model_catalog_cache::save_model_catalog_cache_atomic(path, &cache)
+            .expect("seed cache");
+    }
+
+    fn catalog_test_state(cache_path: std::path::PathBuf) -> AppState {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces.push(Workspace {
+            id: "w1".to_owned(),
+            name: "w1".to_owned(),
+            workspace_directory: "/tmp/w1".to_owned(),
+            ..Default::default()
+        });
+        state.selected_workspace = Some("w1".to_owned());
+        state.init_model_catalog_cache(cache_path);
+        state
+    }
+
+    #[test]
+    fn model_catalog_cache_cold_start_opens_immediately_and_persists_refresh() {
+        use crate::client::protocol::{ModelInfo, ProviderInfo};
+
+        let path = temp_catalog_cache_path("cold-start");
+        seed_catalog_cache_file(
+            &path,
+            vec![ProviderInfo {
+                provider: "codex".to_owned(),
+                available: true,
+                error: None,
+            }],
+            vec![(
+                "codex",
+                vec![ModelInfo {
+                    id: "gpt-cached".to_owned(),
+                    label: "GPT Cached".to_owned(),
+                    thinking_options: vec![],
+                    default_thinking_option_id: None,
+                }],
+            )],
+        );
+        let mut state = catalog_test_state(path.clone());
+        let actions = state.open_new_agent_modal();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == "provider.available.list.request"
+        ));
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("expected new agent modal");
+        };
+        assert!(!modal.providers_loading);
+        assert!(modal.providers_refreshing);
+        assert!(!modal.models_loading);
+        assert!(modal.models_refreshing);
+        assert_eq!(modal.providers.len(), 1);
+        assert_eq!(modal.models[0].id, "gpt-cached");
+        assert!(!state.catalog_providers_fresh);
+        assert!(!state.catalog_models_fresh.contains("codex"));
+
+        // Refresh returns updated provider & model lists and persists them to disk.
+        let model_actions = state.on_rpc_result(
+            "provider.available.list.request",
+            json!({ "providers": [
+                { "provider": "codex", "available": true },
+                { "provider": "claude", "available": true }
+            ]}),
+        );
+        assert!(model_actions.iter().any(|a| a.rpc_method() == Some("provider.models.list.request")));
+        state.on_rpc_result(
+            "provider.models.list.request",
+            json!({ "provider": "codex", "models": [
+                { "id": "gpt-fresh", "label": "GPT Fresh" }
+            ]}),
+        );
+        let reloaded = crate::model_catalog_cache::load_model_catalog_cache(&path)
+            .expect("persisted cache");
+        assert_eq!(reloaded.providers.len(), 2);
+        assert_eq!(reloaded.models["codex"][0].id, "gpt-fresh");
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn connected_prefetches_provider_and_model_catalog_without_modal() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        let connected = state.on_client_event(ClientEvent::Connected {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            url: "ws://test/v1/ws".to_owned(),
+            server_info: json!({
+                "version": "0.3.21",
+                "implemented_capabilities": [
+                    "provider.available.list.request",
+                    "provider.models.list.request"
+                ]
+            }),
+            connection_id: "conn-1".to_owned(),
+            negotiated_capabilities: vec![],
+        });
+        let providers_req = connected
+            .iter()
+            .find_map(|action| match action {
+                Action::Rpc(req) if req.method == "provider.available.list.request" => Some(req),
+                _ => None,
+            })
+            .expect("connected should prefetch providers");
+        assert!(state.modal.is_none());
+
+        let follow_up = state.on_client_event(ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: "provider.available.list.request".to_owned(),
+            request_id: providers_req.request_id.clone(),
+            result: json!({ "providers": [
+                { "provider": "codex", "available": true },
+                { "provider": "antigravity", "available": true },
+                { "provider": "disabled", "available": false }
+            ]}),
+        });
+        let requested_providers: Vec<&str> = follow_up
+            .iter()
+            .filter_map(|action| match action {
+                Action::Rpc(req) if req.method == "provider.models.list.request" => {
+                    req.params["provider"].as_str()
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(requested_providers, vec!["codex", "antigravity"]);
+
+        state.on_rpc_result(
+            "provider.models.list.request",
+            json!({ "provider": "codex", "models": [{ "id": "gpt-5", "label": "GPT-5" }] }),
+        );
+        assert!(state.catalog_providers_fresh);
+        assert!(state.catalog_models_fresh.contains("codex"));
+        assert_eq!(state.provider_models_cache["codex"][0].id, "gpt-5");
+    }
+
+    #[test]
+    fn post_submit_cached_model_check_warns_when_missing_and_stays_quiet_when_present() {
+        use crate::client::protocol::{ModelInfo, ProviderInfo};
+
+        let make_state = |name: &str| {
+            let path = temp_catalog_cache_path(name);
+            seed_catalog_cache_file(
+                &path,
+                vec![ProviderInfo {
+                    provider: "codex".to_owned(),
+                    available: true,
+                    error: None,
+                }],
+                vec![(
+                    "codex",
+                    vec![ModelInfo {
+                        id: "gpt-old".to_owned(),
+                        label: "GPT Old".to_owned(),
+                        thinking_options: vec![],
+                        default_thinking_option_id: None,
+                    }],
+                )],
+            );
+            (path.clone(), catalog_test_state(path))
+        };
+
+        // Missing model warns after refresh completes.
+        let (path1, mut state) = make_state("missing-model");
+        let open_actions = state.open_new_agent_modal();
+        let providers_req_id = open_actions[0].rpc_request_id().unwrap().to_owned();
+        let submit_actions = state.submit_new_agent_modal();
+        assert!(state.modal.is_none());
+        assert!(submit_actions.iter().any(|a| a.rpc_method() == Some("agent.create.request")));
+        assert_eq!(state.pending_cached_model_checks.len(), 1);
+
+        let model_actions = state.on_client_event(ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: "provider.available.list.request".to_owned(),
+            request_id: providers_req_id,
+            result: json!({ "providers": [{ "provider": "codex", "available": true }] }),
+        });
+        assert!(
+            model_actions
+                .iter()
+                .any(|a| a.rpc_method() == Some("provider.models.list.request"))
+        );
+        state.on_rpc_result(
+            "provider.models.list.request",
+            json!({ "provider": "codex", "models": [{ "id": "gpt-new", "label": "GPT New" }] }),
+        );
+        assert!(state.pending_cached_model_checks.is_empty());
+        assert!(
+            state.status_message.contains("codex/gpt-old")
+                && state.status_message.contains("缺失"),
+            "{}",
+            state.status_message
+        );
+        assert_eq!(state.provider_models_cache["codex"][0].id, "gpt-new");
+        let _ = std::fs::remove_dir_all(path1.parent().unwrap());
+
+        // Present model stays quiet without false warning.
+        let (path2, mut state) = make_state("present-model");
+        let open_actions = state.open_new_agent_modal();
+        let providers_req_id = open_actions[0].rpc_request_id().unwrap().to_owned();
+        let _ = state.submit_new_agent_modal();
+        state.status_message = "Creating agent with codex…".to_owned();
+        let _ = state.on_client_event(ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: "provider.available.list.request".to_owned(),
+            request_id: providers_req_id,
+            result: json!({ "providers": [{ "provider": "codex", "available": true }] }),
+        });
+        state.on_rpc_result(
+            "provider.models.list.request",
+            json!({ "provider": "codex", "models": [{ "id": "gpt-old", "label": "GPT Old" }] }),
+        );
+        assert!(state.pending_cached_model_checks.is_empty());
+        assert_eq!(state.status_message, "Creating agent with codex…");
+        let _ = std::fs::remove_dir_all(path2.parent().unwrap());
+    }
+
+    #[test]
+    fn post_submit_cached_provider_check_warns_when_provider_missing_or_unavailable() {
+        use crate::client::protocol::{ModelInfo, ProviderInfo};
+
+        let path = temp_catalog_cache_path("missing-provider");
+        seed_catalog_cache_file(
+            &path,
+            vec![ProviderInfo {
+                provider: "antigravity".to_owned(),
+                available: true,
+                error: None,
+            }],
+            vec![(
+                "antigravity",
+                vec![ModelInfo {
+                    id: "gemini-4-neon".to_owned(),
+                    label: "Gemini 4 Neon".to_owned(),
+                    thinking_options: vec![],
+                    default_thinking_option_id: None,
+                }],
+            )],
+        );
+        let mut state = catalog_test_state(path.clone());
+        let _ = state.open_new_agent_modal();
+        let _ = state.submit_new_agent_modal();
+        assert!(state.modal.is_none());
+        assert_eq!(state.pending_cached_model_checks.len(), 1);
+
+        state.on_rpc_result(
+            "provider.available.list.request",
+            json!({ "providers": [{ "provider": "antigravity", "available": false }] }),
+        );
+        assert!(state.pending_cached_model_checks.is_empty());
+        assert!(
+            state.status_message.contains("antigravity")
+                && state.status_message.contains("缺失或不可用"),
+            "{}",
+            state.status_message
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn open_new_agent_modal_warns_and_updates_when_selected_cached_model_disappears() {
+        use crate::client::protocol::{ModelInfo, ProviderInfo};
+
+        let path = temp_catalog_cache_path("modal-open-missing");
+        seed_catalog_cache_file(
+            &path,
+            vec![ProviderInfo {
+                provider: "codex".to_owned(),
+                available: true,
+                error: None,
+            }],
+            vec![(
+                "codex",
+                vec![ModelInfo {
+                    id: "gpt-removed".to_owned(),
+                    label: "GPT Removed".to_owned(),
+                    thinking_options: vec![],
+                    default_thinking_option_id: None,
+                }],
+            )],
+        );
+        let mut state = catalog_test_state(path.clone());
+        let _ = state.open_new_agent_modal();
+        state.on_rpc_result(
+            "provider.available.list.request",
+            json!({ "providers": [{ "provider": "codex", "available": true }] }),
+        );
+        state.on_rpc_result(
+            "provider.models.list.request",
+            json!({ "provider": "codex", "models": [{ "id": "gpt-latest", "label": "GPT Latest" }] }),
+        );
+        let Some(Modal::NewAgent(modal)) = &state.modal else {
+            panic!("expected modal to stay open");
+        };
+        assert!(!modal.models_refreshing);
+        assert!(!modal.providers_refreshing);
+        assert_eq!(modal.models.len(), 1);
+        assert_eq!(modal.models[0].id, "gpt-latest");
+        assert!(
+            modal
+                .models_error
+                .as_deref()
+                .is_some_and(|e| e.contains("gpt-removed")),
+            "{:?}",
+            modal.models_error
+        );
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }

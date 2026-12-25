@@ -132,6 +132,8 @@ pub(super) fn render_new_agent(
                 "Provider [Tab]{}",
                 if modal.providers_loading {
                     " loading…"
+                } else if modal.providers_refreshing {
+                    " refreshing…"
                 } else {
                     ""
                 }
@@ -219,6 +221,8 @@ pub(super) fn render_new_agent(
         "Model loading…".to_owned()
     } else if modal.fork.is_some() {
         format!("Model ({})", modal.desired_provider)
+    } else if modal.models_refreshing {
+        "Model refreshing…".to_owned()
     } else {
         "Model".to_owned()
     };

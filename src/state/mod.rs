@@ -336,6 +336,14 @@ pub struct AppState {
     /// the background and replaced only after a new list arrives.
     pub provider_list_cache: Option<Vec<ProviderInfo>>,
     pub provider_models_cache: HashMap<String, Vec<ModelInfo>>,
+    /// Disk cache path for persisting provider/model catalogs across restarts.
+    pub model_catalog_cache_path: Option<PathBuf>,
+    /// Whether `provider.available.list` has returned at least once on the current local connection.
+    pub(crate) catalog_providers_fresh: bool,
+    /// Providers whose `provider.models.list` has returned on the current local connection.
+    pub(crate) catalog_models_fresh: HashSet<String>,
+    /// Pending checks for agents created from cached provider/model selections.
+    pub(crate) pending_cached_model_checks: Vec<PendingCachedModelCheck>,
     /// Host- and capability-scoped provider/model/mode catalog cache for the
     /// Bot launchable-Agent editor (remote hosts never share local entries).
     pub bot_catalog_cache: BotCatalogCache,
@@ -451,6 +459,10 @@ impl AppState {
             synthetic_agents: HashMap::new(),
             provider_list_cache: None,
             provider_models_cache: HashMap::new(),
+            model_catalog_cache_path: None,
+            catalog_providers_fresh: false,
+            catalog_models_fresh: HashSet::new(),
+            pending_cached_model_checks: Vec::new(),
             bot_catalog_cache: BotCatalogCache::default(),
             last_agent_selection: None,
             workspace_tab_order: HashMap::new(),
@@ -680,5 +692,49 @@ pub(super) fn permission_resolve_params(
 
 pub fn short_id(id: &str) -> String {
     id.chars().take(8).collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingCachedModelCheck {
+    pub tab_id: String,
+    pub provider: String,
+    pub model: Option<String>,
+    pub provider_checked: bool,
+}
+
+impl AppState {
+    pub fn init_model_catalog_cache(&mut self, path: PathBuf) {
+        if let Some(cache) = crate::model_catalog_cache::load_model_catalog_cache(&path) {
+            if !cache.providers.is_empty() {
+                self.provider_list_cache = Some(cache.providers);
+            }
+            if !cache.models.is_empty() {
+                self.provider_models_cache = cache.models;
+            }
+        }
+        self.model_catalog_cache_path = Some(path);
+    }
+
+    pub fn persist_model_catalog_cache(&self) {
+        let Some(path) = self.model_catalog_cache_path.as_deref() else {
+            return;
+        };
+        let cache = crate::model_catalog_cache::ModelCatalogCache {
+            version: crate::model_catalog_cache::MODEL_CATALOG_CACHE_VERSION,
+            providers: self.provider_list_cache.clone().unwrap_or_default(),
+            models: self.provider_models_cache.clone(),
+        };
+        let _ = crate::model_catalog_cache::save_model_catalog_cache_atomic(path, &cache);
+    }
+
+    pub(crate) fn has_inflight_models_request(&self, provider: &str) -> bool {
+        self.pending_requests.values().any(|pending| {
+            effective_host_id(&pending.host_id) == LOCAL_HOST_ID
+                && matches!(
+                    &pending.kind,
+                    RequestKind::ModelCatalogModels { provider: p } if p == provider
+                )
+        })
+    }
 }
 
