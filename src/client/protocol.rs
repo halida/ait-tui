@@ -933,9 +933,22 @@ impl AgentSnapshot {
                     .collect()
             })
             .unwrap_or_default();
-        let thinking = val_str(value, "effectiveThinkingOptionId")
-            .or_else(|| val_str(value, "thinkingOptionId"))
-            .filter(|s| !s.trim().is_empty());
+        // Configured next-turn selection wins over the last native runtime value:
+        // after a switch the daemon reports the new `thinkingOptionId` before the
+        // provider refreshes `effectiveThinkingOptionId` (for example Antigravity
+        // ACP `thought_level` only updates on the next turn/reconnect). Fall back
+        // to the effective value for older daemons and provider-default configs.
+        let thinking = val_str(value, "thinkingOptionId")
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                val_str(value, "effectiveThinkingOptionId").filter(|s| !s.trim().is_empty())
+            })
+            .or_else(|| {
+                value
+                    .get("runtimeInfo")
+                    .and_then(|info| val_str(info, "thinkingOptionId"))
+                    .filter(|s| !s.trim().is_empty())
+            });
         let available_modes: Vec<SelectOption> = value
             .get("availableModes")
             .and_then(Value::as_array)

@@ -456,6 +456,7 @@ impl AppState {
         self.agents
             .retain(|agent| effective_host_id(&agent.host_id) != host_id);
         for agent_id in &removed_agents {
+            self.pending_thinking.remove(agent_id);
             self.open_subagent_tabs.remove(agent_id);
             self.discard_agent_draft(agent_id);
         }

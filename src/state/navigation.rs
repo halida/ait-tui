@@ -2080,6 +2080,7 @@ impl AppState {
         });
 
         self.agents.retain(|a| a.id != agent_id);
+        self.pending_thinking.remove(agent_id);
         self.open_subagent_tabs.remove(agent_id);
         self.timelines.remove(agent_id);
         self.timeline_views.remove(agent_id);

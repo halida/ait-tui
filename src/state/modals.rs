@@ -789,17 +789,41 @@ impl AppState {
                     self.sync_synthetic_agents();
                     return vec![action];
                 }
+                let previous_thinking = self
+                    .pending_thinking
+                    .get(&picker.agent_id)
+                    .map(|pending| pending.previous.clone())
+                    .unwrap_or_else(|| {
+                        self.agents
+                            .iter()
+                            .find(|a| a.id == picker.agent_id)
+                            .and_then(|agent| agent.thinking.clone())
+                    });
                 if let Some(agent) = self.agents.iter_mut().find(|a| a.id == picker.agent_id) {
                     agent.thinking = value.clone();
                 }
                 self.status_message = format!("Switching thinking to {}…", option.label);
                 let host_id = self.host_for_agent(&picker.agent_id);
-                vec![self.issue_host_rpc(
+                let agent_id = picker.agent_id.clone();
+                let action = self.issue_host_rpc(
                     &host_id,
                     "agent.thinking.set.request",
-                    json!({ "agentId": picker.agent_id, "thinkingOptionId": value }),
-                    RequestKind::Generic,
-                )]
+                    json!({ "agentId": agent_id, "thinkingOptionId": value }),
+                    RequestKind::AgentThinkingSet {
+                        agent_id: agent_id.clone(),
+                    },
+                );
+                if let Action::Rpc(request) = &action {
+                    self.pending_thinking.insert(
+                        agent_id,
+                        PendingThinking {
+                            request_id: request.request_id.clone(),
+                            previous: previous_thinking,
+                            desired: value,
+                        },
+                    );
+                }
+                vec![action]
             }
             PickerKind::Mode => {
                 if let Some(agent) = self.agents.iter_mut().find(|a| a.id == picker.agent_id) {

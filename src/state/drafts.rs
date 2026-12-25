@@ -1189,6 +1189,7 @@ impl AppState {
         self.pending_requests.insert(
             request_id.clone(),
             PendingRequest {
+                request_id: request_id.clone(),
                 host_id: LOCAL_HOST_ID.to_owned(),
                 method: FILE_UPLOAD_METHOD.to_owned(),
                 workspace_id: None,

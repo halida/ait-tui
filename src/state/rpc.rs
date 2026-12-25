@@ -36,6 +36,9 @@ pub enum RequestKind {
     RenameAgent {
         agent_id: String,
     },
+    AgentThinkingSet {
+        agent_id: String,
+    },
     NewWorkspace,
     ArchiveWorkspace {
         workspace_id: String,
@@ -209,11 +212,23 @@ fn parse_server_features(server_info: &Value) -> Vec<String> {
 
 #[derive(Debug, Clone)]
 pub struct PendingRequest {
+    pub request_id: String,
     pub host_id: String,
     pub method: String,
     pub workspace_id: Option<String>,
     pub agent_id: Option<String>,
     pub kind: RequestKind,
+}
+
+/// Optimistic Agent thinking selection awaiting the `agent.thinking.set.request`
+/// acknowledgement. Keeps the user's choice visible while stale `agent.update`
+/// snapshots (old configured or effective value) arrive, and restores the previous
+/// value when the daemon rejects or the request fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PendingThinking {
+    pub request_id: String,
+    pub previous: Option<String>,
+    pub desired: Option<String>,
 }
 
 /// Input for `AppState::resolve_permission_action`: shared by direct
@@ -325,6 +340,7 @@ impl AppState {
         self.pending_requests.insert(
             request_id.clone(),
             PendingRequest {
+                request_id: request_id.clone(),
                 host_id: host_id.clone(),
                 method: method.clone(),
                 workspace_id,
@@ -477,6 +493,18 @@ impl AppState {
                 {
                     modal.pending = false;
                     modal.error = Some(error.to_owned());
+                }
+            }
+            RequestKind::AgentThinkingSet { agent_id } => {
+                let matches_current = self
+                    .pending_thinking
+                    .get(agent_id)
+                    .is_some_and(|entry| entry.request_id == pending.request_id);
+                if matches_current
+                    && let Some(entry) = self.pending_thinking.remove(agent_id)
+                    && let Some(agent) = self.agents.iter_mut().find(|a| a.id == *agent_id)
+                {
+                    agent.thinking = entry.previous;
                 }
             }
             RequestKind::SendMessage {
@@ -1195,16 +1223,21 @@ impl AppState {
                 message,
             } => {
                 let text = format!("{method} failed: {code}: {message}");
+                let fallback_request_id = request_id.clone().unwrap_or_default();
                 let pending = request_id
                     .as_deref()
                     .and_then(|id| self.take_pending_request(id))
                     .unwrap_or_else(|| {
                         let host_id = effective_host_id(&host_id).to_owned();
                         PendingRequest {
+                            request_id: fallback_request_id,
                             host_id,
                             workspace_id: None,
                             agent_id: None,
-                            kind: RequestKind::fallback_for_method(&method, &serde_json::Value::Null),
+                            kind: RequestKind::fallback_for_method(
+                                &method,
+                                &serde_json::Value::Null,
+                            ),
                             method: method.clone(),
                         }
                     });
@@ -1300,6 +1333,7 @@ impl AppState {
                 let mut parsed = AgentListResult::from_value(&result);
                 for agent in &mut parsed.entries {
                     agent.host_id = host_id.to_owned();
+                    self.apply_pending_thinking(agent);
                 }
                 let removed_agents: Vec<String> = self
                     .agents
@@ -1313,6 +1347,9 @@ impl AppState {
                 self.agents
                     .retain(|a| effective_host_id(&a.host_id) != host_id);
                 self.agents.extend(parsed.entries);
+                for agent_id in &removed_agents {
+                    self.pending_thinking.remove(agent_id);
+                }
                 self.bump_directory_rev();
                 self.prune_local_queued_sends(true);
                 self.reconcile_queued_messages_modal();
@@ -1752,12 +1789,27 @@ impl AppState {
                 Vec::new()
             }
             "agent.model.set.request" | "agent.thinking.set.request" | "agent.mode.set.request" => {
+                let error = result
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+                    .map(str::to_owned);
+                let rejected = result.get("accepted").and_then(Value::as_bool) == Some(false)
+                    || error.is_some();
                 if let Some(agent) = result.get("agent").and_then(AgentSnapshot::from_value) {
                     self.upsert_agent(agent);
                 }
+                if method == "agent.thinking.set.request" {
+                    self.settle_pending_thinking(context, !rejected);
+                    self.status_message = if rejected {
+                        error.unwrap_or_else(|| "Thinking update failed".to_owned())
+                    } else {
+                        "Thinking updated".to_owned()
+                    };
+                    return Vec::new();
+                }
                 self.status_message = match method {
                     "agent.model.set.request" => "Model updated".to_owned(),
-                    "agent.thinking.set.request" => "Thinking updated".to_owned(),
                     _ => "Mode updated".to_owned(),
                 };
                 Vec::new()
@@ -2442,6 +2494,7 @@ impl AppState {
                     None
                 };
                 self.agents.retain(|agent| agent.id != id);
+                self.pending_thinking.remove(&id);
                 self.open_subagent_tabs.remove(&id);
                 self.discard_agent_draft(&id);
                 self.prune_local_queued_sends(false);
@@ -2478,8 +2531,45 @@ impl AppState {
         actions
     }
 
-    pub(crate) fn upsert_agent(&mut self, agent: AgentSnapshot) {
-        let mut agent = agent;
+    fn apply_pending_thinking(&self, agent: &mut AgentSnapshot) {
+        if let Some(pending) = self.pending_thinking.get(&agent.id) {
+            agent.thinking = pending.desired.clone();
+        }
+    }
+
+    fn settle_pending_thinking(
+        &mut self,
+        context: Option<&PendingRequest>,
+        accepted: bool,
+    ) -> bool {
+        let Some(pending) = context else {
+            return false;
+        };
+        let RequestKind::AgentThinkingSet { agent_id } = &pending.kind else {
+            return false;
+        };
+        if !self
+            .pending_thinking
+            .get(agent_id)
+            .is_some_and(|entry| entry.request_id == pending.request_id)
+        {
+            return false;
+        }
+        let Some(entry) = self.pending_thinking.remove(agent_id) else {
+            return false;
+        };
+        if let Some(agent) = self.agents.iter_mut().find(|agent| agent.id == *agent_id) {
+            agent.thinking = if accepted {
+                entry.desired
+            } else {
+                entry.previous
+            };
+        }
+        true
+    }
+
+    pub(crate) fn upsert_agent(&mut self, mut agent: AgentSnapshot) {
+        self.apply_pending_thinking(&mut agent);
         if let Some(existing) = self.agents.iter_mut().find(|a| a.id == agent.id) {
             if agent.host_id.is_empty() {
                 agent.host_id = existing.host_id.clone();

@@ -384,6 +384,8 @@ pub struct AppState {
     pub(crate) local_queued_sends: Vec<LocalQueuedSend>,
     /// Outgoing RPCs keyed by request id, used to route responses and failures precisely.
     pending_requests: HashMap<String, PendingRequest>,
+    /// Optimistic Agent thinking selections awaiting confirmation, keyed by agent id.
+    pub(crate) pending_thinking: HashMap<String, PendingThinking>,
     /// Monotonic sequence for Git Diff compare-mode requests.
     git_diff_request_seq: u64,
     /// Preserved in-flight PermissionDetail state keyed by `(agent_id, request_id)`.
@@ -476,6 +478,7 @@ impl AppState {
             pending_send: None,
             local_queued_sends: Vec::new(),
             pending_requests: HashMap::new(),
+            pending_thinking: HashMap::new(),
             git_diff_request_seq: 0,
             permission_detail_preserved: HashMap::new(),
             status_message: "Connecting…".to_owned(),

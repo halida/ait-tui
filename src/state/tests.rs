@@ -7549,3 +7549,318 @@
         state.reconcile_queued_messages_modal();
         assert!(state.modal.is_none());
     }
+
+    fn thinking_test_state(provider: &str, model: &str, thinking: &str) -> AppState {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.workspaces.push(Workspace {
+            id: "w1".to_owned(),
+            name: "w1".to_owned(),
+            workspace_directory: "/tmp/w1".to_owned(),
+            ..Default::default()
+        });
+        state.selected_workspace = Some("w1".to_owned());
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [{
+                    "agent": thinking_test_agent_json(provider, model, thinking, thinking, thinking)
+                }]
+            }),
+        );
+        let options = vec![
+            crate::client::protocol::SelectOption {
+                id: "low".to_owned(),
+                label: "Low".to_owned(),
+            },
+            crate::client::protocol::SelectOption {
+                id: "medium".to_owned(),
+                label: "Medium".to_owned(),
+            },
+            crate::client::protocol::SelectOption {
+                id: "high".to_owned(),
+                label: "High".to_owned(),
+            },
+        ];
+        state.provider_models_cache.insert(
+            provider.to_owned(),
+            vec![crate::client::protocol::ModelInfo {
+                id: model.to_owned(),
+                label: model.to_owned(),
+                thinking_options: options,
+            }],
+        );
+        state
+    }
+
+    fn thinking_test_agent_json(
+        provider: &str,
+        model: &str,
+        configured: &str,
+        effective: &str,
+        runtime: &str,
+    ) -> Value {
+        json!({
+            "id": "a1",
+            "provider": provider,
+            "model": model,
+            "cwd": "/tmp/w1",
+            "workspaceId": "w1",
+            "status": "idle",
+            "title": "thinking test",
+            "thinkingOptionId": configured,
+            "effectiveThinkingOptionId": effective,
+            "runtimeInfo": {"provider": provider, "thinkingOptionId": runtime},
+            "pendingPermissions": []
+        })
+    }
+
+    fn select_thinking(state: &mut AppState, target: &str) -> (String, String) {
+        let actions = state.open_thinking_picker();
+        assert!(actions.is_empty(), "{actions:?}");
+        let picker = match &mut state.modal {
+            Some(Modal::Picker(picker)) => picker,
+            other => panic!("expected thinking picker, got {other:?}"),
+        };
+        picker.selected_idx = picker
+            .options
+            .iter()
+            .position(|option| option.id == target)
+            .expect("thinking option");
+        let actions = state.confirm_picker_selection();
+        assert!(state.modal.is_none());
+        match actions.as_slice() {
+            [Action::Rpc(request)] => {
+                assert_eq!(request.method, "agent.thinking.set.request");
+                assert_eq!(request.params["agentId"], "a1");
+                assert_eq!(request.params["thinkingOptionId"], target);
+                (request.host_id.clone(), request.request_id.clone())
+            }
+            other => panic!("expected thinking set rpc, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn agent_snapshot_prefers_configured_thinking_with_effective_and_runtime_fallbacks() {
+        let thinking = |value: Value| {
+            AgentSnapshot::from_value(&value)
+                .expect("agent snapshot")
+                .thinking
+        };
+
+        // New daemon: configured next-turn selection wins over a stale runtime value.
+        assert_eq!(
+            thinking(json!({
+                "id": "a1", "provider": "antigravity",
+                "thinkingOptionId": "high", "effectiveThinkingOptionId": "low",
+                "runtimeInfo": {"thinkingOptionId": "low"}
+            })),
+            Some("high".to_owned())
+        );
+        // Provider-default config (configured is null) still shows the effective value.
+        assert_eq!(
+            thinking(json!({
+                "id": "a1", "provider": "antigravity",
+                "thinkingOptionId": null, "effectiveThinkingOptionId": "medium"
+            })),
+            Some("medium".to_owned())
+        );
+        // Older daemons that omit the configured field fall back to effective/runtimeInfo.
+        assert_eq!(
+            thinking(json!({
+                "id": "a1", "provider": "codex", "effectiveThinkingOptionId": "low"
+            })),
+            Some("low".to_owned())
+        );
+        assert_eq!(
+            thinking(json!({
+                "id": "a1", "provider": "codex",
+                "runtimeInfo": {"thinkingOptionId": "high"}
+            })),
+            Some("high".to_owned())
+        );
+        // Blank configured values fall through instead of hiding a valid value.
+        assert_eq!(
+            thinking(json!({
+                "id": "a1", "provider": "codex",
+                "thinkingOptionId": "  ", "effectiveThinkingOptionId": "high"
+            })),
+            Some("high".to_owned())
+        );
+    }
+
+    #[test]
+    fn thinking_switch_stays_selected_across_stale_updates_and_confirmation() {
+        let mut state = thinking_test_state("antigravity", "gemini-4-neon", "low");
+        assert_eq!(
+            state.current_agent().unwrap().thinking.as_deref(),
+            Some("low")
+        );
+
+        let (host_id, request_id) = select_thinking(&mut state, "high");
+        assert_eq!(
+            state.current_agent().unwrap().thinking.as_deref(),
+            Some("high")
+        );
+
+        // A stale directory snapshot emitted before the daemon persisted the change
+        // must not revert the optimistic choice.
+        state.on_event(
+            "agent.update",
+            &json!({
+                "kind": "upsert",
+                "agent": thinking_test_agent_json(
+                    "antigravity", "gemini-4-neon", "low", "low", "low"
+                )
+            }),
+        );
+        assert_eq!(
+            state.current_agent().unwrap().thinking.as_deref(),
+            Some("high")
+        );
+
+        // Full list refresh during the pending request keeps the overlay too.
+        state.on_rpc_result(
+            "agent.list.request",
+            json!({
+                "entries": [{
+                    "agent": thinking_test_agent_json(
+                        "antigravity", "gemini-4-neon", "low", "low", "low"
+                    )
+                }]
+            }),
+        );
+        assert_eq!(
+            state.current_agent().unwrap().thinking.as_deref(),
+            Some("high")
+        );
+
+        // Once persisted, the daemon sends the new configured value while the
+        // Antigravity runtime report (ACP thought_level) is still the old one.
+        state.on_event(
+            "agent.update",
+            &json!({
+                "kind": "upsert",
+                "agent": thinking_test_agent_json(
+                    "antigravity", "gemini-4-neon", "high", "low", "low"
+                )
+            }),
+        );
+        assert_eq!(
+            state.current_agent().unwrap().thinking.as_deref(),
+            Some("high")
+        );
+
+        let actions = state.on_client_event(ClientEvent::RpcResult {
+            host_id,
+            method: "agent.thinking.set.request".to_owned(),
+            request_id,
+            result: json!({
+                "agentId": "a1", "accepted": true, "appliesTo": "next_turn", "error": null
+            }),
+        });
+        assert!(actions.is_empty());
+        assert_eq!(state.status_message, "Thinking updated");
+        assert!(state.pending_thinking.is_empty());
+        assert_eq!(
+            state.current_agent().unwrap().thinking.as_deref(),
+            Some("high")
+        );
+
+        // Later snapshots with the configured value and the old effective runtime value
+        // keep showing the configured selection.
+        state.on_event(
+            "agent.update",
+            &json!({
+                "kind": "upsert",
+                "agent": thinking_test_agent_json(
+                    "antigravity", "gemini-4-neon", "high", "low", "low"
+                )
+            }),
+        );
+        assert_eq!(
+            state.current_agent().unwrap().thinking.as_deref(),
+            Some("high")
+        );
+
+        // Other providers use the same configured-first rule.
+        state.on_event(
+            "agent.update",
+            &json!({
+                "kind": "upsert",
+                "agent": thinking_test_agent_json(
+                    "codex", "gpt-5", "medium", "low", "low"
+                )
+            }),
+        );
+        assert_eq!(
+            state.current_agent().unwrap().thinking.as_deref(),
+            Some("medium")
+        );
+    }
+
+    #[test]
+    fn thinking_switch_rejection_and_rpc_failure_roll_back_to_previous_selection() {
+        let mut state = thinking_test_state("antigravity", "gemini-4-neon", "low");
+
+        // Daemon answers accepted:false (for example an unsupported option).
+        let (host_id, request_id) = select_thinking(&mut state, "high");
+        assert_eq!(
+            state.current_agent().unwrap().thinking.as_deref(),
+            Some("high")
+        );
+        state.on_client_event(ClientEvent::RpcResult {
+            host_id,
+            method: "agent.thinking.set.request".to_owned(),
+            request_id,
+            result: json!({
+                "agentId": "a1", "accepted": false, "error": "Invalid thinking option"
+            }),
+        });
+        assert_eq!(
+            state.current_agent().unwrap().thinking.as_deref(),
+            Some("low")
+        );
+        assert_eq!(state.status_message, "Invalid thinking option");
+        assert!(state.pending_thinking.is_empty());
+
+        // Transport/RPC error rolls back and surfaces the error.
+        let (_, request_id) = select_thinking(&mut state, "medium");
+        assert_eq!(
+            state.current_agent().unwrap().thinking.as_deref(),
+            Some("medium")
+        );
+        state.on_client_event(ClientEvent::RpcError {
+            host_id: "local".to_owned(),
+            method: "agent.thinking.set.request".to_owned(),
+            request_id: Some(request_id),
+            code: "invalid_message".to_owned(),
+            message: "rejected".to_owned(),
+        });
+        assert_eq!(
+            state.current_agent().unwrap().thinking.as_deref(),
+            Some("low")
+        );
+        assert!(
+            state
+                .status_message
+                .contains("agent.thinking.set.request failed"),
+            "{}",
+            state.status_message
+        );
+        assert!(state.pending_thinking.is_empty());
+
+        // A rejected update does not leave a pending overlay behind.
+        state.on_event(
+            "agent.update",
+            &json!({
+                "kind": "upsert",
+                "agent": thinking_test_agent_json(
+                    "antigravity", "gemini-4-neon", "low", "low", "low"
+                )
+            }),
+        );
+        assert_eq!(
+            state.current_agent().unwrap().thinking.as_deref(),
+            Some("low")
+        );
+    }
