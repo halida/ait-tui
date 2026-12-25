@@ -1802,7 +1802,10 @@ impl AppState {
                 }
                 Vec::new()
             }
-            "agent.model.set.request" | "agent.thinking.set.request" | "agent.mode.set.request" => {
+            "agent.model.set.request"
+            | "agent.thinking.set.request"
+            | "agent.mode.set.request"
+            | crate::client::protocol::AGENT_CONFIG_APPLY_METHOD => {
                 let error = result
                     .get("error")
                     .and_then(Value::as_str)
@@ -1819,6 +1822,15 @@ impl AppState {
                         error.unwrap_or_else(|| "Thinking update failed".to_owned())
                     } else {
                         "Thinking updated".to_owned()
+                    };
+                    return Vec::new();
+                }
+                if method == crate::client::protocol::AGENT_CONFIG_APPLY_METHOD {
+                    self.settle_pending_thinking(context, !rejected);
+                    self.status_message = if rejected {
+                        error.unwrap_or_else(|| "Model update failed".to_owned())
+                    } else {
+                        "Model updated".to_owned()
                     };
                     return Vec::new();
                 }

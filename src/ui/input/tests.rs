@@ -296,6 +296,7 @@
                 id: "gpt-5".to_owned(),
                 label: "GPT-5".to_owned(),
                 thinking_options: vec![],
+                default_thinking_option_id: None,
             }],
         );
         state.provider_models_cache.insert(
@@ -304,6 +305,7 @@
                 id: "claude-x".to_owned(),
                 label: "Claude X".to_owned(),
                 thinking_options: vec![],
+                default_thinking_option_id: None,
             }],
         );
         state.modal = Some(Modal::NewAgent(NewAgentModal {
@@ -627,17 +629,20 @@
                 id: "gpt-5.4".to_owned(),
                 label: "GPT-5.4".to_owned(),
                 thinking_options: vec![],
+                default_thinking_option_id: None,
             },
             ModelInfo {
                 id: "gpt-4o".to_owned(),
                 label: "GPT-4o".to_owned(),
                 thinking_options: vec![],
+                default_thinking_option_id: None,
             },
         ];
         let opencode_models = vec![ModelInfo {
             id: "claude-x".to_owned(),
             label: "Claude X".to_owned(),
             thinking_options: vec![],
+            default_thinking_option_id: None,
         }];
         let key = state.bot_catalog_cache_key(crate::client::LOCAL_HOST_ID);
         state
@@ -805,6 +810,7 @@
                 id: "gpt-5".to_owned(),
                 label: "GPT-5".to_owned(),
                 thinking_options: vec![],
+                default_thinking_option_id: None,
             }],
         );
         if let Some(modal) = state.active_bot_mut() {
@@ -820,6 +826,7 @@
                         id: "gpt-5".to_owned(),
                         label: "GPT-5".to_owned(),
                         thinking_options: vec![],
+                        default_thinking_option_id: None,
                     }],
                     desired_provider: "codex".to_owned(),
                     desired_model: "gpt-5".to_owned(),
@@ -2238,6 +2245,7 @@
                 id: format!("m{index:02}"),
                 label: format!("model-{index:02}"),
                 thinking_options: vec![],
+                default_thinking_option_id: None,
             })
             .collect();
         for provider in &providers {

@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 /// Required hello capability enabling the single-socket daemon transport
 /// (`ait-rust-single-v1`), raising the offered capabilities limit from 64 to 512.
 pub const SINGLE_CONNECTION_CAPABILITY: &str = "connection.single.v1";
+pub const AGENT_CONFIG_APPLY_METHOD: &str = "agent.config.apply.request";
 
 pub const CAPABILITIES: &[&str] = &[
     "server.info",
@@ -30,6 +31,7 @@ pub const CAPABILITIES: &[&str] = &[
     "agent.model.set.request",
     "agent.thinking.set.request",
     "agent.mode.set.request",
+    AGENT_CONFIG_APPLY_METHOD,
     "agent.permission.resolve.request",
     "agent.timeline.get.request",
     "agent.timeline.set_subscription.request",
@@ -1465,6 +1467,7 @@ pub struct ModelInfo {
     pub id: String,
     pub label: String,
     pub thinking_options: Vec<SelectOption>,
+    pub default_thinking_option_id: Option<String>,
 }
 
 impl ModelInfo {
@@ -1476,10 +1479,17 @@ impl ModelInfo {
             .and_then(Value::as_array)
             .map(|items| items.iter().filter_map(SelectOption::from_value).collect())
             .unwrap_or_default();
+        let default_thinking_option_id = value
+            .get("defaultThinkingOptionId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         Some(Self {
             id,
             label,
             thinking_options,
+            default_thinking_option_id,
         })
     }
 
@@ -2086,10 +2096,21 @@ mod tests {
         assert_eq!(providers.providers[1].error.as_deref(), Some("missing"));
         let models = ModelsResult::from_value(&json!({
             "provider": "codex",
-            "models": [{"id": "gpt-5", "label": "GPT-5", "future": 1}]
+            "models": [
+                {"id": "gpt-5", "label": "GPT-5", "defaultThinkingOptionId": "  medium  ", "future": 1},
+                {"id": "gpt-5-blank", "label": "Blank", "defaultThinkingOptionId": "   "},
+                {"id": "gpt-5-none", "label": "None"}
+            ]
         }));
         assert_eq!(models.models[0].id, "gpt-5");
         assert_eq!(models.models[0].display(), "GPT-5 (gpt-5)");
+        assert_eq!(
+            models.models[0].default_thinking_option_id.as_deref(),
+            Some("medium")
+        );
+        assert_eq!(models.models[1].default_thinking_option_id, None);
+        assert_eq!(models.models[2].default_thinking_option_id, None);
+        assert!(CAPABILITIES.contains(&AGENT_CONFIG_APPLY_METHOD));
     }
 
     #[test]

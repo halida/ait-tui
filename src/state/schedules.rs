@@ -2894,6 +2894,7 @@ mod tests {
                 id: "sonnet".to_owned(),
                 label: "Sonnet".to_owned(),
                 thinking_options: vec![],
+                default_thinking_option_id: None,
             }],
         );
         state.open_schedules_modal();

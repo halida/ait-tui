@@ -311,11 +311,13 @@
                     id: "m1".to_owned(),
                     label: "M1".to_owned(),
                     thinking_options: vec![],
+                    default_thinking_option_id: None,
                 },
                 ModelInfo {
                     id: "m2".to_owned(),
                     label: "M2".to_owned(),
                     thinking_options: vec![],
+                    default_thinking_option_id: None,
                 },
             ],
         );
@@ -398,6 +400,7 @@
                 id: "gpt-5".to_owned(),
                 label: "GPT-5".to_owned(),
                 thinking_options: vec![],
+                default_thinking_option_id: None,
             }],
         );
         state.provider_models_cache.insert(
@@ -406,6 +409,7 @@
                 id: "m1".to_owned(),
                 label: "Model One".to_owned(),
                 thinking_options: vec![],
+                default_thinking_option_id: None,
             }],
         );
         state.open_new_agent_modal();
@@ -2652,6 +2656,7 @@
                 id: "gpt-5-mini".to_owned(),
                 label: "GPT-5 mini".to_owned(),
                 thinking_options: vec![],
+                default_thinking_option_id: None,
             }],
         );
         state.open_bot_tab();
@@ -2795,6 +2800,7 @@
                     id: "gpt-5.4".to_owned(),
                     label: "GPT-5.4".to_owned(),
                     thinking_options: vec![],
+                    default_thinking_option_id: None,
                 }],
             );
             models.insert(
@@ -2803,6 +2809,7 @@
                     id: "claude-x".to_owned(),
                     label: "Claude X".to_owned(),
                     thinking_options: vec![],
+                    default_thinking_option_id: None,
                 }],
             );
         }
@@ -2897,6 +2904,7 @@
                     id: "gpt-5".to_owned(),
                     label: "GPT-5".to_owned(),
                     thinking_options: vec![],
+                    default_thinking_option_id: None,
                 }],
             );
         unsupported_state.open_bot_tab();
@@ -2936,6 +2944,7 @@
                     id: "gpt-5".to_owned(),
                     label: "GPT-5".to_owned(),
                     thinking_options: vec![],
+                    default_thinking_option_id: None,
                 }],
             );
         state.open_bot_tab();
@@ -4963,6 +4972,7 @@
                 id: "gpt-5".to_owned(),
                 label: "GPT-5".to_owned(),
                 thinking_options: vec![],
+                default_thinking_option_id: None,
             }],
         );
         state.provider_models_cache.insert(
@@ -4972,11 +4982,13 @@
                     id: "m1".to_owned(),
                     label: "M1".to_owned(),
                     thinking_options: vec![],
+                    default_thinking_option_id: None,
                 },
                 ModelInfo {
                     id: "m2".to_owned(),
                     label: "M2".to_owned(),
                     thinking_options: vec![],
+                    default_thinking_option_id: None,
                 },
             ],
         );
@@ -5630,6 +5642,7 @@
                     id: "high".to_owned(),
                     label: "High".to_owned(),
                 }],
+                default_thinking_option_id: None,
             }],
         );
         state.agents = vec![AgentSnapshot {
@@ -5996,6 +6009,7 @@
                 id: "local-model".to_owned(),
                 label: "Local".to_owned(),
                 thinking_options: vec![],
+                default_thinking_option_id: None,
             }],
         );
         let mut bot = BotView::from_value(&bot_view_json("active")).expect("bot");
@@ -6388,6 +6402,7 @@
                             label: "High".to_owned(),
                         },
                     ],
+                    default_thinking_option_id: None,
                 }],
             )]),
         );
@@ -7587,6 +7602,7 @@
                 id: model.to_owned(),
                 label: model.to_owned(),
                 thinking_options: options,
+                default_thinking_option_id: None,
             }],
         );
         state
@@ -7862,5 +7878,227 @@
         assert_eq!(
             state.current_agent().unwrap().thinking.as_deref(),
             Some("low")
+        );
+    }
+
+    fn model_switch_test_state(caps: &[&str]) -> AppState {
+        use crate::client::protocol::{ModelInfo, SelectOption};
+
+        let mut state = thinking_test_state("antigravity", "gemini-4-neon", "xhigh");
+        state.host_registry.set_capabilities(
+            LOCAL_HOST_ID,
+            caps.iter().map(|s| (*s).to_owned()).collect(),
+        );
+        let opt = |id: &str| SelectOption {
+            id: id.to_owned(),
+            label: id.to_owned(),
+        };
+        state.provider_models_cache.insert(
+            "antigravity".to_owned(),
+            vec![
+                ModelInfo {
+                    id: "gemini-4-neon".to_owned(),
+                    label: "Gemini 4 Neon".to_owned(),
+                    thinking_options: vec![opt("low"), opt("medium"), opt("high"), opt("xhigh")],
+                    default_thinking_option_id: Some("medium".to_owned()),
+                },
+                ModelInfo {
+                    id: "claude-opus-5-5".to_owned(),
+                    label: "Claude Opus 5.5".to_owned(),
+                    thinking_options: vec![opt("low"), opt("medium"), opt("high")],
+                    default_thinking_option_id: Some("low".to_owned()),
+                },
+                ModelInfo {
+                    id: "orchestrator".to_owned(),
+                    label: "Orchestrator".to_owned(),
+                    thinking_options: vec![],
+                    default_thinking_option_id: None,
+                },
+                ModelInfo {
+                    id: "bad-default".to_owned(),
+                    label: "Bad Default".to_owned(),
+                    thinking_options: vec![opt("low"), opt("high")],
+                    default_thinking_option_id: Some("invalid".to_owned()),
+                },
+                ModelInfo {
+                    id: "compat-model".to_owned(),
+                    label: "Compat".to_owned(),
+                    thinking_options: vec![opt("low"), opt("xhigh")],
+                    default_thinking_option_id: Some("low".to_owned()),
+                },
+            ],
+        );
+        state
+    }
+
+    fn select_model(state: &mut AppState, target: &str) -> RpcRequest {
+        let _ = state.open_model_picker();
+        let picker = match &mut state.modal {
+            Some(Modal::Picker(picker)) => picker,
+            other => panic!("expected model picker, got {other:?}"),
+        };
+        picker.selected_idx = picker
+            .options
+            .iter()
+            .position(|option| option.id == target)
+            .expect("target model option");
+        let actions = state.confirm_picker_selection();
+        assert!(state.modal.is_none());
+        match actions.into_iter().next() {
+            Some(Action::Rpc(request)) => request,
+            other => panic!("expected rpc action, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn model_switch_applies_default_or_null_thinking_when_incompatible_and_keeps_model_set_when_compatible()
+    {
+        use crate::client::protocol::AGENT_CONFIG_APPLY_METHOD;
+
+        // Incompatible target with valid defaultThinkingOptionId -> resets to default ("low").
+        let mut state = model_switch_test_state(&[AGENT_CONFIG_APPLY_METHOD]);
+        let req = select_model(&mut state, "claude-opus-5-5");
+        assert_eq!(req.method, AGENT_CONFIG_APPLY_METHOD);
+        assert_eq!(
+            req.params,
+            json!({
+                "agentId": "a1",
+                "config": { "modelId": "claude-opus-5-5", "thinkingOptionId": "low" }
+            })
+        );
+        assert_eq!(
+            state.current_agent().unwrap().model.as_deref(),
+            Some("claude-opus-5-5")
+        );
+        assert_eq!(
+            state.current_agent().unwrap().thinking.as_deref(),
+            Some("low")
+        );
+
+        // Target with empty thinkingOptions -> resets to null.
+        let mut state = model_switch_test_state(&[AGENT_CONFIG_APPLY_METHOD]);
+        let req = select_model(&mut state, "orchestrator");
+        assert_eq!(req.method, AGENT_CONFIG_APPLY_METHOD);
+        assert_eq!(
+            req.params,
+            json!({
+                "agentId": "a1",
+                "config": { "modelId": "orchestrator", "thinkingOptionId": null }
+            })
+        );
+        assert_eq!(state.current_agent().unwrap().thinking, None);
+
+        // Target whose defaultThinkingOptionId is not in thinkingOptions -> resets to null.
+        let mut state = model_switch_test_state(&[AGENT_CONFIG_APPLY_METHOD]);
+        let req = select_model(&mut state, "bad-default");
+        assert_eq!(req.method, AGENT_CONFIG_APPLY_METHOD);
+        assert_eq!(req.params["config"]["thinkingOptionId"], Value::Null);
+        assert_eq!(state.current_agent().unwrap().thinking, None);
+
+        // Compatible target -> keeps agent.model.set.request and preserves thinking.
+        let mut state = model_switch_test_state(&[AGENT_CONFIG_APPLY_METHOD]);
+        let req = select_model(&mut state, "compat-model");
+        assert_eq!(req.method, "agent.model.set.request");
+        assert_eq!(
+            req.params,
+            json!({ "agentId": "a1", "modelId": "compat-model" })
+        );
+        assert_eq!(
+            state.current_agent().unwrap().thinking.as_deref(),
+            Some("xhigh")
+        );
+    }
+
+    #[test]
+    fn model_switch_falls_back_to_model_set_without_config_apply_capability() {
+        let mut state = model_switch_test_state(&[]);
+        let req = select_model(&mut state, "claude-opus-5-5");
+        assert_eq!(req.method, "agent.model.set.request");
+        assert_eq!(
+            req.params,
+            json!({ "agentId": "a1", "modelId": "claude-opus-5-5" })
+        );
+        assert_eq!(
+            state.current_agent().unwrap().thinking.as_deref(),
+            Some("xhigh")
+        );
+        assert!(state.pending_thinking.is_empty());
+    }
+
+    #[test]
+    fn model_switch_config_apply_protects_pending_thinking_and_rolls_back_on_reject_or_error() {
+        use crate::client::protocol::AGENT_CONFIG_APPLY_METHOD;
+
+        // Pending overlay survives stale agent.update, then settles on accepted:true.
+        let mut state = model_switch_test_state(&[AGENT_CONFIG_APPLY_METHOD]);
+        let req = select_model(&mut state, "claude-opus-5-5");
+        state.on_event(
+            "agent.update",
+            &json!({
+                "kind": "upsert",
+                "agent": thinking_test_agent_json(
+                    "antigravity", "gemini-4-neon", "xhigh", "xhigh", "xhigh"
+                )
+            }),
+        );
+        assert_eq!(
+            state.current_agent().unwrap().thinking.as_deref(),
+            Some("low")
+        );
+        state.on_client_event(ClientEvent::RpcResult {
+            host_id: req.host_id,
+            method: AGENT_CONFIG_APPLY_METHOD.to_owned(),
+            request_id: req.request_id,
+            result: json!({ "agentId": "a1", "accepted": true, "error": null }),
+        });
+        assert_eq!(state.status_message, "Model updated");
+        assert!(state.pending_thinking.is_empty());
+        assert_eq!(
+            state.current_agent().unwrap().thinking.as_deref(),
+            Some("low")
+        );
+
+        // accepted:false rolls back thinking and surfaces error.
+        let mut state = model_switch_test_state(&[AGENT_CONFIG_APPLY_METHOD]);
+        let req = select_model(&mut state, "orchestrator");
+        assert_eq!(state.current_agent().unwrap().thinking, None);
+        state.on_client_event(ClientEvent::RpcResult {
+            host_id: req.host_id,
+            method: AGENT_CONFIG_APPLY_METHOD.to_owned(),
+            request_id: req.request_id,
+            result: json!({ "agentId": "a1", "accepted": false, "error": "Unsupported config" }),
+        });
+        assert_eq!(state.status_message, "Unsupported config");
+        assert!(state.pending_thinking.is_empty());
+        assert_eq!(
+            state.current_agent().unwrap().thinking.as_deref(),
+            Some("xhigh")
+        );
+
+        // RPC error rolls back thinking and clears pending_thinking.
+        let mut state = model_switch_test_state(&[AGENT_CONFIG_APPLY_METHOD]);
+        let req = select_model(&mut state, "claude-opus-5-5");
+        assert_eq!(
+            state.current_agent().unwrap().thinking.as_deref(),
+            Some("low")
+        );
+        state.on_client_event(ClientEvent::RpcError {
+            host_id: req.host_id,
+            method: AGENT_CONFIG_APPLY_METHOD.to_owned(),
+            request_id: Some(req.request_id),
+            code: "invalid_message".to_owned(),
+            message: "apply failed".to_owned(),
+        });
+        assert!(state.pending_thinking.is_empty());
+        assert_eq!(
+            state.current_agent().unwrap().thinking.as_deref(),
+            Some("xhigh")
+        );
+        assert!(
+            state
+                .status_message
+                .contains("agent.config.apply.request failed"),
+            "{}",
+            state.status_message
         );
     }

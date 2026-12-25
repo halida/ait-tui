@@ -769,17 +769,97 @@ impl AppState {
         self.modal = None;
         match picker.kind {
             PickerKind::Model => {
-                if let Some(agent) = self.agents.iter_mut().find(|a| a.id == picker.agent_id) {
-                    agent.model = Some(option.id.clone());
-                }
-                self.status_message = format!("Switching model to {}…", option.label);
                 let host_id = self.host_for_agent(&picker.agent_id);
-                vec![self.issue_host_rpc(
+                let previous_thinking = self
+                    .pending_thinking
+                    .get(&picker.agent_id)
+                    .map(|pending| pending.previous.clone())
+                    .unwrap_or_else(|| {
+                        self.agents
+                            .iter()
+                            .find(|a| a.id == picker.agent_id)
+                            .and_then(|agent| agent.thinking.clone())
+                    });
+                let current_thinking = self
+                    .pending_thinking
+                    .get(&picker.agent_id)
+                    .map(|pending| pending.desired.clone())
+                    .unwrap_or_else(|| {
+                        self.agents
+                            .iter()
+                            .find(|a| a.id == picker.agent_id)
+                            .and_then(|agent| agent.thinking.clone())
+                    });
+                let reset_thinking = if self.supports_method_for_host(
                     &host_id,
-                    "agent.model.set.request",
-                    json!({ "agentId": picker.agent_id, "modelId": option.id }),
-                    RequestKind::Generic,
-                )]
+                    crate::client::protocol::AGENT_CONFIG_APPLY_METHOD,
+                ) && let Some(current) = current_thinking.as_deref()
+                    && let Some(target) = self
+                        .provider_models_cache
+                        .get(&picker.provider)
+                        .and_then(|models| models.iter().find(|m| m.id == option.id))
+                    && !target
+                        .thinking_options
+                        .iter()
+                        .any(|opt| opt.id == current)
+                {
+                    let desired = target
+                        .default_thinking_option_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|id| {
+                            !id.is_empty()
+                                && target.thinking_options.iter().any(|opt| opt.id == *id)
+                        })
+                        .map(str::to_owned);
+                    Some(desired)
+                } else {
+                    None
+                };
+
+                self.status_message = format!("Switching model to {}…", option.label);
+                if let Some(desired_thinking) = reset_thinking {
+                    if let Some(agent) = self.agents.iter_mut().find(|a| a.id == picker.agent_id) {
+                        agent.model = Some(option.id.clone());
+                        agent.thinking = desired_thinking.clone();
+                    }
+                    let agent_id = picker.agent_id.clone();
+                    let action = self.issue_host_rpc(
+                        &host_id,
+                        crate::client::protocol::AGENT_CONFIG_APPLY_METHOD,
+                        json!({
+                            "agentId": agent_id,
+                            "config": {
+                                "modelId": option.id,
+                                "thinkingOptionId": desired_thinking,
+                            }
+                        }),
+                        RequestKind::AgentThinkingSet {
+                            agent_id: agent_id.clone(),
+                        },
+                    );
+                    if let Action::Rpc(request) = &action {
+                        self.pending_thinking.insert(
+                            agent_id,
+                            PendingThinking {
+                                request_id: request.request_id.clone(),
+                                previous: previous_thinking,
+                                desired: desired_thinking,
+                            },
+                        );
+                    }
+                    vec![action]
+                } else {
+                    if let Some(agent) = self.agents.iter_mut().find(|a| a.id == picker.agent_id) {
+                        agent.model = Some(option.id.clone());
+                    }
+                    vec![self.issue_host_rpc(
+                        &host_id,
+                        "agent.model.set.request",
+                        json!({ "agentId": picker.agent_id, "modelId": option.id }),
+                        RequestKind::Generic,
+                    )]
+                }
             }
             PickerKind::Thinking => {
                 let value = if option.id == "__default__" {

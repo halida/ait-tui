@@ -2556,6 +2556,7 @@ mod tests {
                     id: "high".to_owned(),
                     label: "High".to_owned(),
                 }],
+                default_thinking_option_id: None,
             }],
         );
         state.bot_catalog_cache.modes.entry(key).or_default().insert(

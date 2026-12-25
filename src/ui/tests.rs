@@ -1529,6 +1529,7 @@
                     id: "gpt-5".to_owned(),
                     label: "GPT-5".to_owned(),
                     thinking_options: vec![],
+                    default_thinking_option_id: None,
                 }],
                 ..Default::default()
             },
@@ -1544,6 +1545,7 @@
                 id: "gpt-5".to_owned(),
                 label: "GPT-5".to_owned(),
                 thinking_options: vec![],
+                default_thinking_option_id: None,
             }],
         );
         state.modal = Some(Modal::NewAgent(crate::state::NewAgentModal {
@@ -2874,11 +2876,13 @@
                         id: "m1".to_owned(),
                         label: "Model 1".to_owned(),
                         thinking_options: vec![],
+                        default_thinking_option_id: None,
                     },
                     crate::client::protocol::ModelInfo {
                         id: "m2".to_owned(),
                         label: "Model 2".to_owned(),
                         thinking_options: vec![],
+                        default_thinking_option_id: None,
                     },
                 ],
                 ..Default::default()
@@ -3418,11 +3422,13 @@
                             label: "High".to_owned(),
                         },
                     ],
+                    default_thinking_option_id: None,
                 },
                 crate::client::protocol::ModelInfo {
                     id: "gpt-5-mini".to_owned(),
                     label: "GPT-5 Mini".to_owned(),
                     thinking_options: vec![],
+                    default_thinking_option_id: None,
                 },
             ],
         );
@@ -4020,6 +4026,7 @@
                         id: "gpt-5".to_owned(),
                         label: "GPT-5".to_owned(),
                         thinking_options: vec![],
+                        default_thinking_option_id: None,
                     }],
                     ..Default::default()
                 },
@@ -7113,17 +7120,20 @@
                     id: "high".to_owned(),
                     label: "High".to_owned(),
                 }],
+                default_thinking_option_id: None,
             },
             ModelInfo {
                 id: "gpt-4o".to_owned(),
                 label: "GPT-4o".to_owned(),
                 thinking_options: vec![],
+                default_thinking_option_id: None,
             },
         ];
         let opencode_models = vec![ModelInfo {
             id: "claude-x".to_owned(),
             label: "Claude X".to_owned(),
             thinking_options: vec![],
+            default_thinking_option_id: None,
         }];
         let modes = vec![ProviderModeInfo {
             id: "auto".to_owned(),
@@ -7364,17 +7374,20 @@
                 id: "gpt-5.4".to_owned(),
                 label: "GPT-5.4".to_owned(),
                 thinking_options: vec![],
+                default_thinking_option_id: None,
             },
             ModelInfo {
                 id: "gpt-4o".to_owned(),
                 label: "GPT-4o".to_owned(),
                 thinking_options: vec![],
+                default_thinking_option_id: None,
             },
         ];
         let opencode_models = vec![ModelInfo {
             id: "claude-x".to_owned(),
             label: "Claude X".to_owned(),
             thinking_options: vec![],
+            default_thinking_option_id: None,
         }];
         let key = state.bot_catalog_cache_key(crate::client::LOCAL_HOST_ID);
         state
@@ -7737,6 +7750,7 @@
                         id: "gpt-5".to_owned(),
                         label: "GPT-5".to_owned(),
                         thinking_options: vec![],
+                        default_thinking_option_id: None,
                     }],
                     desired_provider: "codex".to_owned(),
                     desired_model: "gpt-5".to_owned(),
@@ -8667,6 +8681,7 @@
                         id: "high".to_owned(),
                         label: "High".to_owned(),
                     }],
+                    default_thinking_option_id: None,
                 },
                 ModelInfo {
                     id: "gpt-guru".to_owned(),
@@ -8675,6 +8690,7 @@
                         id: "low".to_owned(),
                         label: "Low".to_owned(),
                     }],
+                    default_thinking_option_id: None,
                 },
             ],
         );
@@ -9626,6 +9642,7 @@ fn modal_row_rect(modal: &crate::state::ModalLayout, y: u16) -> Rect {
                             label: "High".to_owned(),
                         },
                     ],
+                    default_thinking_option_id: None,
                 }],
             )]),
         );
