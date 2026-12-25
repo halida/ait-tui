@@ -47,6 +47,11 @@ pub enum RequestKind {
         host_id: String,
         agent_id: String,
     },
+    AgentQueueUpdate {
+        host_id: String,
+        agent_id: String,
+        action: String,
+    },
     NewWorkspace,
     ArchiveWorkspace {
         workspace_id: String,
@@ -528,6 +533,9 @@ impl AppState {
                     modal.loading = false;
                     modal.error = Some(error.to_owned());
                 }
+            }
+            RequestKind::AgentQueueUpdate { .. } => {
+                self.handle_queue_update_error(&pending.host_id, error, context);
             }
             RequestKind::SendMessage {
                 queued, message_id, ..
@@ -2350,6 +2358,10 @@ impl AppState {
             }
             crate::history::AGENT_HISTORY_METHOD => {
                 self.handle_history_result(host_id, &result);
+                Vec::new()
+            }
+            crate::client::protocol::AGENT_QUEUE_UPDATE_METHOD => {
+                self.handle_queue_update_result(host_id, &result, context);
                 Vec::new()
             }
             crate::client::protocol::AGENT_STATISTICS_GET_METHOD => {

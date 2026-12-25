@@ -3578,3 +3578,136 @@
         assert_eq!(state.focus, Focus::Sidebar);
         assert_eq!(state.mode, InputMode::Normal);
     }
+
+    #[test]
+    fn queued_messages_modal_keys_and_paste_into_editor() {
+        use crate::client::protocol::{AGENT_QUEUE_UPDATE_METHOD, AgentSnapshot};
+
+        let mut state = AppState::new("ws://127.0.0.1:7316/v1/ws".to_owned());
+        state
+            .host_registry
+            .set_capabilities(LOCAL_HOST_ID, vec![AGENT_QUEUE_UPDATE_METHOD.to_owned()]);
+        state.agents.push(
+            AgentSnapshot::from_value(&serde_json::json!({
+                "id": "a1",
+                "provider": "codex",
+                "status": "running",
+                "title": "q",
+                "inputQueue": {
+                    "nextTurn": [
+                        { "messageId": "m1", "text": "one" },
+                        { "messageId": "m2", "text": "two" }
+                    ],
+                    "nextStep": []
+                }
+            }))
+            .unwrap(),
+        );
+        state.selected_agent = Some("a1".to_owned());
+        let _ = state.open_queued_messages_modal();
+
+        // `j`/`k`/`Up`/`Down` select items in manageable mode; `]`/`1` also work.
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::QueuedMessages(m)) if m.selected_idx == 1 && m.follow_selection
+        ));
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::QueuedMessages(m)) if m.selected_idx == 0 && m.follow_selection
+        ));
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::QueuedMessages(m)) if m.selected_idx == 1
+        ));
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::QueuedMessages(m)) if m.selected_idx == 0
+        ));
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char(']'), KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::QueuedMessages(m)) if m.selected_idx == 1
+        ));
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::QueuedMessages(m)) if m.selected_idx == 0
+        ));
+
+        // Read-only host (missing capability) keeps j/k/Up/Down scrolling viewport.
+        state.host_registry.set_capabilities(LOCAL_HOST_ID, vec![]);
+        if let Some(Modal::QueuedMessages(m)) = &mut state.modal {
+            m.max_scroll = 10;
+            m.scroll = 0;
+            m.selected_idx = 0;
+            m.follow_selection = false;
+        }
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::QueuedMessages(m)) if m.scroll == 1 && m.selected_idx == 0 && !m.follow_selection
+        ));
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('k'), KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::QueuedMessages(m)) if m.scroll == 0 && m.selected_idx == 0
+        ));
+        state
+            .host_registry
+            .set_capabilities(LOCAL_HOST_ID, vec![AGENT_QUEUE_UPDATE_METHOD.to_owned()]);
+
+        // `e` enters editor; paste inserts text; Alt+Enter inserts newline; Ctrl+S submits.
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE),
+        );
+        let _ = handle_paste(&mut state, " + pasted");
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT),
+        );
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+        );
+        let actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+        );
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == AGENT_QUEUE_UPDATE_METHOD
+                    && params["action"] == "edit"
+                    && params["messageId"] == "m1"
+                    && params["text"] == "one + pasted\nx"
+        ));
+    }

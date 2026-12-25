@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 pub const SINGLE_CONNECTION_CAPABILITY: &str = "connection.single.v1";
 pub const AGENT_CONFIG_APPLY_METHOD: &str = "agent.config.apply.request";
 pub const AGENT_STATISTICS_GET_METHOD: &str = "agent.statistics.get.request";
+pub const AGENT_QUEUE_UPDATE_METHOD: &str = "agent.queue.update.request";
 
 pub const CAPABILITIES: &[&str] = &[
     "server.info",
@@ -25,6 +26,7 @@ pub const CAPABILITIES: &[&str] = &[
     "agent.refresh.request",
     "agent.message.send.request",
     "agent.cancel.request",
+    AGENT_QUEUE_UPDATE_METHOD,
     "agent.archive.request",
     crate::task_board::AGENT_ATTENTION_CLEAR_METHOD,
     crate::rewind::AGENT_REWIND_METHOD,
@@ -2723,6 +2725,7 @@ mod tests {
     #[test]
     fn agent_statistics_parsing_calculations_and_capability() {
         assert!(CAPABILITIES.contains(&AGENT_STATISTICS_GET_METHOD));
+        assert!(CAPABILITIES.contains(&AGENT_QUEUE_UPDATE_METHOD));
 
         let full = AgentStatistics::from_value(&json!({
             "turnId": "turn-1",

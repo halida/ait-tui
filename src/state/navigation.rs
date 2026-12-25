@@ -1784,11 +1784,33 @@ impl AppState {
         }
         let agent_id = agent.id.clone();
         let host_id = effective_host_id(&agent.host_id).to_owned();
-        self.status_message = "Cancelling agent…".to_owned();
+        let keep_queue = self.supports_method_for_host(
+            &host_id,
+            crate::client::protocol::AGENT_QUEUE_UPDATE_METHOD,
+        );
+        let has_queued = agent
+            .input_queue
+            .as_ref()
+            .is_some_and(|queue| !queue.next_turn.is_empty() || !queue.next_step.is_empty())
+            || self
+                .local_queued_sends
+                .iter()
+                .any(|send| send.agent_id == agent_id);
+        let (params, status) = if keep_queue {
+            let status = if has_queued {
+                "Cancelling current turn (queued messages kept)…"
+            } else {
+                "Cancelling agent…"
+            };
+            (json!({ "agentId": agent_id, "keepQueue": true }), status)
+        } else {
+            (json!({ "agentId": agent_id }), "Cancelling agent…")
+        };
+        self.status_message = status.to_owned();
         vec![self.issue_host_rpc(
             &host_id,
             "agent.cancel.request",
-            json!({ "agentId": agent_id }),
+            params,
             RequestKind::Generic,
         )]
     }

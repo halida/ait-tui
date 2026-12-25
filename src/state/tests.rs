@@ -8589,3 +8589,232 @@
             Some(Modal::ContextUsage(modal)) if !modal.supported && !modal.loading
         ));
     }
+
+    fn queue_manage_test_state(caps: &[&str]) -> AppState {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.host_registry.set_capabilities(
+            LOCAL_HOST_ID,
+            caps.iter().map(|s| (*s).to_owned()).collect(),
+        );
+        state.workspaces.push(Workspace {
+            id: "w1".to_owned(),
+            name: "w1".to_owned(),
+            workspace_directory: "/tmp/w1".to_owned(),
+            ..Default::default()
+        });
+        state.selected_workspace = Some("w1".to_owned());
+        state.agents.push(
+            AgentSnapshot::from_value(&json!({
+                "id": "a1",
+                "provider": "codex",
+                "status": "running",
+                "title": "q-agent",
+                "workspaceId": "w1",
+                "inputQueue": {
+                    "nextTurn": [
+                        { "messageId": "m1", "text": "first queued" },
+                        { "messageId": "m2", "text": "second queued" }
+                    ],
+                    "nextStep": [
+                        { "messageId": "s1", "text": "already steering" }
+                    ]
+                }
+            }))
+            .unwrap(),
+        );
+        state.selected_agent = Some("a1".to_owned());
+        state
+    }
+
+    #[test]
+    fn cancel_current_sends_keep_queue_only_when_supported() {
+        use crate::client::protocol::AGENT_QUEUE_UPDATE_METHOD;
+
+        let mut supported = queue_manage_test_state(&[AGENT_QUEUE_UPDATE_METHOD]);
+        let actions = supported.cancel_current();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.cancel.request"
+                    && params["agentId"] == "a1"
+                    && params["keepQueue"] == true
+        ));
+        assert!(
+            supported.status_message.contains("queued messages kept"),
+            "{}",
+            supported.status_message
+        );
+
+        let mut legacy = queue_manage_test_state(&[]);
+        let actions = legacy.cancel_current();
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == "agent.cancel.request"
+                    && params["agentId"] == "a1"
+                    && params.get("keepQueue").is_none()
+        ));
+        assert_eq!(legacy.status_message, "Cancelling agent…");
+    }
+
+    #[test]
+    fn queued_messages_modal_supports_edit_steer_remove_errors_and_readonly_guards() {
+        use crate::bot::{BotExecution, BotView};
+        use crate::client::protocol::AGENT_QUEUE_UPDATE_METHOD;
+
+        let mut state = queue_manage_test_state(&[AGENT_QUEUE_UPDATE_METHOD]);
+        let _ = state.open_queued_messages_modal();
+        let target = QueuedMessagesTarget::Agent("a1".to_owned());
+        assert!(state.queued_messages_view(&target).unwrap().can_manage);
+
+        // Select second item (m2), edit with empty text -> rejected locally.
+        state.select_queued_message_delta(1);
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::QueuedMessages(m)) if m.selected_idx == 1
+        ));
+        state.start_edit_queued_message();
+        if let Some(Modal::QueuedMessages(m)) = &mut state.modal {
+            m.editing.as_mut().unwrap().set_text("   ");
+        }
+        assert!(state.submit_edit_queued_message().is_empty());
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::QueuedMessages(m)) if m.error.is_some() && m.editing.is_some()
+        ));
+
+        // Valid edit sends RPC, updates agent.input_queue on response.
+        if let Some(Modal::QueuedMessages(m)) = &mut state.modal {
+            m.editing.as_mut().unwrap().set_text("updated second");
+        }
+        let edit_actions = state.submit_edit_queued_message();
+        let edit_id = match edit_actions.as_slice() {
+            [Action::Rpc(req)] => {
+                assert_eq!(req.method, AGENT_QUEUE_UPDATE_METHOD);
+                assert_eq!(
+                    req.params,
+                    json!({
+                        "agentId": "a1",
+                        "messageId": "m2",
+                        "action": "edit",
+                        "text": "updated second"
+                    })
+                );
+                req.request_id.clone()
+            }
+            other => panic!("expected edit rpc, got {other:?}"),
+        };
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::QueuedMessages(m)) if m.pending_action.as_deref() == Some("edit") && m.editing.is_none()
+        ));
+        state.on_client_event(ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: AGENT_QUEUE_UPDATE_METHOD.to_owned(),
+            request_id: edit_id,
+            result: json!({
+                "agentId": "a1",
+                "accepted": true,
+                "queue": {
+                    "nextTurn": [
+                        { "messageId": "m1", "text": "first queued" },
+                        { "messageId": "m2", "text": "updated second" }
+                    ],
+                    "nextStep": [
+                        { "messageId": "s1", "text": "already steering" }
+                    ]
+                }
+            }),
+        });
+        assert_eq!(state.status_message, "已更新排队消息");
+        assert_eq!(
+            state.current_agent().unwrap().input_queue.as_ref().unwrap().next_turn[1].text,
+            "updated second"
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::QueuedMessages(m)) if m.pending_action.is_none() && m.error.is_none()
+        ));
+
+        // Selecting NextStep item (index 2) blocks steer locally with hint.
+        state.select_queued_message_index(2);
+        assert!(state.steer_selected_queued_message().is_empty());
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::QueuedMessages(m))
+                if m.error.as_deref().is_some_and(|e| e.contains("steer"))
+        ));
+
+        // Steer failure with code `steer-unavailable` maps friendly Chinese message.
+        state.select_queued_message_index(0);
+        let steer_actions = state.steer_selected_queued_message();
+        let steer_id = steer_actions[0].rpc_request_id().unwrap().to_owned();
+        state.on_client_event(ClientEvent::RpcResult {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: AGENT_QUEUE_UPDATE_METHOD.to_owned(),
+            request_id: steer_id,
+            result: json!({
+                "agentId": "a1",
+                "accepted": false,
+                "code": "steer-unavailable",
+                "error": "raw error"
+            }),
+        });
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::QueuedMessages(m))
+                if m.pending_action.is_none()
+                    && m.error.as_deref() == Some("当前 Agent 不支持中途引导（steer）")
+        ));
+
+        // Remove RPC error clears pending_action lock and surfaces error.
+        let remove_actions = state.remove_selected_queued_message();
+        let remove_id = remove_actions[0].rpc_request_id().unwrap().to_owned();
+        state.on_client_event(ClientEvent::RpcError {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            method: AGENT_QUEUE_UPDATE_METHOD.to_owned(),
+            request_id: Some(remove_id),
+            code: "internal".to_owned(),
+            message: "transport failed".to_owned(),
+        });
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::QueuedMessages(m))
+                if m.pending_action.is_none()
+                    && m.error.as_deref().is_some_and(|e| e.contains("transport failed"))
+        ));
+
+        // Legacy host without capability is read-only.
+        let mut legacy = queue_manage_test_state(&[]);
+        let _ = legacy.open_queued_messages_modal();
+        assert!(!legacy.queued_messages_view(&target).unwrap().can_manage);
+        assert!(legacy.remove_selected_queued_message().is_empty());
+        assert!(legacy.steer_selected_queued_message().is_empty());
+
+        // Bot tab stays read-only even when host supports agent.queue.update.request.
+        state.bot_tabs.insert(
+            "w1".to_owned(),
+            BotModal {
+                host_id: LOCAL_HOST_ID.to_owned(),
+                workspace_id: "w1".to_owned(),
+                workspace_title: "w1".to_owned(),
+                supported: true,
+                view: BotPane::Chat,
+                loaded: true,
+                bot: Some(BotView {
+                    execution: BotExecution {
+                        provider: "claude".to_owned(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        state.selected_agent = Some(bot_tab_id("w1"));
+        state.sync_synthetic_agents();
+        let _ = state.open_queued_messages_modal();
+        let bot_target = QueuedMessagesTarget::Bot("w1".to_owned());
+        assert!(!state.queued_messages_view(&bot_target).unwrap().can_manage);
+        assert!(state.remove_selected_queued_message().is_empty());
+    }

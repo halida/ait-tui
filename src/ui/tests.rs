@@ -10953,3 +10953,93 @@ fn modal_row_rect(modal: &crate::state::ModalLayout, y: u16) -> Rect {
             other => panic!("expected ContextUsage modal, got {other:?}"),
         }
     }
+
+    #[test]
+    fn queued_messages_modal_renders_selection_error_and_editor() {
+        use crate::client::protocol::AGENT_QUEUE_UPDATE_METHOD;
+
+        let mut state = sample_state();
+        state
+            .host_registry
+            .set_capabilities(LOCAL_HOST_ID, vec![AGENT_QUEUE_UPDATE_METHOD.to_owned()]);
+        state.selected_agent = Some("agent-1".to_owned());
+        state.selected_workspace = Some("wks_1".to_owned());
+        state.on_event(
+            "agent_stream",
+            &json!({
+                "agentId": "agent-1",
+                "event": {
+                    "type": "queue_updated",
+                    "provider": "codex",
+                    "queue": {
+                        "nextTurn": [
+                            { "messageId": "m1", "text": "hello queue" }
+                        ],
+                        "nextStep": []
+                    }
+                }
+            }),
+        );
+        let _ = state.open_queued_messages_modal();
+        let text = render_text(&mut state, 100, 32);
+        let flat = squash_text(&text);
+        assert!(text.contains("❯"), "{text}");
+        assert!(flat.contains(&squash_text("e 编辑")), "{text}");
+        assert!(flat.contains(&squash_text("s 引导")), "{text}");
+        assert!(flat.contains(&squash_text("d 移除")), "{text}");
+
+        state.start_edit_queued_message();
+        if let Some(Modal::QueuedMessages(modal)) = &mut state.modal {
+            modal.error = Some("输入内容不能为空".to_owned());
+        }
+        let edit_text = render_text(&mut state, 100, 32);
+        let edit_flat = squash_text(&edit_text);
+        assert!(edit_flat.contains(&squash_text("编辑排队消息")), "{edit_text}");
+        assert!(edit_flat.contains(&squash_text("输入内容不能为空")), "{edit_text}");
+        assert!(edit_text.contains("hello queue"), "{edit_text}");
+    }
+
+    #[test]
+    fn queued_messages_modal_auto_scrolls_to_keep_selected_item_visible() {
+        use crate::client::protocol::AGENT_QUEUE_UPDATE_METHOD;
+
+        let mut state = sample_state();
+        state
+            .host_registry
+            .set_capabilities(LOCAL_HOST_ID, vec![AGENT_QUEUE_UPDATE_METHOD.to_owned()]);
+        state.selected_agent = Some("agent-1".to_owned());
+        state.selected_workspace = Some("wks_1".to_owned());
+        let items: Vec<_> = (0..10)
+            .map(|idx| json!({ "messageId": format!("m{idx}"), "text": format!("queued-item-{idx}") }))
+            .collect();
+        state.on_event(
+            "agent_stream",
+            &json!({
+                "agentId": "agent-1",
+                "event": {
+                    "type": "queue_updated",
+                    "provider": "codex",
+                    "queue": { "nextTurn": items, "nextStep": [] }
+                }
+            }),
+        );
+        let _ = state.open_queued_messages_modal();
+        let initial = render_text(&mut state, 80, 18);
+        assert!(squash_text(&initial).contains(&squash_text("j/k ↑/↓ 选择")), "{initial}");
+
+        // Move selection to the last item; render should auto-scroll and clear follow_selection.
+        state.select_queued_message_index(9);
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::QueuedMessages(m)) if m.follow_selection
+        ));
+        let scrolled = render_text(&mut state, 80, 18);
+        assert!(scrolled.contains("queued-item-9"), "{scrolled}");
+        match &state.modal {
+            Some(Modal::QueuedMessages(m)) => {
+                assert!(m.scroll > 0, "expected viewport to scroll down");
+                assert!(!m.follow_selection, "follow_selection should reset after render");
+            }
+            other => panic!("expected QueuedMessages modal, got {other:?}"),
+        }
+    }

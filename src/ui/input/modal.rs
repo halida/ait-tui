@@ -63,12 +63,58 @@ pub(super) fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, 
     }
 
     if matches!(state.modal, Some(Modal::QueuedMessages(_))) {
+        let is_editing = matches!(
+            &state.modal,
+            Some(Modal::QueuedMessages(modal)) if modal.editing.is_some()
+        );
+        if is_editing {
+            match key.code {
+                KeyCode::Esc => {
+                    state.cancel_edit_queued_message();
+                    return Vec::new();
+                }
+                KeyCode::Enter if alt => {
+                    if let Some(Modal::QueuedMessages(modal)) = &mut state.modal
+                        && let Some(composer) = modal.editing.as_mut()
+                    {
+                        composer.insert_char('\n');
+                    }
+                    return Vec::new();
+                }
+                KeyCode::Enter => {
+                    return state.submit_edit_queued_message();
+                }
+                KeyCode::Char('s') if ctrl => {
+                    return state.submit_edit_queued_message();
+                }
+                _ => {
+                    if let Some(Modal::QueuedMessages(modal)) = &mut state.modal
+                        && let Some(composer) = modal.editing.as_mut()
+                    {
+                        composer.apply_edit_key(&key);
+                    }
+                    return Vec::new();
+                }
+            }
+        }
         match key.code {
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | 'Q') => {
                 state.modal = None;
             }
-            KeyCode::Up | KeyCode::Char('k') => state.scroll_queued_messages(-1),
-            KeyCode::Down | KeyCode::Char('j') => state.scroll_queued_messages(1),
+            KeyCode::Up | KeyCode::Char('k') => {
+                if state.queued_messages_is_selectable() {
+                    state.select_queued_message_delta(-1);
+                } else {
+                    state.scroll_queued_messages(-1);
+                }
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if state.queued_messages_is_selectable() {
+                    state.select_queued_message_delta(1);
+                } else {
+                    state.scroll_queued_messages(1);
+                }
+            }
             KeyCode::PageUp => {
                 let page = state.queued_messages_page();
                 state.scroll_queued_messages(-page);
@@ -79,6 +125,17 @@ pub(super) fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, 
             }
             KeyCode::Home | KeyCode::Char('g') => state.queued_messages_scroll_home(),
             KeyCode::End | KeyCode::Char('G') => state.queued_messages_scroll_end(),
+            KeyCode::Char('[') | KeyCode::BackTab => state.select_queued_message_delta(-1),
+            KeyCode::Char(']') | KeyCode::Tab => state.select_queued_message_delta(1),
+            KeyCode::Char(ch @ '1'..='9') if !ctrl && !alt => {
+                state.select_queued_message_index((ch as u8 - b'1') as usize);
+            }
+            KeyCode::Char('e') if !ctrl && !alt => state.start_edit_queued_message(),
+            KeyCode::Char('s') if !ctrl && !alt => return state.steer_selected_queued_message(),
+            KeyCode::Char('d' | 'x') if !ctrl && !alt => {
+                return state.remove_selected_queued_message();
+            }
+            KeyCode::Delete => return state.remove_selected_queued_message(),
             _ => {}
         }
         return Vec::new();

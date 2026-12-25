@@ -348,13 +348,17 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
                 modal.on_query_changed();
             }
         }
+        Some(Modal::QueuedMessages(modal)) => {
+            if let Some(composer) = modal.editing.as_mut() {
+                insert_paste_multiline(composer, text);
+            }
+        }
         // Help / Usage / ContextUsage / ArchiveWorkspace / ShareFile / PermissionDetail / Rewind / GitDiff have no text field.
         Some(
             Modal::Help
             | Modal::Settings(_)
             | Modal::Usage(_)
             | Modal::ContextUsage(_)
-            | Modal::QueuedMessages(_)
             | Modal::ArchiveWorkspace(_)
             | Modal::ShareFile(_)
             | Modal::PermissionDetail(_)
