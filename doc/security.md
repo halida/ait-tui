@@ -1,6 +1,6 @@
 # 安全审查记录
 
-> 结论：2026-12-19 对 `ait-tui` 做了一轮代码安全审查，未发现在线登录凭据泄露或远程代码执行问题；发现 2 项高风险、1 项中风险、3 项低风险。H1/H2/M1/L1/L3 已修复，L2 待修复。在线登录的 PKCE/state/loopback 校验与 TLS 配置基本可靠。
+> 结论：2026-12-19 首轮审查发现 2 高 / 1 中 / 3 低风险；2026-12-26 完成 `L2` 修复与增量审查加固（外部编辑器选项注入、诊断导出防 symlink/`0600`、`settings.json` 与 `model-catalog-cache.json` `0600` 权限）。H1/H2/M1/L1/L2/L3 均已修复。
 
 ## 审查范围
 
@@ -55,7 +55,7 @@
 - **现状**：CLI token 会出现在 `ps` / `/proc/<pid>/cmdline` 与 shell history。
 - **影响**：同机其他用户或命令历史记录可看到 daemon token。
 - **建议**：文档不再推荐 `--token`，优先使用 `local-api.token` 或环境变量（并提示环境变量也可被同用户读取）。
-- **状态**：待修复
+- **状态**：已修复（`src/config.rs` `--token` CLI help 补充进程列表/shell history 暴露警告并优先推荐 `local-api.token` 或 `AIT_SERVER_TOKEN`；`readme.md` 同步标注风险并提示环境变量仍可被同用户读取）
 
 #### L3 daemon WebSocket 会话未限制单条消息大小
 
@@ -75,3 +75,18 @@
 - Hub 连接使用 `wss`、限制帧大小、校验 welcome / 节点 ID / 能力列表，`Authorization` header 标记为 sensitive。
 - TUI 渲染路径由 ratatui 0.29 在 `Buffer::set_stringn` 过滤 control 字符；粘贴输入也过滤控制字符。
 - `open_browser` 仅传构造后的已校验 URL，不经 shell 拼接。
+
+## 2026-12-26 增量安全审计与修复
+
+- **外部编辑器启动（`src/main.rs` `spawn_external_editor`、`src/file_tab.rs` `build_editor_args`）**：
+  - 确认无 shell 拼接注入（直接使用 `std::process::Command::new(&program).args(&args)`）。
+  - **已修复选项注入风险**：相对路径若以 `-` 开头（如 `-dangerous.rs`），原实现直接传参可能被编辑器误解析为选项；现针对常见编辑器在文件名以 `-` 开头时自动插入 `--` 分隔符，并补单元测试。
+- **终端通知（`src/notify.rs`）**：
+  - **确认无问题**：`sanitize_notification_text` 通过 `char::is_control()` 清洗全部 C0（含 `\x1b`、`\x07`、`\r`、`\n`）、DEL 与 C1 控制字符并折叠空白、限制长度；OSC 777 额外将 `;` 替换为全角 `；`；tmux 下 DCS passthrough 包裹在外层，内层无转义/控制字符。
+- **诊断导出（`src/state/settings/host.rs` `write_report_file`）**：
+  - **已修复 symlink 与权限风险**：原实现先 `path.exists()` 再 `fs::write`，存在 TOCTOU / symlink 覆盖风险且默认权限偏宽；现改为 `OpenOptions::new().write(true).create_new(true)`（`O_CREAT | O_EXCL` 原子新建、拒跟随目标文件 symlink、碰撞时追加 PID/UUID 重试）并显式设 Unix `0600` 权限，写入失败清理残留文件并补单测。
+- **配置与缓存落盘（`src/settings.rs`、`src/model_catalog_cache.rs`）**：
+  - **已确认原子写入与防 symlink**：两者均使用同目录 UUID 唯一临时文件 `create_new(true)` + `sync_all()` + `rename()`。
+  - **已加固权限**：为两者的临时文件 `OpenOptions` 显式增加 Unix `0600` 权限并补断言。
+- **截图生成脚本（`scripts/record_demo.py`）**：
+  - **确认无问题**：临时 HTTP 服务仅绑定 `("127.0.0.1", 0)`；临时文件位于 `tempfile.TemporaryDirectory` 退出自动清理；所有 `subprocess.run` 均使用参数列表，无 `shell=True`。

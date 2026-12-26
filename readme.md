@@ -4,7 +4,7 @@ Ait 的终端客户端（Rust TUI）。通过 WebSocket JSON-RPC 连接本机或
 
 [![ait-tui 界面截图（点击查看在线交互演示）](doc/screenshot.png)](https://blog.linjunhalida.com/ait-tui/)
 
-> 点击截图可进入[在线交互演示](https://blog.linjunhalida.com/ait-tui/)；截图与演示均使用虚构数据，不代表任何真实账号或会话内容。可使用 `python3 scripts/record_demo.py` 一键重录演示。
+> 点击截图可进入[在线交互演示](https://blog.linjunhalida.com/ait-tui/)；截图与演示均使用虚构数据，不代表任何真实账号或会话内容。可使用 `python3 scripts/record_demo.py` 一键重录演示并生成首页截图（仅重截可加 `--screenshot-only [--screenshot-time <秒>]`，跳过出图可加 `--no-screenshot`）。
 
 **在线示例**：https://blog.linjunhalida.com/ait-tui/ ｜ **Ait 项目**：https://github.com/ait-app/ait
 
@@ -67,9 +67,9 @@ ait-tui --probe
 - **实时对话 Timeline**：用户/助手消息（Markdown 格式化，复用 tui-markdown：标题、粗体/斜体、列表/任务列表、引用/提示块、行内代码、代码块、链接、表格与分隔线；长代码行按宽度截断、宽表格自动换行）、Thinking 摘要、工具调用折叠与展开、中文宽字符折行、流式更新与滚动；运行中的 Agent 在 Timeline 框左下角显示旋转的 `正在工作…` 提示；支持按主机与 Agent 能力对选中的用户消息进行消息级 Rewind（`z` 或点击 `[z 回退]`，两步确认回退对话/文件/两者，回退对话后自动刷新并将原消息放回空草稿）；每条 Assistant 回复标题行右侧时间戳左侧提供 `[复制]` 小按钮（hover 高亮，点击或 Normal 下 `Y` 复制该条回复原始 Markdown 文本，与 ait 语义一致），每条已完成的 Assistant 回合标题行右侧显示本地结束时间与耗时（如 `7s · 10:00`，窄宽度自动降级隐藏）；会话框右上角显示当前 Agent ID `[<agent id>]`，点击或 Normal 下 `Ctrl+Y` 通过可靠剪贴板路径（本地 CLI → tmux `load-buffer -w` → OSC 52，失败有提示）复制完整 ID 到剪贴板（窄终端截断显示但复制完整 ID）；选中带 `messageId` 的 Assistant 消息可按 `F` 或点击 `[F 分叉]` 复用新建 Agent 弹窗的 Fork 模式（选择当前工作区 Ait Agent（如 `guru`）与 Model，`Ctrl+S` 立即关闭弹窗并进入占位 Tab），经 `agent.fork_context.request` 获取 `chat_history` 后再 `agent.create.request` 创建并绑定新 Agent Tab（失败/断连回收占位并提示），下一条消息自动附带分叉上下文（旧 daemon 无能力时隐藏入口）。
 - **权限审批与 Plan 卡片**：底部审批条展示待审批摘要、主/次动作标签、额外动作计数与多条 pending 队列位置，`y` 同意/继续（或打开 Question 表单）、`d` 拒绝、`p` 跳到下一个待审批；按 `P`、Timeline 未选中条目时按 `Enter` 或点击权限条打开详情弹窗，查看完整命令+`cwd` / diff / Markdown Plan 卡片（支持 `Space`/点击折叠展开），并用 `↑/↓`+`Enter`、`1`–`9` 或鼠标选择任意非主动作提交，支持多队列切换与慢响应/不确定状态检查。
 - **Agent 快速确认**：Agent 返回内容等待确认时，Normal 下直接按 `y` 发送 `yes, continue`、按 `d` 发送 `no, deny`，无需进入输入模式。
-- **Composer**：多行输入、粘贴与发送；Insert 模式支持 readline/emacs 风格行编辑（`Ctrl+A/E` 行首尾、`Ctrl+B/F` 左右移一字符、`Ctrl+K` 删至行尾、`Ctrl+D` 删光标处、`Ctrl+H` 退格、`Alt+B/F` 按词移动、`Ctrl+U` 清空；Insert 下 `Ctrl+B`/`Ctrl+K`/`Ctrl+H` 优先行编辑，Normal 仍为侧栏折叠/命令面板/历史，`Ctrl+W` 保持关闭 Tab）；Insert 模式下输入 `/` 弹出当前 Agent/Bot Chat 斜杠命令候选（`agent.commands.list.request`，支持过滤、↑/↓、Enter/Tab/点击应用、Esc 取消与能力降级），输入 `@` 触发当前工作区文件/目录引用补全（`directory.suggestions.request`，防抖、按主机路由、插入 `@相对路径`），空草稿且 Agent 空闲时以暗灰 ghost text 展示后续提示建议（`runtimeInfo.extra.promptSuggestion`，`Tab` 接受）；底边框左侧显示当前 `provider · model`、`Thinking`、`Mode`、`Subagents`，可点击或用快捷键打开选择器切换；右侧显示当前 Agent 的上下文窗口占用与会话费用（如 `⠇ 42% · $0.18`，阈值着色、窄宽自动降级隐藏），点击或按 `C` 打开详情弹窗查看 used/max tokens、剩余窗口、Session Cost 与 Input/Cached/Output 明细（与 `u` 账号级 Usage 额度区分）。
-- **排队消息详情**（`Q` / 点击 `Message queued [Q]`）：`Ctrl+J` 排队后会话框底边显示可点击的 `Message queued [Q]`（hover 高亮与 `[Q]` 徽标），点击或 Normal 按 `Q` 打开只读弹窗查看当前 Agent / Bot Chat 的具体排队消息：目标与 ID/Host、每条内容（折行完整显示）、队列位置/顺序（下一轮 / 当前回合下一步 steer / Bot 排队中）、本地时间、图片/附件数量；支持多条列表、实时同步与出队空态、旧 Host 无队列快照降级提示，Agent 归档/移除、Bot 移除、断连自动关闭并清理；`j/k`、`↑/↓`、`PgUp/PgDn`、`g/G`、`Home/End`、滚轮滚动，`Esc`/`Enter`/`q` 或点击弹窗外关闭，不改变既有 `Ctrl+J` 排队与发送行为。
-- **新建 Agent**（`n`）：选择 provider / model 并填写初始 Prompt，默认沿用上次选择；支持在 Search 焦点按模型名跨全部 provider 全局搜索并自动切换 provider/model；`Ctrl+S` 提交校验通过后立即关闭弹窗并立刻进入新 Agent 占位 Tab 等待启动完成，后台创建完成后自动绑定真实会话（切换走再切回不影响，不抢焦点，失败自动回收占位并提示）。
+- **Composer**：多行输入、粘贴与发送；Insert 模式支持 readline/emacs 风格行编辑（`Ctrl+A/E` 行首尾、`Ctrl+B/F` 左右移一字符、`Ctrl+K` 删至行尾、`Ctrl+D` 删光标处、`Ctrl+H` 退格、`Alt+B/F` 按词移动、`Ctrl+U` 清空；Insert 下 `Ctrl+B`/`Ctrl+K`/`Ctrl+H` 优先行编辑，Normal 仍为侧栏折叠/命令面板/历史，`Ctrl+W` 保持关闭 Tab）；Insert 模式下输入 `/` 弹出当前 Agent/Bot Chat 斜杠命令候选（`agent.commands.list.request`，支持过滤、↑/↓、Enter/Tab/点击应用、Esc 取消与能力降级），输入 `@` 触发当前工作区文件/目录引用补全（`directory.suggestions.request`，防抖、按主机路由、插入 `@相对路径`），空草稿且 Agent 空闲时以暗灰 ghost text 展示后续提示建议（`runtimeInfo.extra.promptSuggestion`，`Tab` 接受）；底边框左侧显示当前 `provider · model`、`Thinking`、`Mode`、`Subagents`，可点击或用快捷键打开选择器切换；右侧显示当前 Agent 的上下文窗口占用与会话费用（如 `⠇ 42% · $0.18`，阈值着色、窄宽自动降级隐藏），点击或按 `C` 打开详情弹窗查看 used/max tokens、剩余窗口、Session Cost 与 Input/Cached/Output 明细；主机支持 `agent.statistics.get.request` 时按需拉取实时会话统计（调用/请求数、Fresh/Cache Read/Write 与命中率条、生成速度等，`r` 刷新、`j/k`/`PgUp/PgDn`/`g/G` 滚动，`u` 切至账号级 Usage 额度）。
+- **排队消息管理**（`Q` / 点击 `Message queued [Q]`）：`Ctrl+J` 排队后会话框底边显示可点击的 `Message queued [Q]`（hover 高亮与 `[Q]` 徽标），点击或 Normal 按 `Q` 打开交互式队列弹窗查看当前 Agent / Bot Chat 的排队消息：目标与 ID/Host、每条内容（折行完整显示）、队列位置/顺序（下一轮 / 当前回合下一步 steer / Bot 排队中）、本地时间、图片/附件数量；主机支持 `agent.queue.update.request` 时支持选中条目（`j/k`/`↑/↓`/`[`/`]`/`Tab`/`1`–`9`）、`e` 编辑（`Enter`/`Ctrl+S` 保存、`Alt+Enter` 换行、`Esc` 取消）、`s` 转为当前回合引导（steer）、`d`/`x`/`Delete` 移出单条，并在取消当前回合（`agent.cancel.request`）时自动携带 `keepQueue: true` 保留排队消息；支持多条列表、实时同步与出队空态、旧 Host 无队列快照降级提示，Agent 归档/移除、Bot 移除、断连自动关闭并清理。
+- **新建 Agent**（`n`）：选择 provider / model 并填写初始 Prompt，默认沿用上次选择；本地 Provider/Model 目录原子持久化到 `~/.config/ait-tui/model-catalog-cache.json`（权限 `0600`，仅内容变化时落盘），重启秒开并在后台刷新（缓存中的 Provider/Model 已不存在时在弹窗或提交后状态栏提示）；支持在 Search 焦点按模型名跨全部 provider 全局搜索并自动切换 provider/model；`Ctrl+S` 提交校验通过后立即关闭弹窗并立刻进入新 Agent 占位 Tab 等待启动完成，后台创建完成后自动绑定真实会话（切换走再切回不影响，不抢焦点，失败自动回收占位并提示）。
 - **Workspace Bot**：复刻 ait 的工作区 Bot，与普通 Agent Tab 共用同一套 Tab、会话框（标题/焦点边框/运行中提示/最近用户输入/角色横线）、Composer、子 Agent 与快捷键实现（Bot 只保留对话/设置数据适配层）：首次打开选择 provider / model 创建 Bot，Chat 视图查看并续写对话（统一 Composer 发送 / 草稿隔离 / 运行中 `Ctrl+J` 排队 `Message queued [Q]`（点击或 `Q` 查看详情） / `y`、`d` 快速回复 / 取消回合 / 重置对话 / `f` 提示改用 `@` 引用文件），会话框标题显示 `Bot: <workspace> [provider · status] · <全部|对话>`，回复标题行时间左侧提供 `[复制]` 按钮（`Y` 或点击复制 Bot 回复原文，多条消息以空行连接）并显示本地 `HH:MM`，支持 `v` 切换全部/对话（折叠 silent wake 过程事件）、`[`/`]` 与点击选择条目并显示 `▌`、`Enter`/`Space`/点击展开折叠、按可见视口翻页与滚底恢复跟随、`Ctrl+Y` 复制 Bot 隐藏会话 ID、`P`/`y`/`d`/`p` 共享权限审批（合并活跃回合与隐藏会话快照的待审批并路由到真实 `sessionAgentId`）、Composer 上下文费用与 `C` 详情、Prompt Suggestion `Tab` 接受、点击底栏 `Thinking` 切换 `BotExecution.thinking`（`bot.update.request`，Mode 由 Bot 设置管理）、`@`/`/` 补全；隐藏会话通过 `agent.get.request` 只读快照同步而不混入公开 Agent 列表。会话框右上角提供可点击的 `[任务]` 与 `[设置]` 按钮（分别与 `t`、`s` 共用入口，支持 hover 高亮）：**Bot 任务（Tickets）**支持查看进行中/已关闭任务列表（waiting 优先高亮）、任务详情（waiting 阻塞问题、Markdown 渲染请求/结果/报告历史、分配 Agent 点击跳转、跟踪 PR 与检查状态）、直接回答阻塞 worker 问题（`bot.ticket.answer.request`）及完成/取消/失败/重开（取消与失败二次确认，`bot.ticket.update.request`）；设置视图支持模型修改（Setup / 编辑模型与可启动 Agent 编辑器一样支持跨 Provider 模型搜索，并共用按 Host 与能力缓存的 Provider/Model 目录，命中缓存不重复拉取）、通知唤醒范围切换与保存（支持 `own` 仅自己的工作 / `all` 此 Workspace 全部通知，在 Setup 与设置中均可点击或键盘切换，保存仅发送 `wakeScope` 不覆盖模型、支持能力/字段门禁与失败回退）、记忆编辑、可启动 Agent 配置（Provider/Model/Mode/Thinking 等，支持与新建 Agent 同款跨 Provider 模型搜索，并按 Host 与能力缓存 Provider/Model/Mode 列表，避免重复拉取）、权限摘要与外部 Channel 列表查看，Bot 设置顶部提供可点击的 `[✓] 开启 Bot` 开关（与 `Space` 共用，仿 ait `BotSettingsSection`；关闭调用 `bot.pause.request` 取消执行/排队回合并释放原生会话，开启调用 `bot.resume.request`，提交中锁定防重、失败保留原状态并内联提示、目录缺失时提示先恢复目录、旧 daemon 缺能力只读）及移除，并复用普通 Agent Tab 的 Composer 底栏、Model 控件与子 Agent 控件/列表查看 Bot 会话的子 Agent；运行中自动轮询更新。按 `b` 打开当前 Workspace 的 Bot Tab；按 `B` 或点击侧栏顶部 `Bot` 菜单在左侧栏切换全局 Bot 目录（替换 Workspace 列表而不覆盖右侧对话，再按 `B`/`Esc` 返回），汇总本机与在线主机所有 Workspace 的 Bot，按最近交互时间倒序（`bot.conversation.list` 的 `lastActivityAt` 与 `bot.ticket.list` 的 `updatedAt` 取较新者；时间缺失/旧 daemon 缺能力/拉取失败时按 active、Host、Workspace 标题、Workspace ID 稳定回退且不阻塞列表），选中或点击后直接在右侧打开对应 Workspace 的 Bot Tab。
 - **在线服务登录**（`o`）：浏览器 PKCE 登录或 SSH/远程回调，登录后展示在线主机列表；支持退出登录与自动重连（远程会话中继尚未接入）。
 - **历史 History**（`Ctrl+H` 或点击侧栏顶部 `历史` 菜单在左栏切换，不覆盖右侧对话）：与 ait 一致的会话历史，跨主机通过 `agent.history.get.request` 分页展示所有会话（含已归档），按最近活动倒序与今天/昨天/本周/本月/更早分组；支持 daemon 容错搜索（`/` 聚焦、`Enter` 应用、`x` 清除）、`Tab` 主机过滤、`+` 加载更多、`r` 刷新；`Enter`/点击在右侧打开会话，`a` 归档（运行中左栏内二次确认），已归档会话 `u` 取消归档并打开，`Esc`/再次点击返回工作区列表。
@@ -104,16 +104,16 @@ ssh -L 7316:127.0.0.1:7316 user@server
 ait-tui --url ws://127.0.0.1:7316/v1/ws
 ```
 
-`--url` 同时接受 `host:port`、`http(s)://...` 和完整的 `ws(s)://.../v1/ws` 地址；也可以用 `AIT_SERVER_URL`、`AIT_SERVER_TOKEN` 环境变量覆盖。
+`--url` 同时接受 `host:port`、`http(s)://...` 和完整的 `ws(s)://.../v1/ws` 地址；也可以用 `AIT_SERVER_URL` 环境变量覆盖地址。认证优先使用 `local-api.token` 文件或 `AIT_SERVER_TOKEN` 环境变量（注意：环境变量仍可能被同用户读取；不推荐使用 `--token` 命令行参数，避免暴露在进程列表与 shell history 中）。
 
 ### 常用命令行参数
 
 | 参数 | 说明 |
 |---|---|
 | `--url <URL>` | 覆盖 daemon 地址（`host:port`、`http(s)` 或 `ws(s)` 均可） |
-| `--token <TOKEN>` | 覆盖 `AIT_SERVER_TOKEN` 与 `local-api.token` |
+| `--token <TOKEN>` | 覆盖 `AIT_SERVER_TOKEN` 与 `local-api.token`（**不推荐**：会暴露在 `ps`/进程列表与 shell history 中；优先用 `local-api.token` 文件或 `AIT_SERVER_TOKEN`，环境变量仍可被同用户读取） |
 | `--data-dir <DIR>` | 指定包含 `local-api.token` / `config.toml` 的数据目录 |
-| `--log-file <FILE>` | 将协议与调试日志追加到文件，不污染 TUI 画面 |
+| `--log-file <FILE>` | 将协议与调试日志追加到文件（权限 `0600`、拒 symlink、仅记元数据），不污染 TUI 画面 |
 | `--probe` | 非交互探测：连接 daemon、握手并打印 workspaces / agents / timeline 摘要后退出 |
 
 ## 使用
@@ -140,8 +140,8 @@ ait-tui --url ws://127.0.0.1:7316/v1/ws
 | `N` | 新建 Workspace（Directory / Worktree；Directory Path 自动目录建议） |
 | `A` | 归档当前 Workspace（确认弹窗） |
 | `m` / `t` / `M` | 选择当前 Agent 的 Model / Thinking / Mode（也可点击 Composer 底边框）；Bot Chat 下点击底栏 `Thinking` 切换 `BotExecution.thinking`、`Mode` 提示由 Bot 设置管理、`t`/`T` 保留 Bot Tickets |
-| `C` | 查看当前 Agent 上下文窗口占用、会话费用与 Token 明细（也可点击 Composer 底边框右侧上下文指示；弹窗内按 `u` 可切至账号级 Usage 额度） |
-| `Q` | 查看当前 Agent / Bot Chat 的排队消息详情（也可点击底部 `Message queued [Q]`；多条列表/空态、只读，`Esc`/`Enter` 关闭） |
+| `C` | 查看当前 Agent 上下文窗口占用、实时会话统计/生成速度与 Token 明细（`r` 刷新、`j/k`/`PgUp/PgDn` 滚动、`u` 切至账号级 Usage 额度） |
+| `Q` | 打开当前 Agent / Bot Chat 排队消息管理（支持编辑 `e`/引导 `s`/移出单条 `d`/`x`/`Delete`；取消回合自动携带 `keepQueue: true` 保留排队） |
 | `y` / `d` / `p` / `P` | 有待审批时允许 / 拒绝 / 下一个审批 / 打开权限详情（Plan 卡片与多动作选择）；Agent 等待确认时 `y` / `d` 快速回复 `yes, continue` / `no, deny` |
 | `b` / `B` | 打开当前 Workspace 的 Bot Tab / 在左侧栏切换全局 Bot 目录（`B`/`Esc` 返回） |
 | `D` | 打开当前 Workspace 的只读 Git Changes / Diff 查看器（`Tab` 切栏、`m` 比较模式、`w` 忽略空白、`W` 换行、`r` 刷新） |

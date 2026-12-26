@@ -86,3 +86,13 @@
 - 既有测试继续覆盖：分页/epoch、工具更新、折叠与滚动锚点、主题/宽度切换、文件链接命中、fork/rewind 徽标与点击。
 - 通过：`cargo test --locked`（649 passed，10 ignored perf tests）、`cargo clippy --locked --all-targets -- -D warnings`；新增文件 `src/perf_tests.rs`、`src/ui/cache_tests.rs` 通过 `rustfmt --edition 2024 --check`。
 - 格式说明：新增/修改 hunks 按 rustfmt 1.11 风格对齐（包括 `main.rs` 模块声明顺序）；`cargo fmt --all -- --check` 在当前 `master` 基线即失败（历史文件如 `src/ui/tests.rs` 整文件缩进、多处换行与 rustfmt 1.11 不一致），保留基线历史格式问题，未提交全仓格式化以免混入无关改动。
+
+## 2026-12-26 增量性能审计与修复
+
+- **实时 Agent 统计与生成速度（`a37a5dc`）**：
+  - **确认无问题**：`agent.statistics.get.request` 仅在打开 `Modal::ContextUsage` 或弹窗内按 `r` 时按需发起一次，不在 `tick` 热路径轮询；关闭弹窗后零请求、零额外重绘；渲染逻辑按需读取当前弹窗状态。
+- **模型目录缓存持久化（`72b6cbb`、`src/model_catalog_cache.rs`、`src/state/rpc.rs`）**：
+  - 确认仅在启动 `run_tui` 时读盘一次，渲染热路径零磁盘 I/O。
+  - **已修复重复 fsync 落盘**：原 `provider.available.list.request` / `provider.models.list.request` 每次返回均无条件克隆全量缓存、pretty JSON 序列化并 `sync_all()` + `rename()`；现为 `ProviderInfo` 补充 `PartialEq, Eq` 并比对新旧数据，仅实际变化时才调用 `persist_model_catalog_cache()`。
+- **交互式队列弹窗（`f73aa09`、`src/state/queued_messages.rs`、`src/ui/modal/queued_messages.rs`）**：
+  - **确认无问题**：`queued_messages_view` 仅在弹窗打开渲染或执行队列动作时调用，未开弹窗的主渲染与 `tick` 路径零开销。

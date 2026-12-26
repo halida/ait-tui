@@ -11,18 +11,24 @@ Outputs (under git-ignored target/demo-site/):
 
 Usage:
   python3 scripts/record_demo.py
+  python3 scripts/record_demo.py --screenshot-only [--screenshot-time 28.5]
+  python3 scripts/record_demo.py --no-screenshot
   scripts/publish_gh_pages.sh [--push]
 """
 
 from __future__ import annotations
 
+import argparse
 import base64
 import codecs
 import fcntl
 import hashlib
+import http.server
 import json
+import math
 import os
 import pty
+import re
 import select
 import shutil
 import signal
@@ -30,6 +36,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import termios
 import threading
 import time
@@ -43,7 +50,175 @@ SITE_DIR = ROOT / "target" / "demo-site"
 TEMPLATE_PATH = ROOT / "scripts" / "demo_template.html"
 CAST_PATH = SITE_DIR / "demo.cast"
 CHAPTERS_PATH = SITE_DIR / "chapters.json"
+SCREENSHOT_PATH = ROOT / "doc" / "screenshot.png"
 LOG_PATH = ROOT / "target" / "demo-record.log"
+
+SCREENSHOT_MAX_WIDTH = 2000
+SCREENSHOT_SCALE_FACTOR = 2
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+
+SCREENSHOT_HTML = """<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <link rel="stylesheet" href="./vendor/xterm.css" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      background: #0d1220;
+      overflow: hidden;
+    }
+    .canvas {
+      display: inline-block;
+      padding: 32px;
+      background:
+        radial-gradient(920px 440px at 16% 0%, rgba(122, 162, 247, 0.16), transparent 65%),
+        radial-gradient(820px 400px at 86% 100%, rgba(187, 154, 247, 0.13), transparent 65%),
+        linear-gradient(145deg, #0d1220 0%, #111726 52%, #0c101b 100%);
+    }
+    .window {
+      border-radius: 12px;
+      overflow: hidden;
+      background: #1a1b26;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      box-shadow:
+        0 24px 54px rgba(0, 0, 0, 0.62),
+        0 4px 14px rgba(0, 0, 0, 0.45),
+        inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    }
+    .titlebar {
+      height: 36px;
+      background: #161822;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      padding: 0 14px;
+    }
+    .dots {
+      position: absolute;
+      left: 14px;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .dot { width: 12px; height: 12px; border-radius: 50%; }
+    .dot.r { background: #ff5f57; }
+    .dot.y { background: #febc2e; }
+    .dot.g { background: #28c840; }
+    .title {
+      font-family: "JetBrainsMono Nerd Font", "JetBrains Mono", "Noto Sans Mono CJK SC", "Sarasa Mono SC", monospace;
+      font-size: 12.5px;
+      color: #8b95b5;
+      letter-spacing: 0.01em;
+    }
+    .stage {
+      padding: 12px 16px;
+      background: #1a1b26;
+    }
+    .xterm-viewport {
+      overflow: hidden !important;
+      background: #1a1b26 !important;
+    }
+    #capture-size {
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="canvas" id="capture">
+    <div class="window">
+      <div class="titlebar">
+        <div class="dots" aria-hidden="true">
+          <span class="dot r"></span>
+          <span class="dot y"></span>
+          <span class="dot g"></span>
+        </div>
+        <div class="title">ait-tui — Terminal Client for Ait</div>
+      </div>
+      <div class="stage">
+        <div id="terminal"></div>
+      </div>
+    </div>
+  </div>
+  <div id="capture-size"></div>
+  <script src="./vendor/xterm.js"></script>
+  <script src="./vendor/addon-canvas.js"></script>
+  <script src="./vendor/addon-unicode11.js"></script>
+  <script>
+    (async () => {
+      const params = new URLSearchParams(window.location.search);
+      const targetT = Number(params.get("t") || "0");
+      const castText = await fetch("./demo.cast").then((r) => r.text());
+      const lines = castText.trim().split("\\n");
+      const header = JSON.parse(lines[0]);
+      const cols = header.width || 140;
+      const rows = header.height || 38;
+      const term = new Terminal({
+        cols,
+        rows,
+        allowProposedApi: true,
+        disableStdin: true,
+        cursorBlink: false,
+        cursorStyle: "bar",
+        cursorInactiveStyle: "none",
+        scrollback: 0,
+        customGlyphs: true,
+        fontFamily: '"JetBrainsMono Nerd Font", "JetBrains Mono", "Noto Sans Mono CJK SC", "Sarasa Mono SC", monospace',
+        fontSize: 14,
+        fontWeight: "400",
+        fontWeightBold: "600",
+        lineHeight: 1.0,
+        theme: {
+          background: "#1a1b26",
+          foreground: "#c0caf5",
+          cursor: "#1a1b26",
+          selectionBackground: "rgba(122, 162, 247, 0.30)",
+          black: "#15161e",
+          red: "#f7768e",
+          green: "#9ece6a",
+          yellow: "#e0af68",
+          blue: "#7aa2f7",
+          magenta: "#bb9af7",
+          cyan: "#56b6c2",
+          white: "#c0caf5",
+          brightBlack: "#565f89",
+          brightRed: "#ff7a93",
+          brightGreen: "#b9f27c",
+          brightYellow: "#ff9e64",
+          brightBlue: "#7da6ff",
+          brightMagenta: "#c0a3e8",
+          brightCyan: "#7dcfff",
+          brightWhite: "#e0e7ff",
+        },
+      });
+      if (window.Unicode11Addon && window.Unicode11Addon.Unicode11Addon) {
+        const u11 = new window.Unicode11Addon.Unicode11Addon();
+        term.loadAddon(u11);
+        term.unicode.activeVersion = "11";
+      }
+      term.open(document.getElementById("terminal"));
+      if (window.CanvasAddon && window.CanvasAddon.CanvasAddon) {
+        term.loadAddon(new window.CanvasAddon.CanvasAddon());
+      }
+      let batch = "";
+      for (let i = 1; i < lines.length; i++) {
+        if (!lines[i]) continue;
+        const ev = JSON.parse(lines[i]);
+        if (ev[1] === "o" && ev[0] <= targetT) batch += ev[2];
+      }
+      await document.fonts.ready;
+      await new Promise((r) => term.write(batch, r));
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const rect = document.getElementById("capture").getBoundingClientRect();
+      document.getElementById("capture-size").textContent =
+        Math.ceil(rect.width) + "x" + Math.ceil(rect.height);
+    })();
+  </script>
+</body>
+</html>
+"""
 
 VENDOR_FILES = {
     "xterm.js": "https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js",
@@ -1612,7 +1787,186 @@ def find_binary() -> Path:
     raise SystemExit("ait-tui binary not found; run `cargo build` first.")
 
 
-def main() -> None:
+def find_browser() -> str:
+    for candidate in ("chromium", "google-chrome-stable", "google-chrome", "chromium-browser"):
+        found = shutil.which(candidate)
+        if found:
+            return found
+    raise SystemExit("Headless browser not found (tried chromium, google-chrome-stable).")
+
+
+def choose_screenshot_time(cast_path: Path, chapters_path: Path) -> float:
+    """Select a rich, unobscured hero frame timestamp from demo.cast."""
+    chapters: list[dict[str, Any]] = []
+    duration = 0.0
+    if chapters_path.exists():
+        data = json.loads(chapters_path.read_text(encoding="utf-8"))
+        chapters = data.get("chapters") or []
+        duration = float(data.get("duration") or 0.0)
+
+    win_start = 0.0
+    win_end = duration or 40.0
+    for idx, ch in enumerate(chapters):
+        if ch.get("id") == "streaming":
+            win_start = float(ch.get("time", 0.0))
+            if idx + 1 < len(chapters):
+                win_end = float(chapters[idx + 1].get("time", win_end))
+            else:
+                win_end = duration or (win_start + 10.0)
+            break
+
+    lines = cast_path.read_text(encoding="utf-8").strip().splitlines()
+    events: list[tuple[float, str]] = []
+    for line in lines[1:]:
+        if not line:
+            continue
+        ev = json.loads(line)
+        if ev[1] == "o":
+            events.append((float(ev[0]), ev[2]))
+
+    if not events:
+        raise SystemExit(f"No output events found in {cast_path}")
+
+    # Prefer the moment in the streaming chapter right after copying the completed
+    # Markdown reply (Timeline focused with thick frame, rich content, no modal).
+    preferred_markers = (
+        ("回复内容已复制到剪贴板", 0.25),
+        ("Agent ID 已复制到剪贴板", 0.25),
+        ("基准结果", 3.5),
+    )
+    for marker, offset in preferred_markers:
+        for ts, data in events:
+            if win_start <= ts < win_end:
+                plain = ANSI_ESCAPE_RE.sub("", data)
+                if marker in plain:
+                    return round(min(ts + offset, max(win_start, win_end - 0.5)), 3)
+
+    return round(max(win_start, win_end - 1.5), 3)
+
+
+def generate_screenshot(
+    cast_path: Path = CAST_PATH,
+    chapters_path: Path = CHAPTERS_PATH,
+    output_path: Path = SCREENSHOT_PATH,
+    screenshot_time: float | None = None,
+) -> None:
+    """Render a high-DPI framed hero screenshot from demo.cast using headless Chromium."""
+    if not cast_path.exists():
+        raise SystemExit(f"Cast file not found: {cast_path} (run without --screenshot-only first)")
+    vendor_dir = SITE_DIR / "vendor"
+    for fname in VENDOR_FILES:
+        if not (vendor_dir / fname).exists():
+            raise SystemExit(f"Missing vendor asset: {vendor_dir / fname}")
+
+    browser = find_browser()
+    target_time = (
+        float(screenshot_time)
+        if screenshot_time is not None
+        else choose_screenshot_time(cast_path, chapters_path)
+    )
+
+    with tempfile.TemporaryDirectory(prefix="ait-tui-screenshot-") as tmp_dir_str:
+        tmp_dir = Path(tmp_dir_str)
+        (tmp_dir / "screenshot.html").write_text(SCREENSHOT_HTML, encoding="utf-8")
+        (tmp_dir / "vendor").symlink_to(vendor_dir)
+        (tmp_dir / "demo.cast").symlink_to(cast_path)
+
+        class QuietHandler(http.server.SimpleHTTPRequestHandler):
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                super().__init__(*args, directory=str(tmp_dir), **kwargs)
+
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                pass
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), QuietHandler)
+        port = srv.server_address[1]
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+
+        try:
+            url = f"http://127.0.0.1:{port}/screenshot.html?t={target_time:.3f}"
+            common_flags = [
+                browser,
+                "--headless=new",
+                "--disable-gpu-sandbox",
+                "--no-sandbox",
+                "--hide-scrollbars",
+                "--disable-dev-shm-usage",
+                "--virtual-time-budget=5000",
+            ]
+
+            # Step 1: measure the exact rendered bounding box of #capture so all
+            # four outer margins stay pixel-symmetrical with zero clipping.
+            probe = subprocess.run(
+                [*common_flags, "--window-size=1800,1200", "--dump-dom", url],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            match = re.search(r'<div id="capture-size">(\d+)x(\d+)</div>', probe.stdout)
+            if not match:
+                raise SystemExit("Failed to measure screenshot capture dimensions from headless browser.")
+            win_w, win_h = int(match.group(1)), int(match.group(2))
+
+            # Step 2: render at 2x DPI into exact window dimensions.
+            raw_png = tmp_dir / "raw.png"
+            subprocess.run(
+                [
+                    *common_flags,
+                    f"--force-device-scale-factor={SCREENSHOT_SCALE_FACTOR}",
+                    f"--window-size={win_w},{win_h}",
+                    f"--screenshot={raw_png}",
+                    url,
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=True,
+            )
+
+            output_path.parent.mkdir(parents=True, exist_ok=True)
+            magick = shutil.which("magick") or shutil.which("convert")
+            if magick:
+                scaled_w = math.ceil(win_w * SCREENSHOT_SCALE_FACTOR)
+                cmd = [magick, str(raw_png), "-strip"]
+                if scaled_w > SCREENSHOT_MAX_WIDTH:
+                    cmd += ["-filter", "Lanczos", "-resize", f"{SCREENSHOT_MAX_WIDTH}x"]
+                cmd += [str(output_path)]
+                subprocess.run(cmd, check=True)
+            else:
+                shutil.copy2(raw_png, output_path)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    size_bytes = output_path.stat().st_size
+    print(f"Saved {output_path} ({size_bytes} bytes, t={target_time:.3f}s, css={win_w}x{win_h})")
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Record ait-tui asciicast demo and render doc/screenshot.png."
+    )
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--no-screenshot",
+        action="store_true",
+        help="Skip generating doc/screenshot.png after recording.",
+    )
+    group.add_argument(
+        "--screenshot-only",
+        action="store_true",
+        help="Render doc/screenshot.png from existing target/demo-site/demo.cast without re-recording.",
+    )
+    parser.add_argument(
+        "--screenshot-time",
+        type=float,
+        default=None,
+        help="Override timestamp (in seconds) used for doc/screenshot.png.",
+    )
+    return parser.parse_args()
+
+
+def record_demo() -> None:
     binary = find_binary()
     mock = MockAitd()
     mock.start()
@@ -1982,6 +2336,17 @@ def main() -> None:
     print(f"Saved {CAST_PATH} ({CAST_PATH.stat().st_size} bytes), duration={recorder.elapsed():.1f}s")
     print(f"Saved {CHAPTERS_PATH} ({len(recorder.chapters)} chapters)")
     print(f"Preview: python3 -m http.server 8765 -d {SITE_DIR.relative_to(ROOT)}")
+
+
+def main() -> None:
+    args = parse_args()
+    if args.screenshot_only:
+        generate_screenshot(screenshot_time=args.screenshot_time)
+        return
+    record_demo()
+    if not args.no_screenshot:
+        generate_screenshot(screenshot_time=args.screenshot_time)
+
 
 if __name__ == "__main__":
     main()

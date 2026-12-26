@@ -497,13 +497,15 @@ Normal 下按 `S` 或点击侧栏顶部 `计划` 菜单在左侧栏打开（替�
 | `Ctrl+Y` / `Y` / 右上角 `[复制]` | 复制当前文件的完整路径标识到剪贴板（按 Tab 标题展示语义：工作区相对路径、`~/` 或绝对路径；标题截断仍复制完整路径，不复制源码/行号/日志/渲染）；右上角 `[复制]` 外观、hover 高亮与点击行为同 Agent ID 复制按钮，窄屏/长路径下保持可见可点；未加载/刷新中、加载失败、二进制/图片仍可复制路径，无路径（空/空白）时不复制并提示状态栏 |
 | `Ctrl+W` / 点击 `×` | 关闭文件 Tab 并取消文件订阅 |
 
-### 3.19 Modal — Context Window（当前 Agent 上下文与费用）
+### 3.19 Modal — Context Window（当前 Agent 上下文、实时统计与费用）
 
-Normal 下按 `C` 或点击 Composer 底边框右侧的上下文指示（如 `⠇ 42% · $0.18`，hover 下划线）打开。数据来自当前 `AgentSnapshot.lastUsage`，与 `u` 打开的账号/Provider 级 Usage 额度弹窗相互独立；旧 daemon 或尚未上报 `lastUsage` 时底栏指示自动隐藏，弹窗内显示无数据提示。底栏指示按阈值着色（`>90%` 红、`≥70%` 黄、其余灰），宽度不足时先隐藏费用保留百分比，过窄（Composer 内宽 `<40` 或剩余空间不足）自动隐藏，不挤占左侧 Model/Thinking/Mode/Subagents 控件与底部状态栏 Usage 角标。
+Normal 下按 `C` 或点击 Composer 底边框右侧的上下文指示（如 `⠇ 42% · $0.18`，hover 下划线）打开。上下文窗口占用来自 `AgentSnapshot.lastUsage`；当主机支持 `agent.statistics.get.request` 时按需拉取实时会话统计（调用/请求数、Fresh/Cache Read/Write 与命中率条、生成速度等，关闭弹窗不轮询），未支持主机自动回退显示 `lastUsage`。底栏指示按阈值着色（`>90%` 红、`≥70%` 黄、其余灰），宽度不足时先隐藏费用保留百分比，过窄（Composer 内宽 `<40` 或剩余空间不足）自动隐藏，不挤占左侧 Model/Thinking/Mode/Subagents 控件与底部状态栏 Usage 角标。
 
 | 按键 | 动作 |
 |---|---|
 | `Esc` / `C` / `q` / `Enter` | 关闭弹窗 |
+| `r` | 手动刷新实时会话统计（主机支持 `agent.statistics.get.request` 时生效） |
+| `j` / `k`、`↓` / `↑`、`PgDn` / `PgUp`、`g` / `Home`、`G` / `End` | 滚动统计详情 |
 | `u` | 关闭并切换到账号级 Usage 额度弹窗 |
 | 鼠标 | 点击弹窗外关闭 |
 
@@ -604,17 +606,21 @@ Normal 下选中带 `messageId` 的 Assistant 消息按 `F` 或点击标题行�
 
 ### 3.25 Modal — 排队消息（Queued Messages，Q / 点击 Message queued [Q]）
 
-在普通 Agent 或 Bot Chat 中，将消息用 `Ctrl+J` 暂存排队后，会话框底边左侧状态提示显示 `Message queued [Q]`（仅该状态可点击；普通状态不注册热区）。点击该提示或 Normal 下按 `Q` 打开只读弹窗 `Modal::QueuedMessages`，捕获当前目标（Agent id 或 Bot workspace id）；弹窗读取实时队列数据（Agent 的 daemon `inputQueue`：`nextTurn` / `nextStep`，以及本客户端乐观提交的排队记录；Bot 的 `status == "queued"` 回合与待确认发送），展示目标 Agent/Bot、ID、Host、消息文本（按宽度折行完整滚动查看）、队列位置/顺序、本地排队时间、图片/附件数量。无排队/已发送/出队/队列为空时显示空态；旧 Host 未上报 `inputQueue` 时仅显示本客户端提交的排队消息并提示；Agent 被归档/移除、Bot 被移除或 Host 断连时自动关闭弹窗并清理本地排队数据；队列快照或实时 `queue_updated` 更新时弹窗内容同步刷新，本地记录与 daemon 队列按 `messageId` 去重归并。
+在普通 Agent 或 Bot Chat 中，将消息用 `Ctrl+J` 暂存排队后，会话框底边左侧状态提示显示 `Message queued [Q]`（仅该状态可点击；普通状态不注册热区）。点击该提示或 Normal 下按 `Q` 打开 `Modal::QueuedMessages`，捕获当前目标（Agent id 或 Bot workspace id）；弹窗读取实时队列数据（Agent 的 daemon `inputQueue`：`nextTurn` / `nextStep`，以及本客户端乐观提交的排队记录；Bot 的 `status == "queued"` 回合与待确认发送），展示目标 Agent/Bot、ID、Host、消息文本（按宽度折行完整滚动查看）、队列位置/顺序、本地排队时间、图片/附件数量。当目标 Host 声明 `agent.queue.update.request` 时启用交互式管理（编辑、转为 `steer` 引导、移出单条），且执行取消当前回合（`agent.cancel.request`）时自动携带 `keepQueue: true` 保留排队消息（未声明能力的旧 Host 或 Bot 保持只读）。无排队/已发送/出队/队列为空时显示空态；Agent 被归档/移除、Bot 被移除或 Host 断连时自动关闭弹窗并清理本地排队数据；队列快照或实时 `queue_updated` 更新时弹窗内容同步刷新，本地记录与 daemon 队列按 `messageId` 去重归并。
 
 | 按键 / 鼠标 | 动作 |
 |---|---|
-| `Q`（Normal；Bot 非 Chat 子视图亦可用） / 点击 `Message queued [Q]` | 打开当前 Agent / Bot 排队消息详情（只读；不改变 Ctrl+J 排队与发送行为） |
-| `Esc` / `Enter` / `q` / `Q` | 关闭弹窗并返回原界面与输入模式 |
-| `j` / `k`、`↓` / `↑` | 向下 / 向上滚动 1 行 |
+| `Q`（Normal；Bot 非 Chat 子视图亦可用） / 点击 `Message queued [Q]` | 打开当前 Agent / Bot 排队消息弹窗（不改变 Ctrl+J 排队与发送行为） |
+| `Esc` / `Enter` / `q` / `Q` | 关闭弹窗并返回原界面与输入模式（编辑态下 `Esc` 仅取消编辑） |
+| `j` / `k`、`↓` / `↑` | 可管理时上下循环选中条目；只读时滚动 1 行 |
+| `[` / `]`、`Shift+Tab` / `Tab`、`1`–`9` | 可管理时按相对或编号快速切换选中条目 |
+| `e` | 编辑选中的 Host 托管排队消息（进入内嵌编辑器：`Enter`/`Ctrl+S` 保存、`Alt+Enter` 换行、`Esc` 取消） |
+| `s` | 将选中的 `nextTurn` 消息转为当前回合下一步引导（`steer`） |
+| `d` / `x` / `Delete` | 将选中的排队消息移出队列（单条移除） |
 | `PgDn` / `PgUp` | 按可见正文高度（上限 10 行，首尾 clamp）向下 / 向上翻页 |
-| `g` / `Home`、`G` / `End` | 跳到顶部 / 底部（滚动受限时夹逼到最大滚动量） |
+| `g` / `Home`、`G` / `End` | 跳到顶部 / 底部（可管理时同步选中首/末条） |
 | 滚轮 | 向下 / 向上滚动 3 行 |
-| 鼠标左键 | 点击弹窗外关闭；点击弹窗内无操作（只读）；hover `Message queued [Q]` 高亮并显示 `[Q]` 徽标 |
+| 鼠标左键 | 点击弹窗外关闭；hover `Message queued [Q]` 高亮并显示 `[Q]` 徽标 |
 | Narrow | 窄终端正文折行、标题/提示截断不溢出，弹窗仍可滚动查看全部内容 |
 
 ### 3.26 Modal — 设置（Settings，`,` / `Ctrl+,`）
