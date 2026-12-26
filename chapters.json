@@ -1,0 +1,137 @@
+{
+  "duration": 96.155,
+  "cols": 140,
+  "rows": 38,
+  "chapters": [
+    {
+      "id": "overview",
+      "time": 1.211,
+      "title": "1. 全局总览与新版界面",
+      "desc": "一次浏览多 Workspace 与 Agent Tab：粗框标记当前焦点，顶栏汇总真实进程与工作中数量，鼠标悬停可点击项显示高亮与快捷键徽标。",
+      "keys": [
+        "Tab 切焦点",
+        "s 切换分组",
+        "l / h 切 Tab",
+        "悬停显示 [S] / [K]"
+      ]
+    },
+    {
+      "id": "permission",
+      "time": 12.614,
+      "title": "2. 权限审批与命令详情",
+      "desc": "按 p 跳到待审批 Agent；按 P 展开只读命令与 cwd 详情，Esc 返回后按 y 放行，工具执行结果实时回流。",
+      "keys": [
+        "p 跳到待审批",
+        "P 权限详情",
+        "y 允许执行"
+      ]
+    },
+    {
+      "id": "streaming",
+      "time": 19.914,
+      "title": "3. Markdown 流式对话与复制回复",
+      "desc": "按 i 输入任务，实时显示工作动画与工具结果；Timeline 原生渲染 Markdown 标题、列表与代码块，Normal 下按 Y 或点击 [复制] 复制原始回复，Ctrl+Y 复制 Agent ID。",
+      "keys": [
+        "i 输入 · Enter 发送",
+        "Enter 展开工具调用",
+        "Y / [复制] 复制回复",
+        "Ctrl+Y 复制 Agent ID"
+      ]
+    },
+    {
+      "id": "queue-model",
+      "time": 29.994,
+      "title": "4. 运行中排队与热切模型",
+      "desc": "Agent 运行时按 Ctrl+J 暂存下一轮消息，Q 查看排队详情；按 m / t 实时搜索并切换模型与 Thinking 档位，完成回合后自动继续处理排队消息。",
+      "keys": [
+        "Ctrl+J 暂存排队",
+        "Q 排队详情",
+        "m 搜索模型",
+        "t 切换 Thinking"
+      ]
+    },
+    {
+      "id": "subagents",
+      "time": 40.888,
+      "title": "5. Subagents 列表与视图",
+      "desc": "子 Agent 默认不自动占用 Tab：按 c 打开 Subagents 列表，用 j/k 选择并回车显式打开；↳ Tab 关闭仅退出视图回到父 Agent。",
+      "keys": [
+        "c 打开 Subagents",
+        "j/k 选择",
+        "Enter 打开",
+        "Ctrl+W 关闭视图"
+      ]
+    },
+    {
+      "id": "new-agent",
+      "time": 46.989,
+      "title": "6. 新建 Agent 占位 Tab 与 Tab 管理",
+      "desc": "按 n 打开新建 Agent，默认聚焦全局模型搜索；Tab 到 Prompt 输入任务后 Ctrl+S 立即进入启动中占位 Tab，绑定完成后可 R 重命名、Ctrl+B 折叠侧栏专注阅读。",
+      "keys": [
+        "n 新建",
+        "Tab 切到 Prompt",
+        "Ctrl+S 立即占位",
+        "R 重命名 · Ctrl+B 折叠侧栏"
+      ]
+    },
+    {
+      "id": "task-board",
+      "time": 58.637,
+      "title": "7. 任务看板 Task Board",
+      "desc": "按 K 在左栏打开任务看板：按 Needs action / Running / Review / Done 四泳道聚合 Workspace 与 Agent，j/k 选择任务，Enter 直达对应 Agent Tab，W 回到工作区。",
+      "keys": [
+        "K 打开/切换任务看板",
+        "j/k 选择任务",
+        "Enter 跳转 Agent",
+        "W 返回工作区"
+      ]
+    },
+    {
+      "id": "command-center-file",
+      "time": 62.938,
+      "title": "8. 命令面板与文件预览 Tab",
+      "desc": "Normal 按 / 打开全局搜索与命令面板，防抖搜索当前工作区文件；进入 [文件] 范围回车即可打开只读文件预览 Tab，v 在 Markdown 渲染/源码间切换。",
+      "keys": [
+        "/ 打开命令面板",
+        "Tab 切换 [文件]",
+        "Enter 打开文件 Tab",
+        "v 切换渲染/源码"
+      ]
+    },
+    {
+      "id": "settings",
+      "time": 71.74,
+      "title": "9. 设置弹窗与主题预览",
+      "desc": "按 , 打开居中设置弹窗，应用分组与本地偏好持久化；在外观中预览 Light 主题立即重绘全界面，Esc 可还原后关闭。",
+      "keys": [
+        ", 打开设置",
+        "j / Enter 进入外观",
+        "↑/↓ 预览配色主题",
+        "Esc 取消并关闭"
+      ]
+    },
+    {
+      "id": "bot",
+      "time": 79.442,
+      "title": "10. Bot Tab、复制回复与开启开关",
+      "desc": "按 b 打开当前 Workspace 的 Bot Tab：回复支持 Markdown、[复制] 与本地时间；v 折叠工作区唤醒事件；s 进入设置，Space 切换 [✓] 开启 Bot（暂停/恢复）。",
+      "keys": [
+        "b 打开 Bot Tab",
+        "v 折叠唤醒",
+        "[/] 选择 · Y 复制回复",
+        "s 设置 · Space 开启/关闭"
+      ]
+    },
+    {
+      "id": "help",
+      "time": 91.243,
+      "title": "11. 帮助面板与颜色图例",
+      "desc": "按 ? 打开按界面区域分组的完整快捷键表，PgUp/PgDn 翻页到颜色图例；Esc 关闭。",
+      "keys": [
+        "? 打开帮助",
+        "PgUp/PgDn 翻页",
+        "Esc 关闭"
+      ]
+    }
+  ]
+}

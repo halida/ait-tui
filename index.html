@@ -1,0 +1,817 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ait-tui — Ait 终端客户端功能演示</title>
+  <meta name="description" content="Ait 的 Rust 终端客户端（TUI）：在终端中并行管理多 Workspace、多 Agent、权限审批、Markdown 流式对话、模型/主题设置、任务看板、文件预览与 Workspace Bot。" />
+  <link rel="icon" href="data:," />
+  <link rel="stylesheet" href="./vendor/xterm.css" />
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #121826;
+      --panel-hover: #182134;
+      --border: #233049;
+      --border-active: #38bdf8;
+      --text: #e6edf7;
+      --muted: #93a4bd;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --green: #34d399;
+      --radius: 12px;
+      --mono: "JetBrainsMono Nerd Font", "JetBrains Mono", "Fira Code", "Cascadia Code", "Noto Sans Mono CJK SC", "Sarasa Mono SC", "WenQuanYi Micro Hei Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(1000px 500px at 50% -120px, rgba(56, 189, 248, 0.12), transparent 70%),
+        var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .container {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 26px 20px 56px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+
+    .brand {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .brand-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    h1 {
+      margin: 0;
+      font-family: var(--mono);
+      font-size: 26px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .badge {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+
+    .subtitle {
+      margin: 0;
+      color: var(--muted);
+      font-size: 14.5px;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 13.5px;
+      font-weight: 500;
+      text-decoration: none;
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--text);
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    .btn:hover {
+      background: var(--panel-hover);
+      border-color: #3b4f75;
+    }
+
+    .btn-primary {
+      background: var(--accent-soft);
+      border-color: rgba(56, 189, 248, 0.45);
+      color: #bae6fd;
+    }
+
+    .btn-primary:hover {
+      background: rgba(56, 189, 248, 0.22);
+      border-color: var(--accent);
+    }
+
+    /* Terminal shell */
+    .terminal-shell {
+      background: #1a1b26;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    }
+
+    .terminal-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      background: #141b29;
+      border-bottom: 1px solid var(--border);
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .traffic {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+    }
+    .dot.red { background: #ef4444; }
+    .dot.yellow { background: #f59e0b; }
+    .dot.green { background: #22c55e; }
+
+    .terminal-title {
+      font-family: var(--mono);
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    .speed-group {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .speed-btn {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      padding: 3px 7px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+    }
+
+    .speed-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.06); }
+    .speed-btn.active {
+      color: var(--accent);
+      background: var(--accent-soft);
+      border-color: rgba(56, 189, 248, 0.4);
+    }
+
+    .terminal-stage {
+      padding: 12px 14px;
+      background: #1a1b26;
+      display: flex;
+      justify-content: center;
+      overflow-x: auto;
+    }
+
+    #terminal {
+      display: inline-block;
+    }
+
+    .xterm-viewport {
+      overflow: hidden !important;
+      background-color: #1a1b26 !important;
+    }
+
+    /* Playback controls */
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 14px;
+      background: #111827;
+      border-top: 1px solid var(--border);
+    }
+
+    .ctrl-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 32px;
+      height: 30px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: #182235;
+      color: var(--text);
+      font-size: 13px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .ctrl-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .progress-wrap {
+      position: relative;
+      flex: 1;
+      height: 24px;
+      display: flex;
+      align-items: center;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .progress-track {
+      position: relative;
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: #233049;
+      overflow: visible;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #38bdf8, #34d399);
+    }
+
+    .progress-marker {
+      position: absolute;
+      top: -3px;
+      width: 2px;
+      height: 12px;
+      background: rgba(255, 255, 255, 0.55);
+      border-radius: 1px;
+      pointer-events: none;
+    }
+
+    .time-label {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--muted);
+      min-width: 92px;
+      text-align: right;
+      flex-shrink: 0;
+    }
+
+    /* Live caption bar */
+    .caption-bar {
+      margin-top: 14px;
+      padding: 14px 18px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .caption-main {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 260px;
+      flex: 1;
+    }
+
+    .caption-title {
+      font-size: 15px;
+      font-weight: 600;
+      color: #f8fafc;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .live-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 8px var(--green);
+      display: inline-block;
+    }
+
+    .caption-desc {
+      font-size: 13.5px;
+      color: var(--muted);
+    }
+
+    .caption-keys {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    kbd {
+      font-family: var(--mono);
+      font-size: 12px;
+      padding: 4px 9px;
+      border-radius: 6px;
+      background: #0b1220;
+      border: 1px solid #2e4060;
+      color: #bae6fd;
+      white-space: nowrap;
+    }
+
+    /* Chapter grid */
+    .section-label {
+      margin: 24px 0 12px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--muted);
+      letter-spacing: 0.04em;
+    }
+
+    .chapters {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      gap: 12px;
+    }
+
+    .chapter-card {
+      text-align: left;
+      width: 100%;
+      padding: 14px 16px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      color: var(--text);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    .chapter-card:hover {
+      background: var(--panel-hover);
+      border-color: #3a5078;
+    }
+
+    .chapter-card.active {
+      border-color: var(--border-active);
+      background: linear-gradient(180deg, rgba(56, 189, 248, 0.10), rgba(18, 24, 38, 0.96));
+    }
+
+    .chapter-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .chapter-name {
+      font-size: 14.5px;
+      font-weight: 600;
+    }
+
+    .chapter-time {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 2px 7px;
+      border-radius: 6px;
+    }
+
+    .chapter-desc {
+      font-size: 13px;
+      color: var(--muted);
+      margin: 0;
+    }
+
+    /* Quick start box */
+    .install-box {
+      margin-top: 26px;
+      padding: 16px 18px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .install-cmd {
+      font-family: var(--mono);
+      font-size: 13px;
+      color: #dbeafe;
+      background: #0b0f17;
+      border: 1px solid #1f2b42;
+      padding: 9px 12px;
+      border-radius: 8px;
+      overflow-x: auto;
+      flex: 1;
+      min-width: 260px;
+      white-space: nowrap;
+    }
+
+    footer {
+      margin-top: 26px;
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+
+    footer a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+    footer a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <div class="brand-row">
+          <h1>ait-tui</h1>
+          <span class="badge">Rust TUI · 真实终端录制</span>
+        </div>
+        <p class="subtitle">Ait 的终端客户端：在一个终端里并行管理多 Workspace 与 Agent，体验权限审批、Markdown 流式对话、排队与复制回复、Subagents、任务看板、文件预览、设置主题与 Workspace Bot。</p>
+      </div>
+      <div class="header-actions">
+        <a class="btn btn-primary" href="https://github.com/halida/ait-tui" target="_blank" rel="noreferrer">GitHub 仓库</a>
+        <a class="btn" href="./demo.cast" download="ait-tui-demo.cast">下载 .cast</a>
+      </div>
+    </header>
+
+    <section class="terminal-shell">
+      <div class="terminal-bar">
+        <div class="traffic" aria-hidden="true">
+          <span class="dot red"></span>
+          <span class="dot yellow"></span>
+          <span class="dot green"></span>
+        </div>
+        <div class="terminal-title" id="terminal-title">ait-tui — demo session (truecolor)</div>
+        <div class="speed-group" role="group" aria-label="播放倍速">
+          <button class="speed-btn" data-speed="0.8">0.8x</button>
+          <button class="speed-btn active" data-speed="1">1.0x</button>
+          <button class="speed-btn" data-speed="1.25">1.25x</button>
+          <button class="speed-btn" data-speed="1.5">1.5x</button>
+        </div>
+      </div>
+
+      <div class="terminal-stage" id="stage">
+        <div id="terminal"></div>
+      </div>
+
+      <div class="controls">
+        <button class="ctrl-btn" id="play-btn" type="button" title="播放 / 暂停 (Space)">⏸</button>
+        <button class="ctrl-btn" id="restart-btn" type="button" title="从头重播">↺</button>
+        <div class="progress-wrap" id="progress-wrap" role="slider" aria-label="播放进度">
+          <div class="progress-track" id="progress-track">
+            <div class="progress-fill" id="progress-fill"></div>
+          </div>
+        </div>
+        <div class="time-label" id="time-label">00:00 / 00:00</div>
+      </div>
+    </section>
+
+    <section class="caption-bar" aria-live="polite">
+      <div class="caption-main">
+        <div class="caption-title">
+          <span class="live-dot"></span>
+          <span id="caption-title">正在加载演示…</span>
+        </div>
+        <div class="caption-desc" id="caption-desc">点击下方任意章节可立即跳转，按空格键暂停/继续，终端画面支持选中复制。</div>
+      </div>
+      <div class="caption-keys" id="caption-keys"></div>
+    </section>
+
+    <div class="section-label">演示章节（点击跳转）</div>
+    <section class="chapters" id="chapters"></section>
+
+    <section class="install-box">
+      <div class="install-cmd" id="install-cmd">git clone https://github.com/halida/ait-tui.git && cd ait-tui && cargo run --release</div>
+      <button class="btn btn-primary" id="copy-btn" type="button">复制启动命令</button>
+    </section>
+
+    <footer>
+      本演示由真实 <code>ait-tui</code> 客户端连接本地 Mock <code>aitd</code> 录制（11 个章节，约 90 秒，支持 1.5x 倍速），展示数据均为虚构。
+      · <a href="https://github.com/halida/ait-tui#readme" target="_blank" rel="noreferrer">查看完整文档与快捷键</a>
+    </footer>
+  </div>
+
+  <script src="./vendor/xterm.js"></script>
+  <script src="./vendor/addon-canvas.js"></script>
+  <script src="./vendor/addon-unicode11.js"></script>
+  <script>
+    (function () {
+      const stageEl = document.getElementById("stage");
+      const termEl = document.getElementById("terminal");
+      const playBtn = document.getElementById("play-btn");
+      const restartBtn = document.getElementById("restart-btn");
+      const progressWrap = document.getElementById("progress-wrap");
+      const progressTrack = document.getElementById("progress-track");
+      const progressFill = document.getElementById("progress-fill");
+      const timeLabel = document.getElementById("time-label");
+      const chaptersEl = document.getElementById("chapters");
+      const captionTitle = document.getElementById("caption-title");
+      const captionDesc = document.getElementById("caption-desc");
+      const captionKeys = document.getElementById("caption-keys");
+      const speedButtons = Array.from(document.querySelectorAll(".speed-btn"));
+      const copyBtn = document.getElementById("copy-btn");
+      const installCmd = document.getElementById("install-cmd");
+
+      let term = null;
+      let cols = 132;
+      let rows = 36;
+      let frames = [];
+      let duration = 0;
+      let chapters = [];
+      let speed = 1;
+      let playing = false;
+      let currentTime = 0;
+      let nextFrameIdx = 0;
+      let lastTickTs = 0;
+      let rafId = null;
+      let activeChapterIdx = -1;
+
+      function formatTime(sec) {
+        const s = Math.max(0, Math.floor(sec));
+        const m = Math.floor(s / 60);
+        const r = s % 60;
+        return String(m).padStart(2, "0") + ":" + String(r).padStart(2, "0");
+      }
+
+      function computeFontSize() {
+        const avail = Math.max(320, stageEl.clientWidth - 28);
+        return Math.max(9.5, Math.min(14.5, Math.floor((avail / (cols * 0.602)) * 2) / 2));
+      }
+
+      function initTerminal() {
+        term = new Terminal({
+          cols: cols,
+          rows: rows,
+          allowProposedApi: true,
+          disableStdin: true,
+          cursorBlink: false,
+          cursorStyle: "bar",
+          cursorInactiveStyle: "none",
+          scrollback: 0,
+          customGlyphs: true,
+          fontFamily: '"JetBrainsMono Nerd Font", "JetBrains Mono", "Fira Code", "Noto Sans Mono CJK SC", "Sarasa Mono SC", monospace',
+          fontSize: computeFontSize(),
+          fontWeight: "400",
+          fontWeightBold: "600",
+          lineHeight: 1.0,
+          theme: {
+            background: "#1a1b26",
+            foreground: "#c0caf5",
+            cursor: "#1a1b26",
+            selectionBackground: "rgba(122, 162, 247, 0.30)",
+            black: "#15161e",
+            red: "#f7768e",
+            green: "#9ece6a",
+            yellow: "#e0af68",
+            blue: "#7aa2f7",
+            magenta: "#bb9af7",
+            cyan: "#56b6c2",
+            white: "#c0caf5",
+            brightBlack: "#565f89",
+            brightRed: "#ff7a93",
+            brightGreen: "#b9f27c",
+            brightYellow: "#ff9e64",
+            brightBlue: "#7da6ff",
+            brightMagenta: "#c0a3e8",
+            brightCyan: "#7dcfff",
+            brightWhite: "#e0e7ff",
+          },
+        });
+        if (window.Unicode11Addon && window.Unicode11Addon.Unicode11Addon) {
+          const u11 = new window.Unicode11Addon.Unicode11Addon();
+          term.loadAddon(u11);
+          term.unicode.activeVersion = "11";
+        }
+        term.open(termEl);
+        if (window.CanvasAddon && window.CanvasAddon.CanvasAddon) {
+          term.loadAddon(new window.CanvasAddon.CanvasAddon());
+        }
+      }
+
+      window.addEventListener("resize", () => {
+        if (!term) return;
+        term.options.fontSize = computeFontSize();
+      });
+
+      function updateCaption(t) {
+        if (!chapters.length) return;
+        let idx = 0;
+        for (let i = 0; i < chapters.length; i++) {
+          if (t + 0.15 >= chapters[i].time) idx = i;
+        }
+        if (idx === activeChapterIdx) return;
+        activeChapterIdx = idx;
+        const ch = chapters[idx];
+        captionTitle.textContent = ch.title;
+        captionDesc.textContent = ch.desc;
+        captionKeys.innerHTML = "";
+        (ch.keys || []).forEach((k) => {
+          const el = document.createElement("kbd");
+          el.textContent = k;
+          captionKeys.appendChild(el);
+        });
+        document.querySelectorAll(".chapter-card").forEach((card, i) => {
+          card.classList.toggle("active", i === idx);
+        });
+      }
+
+      function updateProgressUI() {
+        const pct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+        progressFill.style.width = pct.toFixed(2) + "%";
+        timeLabel.textContent = formatTime(currentTime) + " / " + formatTime(duration);
+        playBtn.textContent = playing ? "⏸" : "▶";
+        updateCaption(currentTime);
+      }
+
+      function seek(targetTime) {
+        if (!term || !frames.length) return;
+        const t = Math.max(0, Math.min(duration, targetTime));
+        term.reset();
+        let batch = "";
+        let idx = 0;
+        while (idx < frames.length && frames[idx][0] <= t) {
+          batch += frames[idx][1];
+          idx++;
+        }
+        if (batch) term.write(batch);
+        currentTime = t;
+        nextFrameIdx = idx;
+        lastTickTs = performance.now();
+        updateProgressUI();
+      }
+
+      function tick(now) {
+        if (!playing) return;
+        const dt = Math.min(0.1, (now - lastTickTs) / 1000) * speed;
+        lastTickTs = now;
+        currentTime += dt;
+
+        let batch = "";
+        while (nextFrameIdx < frames.length && frames[nextFrameIdx][0] <= currentTime) {
+          batch += frames[nextFrameIdx][1];
+          nextFrameIdx++;
+        }
+        if (batch) term.write(batch);
+
+        if (currentTime >= duration) {
+          // Loop cleanly after brief end pause
+          seek(0);
+        } else {
+          updateProgressUI();
+        }
+        rafId = requestAnimationFrame(tick);
+      }
+
+      function play() {
+        if (playing) return;
+        playing = true;
+        lastTickTs = performance.now();
+        updateProgressUI();
+        rafId = requestAnimationFrame(tick);
+      }
+
+      function pause() {
+        playing = false;
+        if (rafId) cancelAnimationFrame(rafId);
+        rafId = null;
+        updateProgressUI();
+      }
+
+      function renderChapters() {
+        chaptersEl.innerHTML = "";
+        progressTrack.querySelectorAll(".progress-marker").forEach((n) => n.remove());
+        chapters.forEach((ch, idx) => {
+          if (duration > 0) {
+            const m = document.createElement("div");
+            m.className = "progress-marker";
+            m.style.left = Math.min(99.5, (ch.time / duration) * 100).toFixed(2) + "%";
+            m.title = ch.title;
+            progressTrack.appendChild(m);
+          }
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "chapter-card";
+          btn.innerHTML =
+            '<div class="chapter-head">' +
+              '<span class="chapter-name"></span>' +
+              '<span class="chapter-time"></span>' +
+            '</div>' +
+            '<p class="chapter-desc"></p>';
+          btn.querySelector(".chapter-name").textContent = ch.title;
+          btn.querySelector(".chapter-time").textContent = formatTime(ch.time);
+          btn.querySelector(".chapter-desc").textContent = ch.desc;
+          btn.addEventListener("click", () => {
+            seek(ch.time);
+            play();
+          });
+          chaptersEl.appendChild(btn);
+        });
+        if (chapters.length > 0) updateCaption(0);
+      }
+
+      playBtn.addEventListener("click", () => (playing ? pause() : play()));
+      restartBtn.addEventListener("click", () => {
+        seek(0);
+        play();
+      });
+
+      progressWrap.addEventListener("click", (e) => {
+        const rect = progressTrack.getBoundingClientRect();
+        const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        seek(ratio * duration);
+      });
+
+      document.addEventListener("keydown", (e) => {
+        if (e.code === "Space" && e.target.tagName !== "BUTTON" && e.target.tagName !== "A") {
+          e.preventDefault();
+          playing ? pause() : play();
+        }
+      });
+
+      speedButtons.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          speed = Number(btn.dataset.speed) || 1;
+          speedButtons.forEach((b) => b.classList.toggle("active", b === btn));
+        });
+      });
+
+      copyBtn.addEventListener("click", () => {
+        const text = installCmd.textContent.trim();
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(text).then(() => {
+            copyBtn.textContent = "已复制 ✓";
+            setTimeout(() => (copyBtn.textContent = "复制启动命令"), 1800);
+          });
+        }
+      });
+
+      Promise.all([
+        fetch("./demo.cast").then((r) => r.text()),
+        fetch("./chapters.json").then((r) => r.json()).catch(() => ({ chapters: [] })),
+      ]).then(([castText, chData]) => {
+        const lines = castText.trim().split("\n");
+        const header = JSON.parse(lines[0]);
+        cols = header.width || 132;
+        rows = header.height || 36;
+        frames = [];
+        for (let i = 1; i < lines.length; i++) {
+          if (!lines[i]) continue;
+          const ev = JSON.parse(lines[i]);
+          if (ev[1] === "o") frames.push([ev[0], ev[2]]);
+        }
+        duration = frames.length ? frames[frames.length - 1][0] + 0.5 : 0;
+        chapters = chData.chapters || [];
+        initTerminal();
+        renderChapters();
+        seek(0);
+        // Honor optional ?t=xx query param for direct deep-linking or screenshots
+        const params = new URLSearchParams(window.location.search);
+        const startT = Number(params.get("t"));
+        if (!Number.isNaN(startT) && startT > 0) {
+          seek(startT);
+          if (params.get("pause") === "1") return;
+        }
+        play();
+      });
+    })();
+  </script>
+</body>
+</html>
