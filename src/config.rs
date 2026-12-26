@@ -14,6 +14,8 @@ pub struct Cli {
     #[arg(long)]
     pub url: Option<String>,
     /// Bearer token (overrides AIT_SERVER_TOKEN and local-api.token).
+    /// WARNING: CLI arguments may be exposed in process lists and shell history;
+    /// prefer local-api.token or AIT_SERVER_TOKEN (note: env vars can still be read by the same user).
     #[arg(long)]
     pub token: Option<String>,
     /// Ait data directory containing local-api.token and config.toml.

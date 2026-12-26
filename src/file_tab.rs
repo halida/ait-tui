@@ -510,8 +510,36 @@ pub fn build_editor_args(
     {
         args.push(format!("+{line_num}"));
     }
-    args.push(file_path.to_string_lossy().into_owned());
+    let file_arg = file_path.to_string_lossy().into_owned();
+    // Guard against option injection when opening relative filenames beginning with `-`.
+    if file_arg.starts_with('-') && editor_supports_option_terminator(program) {
+        args.push("--".to_owned());
+    }
+    args.push(file_arg);
     args
+}
+
+fn editor_supports_option_terminator(program: &str) -> bool {
+    let bin = Path::new(program)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(program);
+    matches!(
+        bin,
+        "vi" | "vim"
+            | "nvim"
+            | "nano"
+            | "emacs"
+            | "emacsclient"
+            | "hx"
+            | "helix"
+            | "kak"
+            | "less"
+            | "code"
+            | "codium"
+            | "subl"
+            | "zed"
+    )
 }
 
 fn editor_supports_plus_line(program: &str) -> bool {
@@ -728,6 +756,12 @@ mod tests {
 
         let args = build_editor_args("code", &["--wait".to_owned()], Path::new("/repo/a.rs"), Some(42));
         assert_eq!(args, vec!["--wait", "/repo/a.rs"]);
+
+        let args = build_editor_args("nvim", &[], Path::new("-dangerous.rs"), Some(3));
+        assert_eq!(args, vec!["+3", "--", "-dangerous.rs"]);
+
+        let args = build_editor_args("code", &["--wait".to_owned()], Path::new("--flag.rs"), None);
+        assert_eq!(args, vec!["--wait", "--", "--flag.rs"]);
     }
 
     #[test]

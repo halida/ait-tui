@@ -50,10 +50,14 @@ pub fn save_model_catalog_cache_atomic(path: &Path, cache: &ModelCatalogCache) -
     let text = serde_json::to_string_pretty(cache)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     let write_result = (|| -> io::Result<()> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp_path)?;
         file.write_all(text.as_bytes())?;
         file.write_all(b"\n")?;
         file.sync_all()?;
@@ -114,6 +118,12 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(entries, vec!["model-catalog-cache.json".to_owned()]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "model catalog cache should be 0600");
+        }
 
         let loaded = load_model_catalog_cache(&path).expect("load cache");
         assert_eq!(loaded.version, MODEL_CATALOG_CACHE_VERSION);

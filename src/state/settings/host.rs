@@ -2527,15 +2527,10 @@ fn export_dir() -> PathBuf {
 }
 
 fn write_report_file(dir: &std::path::Path, title: &str, body: &str) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+
     fs::create_dir_all(dir)?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let mut path = dir.join(format!("ait-tui-diagnostics-{stamp}.txt"));
-    if path.exists() {
-        path = dir.join(format!(
-            "ait-tui-diagnostics-{stamp}-{}.txt",
-            std::process::id()
-        ));
-    }
     let mut text = String::new();
     text.push_str(title);
     text.push('\n');
@@ -2545,8 +2540,44 @@ fn write_report_file(dir: &std::path::Path, title: &str, body: &str) -> std::io:
     if !text.ends_with('\n') {
         text.push('\n');
     }
-    fs::write(&path, text)?;
-    Ok(path)
+
+    let candidates = [
+        dir.join(format!("ait-tui-diagnostics-{stamp}.txt")),
+        dir.join(format!(
+            "ait-tui-diagnostics-{stamp}-{}.txt",
+            std::process::id()
+        )),
+        dir.join(format!(
+            "ait-tui-diagnostics-{stamp}-{}-{}.txt",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        )),
+    ];
+    for path in candidates {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(mut file) => {
+                if let Err(err) = file.write_all(text.as_bytes()).and_then(|()| file.sync_all()) {
+                    drop(file);
+                    let _ = fs::remove_file(&path);
+                    return Err(err);
+                }
+                return Ok(path);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not allocate unique diagnostics report filename",
+    ))
 }
 
 pub fn export_report_text(state: &mut AppState, title: &str, body: &str) -> Vec<Action> {
@@ -3568,5 +3599,28 @@ mod tests {
             rows.iter()
                 .any(|row| row.id.as_str() == ID_AGENTS_INJECT_TOOLS)
         );
+    }
+
+    #[test]
+    fn write_report_file_uses_exclusive_0600_and_avoids_symlink_overwrite() {
+        let dir = std::env::temp_dir().join(format!(
+            "ait-tui-diag-sec-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let path1 = write_report_file(&dir, "Diag", "body-1").expect("first write");
+        assert!(path1.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path1).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "diagnostics export should be 0600");
+        }
+        // Calling again in the same second must pick a unique file instead of overwriting.
+        let path2 = write_report_file(&dir, "Diag", "body-2").expect("second write");
+        assert_ne!(path1, path2);
+        assert!(fs::read_to_string(&path1).unwrap().contains("body-1"));
+        assert!(fs::read_to_string(&path2).unwrap().contains("body-2"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
