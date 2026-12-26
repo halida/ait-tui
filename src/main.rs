@@ -20,6 +20,7 @@ mod quota;
 mod rewind;
 mod schedules;
 mod settings;
+mod side_questions;
 mod state;
 mod task_board;
 mod ui;

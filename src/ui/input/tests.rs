@@ -3711,3 +3711,97 @@
                     && params["text"] == "one + pasted\nx"
         ));
     }
+
+    #[test]
+    fn side_questions_modal_keys_compose_paste_cancel_and_copy() {
+        use crate::client::protocol::AgentSnapshot;
+        use crate::side_questions::{
+            SIDE_QUESTION_ASK_METHOD, SIDE_QUESTION_CANCEL_METHOD, SIDE_QUESTION_HISTORY_METHOD,
+        };
+
+        let mut state = AppState::new("ws://127.0.0.1:7316/v1/ws".to_owned());
+        state.host_registry.set_capabilities(
+            LOCAL_HOST_ID,
+            vec![
+                SIDE_QUESTION_ASK_METHOD.to_owned(),
+                SIDE_QUESTION_CANCEL_METHOD.to_owned(),
+                SIDE_QUESTION_HISTORY_METHOD.to_owned(),
+            ],
+        );
+        state.agents.push(
+            AgentSnapshot::from_value(&serde_json::json!({
+                "id": "a1",
+                "provider": "antigravity",
+                "status": "idle",
+                "title": "side",
+                "providerUi": {
+                    "sideQuestions": {
+                        "available": true,
+                        "records": [
+                            { "id": "t1", "question": "q1", "answer": "a1", "status": "complete" },
+                            { "id": "t2", "question": "q2", "answer": "", "status": "running" }
+                        ]
+                    }
+                }
+            }))
+            .unwrap(),
+        );
+        state.selected_agent = Some("a1".to_owned());
+        let _ = state.open_side_questions_modal();
+
+        // `j` moves to t2; `Tab` switches focus to detail.
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('j'), KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::SideQuestions(m)) if m.selected_idx == 1
+        ));
+        handle_key(&mut state, KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::SideQuestions(m)) if m.focus_detail
+        ));
+
+        // `x` cancels running side question t2.
+        let cancel_actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+        );
+        assert!(matches!(
+            cancel_actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == SIDE_QUESTION_CANCEL_METHOD && params["recordId"] == "t2"
+        ));
+
+        // `Y` copies selected topic markdown.
+        let copy_actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('Y'), KeyModifiers::SHIFT),
+        );
+        assert!(matches!(
+            copy_actions.as_slice(),
+            [Action::CopyText { text }] if text.contains("Q: q2")
+        ));
+
+        // `n` opens compose box, paste inserts text, Ctrl+S submits ask RPC.
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+        );
+        let _ = handle_paste(&mut state, "new side question");
+        let ask_actions = handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL),
+        );
+        assert!(matches!(
+            ask_actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == SIDE_QUESTION_ASK_METHOD && params["question"] == "new side question"
+        ));
+
+        // `Esc` closes modal when not composing.
+        handle_key(&mut state, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(state.modal.is_none());
+    }

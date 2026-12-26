@@ -52,6 +52,18 @@ pub enum RequestKind {
         agent_id: String,
         action: String,
     },
+    SideQuestionAsk {
+        host_id: String,
+        agent_id: String,
+    },
+    SideQuestionCancel {
+        host_id: String,
+        agent_id: String,
+    },
+    SideQuestionHistory {
+        host_id: String,
+        agent_id: String,
+    },
     NewWorkspace,
     ArchiveWorkspace {
         workspace_id: String,
@@ -553,6 +565,11 @@ impl AppState {
             }
             RequestKind::AgentQueueUpdate { .. } => {
                 self.handle_queue_update_error(&pending.host_id, error, context);
+            }
+            RequestKind::SideQuestionAsk { .. }
+            | RequestKind::SideQuestionCancel { .. }
+            | RequestKind::SideQuestionHistory { .. } => {
+                self.handle_side_question_error(&pending.host_id, error, context);
             }
             RequestKind::SendMessage {
                 queued, message_id, ..
@@ -1549,8 +1566,12 @@ impl AppState {
                 if local {
                     self.catalog_providers_fresh = true;
                     if !parsed.providers.is_empty() {
+                        let changed =
+                            self.provider_list_cache.as_deref() != Some(parsed.providers.as_slice());
                         self.provider_list_cache = Some(parsed.providers.clone());
-                        self.persist_model_catalog_cache();
+                        if changed {
+                            self.persist_model_catalog_cache();
+                        }
                     }
                 }
                 let mut actions: Vec<Action> = Vec::new();
@@ -1658,10 +1679,14 @@ impl AppState {
                 let parsed = ModelsResult::from_value(&result);
                 let local = effective_host_id(host_id) == LOCAL_HOST_ID;
                 if local && parsed.error.is_none() && !parsed.provider.is_empty() {
+                    let changed =
+                        self.provider_models_cache.get(&parsed.provider) != Some(&parsed.models);
                     self.provider_models_cache
                         .insert(parsed.provider.clone(), parsed.models.clone());
                     self.catalog_models_fresh.insert(parsed.provider.clone());
-                    self.persist_model_catalog_cache();
+                    if changed {
+                        self.persist_model_catalog_cache();
+                    }
                     let mut missing_model: Option<(String, String)> = None;
                     let mut remaining =
                         Vec::with_capacity(self.pending_cached_model_checks.len());
@@ -2352,6 +2377,16 @@ impl AppState {
                 self.handle_queue_update_result(host_id, &result, context);
                 Vec::new()
             }
+            crate::side_questions::SIDE_QUESTION_ASK_METHOD => {
+                self.handle_side_question_ask_result(host_id, &result, context)
+            }
+            crate::side_questions::SIDE_QUESTION_CANCEL_METHOD => {
+                self.handle_side_question_cancel_result(host_id, &result, context)
+            }
+            crate::side_questions::SIDE_QUESTION_HISTORY_METHOD => {
+                self.handle_side_question_history_result(host_id, &result, context);
+                Vec::new()
+            }
             crate::client::protocol::AGENT_STATISTICS_GET_METHOD => {
                 let req_agent_id = context.and_then(|ctx| match &ctx.kind {
                     RequestKind::AgentStatistics { agent_id, .. } => Some(agent_id.as_str()),
@@ -2754,6 +2789,7 @@ impl AppState {
 
     pub(crate) fn upsert_agent(&mut self, mut agent: AgentSnapshot) {
         self.apply_pending_thinking(&mut agent);
+        let agent_id = agent.id.clone();
         if let Some(existing) = self.agents.iter_mut().find(|a| a.id == agent.id) {
             if agent.host_id.is_empty() {
                 agent.host_id = existing.host_id.clone();
@@ -2764,6 +2800,7 @@ impl AppState {
         }
         self.prune_local_queued_sends(true);
         self.reconcile_queued_messages_modal();
+        self.sync_side_questions_modal_from_agent(&agent_id);
     }
 
     pub(crate) fn remove_permission(&mut self, agent_id: &str, request_id: &str) {

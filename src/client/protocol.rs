@@ -41,6 +41,10 @@ pub const CAPABILITIES: &[&str] = &[
     "agent.timeline.set_subscription.request",
     crate::autocomplete::AGENT_COMMANDS_LIST_METHOD,
     crate::autocomplete::AGENT_COMMANDS_LIST_V2_METHOD,
+    crate::side_questions::SIDE_QUESTION_ASK_METHOD,
+    crate::side_questions::SIDE_QUESTION_CANCEL_METHOD,
+    crate::side_questions::SIDE_QUESTION_HISTORY_METHOD,
+    crate::side_questions::SIDE_QUESTION_TRANSFER_METHOD,
     "provider.available.list.request",
     "provider.models.list.request",
     crate::bot::PROVIDER_MODES_LIST_METHOD,
@@ -1044,6 +1048,8 @@ pub struct AgentSnapshot {
     pub quota_failure: Option<crate::quota::QuotaFailure>,
     /// Rewind capability flags from `capabilities.supportsRewind*`.
     pub rewind: crate::rewind::RewindCapabilities,
+    /// Realtime Side Questions (`/btw`) state pushed via `providerUi.sideQuestions`.
+    pub side_questions: Option<crate::side_questions::SideQuestionsState>,
 }
 
 impl AgentSnapshot {
@@ -1126,6 +1132,9 @@ impl AgentSnapshot {
             .and_then(|extra| extra.get("quotaFailure"))
             .filter(|failure| failure.is_object())
             .and_then(crate::quota::QuotaFailure::from_value);
+        let side_questions = value
+            .pointer("/providerUi/sideQuestions")
+            .and_then(crate::side_questions::SideQuestionsState::from_value);
         Some(Self {
             id,
             provider: val_str(value, "provider").unwrap_or_default(),
@@ -1157,6 +1166,7 @@ impl AgentSnapshot {
             prompt_suggestion,
             quota_failure,
             rewind: crate::rewind::RewindCapabilities::from_agent_value(value),
+            side_questions,
         })
     }
 
@@ -1369,7 +1379,7 @@ impl TimelinePage {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProviderInfo {
     pub provider: String,

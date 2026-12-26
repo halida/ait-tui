@@ -141,6 +141,85 @@ pub(super) fn handle_modal_key(state: &mut AppState, key: KeyEvent, ctrl: bool, 
         return Vec::new();
     }
 
+    if matches!(state.modal, Some(Modal::SideQuestions(_))) {
+        let is_composing = matches!(
+            &state.modal,
+            Some(Modal::SideQuestions(modal)) if modal.compose.is_some()
+        );
+        if is_composing {
+            match key.code {
+                KeyCode::Esc => {
+                    state.cancel_side_question_compose();
+                    return Vec::new();
+                }
+                KeyCode::Enter if alt => {
+                    if let Some(Modal::SideQuestions(modal)) = &mut state.modal
+                        && let Some(compose) = modal.compose.as_mut()
+                    {
+                        compose.composer.insert_char('\n');
+                    }
+                    return Vec::new();
+                }
+                KeyCode::Enter => {
+                    return state.submit_side_question_compose();
+                }
+                KeyCode::Char('s') if ctrl => {
+                    return state.submit_side_question_compose();
+                }
+                _ => {
+                    if let Some(Modal::SideQuestions(modal)) = &mut state.modal
+                        && let Some(compose) = modal.compose.as_mut()
+                    {
+                        compose.composer.apply_edit_key(&key);
+                    }
+                    return Vec::new();
+                }
+            }
+        }
+        let focus_detail = matches!(
+            &state.modal,
+            Some(Modal::SideQuestions(modal)) if modal.focus_detail
+        );
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                state.modal = None;
+            }
+            KeyCode::Tab | KeyCode::BackTab => state.toggle_side_questions_focus(),
+            KeyCode::Up | KeyCode::Char('k') => {
+                if focus_detail {
+                    state.scroll_side_questions_detail(-1);
+                } else {
+                    state.select_side_topic_delta(-1);
+                }
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if focus_detail {
+                    state.scroll_side_questions_detail(1);
+                } else {
+                    state.select_side_topic_delta(1);
+                }
+            }
+            KeyCode::PageUp => {
+                let page = state.side_questions_detail_page();
+                state.scroll_side_questions_detail(-page);
+            }
+            KeyCode::PageDown => {
+                let page = state.side_questions_detail_page();
+                state.scroll_side_questions_detail(page);
+            }
+            KeyCode::Home | KeyCode::Char('g') => state.side_questions_scroll_home(),
+            KeyCode::End | KeyCode::Char('G') => state.side_questions_scroll_end(),
+            KeyCode::Char('n' | 'i') if !ctrl && !alt => state.start_new_side_question(),
+            KeyCode::Char('f') if !ctrl && !alt => state.start_followup_side_question(),
+            KeyCode::Enter if !focus_detail => state.start_followup_side_question(),
+            KeyCode::Char('x') if !ctrl && !alt => return state.cancel_running_side_question(),
+            KeyCode::Char('Y') if !ctrl && !alt => return state.copy_selected_side_question(),
+            KeyCode::Char('r') if !ctrl && !alt => return state.refresh_side_questions(),
+            _ => {}
+        }
+        return Vec::new();
+    }
+
     if matches!(state.modal, Some(Modal::CommandCenter(_))) {
         return handle_command_center_key(state, key, ctrl, alt);
     }

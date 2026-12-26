@@ -550,6 +550,7 @@ pub enum Modal {
     PermissionDetail(Box<PermissionDetailModal>),
     Rewind(crate::rewind::RewindModal),
     GitDiff(Box<GitDiffModal>),
+    SideQuestions(Box<SideQuestionsModal>),
 }
 
 impl AppState {

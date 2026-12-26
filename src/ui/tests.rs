@@ -86,6 +86,7 @@
                 prompt_suggestion: None,
                 quota_failure: None,
                 rewind: Default::default(),
+                side_questions: None,
             },
             AgentSnapshot {
                 id: "agent-2".to_owned(),
@@ -115,6 +116,7 @@
                 prompt_suggestion: None,
                 quota_failure: None,
                 rewind: Default::default(),
+                side_questions: None,
             },
             AgentSnapshot {
                 id: "agent-3".to_owned(),
@@ -144,6 +146,7 @@
                 prompt_suggestion: None,
                 quota_failure: None,
                 rewind: Default::default(),
+                side_questions: None,
             },
         ];
         state.selected_workspace = Some("wks_1".to_owned());
@@ -11042,4 +11045,51 @@ fn modal_row_rect(modal: &crate::state::ModalLayout, y: u16) -> Rect {
             }
             other => panic!("expected QueuedMessages modal, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn side_questions_modal_renders_wide_narrow_and_compose_box() {
+        use crate::side_questions::{
+            SIDE_QUESTION_ASK_METHOD, SIDE_QUESTION_HISTORY_METHOD, SideQuestionsState,
+        };
+
+        let mut state = sample_state();
+        state.host_registry.set_capabilities(
+            LOCAL_HOST_ID,
+            vec![
+                SIDE_QUESTION_ASK_METHOD.to_owned(),
+                SIDE_QUESTION_HISTORY_METHOD.to_owned(),
+            ],
+        );
+        state.selected_agent = Some("agent-1".to_owned());
+        state.agents[0].side_questions = SideQuestionsState::from_value(&json!({
+            "available": true,
+            "records": [{
+                "id": "t1",
+                "title": "Explain borrow checker",
+                "question": "Why does this fail?",
+                "answer": "Because value was moved.",
+                "status": "complete",
+                "followUps": [{
+                    "id": "f1",
+                    "question": "How to fix?",
+                    "answer": "Borrow with &.",
+                    "status": "complete"
+                }]
+            }]
+        }));
+        let _ = state.open_side_questions_modal();
+
+        let wide = render_text(&mut state, 110, 34);
+        let wide_flat = squash_text(&wide);
+        assert!(wide_flat.contains(&squash_text("侧边追问")), "{wide}");
+        assert!(wide_flat.contains(&squash_text("Explain borrow checker")), "{wide}");
+        assert!(wide_flat.contains(&squash_text("Borrow with &.")), "{wide}");
+        assert!(wide_flat.contains(&squash_text("已完成")), "{wide}");
+
+        // Compose box renders on narrow terminal without panicking.
+        state.start_new_side_question();
+        let narrow = render_text(&mut state, 60, 22);
+        let narrow_flat = squash_text(&narrow);
+        assert!(narrow_flat.contains(&squash_text("新侧边追问")), "{narrow}");
     }

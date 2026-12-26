@@ -1107,6 +1107,25 @@ impl AppState {
             return Vec::new();
         }
         let text = self.composer.text().to_owned();
+        if let Some(question) = crate::side_questions::parse_btw_command(&text) {
+            let host_id = self.host_for_agent(&agent_id);
+            if self.host_supports_side_questions(&host_id)
+                && !self.provider_declares_btw_command(&agent_id)
+            {
+                if !self.draft_attachments.is_empty() {
+                    self.status_message = "侧边追问不支持附件，请先移除附件".to_owned();
+                    return Vec::new();
+                }
+                let question = question.to_owned();
+                let _ = self.composer.take();
+                self.reset_composer_autocomplete_ui();
+                return if question.is_empty() {
+                    self.open_side_questions_modal()
+                } else {
+                    self.open_side_questions_with_question(question)
+                };
+            }
+        }
         if text.trim().is_empty() && self.draft_attachments.is_empty() {
             self.status_message = "Empty message not sent".to_owned();
             return Vec::new();

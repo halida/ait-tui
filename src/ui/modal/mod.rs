@@ -237,6 +237,9 @@ fn render_modal_inner(
     if matches!(state.modal, Some(Modal::QueuedMessages(_))) {
         return Some(render_queued_messages(frame, area, state));
     }
+    if matches!(state.modal, Some(Modal::SideQuestions(_))) {
+        return Some(render_side_questions(frame, area, state));
+    }
     if matches!(state.modal, Some(Modal::Question(_))) {
         return Some(crate::ui::question::render_question(frame, area, state));
     }
@@ -292,6 +295,7 @@ fn render_modal_inner(
         Modal::Usage(_) => None,
         Modal::ContextUsage(_) => None,
         Modal::QueuedMessages(_) => None,
+        Modal::SideQuestions(_) => None,
         Modal::CommandCenter(_) => None,
         Modal::RenameAgent(modal) => Some(render_rename(frame, area, modal)),
         Modal::RenameWorkspace(modal) => Some(render_rename_workspace(frame, area, modal)),
@@ -310,6 +314,7 @@ mod online;
 mod picker_share;
 mod queued_messages;
 mod rewind_fork;
+mod side_questions;
 mod workspace;
 
 use help_render::*;
@@ -318,4 +323,5 @@ use online::*;
 use picker_share::*;
 use queued_messages::*;
 use rewind_fork::*;
+use side_questions::*;
 use workspace::*;

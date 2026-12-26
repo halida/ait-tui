@@ -308,6 +308,7 @@ pub enum CommandActionKind {
     OpenCurrentBot,
     OpenUsage,
     OpenGitDiff,
+    OpenSideQuestions,
     OpenOnline,
     OpenSettings,
     OpenHelp,
@@ -369,6 +370,15 @@ pub const ROOT_ACTIONS: &[ActionSpec] = &[
         shortcut: None,
         keywords: &["history", "sessions", "recent", "archive", "历史", "会话"],
         always_visible: true,
+    },
+    ActionSpec {
+        id: "action:side-questions",
+        kind: CommandActionKind::OpenSideQuestions,
+        title: "侧边追问 (/btw)",
+        subtitle: Some("在不打断当前对话的情况下追问当前 Agent"),
+        shortcut: None,
+        keywords: &["btw", "side", "question", "追问", "侧边"],
+        always_visible: false,
     },
     ActionSpec {
         id: "action:schedules",

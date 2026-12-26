@@ -68,6 +68,19 @@ impl ComposerAutocompleteContext {
     }
 }
 
+fn client_btw_command() -> AgentSlashCommand {
+    AgentSlashCommand {
+        name: "btw".to_owned(),
+        description: "侧边追问（不打断当前对话）".to_owned(),
+        argument_hint: "[问题]".to_owned(),
+        kind: Some("command".to_owned()),
+        source: Some("client".to_owned()),
+        aliases: Vec::new(),
+        menu_visible: Some(true),
+        menu_aliases: Vec::new(),
+    }
+}
+
 impl AppState {
     pub fn agent_commands_list_method(&self, host_id: &str) -> Option<&'static str> {
         if self.supports_method_for_host(host_id, AGENT_COMMANDS_LIST_V2_METHOD) {
@@ -204,9 +217,17 @@ impl AppState {
             return false;
         };
         match trigger {
-            ActiveTrigger::Command(_) => {
-                if !ctx.can_query_commands() || !self.host_supports_agent_commands(&ctx.host_id) {
-                    return false;
+            ActiveTrigger::Command(range) => {
+                let btw_available = self.active_bot().is_none()
+                    && !ctx.command_agent_id.is_empty()
+                    && self.host_supports_side_questions(&ctx.host_id);
+                let btw_matches = btw_available
+                    && !filter_and_rank_commands(&[client_btw_command()], &range.query, range.position)
+                        .is_empty();
+                let commands_supported =
+                    ctx.can_query_commands() && self.host_supports_agent_commands(&ctx.host_id);
+                if !commands_supported {
+                    return btw_matches;
                 }
                 if let Some(cached) = self
                     .composer_autocomplete
@@ -216,7 +237,7 @@ impl AppState {
                     && cached.error.is_none()
                     && cached.commands.is_empty()
                 {
-                    return false;
+                    return btw_matches;
                 }
                 true
             }
@@ -238,20 +259,29 @@ impl AppState {
         let ctx = self.composer_autocomplete_context()?;
         let (items, loading, error) = match &trigger {
             ActiveTrigger::Command(range) => {
-                if let Some(cached) = self
+                let btw_available = self.active_bot().is_none()
+                    && !ctx.command_agent_id.is_empty()
+                    && self.host_supports_side_questions(&ctx.host_id);
+                let (mut commands, cached_loading, cached_error) = if let Some(cached) = self
                     .composer_autocomplete
                     .commands_cache
                     .get(&ctx.cache_key)
                 {
-                    let ranked =
-                        filter_and_rank_commands(&cached.commands, &range.query, range.position);
-                    let items: Vec<AutocompleteItem> =
-                        ranked.into_iter().map(AutocompleteItem::Command).collect();
-                    let loading = cached.loading && items.is_empty();
-                    (items, loading, cached.error.clone())
+                    (cached.commands.clone(), cached.loading, cached.error.clone())
                 } else {
-                    (Vec::new(), true, None)
+                    let loading =
+                        ctx.can_query_commands() && self.host_supports_agent_commands(&ctx.host_id);
+                    (Vec::new(), loading, None)
+                };
+                if btw_available && !commands.iter().any(|cmd| cmd.name.eq_ignore_ascii_case("btw"))
+                {
+                    commands.push(client_btw_command());
                 }
+                let ranked = filter_and_rank_commands(&commands, &range.query, range.position);
+                let items: Vec<AutocompleteItem> =
+                    ranked.into_iter().map(AutocompleteItem::Command).collect();
+                let loading = cached_loading && items.is_empty();
+                (items, loading, cached_error)
             }
             ActiveTrigger::File(_) => {
                 let items = self
@@ -1177,5 +1207,34 @@ mod tests {
                 .as_deref()
                 .is_some_and(|e| e.contains("agent_io") && e.contains("Command catalog failed"))
         );
+    }
+
+    #[test]
+    fn btw_client_command_appears_even_when_provider_has_no_commands() {
+        use crate::side_questions::{SIDE_QUESTION_ASK_METHOD, SIDE_QUESTION_HISTORY_METHOD};
+
+        let mut state = test_state_with_agent(&[
+            AGENT_COMMANDS_LIST_V2_METHOD,
+            SIDE_QUESTION_ASK_METHOD,
+            SIDE_QUESTION_HISTORY_METHOD,
+        ]);
+        state.agents[0].provider = "antigravity".to_owned();
+        state.on_agent_commands_list_result(
+            LOCAL_HOST_ID,
+            json!({ "agentId": "agent-1", "commands": [], "error": null }),
+        );
+
+        // `/b` shows `/btw` even though provider returned empty commands.
+        state.composer.set_text("/b");
+        assert!(state.composer_autocomplete_visible());
+        let view = state.composer_autocomplete_view().expect("btw view");
+        assert!(view.items.iter().any(|item| matches!(
+            item,
+            AutocompleteItem::Command(cmd) if cmd.name == "btw" && cmd.source.as_deref() == Some("client")
+        )));
+
+        // Non-matching prefix `/xyz` still hides popup when provider has no commands.
+        state.composer.set_text("/xyz");
+        assert!(!state.composer_autocomplete_visible());
     }
 }

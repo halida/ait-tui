@@ -354,6 +354,11 @@ impl AppState {
         let mut action_scored: Vec<(Option<CommandCenterScore>, usize, CommandCenterItem)> =
             Vec::new();
         for (idx, spec) in ROOT_ACTIONS.iter().enumerate() {
+            if spec.kind == CommandActionKind::OpenSideQuestions
+                && !self.side_questions_supported_for_current_agent()
+            {
+                continue;
+            }
             if query.is_empty() && !spec.always_visible {
                 continue;
             }
@@ -887,6 +892,7 @@ impl AppState {
                 CommandActionKind::OpenCurrentBot => self.open_bot_tab(),
                 CommandActionKind::OpenUsage => self.open_usage_modal(),
                 CommandActionKind::OpenGitDiff => self.open_git_diff_modal(),
+                CommandActionKind::OpenSideQuestions => self.open_side_questions_modal(),
                 CommandActionKind::OpenOnline => {
                     self.open_online_modal();
                     Vec::new()
@@ -985,6 +991,7 @@ mod tests {
             prompt_suggestion: None,
             quota_failure: None,
             rewind: Default::default(),
+            side_questions: None,
         }
     }
 

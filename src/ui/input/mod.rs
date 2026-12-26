@@ -353,6 +353,11 @@ pub fn handle_paste(state: &mut AppState, text: &str) -> Vec<Action> {
                 insert_paste_multiline(composer, text);
             }
         }
+        Some(Modal::SideQuestions(modal)) => {
+            if let Some(compose) = modal.compose.as_mut() {
+                insert_paste_multiline(&mut compose.composer, text);
+            }
+        }
         // Help / Usage / ContextUsage / ArchiveWorkspace / ShareFile / PermissionDetail / Rewind / GitDiff have no text field.
         Some(
             Modal::Help

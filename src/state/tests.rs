@@ -8886,3 +8886,191 @@
         });
         assert!(state.supports_method_for_host("node-legacy", "agent.queue.update.request"));
     }
+
+    fn side_questions_test_state(caps: &[&str]) -> AppState {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+        state.host_registry.set_capabilities(
+            LOCAL_HOST_ID,
+            caps.iter().map(|s| (*s).to_owned()).collect(),
+        );
+        state.workspaces.push(Workspace {
+            id: "w1".to_owned(),
+            name: "w1".to_owned(),
+            workspace_directory: "/tmp/w1".to_owned(),
+            ..Default::default()
+        });
+        state.selected_workspace = Some("w1".to_owned());
+        state.agents.push(
+            AgentSnapshot::from_value(&json!({
+                "id": "a1",
+                "provider": "antigravity",
+                "status": "idle",
+                "title": "side-agent",
+                "workspaceId": "w1"
+            }))
+            .unwrap(),
+        );
+        state.selected_agent = Some("a1".to_owned());
+        state
+    }
+
+    #[test]
+    fn composer_btw_intercepts_opens_modal_checks_attachments_and_falls_back() {
+        use crate::side_questions::{SIDE_QUESTION_ASK_METHOD, SIDE_QUESTION_HISTORY_METHOD};
+
+        let mut state =
+            side_questions_test_state(&[SIDE_QUESTION_ASK_METHOD, SIDE_QUESTION_HISTORY_METHOD]);
+
+        // 1. Bare `/btw` clears composer, opens modal, fetches history.
+        state.composer.set_text("/btw");
+        let actions = state.send_current_composer();
+        assert!(state.composer.is_empty());
+        assert!(matches!(state.modal, Some(Modal::SideQuestions(_))));
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == SIDE_QUESTION_HISTORY_METHOD && params["agentId"] == "a1"
+        ));
+
+        // 2. `/btw <question>` sends ask RPC directly and opens modal.
+        state.modal = None;
+        state.composer.set_text("/btw 解释一下这段代码");
+        let actions = state.send_current_composer();
+        assert!(state.composer.is_empty());
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::SideQuestions(m)) if m.submitting
+        ));
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == SIDE_QUESTION_ASK_METHOD
+                    && params["agentId"] == "a1"
+                    && params["question"] == "解释一下这段代码"
+                    && params["requestId"].is_string()
+        ));
+
+        // 3. Attachments block `/btw`.
+        state.modal = None;
+        state.draft_attachments.push(DraftAttachment {
+            path: "/tmp/a.txt".into(),
+            file_name: "a.txt".to_owned(),
+            mime_type: "text/plain".to_owned(),
+            size: 12,
+        });
+        state.composer.set_text("/btw hello");
+        assert!(state.send_current_composer().is_empty());
+        assert!(state.modal.is_none());
+        assert!(state.status_message.contains("附件"));
+
+        // 4. Legacy host without capability sends as ordinary message.
+        let mut legacy = side_questions_test_state(&[]);
+        legacy.composer.set_text("/btw hello");
+        let actions = legacy.send_current_composer();
+        assert!(legacy.modal.is_none());
+        assert!(matches!(
+            actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, .. })] if method == "agent.message.send.request"
+        ));
+    }
+
+    #[test]
+    fn side_questions_rpc_receipts_cancel_history_and_realtime_updates() {
+        use crate::side_questions::{
+            SIDE_QUESTION_ASK_METHOD, SIDE_QUESTION_CANCEL_METHOD, SIDE_QUESTION_HISTORY_METHOD,
+        };
+
+        let mut state = side_questions_test_state(&[
+            SIDE_QUESTION_ASK_METHOD,
+            SIDE_QUESTION_CANCEL_METHOD,
+            SIDE_QUESTION_HISTORY_METHOD,
+        ]);
+        let _ = state.open_side_questions_with_question("why?".to_owned());
+
+        // Accepted receipt refreshes history and sets pending_reveal.
+        state.on_rpc_result(
+            SIDE_QUESTION_ASK_METHOD,
+            json!({ "receipt": "accepted", "recordId": "t1", "strategy": "native" }),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::SideQuestions(m)) if !m.submitting && m.loading && m.pending_reveal.as_deref() == Some("t1")
+        ));
+
+        // History response populates records and reveals t1.
+        state.on_rpc_result(
+            SIDE_QUESTION_HISTORY_METHOD,
+            json!({
+                "available": true,
+                "reveal": "t1",
+                "records": [{
+                    "id": "t1",
+                    "question": "why?",
+                    "answer": "",
+                    "status": "running"
+                }]
+            }),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::SideQuestions(m)) if !m.loading && m.selected_idx == 0
+        ));
+
+        // Cancel running side question.
+        let cancel_actions = state.cancel_running_side_question();
+        assert!(matches!(
+            cancel_actions.as_slice(),
+            [Action::Rpc(RpcRequest { method, params, .. })]
+                if method == SIDE_QUESTION_CANCEL_METHOD && params["recordId"] == "t1"
+        ));
+        state.on_rpc_result(SIDE_QUESTION_CANCEL_METHOD, json!({ "cancelled": true }));
+        assert_eq!(state.status_message, "已取消侧边追问");
+
+        // Rejected receipt surfaces Chinese error.
+        state.on_rpc_result(
+            SIDE_QUESTION_ASK_METHOD,
+            json!({ "receipt": "rejected", "reason": "busy" }),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::SideQuestions(m)) if m.error.as_deref().is_some_and(|e| e.contains("正在运行"))
+        ));
+
+        // Uncertain receipt warns against retry.
+        state.on_rpc_result(
+            SIDE_QUESTION_ASK_METHOD,
+            json!({ "receipt": "uncertain", "reason": "timeout" }),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::SideQuestions(m)) if m.error.as_deref().is_some_and(|e| e.contains("请勿重复提交"))
+        ));
+
+        // Realtime agent.update with providerUi.sideQuestions reveals new topic.
+        state.on_event(
+            "agent.update",
+            &json!({
+                "kind": "upsert",
+                "agent": {
+                    "id": "a1",
+                    "provider": "antigravity",
+                    "status": "idle",
+                    "workspaceId": "w1",
+                    "providerUi": {
+                        "sideQuestions": {
+                            "available": true,
+                            "reveal": "t2",
+                            "records": [
+                                { "id": "t1", "question": "why?", "answer": "done", "status": "complete" },
+                                { "id": "t2", "question": "live q", "answer": "live a", "status": "running" }
+                            ]
+                        }
+                    }
+                }
+            }),
+        );
+        assert!(matches!(
+            &state.modal,
+            Some(Modal::SideQuestions(m)) if m.selected_idx == 1
+        ));
+    }

@@ -26,6 +26,7 @@ mod rpc;
 mod schedules;
 mod scroll;
 mod settings;
+mod side_questions;
 mod task_board;
 mod workspace_directory;
 #[cfg(test)]
@@ -58,6 +59,7 @@ pub use rpc::*;
 pub use schedules::*;
 pub use scroll::*;
 pub use settings::*;
+pub use side_questions::*;
 pub use task_board::*;
 pub use workspace_directory::*;
 
