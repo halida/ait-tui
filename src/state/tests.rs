@@ -8818,3 +8818,71 @@
         assert!(!state.queued_messages_view(&bot_target).unwrap().can_manage);
         assert!(state.remove_selected_queued_message().is_empty());
     }
+
+    #[test]
+    fn connected_prefers_negotiated_capabilities_and_falls_back_when_empty() {
+        let mut state = AppState::new("ws://test/v1/ws".to_owned());
+
+        // Local host: negotiated wins over extra implemented capabilities.
+        let _ = state.on_client_event(ClientEvent::Connected {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            url: "ws://test/v1/ws".to_owned(),
+            server_info: json!({
+                "version": "1.0.0",
+                "server_id": "local-srv",
+                "implemented_capabilities": [
+                    "workspace.list.request",
+                    "agent.statistics.get.request"
+                ]
+            }),
+            connection_id: "conn-local".to_owned(),
+            negotiated_capabilities: vec!["workspace.list.request".to_owned()],
+        });
+        assert!(state.supports_method_for_host(LOCAL_HOST_ID, "workspace.list.request"));
+        assert!(!state.supports_method_for_host(LOCAL_HOST_ID, "agent.statistics.get.request"));
+
+        // Remote host: negotiated wins over extra implemented capabilities.
+        let _ = state.on_client_event(ClientEvent::Connected {
+            host_id: "node-remote".to_owned(),
+            url: "ws://remote/v1/ws".to_owned(),
+            server_info: json!({
+                "version": "1.0.0",
+                "server_id": "remote-srv",
+                "implemented_capabilities": [
+                    "workspace.list.request",
+                    "agent.queue.update.request"
+                ]
+            }),
+            connection_id: "conn-remote".to_owned(),
+            negotiated_capabilities: vec!["workspace.list.request".to_owned()],
+        });
+        assert!(state.supports_method_for_host("node-remote", "workspace.list.request"));
+        assert!(!state.supports_method_for_host("node-remote", "agent.queue.update.request"));
+
+        // Empty negotiated_capabilities falls back to implemented_capabilities.
+        let _ = state.on_client_event(ClientEvent::Connected {
+            host_id: LOCAL_HOST_ID.to_owned(),
+            url: "ws://test/v1/ws".to_owned(),
+            server_info: json!({
+                "version": "1.0.0",
+                "server_id": "local-srv",
+                "implemented_capabilities": ["agent.statistics.get.request"]
+            }),
+            connection_id: "conn-local-2".to_owned(),
+            negotiated_capabilities: vec![],
+        });
+        assert!(state.supports_method_for_host(LOCAL_HOST_ID, "agent.statistics.get.request"));
+
+        let _ = state.on_client_event(ClientEvent::Connected {
+            host_id: "node-legacy".to_owned(),
+            url: "ws://legacy/v1/ws".to_owned(),
+            server_info: json!({
+                "version": "0.9.0",
+                "server_id": "legacy-srv",
+                "implemented_capabilities": ["agent.queue.update.request"]
+            }),
+            connection_id: "conn-legacy".to_owned(),
+            negotiated_capabilities: vec![],
+        });
+        assert!(state.supports_method_for_host("node-legacy", "agent.queue.update.request"));
+    }

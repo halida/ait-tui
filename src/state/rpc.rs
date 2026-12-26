@@ -228,6 +228,23 @@ fn parse_server_features(server_info: &Value) -> Vec<String> {
     }
 }
 
+fn resolve_host_capabilities(negotiated: &[String], server_info: &Value) -> Vec<String> {
+    if !negotiated.is_empty() {
+        return negotiated.to_vec();
+    }
+    server_info
+        .get("implemented_capabilities")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+}
+
 #[derive(Debug, Clone)]
 pub struct PendingRequest {
     pub request_id: String,
@@ -1034,22 +1051,7 @@ impl AppState {
                     let remote_features = parse_server_features(&server_info);
                     self.host_registry.set_features(&host_id, remote_features);
                     self.clear_bot_catalog_cache_for_host(&host_id);
-                    let implemented = server_info
-                        .get("implemented_capabilities")
-                        .and_then(Value::as_array)
-                        .map(|items| {
-                            items
-                                .iter()
-                                .filter_map(Value::as_str)
-                                .map(str::to_owned)
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
-                    let caps = if implemented.is_empty() {
-                        negotiated_capabilities.clone()
-                    } else {
-                        implemented
-                    };
+                    let caps = resolve_host_capabilities(&negotiated_capabilities, &server_info);
                     self.record_schedule_host_capabilities(host_id.clone(), caps);
                     {
                         let host_state = self.host_registry.ensure(&host_id);
@@ -1082,22 +1084,8 @@ impl AppState {
                 let local_features = parse_server_features(&server_info);
                 self.host_registry
                     .set_features(LOCAL_HOST_ID, local_features);
-                let implemented = server_info
-                    .get("implemented_capabilities")
-                    .and_then(Value::as_array)
-                    .map(|items| {
-                        items
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                let local_capabilities = if implemented.is_empty() {
-                    negotiated_capabilities.clone()
-                } else {
-                    implemented
-                };
+                let local_capabilities =
+                    resolve_host_capabilities(&negotiated_capabilities, &server_info);
                 self.clear_bot_catalog_cache_for_host(LOCAL_HOST_ID);
                 self.catalog_providers_fresh = false;
                 self.catalog_models_fresh.clear();
